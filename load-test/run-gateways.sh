@@ -129,7 +129,15 @@ mkdir -p out
 : > .gateway-pids
 for PORT in 8080 8081; do
   echo "-- starting gateway :$PORT --"
-  env "${COMMON_ENV[@]}" SERVER_PORT=$PORT \
+  # THE DURABLE USAGE JOURNAL, per replica. Off unless JOURNAL=on, so every earlier arm stays comparable. When on,
+  # each JVM gets its OWN directory: two replicas sharing one journal would replay each other's entries, which is the
+  # misconfiguration docker-compose.yml warns about ("Replicas require SEPARATE stable persistent volumes").
+  JOURNAL_ENV=()
+  if [ "${JOURNAL:-off}" = "on" ]; then
+    mkdir -p "out/journal-$PORT"
+    JOURNAL_ENV=(POINTSMAN_USAGE_JOURNAL_DIRECTORY="$(pwd)/out/journal-$PORT")
+  fi
+  env "${COMMON_ENV[@]}" "${JOURNAL_ENV[@]}" SERVER_PORT=$PORT \
     "${JAVA_HOME:-$(dirname $(dirname $(command -v java)))}/bin/java" \
       -Xmx"${HEAP_MAX:-512m}" -Xms"${HEAP_MIN:-256m}" "${GC_FLAGS[@]}" "${NMT_FLAGS[@]}" \
       -Xlog:gc:file=out/gc-$PORT.log -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=out/ \
@@ -150,4 +158,4 @@ done
 echo "PIDs: $(tr '\n' ' ' < .gateway-pids)"
 # The flag line the scenario also records. Printed here so a run's console log carries it even if
 # the scenario never gets far enough to write a result.
-echo "ARM=${ARM:-(unlabelled)} gc=${GC:-g1} heap=${HEAP_MIN:-256m}-${HEAP_MAX:-512m} auth=${AUTH_ENABLED:-true} limits+budgets=${REDIS_ENABLED:-true} guardrails=${GUARDRAILS_ENABLED:-true} cache=${CACHE_ENABLED:-true} otel=${OTEL_ENABLED:-true}"
+echo "ARM=${ARM:-(unlabelled)} gc=${GC:-g1} heap=${HEAP_MIN:-256m}-${HEAP_MAX:-512m} auth=${AUTH_ENABLED:-true} limits+budgets=${REDIS_ENABLED:-true} guardrails=${GUARDRAILS_ENABLED:-true} cache=${CACHE_ENABLED:-true} otel=${OTEL_ENABLED:-true} journal=${JOURNAL:-off}"

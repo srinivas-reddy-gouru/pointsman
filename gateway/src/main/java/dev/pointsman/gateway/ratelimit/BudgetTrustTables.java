@@ -47,8 +47,14 @@ final class BudgetTrustTables {
         @Column(name = "trusted_at")
         private Instant trustedAt;
 
-        @Column(name = "epoch_installed_at")
-        private Instant epochInstalledAt;
+        @Column(name = "activation_state", nullable = false)
+        private String activationState;
+
+        @Column(name = "activation_id")
+        private UUID activationId;
+
+        @Column(name = "activation_started_at")
+        private Instant activationStartedAt;
 
         @Column(name = "updated_at", nullable = false)
         private Instant updatedAt;

@@ -78,8 +78,9 @@
 --                'z' (zero only if the key does not exist - generation 1's implicit start), or '-'
 -- returns, by outcome (precedence: FENCED > REFUSED > DEGRADE > WAIT > RESERVED):
 --   FENCED:   {-1, reason, index, 0}                       - nothing written; reason 1 epoch
---             missing, 2 run_id, 3 generation, 4 counter lost, 5 seq, 6 uninitialized; index
---             is the 1-based rule key for 4 and 6, and 1 for the tag-level reasons.
+--             missing, 2 run_id, 3 generation, 4 counter lost, 5 seq, 6 uninitialized, 7 activating
+--             (the epoch exists but its activation is not durably acknowledged - transient, never a
+--             durable fence); index is the 1-based rule key for 4 and 6, and 1 for the tag-level reasons.
 --   REFUSED:  {firstFail, rpm, tpm, budget}                - current values; nothing written
 --   DEGRADE:  {0, rpm, tpm, budget, 0, 0, degradeIdx}      - current values; nothing written;
 --             degradeIdx is the FIRST crossed degrade counter in walk order (root-first) - the
@@ -124,7 +125,7 @@ end
 
 -- phase 0: FENCE - prove every cost counter's balance before reading any of them
 if anyCost then
-  local epoch = redis.call('HMGET', epochKey, 'generation', 'seq', 'redis_run_id')
+  local epoch = redis.call('HMGET', epochKey, 'generation', 'seq', 'redis_run_id', 'active')
   local reason = 0
   if epoch[1] == false or epoch[3] == false then
     reason = 1                                   -- Redis lost or flushed
@@ -132,6 +133,8 @@ if anyCost then
     reason = 2                                   -- a new process lifetime
   elseif epoch[1] ~= generation then
     reason = 3                                   -- another generation's epoch
+  elseif epoch[4] ~= '1' then
+    reason = 7                                   -- activation not durably acknowledged: admits nothing (transient)
   elseif tonumber(epoch[2] or '0') < watermark then
     reason = 5                                   -- behind durable evidence (defence in depth)
   end

@@ -20,20 +20,24 @@ import java.util.Map;
  *
  * <h2>What it does, once per deployment</h2>
  * Under the shared job lock, and only while {@code budget_fence_install} has no row: SCAN the counter Redis for
- * cost counters (STRING keys under {@code limitrule:}), group them by hash tag, and for each tag record generation 1
- * as trusted, write its epoch with those counters in its set, and keep each adopted balance as an INSTALL evidence
- * row. The singleton row then closes the door: no later boot adopts anything, so a counter lost afterwards is
- * detected, never adopted as zero.
+ * cost counters (STRING keys under {@code limitrule:}), group them by hash tag, and for each tag activate generation 1
+ * through {@link BudgetEpochActivator} with those counters adopted into the epoch's set, keeping each adopted balance as
+ * an INSTALL evidence row. The singleton row then closes the door: no later boot adopts anything, so a counter lost
+ * afterwards is detected, never adopted as zero.
+ *
+ * <h2>Through the activation protocol</h2>
+ * The adopted counters ride step A2 into an INACTIVE epoch, which admits traffic only after PostgreSQL records ACTIVE.
+ * An interrupted adoption leaves ACTIVATING, which a later run or replica takes over after the lease and re-adopts
+ * ({@code SADD} is idempotent). Two replicas installing concurrently compete at the claim; one activates each tag.
  *
  * <h2>The exposure, stated</h2>
- * A Redis loss that happened before this upgrade is adopted as it stands - today's behaviour, once. A tag already
- * trusted by the new-tag path before this ran (impossible in one process: this runs before the web server takes
- * traffic, but possible on a second replica that booted first) keeps its own epoch; an unadopted counter on it
- * fences rather than reading as zero ({@code z} in the reserve script).
+ * Adoption cannot prove the pre-upgrade counters were complete: a Redis loss before this upgrade is adopted as it
+ * stands, once. A tag already activated before this ran (the new-tag path on a replica that booted first) keeps its own
+ * epoch; an unadopted counter on it fences rather than reading as zero ({@code z} in the reserve script).
  *
  * <h2>Why before traffic</h2>
  * {@link SmartInitializingSingleton} runs after every singleton exists and before the embedded server starts
- * accepting requests, so a first request can never race the adoption on this instance.
+ * accepting requests, so a first request on this instance cannot race the adoption.
  */
 @Component
 public class BudgetFenceInstallation implements SmartInitializingSingleton {
@@ -44,14 +48,18 @@ public class BudgetFenceInstallation implements SmartInitializingSingleton {
     private final JdbcTemplate jdbc;
     private final ObjectProvider<RedisScriptExecutor> redis;
     private final SharedJobLock lock;
+    private final BudgetTrustStore trustStore;
+    private final BudgetEpochActivator activator;
+    private volatile boolean done;
 
-    public BudgetFenceInstallation(JdbcTemplate jdbc, ObjectProvider<RedisScriptExecutor> redis, SharedJobLock lock) {
+    public BudgetFenceInstallation(JdbcTemplate jdbc, ObjectProvider<RedisScriptExecutor> redis, SharedJobLock lock,
+                                   BudgetTrustStore trustStore, io.micrometer.core.instrument.MeterRegistry meters) {
         this.jdbc = jdbc;
         this.redis = redis;
         this.lock = lock;
+        this.trustStore = trustStore;
+        this.activator = new BudgetEpochActivator(trustStore, meters, java.time.Clock.systemUTC());
     }
-
-    private volatile boolean done;
 
     @Override
     public void afterSingletonsInstantiated() {
@@ -107,23 +115,24 @@ public class BudgetFenceInstallation implements SmartInitializingSingleton {
                 byTag.computeIfAbsent(key.substring(1, close), t -> new ArrayList<>()).add(key);
             }
         }
-        var script = executor.longScript("lua/budget_epoch_install.lua");
         int counters = 0;
         for (Map.Entry<String, List<String>> tag : byTag.entrySet()) {
             JdbcBudgetTrustStore.insertGenerationOne(jdbc, tag.getKey());
-            List<String> args = new ArrayList<>(tag.getValue().size() + 1);
-            args.add("1");
-            args.addAll(tag.getValue());
-            Long created = executor.evalLong(script,
-                    List.of(LimitRuleEngine.epochKey(tag.getKey()), LimitRuleEngine.countersKey(tag.getKey())),
-                    args.toArray(String[]::new));
-            if (created == null || created != 1) {
-                log.warn("budget fence installation: tag {} already has an epoch; its {} pre-fence counter(s) were "
-                        + "not adopted and fence if used", tag.getKey(), tag.getValue().size());
+            BudgetTrustStore.State state = trustStore.read(tag.getKey());
+            if (state.generation() != 1 || state.activation() == BudgetTrustStore.Activation.ACTIVE) {
+                // Already activated (the new-tag path on a replica that booted first): its epoch is not ours to
+                // rewrite. An unadopted counter on it fences rather than reading as zero.
+                log.warn("budget fence installation: tag {} is already {} at generation {}; its {} pre-fence "
+                        + "counter(s) were not adopted and fence if used", tag.getKey(), state.activation(),
+                        state.generation(), tag.getValue().size());
                 continue;
             }
-            jdbc.update("update budget_trust set epoch_installed_at = current_timestamp, updated_at = current_timestamp "
-                    + "where tag = ? and generation = 1", tag.getKey());
+            BudgetEpochActivator.Outcome outcome = activator.activate(executor, tag.getKey(), tag.getValue());
+            if (outcome != BudgetEpochActivator.Outcome.ACTIVE) {
+                log.warn("budget fence installation: tag {} activation {}; its {} pre-fence counter(s) were not "
+                        + "adopted by this run", tag.getKey(), outcome, tag.getValue().size());
+                continue;
+            }
             for (String key : tag.getValue()) {
                 String value = executor.get(key);
                 long micros = value == null ? 0 : Math.max(0, Long.parseLong(value));

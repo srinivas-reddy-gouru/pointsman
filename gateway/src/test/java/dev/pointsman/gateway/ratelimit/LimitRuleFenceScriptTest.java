@@ -45,10 +45,51 @@ class LimitRuleFenceScriptTest extends AbstractRedisStrategyTest {
         return info;
     }
 
+    /** A durably activated epoch: what the activation protocol leaves after step A4. */
     private void trust(String generation) {
         raw.opsForHash().put(epoch, "generation", generation);
         raw.opsForHash().put(epoch, "seq", "0");
         raw.opsForHash().put(epoch, "redis_run_id", liveRunId());
+        raw.opsForHash().put(epoch, "activation_id", "test-activation");
+        raw.opsForHash().put(epoch, "active", "1");
+    }
+
+    @Test
+    @DisplayName("an epoch whose activation is not durably acknowledged admits nothing -> FENCED(7), nothing written")
+    void anInactiveEpochAdmitsNothing() {
+        trust("1");
+        raw.opsForHash().put(epoch, "active", "0");
+        assertThat(reserveCost(100, "1", "1", "z")).containsExactly(-1L, 7L, 1L, 0L);
+        assertNothingWritten(0);
+        raw.opsForHash().delete(epoch, "active");   // a phase-1 epoch with no flag is not active either
+        assertThat(reserveCost(100, "1", "1", "z")).containsExactly(-1L, 7L, 1L, 0L);
+        assertNothingWritten(0);
+    }
+
+    @Test
+    @DisplayName("activation A2 writes an inactive epoch; A4 activates only on a matching generation and id")
+    void activationScriptsHonourGenerationAndId() {
+        RedisScript<Long> activate = executor.longScript("lua/budget_epoch_activate.lua");
+        RedisScript<Long> complete = executor.longScript("lua/budget_epoch_complete.lua");
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-a", costKey)).isEqualTo(1L);
+        assertThat(raw.opsForHash().get(epoch, "active")).isEqualTo("0");
+        assertThat(raw.opsForSet().isMember(counters, costKey)).as("adopted into the set").isTrue();
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-b"))
+                .as("an unfinished activation of this generation may be taken over").isEqualTo(1L);
+        assertThat(executor.evalLong(complete, List.of(epoch), "1", "id-a")).as("the superseded id").isZero();
+        assertThat(executor.evalLong(complete, List.of(epoch), "2", "id-b")).as("another generation").isZero();
+        assertThat(executor.evalLong(complete, List.of(epoch), "1", "id-b")).isEqualTo(1L);
+        assertThat(raw.opsForHash().get(epoch, "active")).isEqualTo("1");
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-c"))
+                .as("an ACTIVE epoch of this generation is never replaced").isZero();
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "2", "id-d"))
+                .as("a newer generation replaces it, inactive, with an empty counter set").isEqualTo(1L);
+        assertThat(raw.opsForHash().get(epoch, "active")).isEqualTo("0");
+        assertThat(raw.hasKey(counters)).isFalse();
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-e"))
+                .as("an older generation never replaces a newer one").isZero();
+        raw.delete(epoch);
+        assertThat(executor.evalLong(complete, List.of(epoch), "2", "id-d")).as("missing epoch").isEqualTo(-1L);
     }
 
     /** One BLOCK cost counter of budget 1000 micros reserving {@code amount}, fenced at {@code generation}. */

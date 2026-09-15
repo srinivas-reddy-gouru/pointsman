@@ -394,5 +394,12 @@ attested balance. A new period starts at zero. A rule created after the attestat
 before it, is refused until that counter is attested too: the gateway has no creation time for a rule, so it cannot
 prove the counter held no earlier spend.
 
+**Activation across replicas.** A tag's epoch now admits traffic only after PostgreSQL records its activation ACTIVE (budget
+recovery design, "Phase 1 correction: epoch activation protocol"). While another replica is activating a tag, a budgeted
+request on it may be refused `503 budget_recovering` for a moment and succeed on retry; an activator that stops
+mid-activation blocks the tag for up to the 30-second lease. The engine's single rerun after a missing epoch on a replica
+that cached ACTIVE is defence in depth: no interleaving the protocol allows reaches it except a real loss, and no test
+distinguishes it.
+
 **Also not covered.** Sentinel- and cluster-managed failover are not validated against the fence. That includes a
 failover back to a node whose `run_id` was recorded earlier. The shipped topology is a single Redis.

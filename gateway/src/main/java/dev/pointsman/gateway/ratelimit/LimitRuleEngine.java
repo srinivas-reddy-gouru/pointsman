@@ -123,8 +123,8 @@ public class LimitRuleEngine {
     private final DefaultKeyCeilingRules defaultKeyCeiling;
     private final ModelRuleRefusalMemory refusalMemory;
     private final BudgetTrustStore trustStore;
+    private final BudgetEpochActivator activator;
     private volatile RedisScript<Long> costScript;
-    private volatile RedisScript<Long> epochInstallScript;
     private volatile RedisScript<Long> haltSetScript;
     private volatile RedisScript<Long> haltCheckScript;
     @SuppressWarnings("rawtypes")
@@ -136,6 +136,7 @@ public class LimitRuleEngine {
                            java.time.Clock clock, PlatformCeilingRules platformCeiling,
                            DefaultKeyCeilingRules defaultKeyCeiling, BudgetTrustStore trustStore) {
         this.trustStore = trustStore;
+        this.activator = new BudgetEpochActivator(trustStore, meters, clock);
         this.snapshot = snapshot;
         this.props = props;
         this.strategies = strategies;
@@ -817,12 +818,21 @@ public class LimitRuleEngine {
         if (!costsIn.isEmpty()) {
             costTag = costsIn.get(0).tag;
             java.util.Optional<BudgetTrustStore.Trust> trusted = trustStore.trusted(costTag);
+            if (trusted.isEmpty()) {
+                // Trusted but not yet active (or never seen): activation decides, through its one chokepoint.
+                BudgetEpochActivator.Outcome outcome = activator.activate(executor, costTag, List.of());
+                if (outcome == BudgetEpochActivator.Outcome.ACTIVE) {
+                    trusted = trustStore.trusted(costTag);
+                } else if (outcome == BudgetEpochActivator.Outcome.LOST) {
+                    trustStore.fence(costTag, trustStore.read(costTag).generation(),
+                            BudgetTrustStore.FenceReason.EPOCH_MISSING);
+                }
+            }
+            boolean gating = costsIn.stream().anyMatch(c -> !"0".equals(c.gateFlag));
             if (trusted.isPresent()) {
                 trust = trusted.get();
-            } else if (costsIn.stream().anyMatch(c -> !"0".equals(c.gateFlag))) {
-                count.fenced = BudgetTrustStore.FenceReason.UNTRUSTED;
-                count.refusedEntry = costsIn.stream().filter(c -> !"0".equals(c.gateFlag)).findFirst().orElse(null);
-                meters.counter("pointsman.budget.fenced_attempts", "reason", count.fenced.wire()).increment();
+            } else if (gating) {
+                refuseFenced(count, costsIn, activatingOrUntrusted(costTag));
                 return;
             } else {
                 meters.counter("pointsman.budget.fenced_advisory").increment(costsIn.size());
@@ -875,17 +885,19 @@ public class LimitRuleEngine {
         }
         String[] argv = args.toArray(String[]::new);
         List<Long> result = executor.evalLongs(reserveScript, keys, argv);
-        boolean fenceReported = false;
-        if (trust != null && result != null && result.size() >= 4 && result.get(0) < 0
-                && BudgetTrustStore.FenceReason.of(result.get(1)) == BudgetTrustStore.FenceReason.EPOCH_MISSING) {
-            fenceReported = true;
-            if (trustStore.fenced(costTag, trust.generation(), BudgetTrustStore.FenceReason.EPOCH_MISSING)) {
-                // A generation trusted in PostgreSQL whose epoch was never written: write it (only if
-                // absent), record that it exists, and re-attempt once. From here a missing epoch is a loss.
-                installEpoch(executor, costTag, trust.generation());
-                trustStore.epochInstalled(costTag, trust.generation());
+        if (trust != null && isFenced(result)
+                && BudgetTrustStore.FenceReason.of(result.get(1)).mayBeTransient()) {
+            // A possibly transient result (activation, a generation change elsewhere, or an epoch another replica has
+            // just written). A FENCED result guarantees nothing was written, so resolve it and rerun the COMPLETE
+            // atomic reservation - generation, run_id, activation and every counter check - exactly once.
+            BudgetTrustStore.FenceReason first = BudgetTrustStore.FenceReason.of(result.get(1));
+            BudgetTrustStore.Trust resolved = resolveTransient(executor, costTag, trust, first);
+            if (resolved != null) {
+                if (resolved.generation() != trust.generation()) {
+                    trust = resolved;
+                    argv = fencedArgv(args, entries, trust);
+                }
                 result = executor.evalLongs(reserveScript, keys, argv);
-                fenceReported = false;
             }
         }
         if (result == null || result.size() < 4) {
@@ -893,10 +905,11 @@ public class LimitRuleEngine {
             return;
         }
         if (result.get(0) < 0) {
-            // FENCED: nothing was written. The tag's balance cannot be believed; refuse, never read as zero.
+            // FENCED: nothing was written. An activation still in progress refuses for now and is never recorded as a
+            // fence; every other reason is a loss the balance cannot survive, so it fences durably.
             BudgetTrustStore.FenceReason reason = BudgetTrustStore.FenceReason.of(result.get(1));
-            if (!fenceReported) {
-                trustStore.fenced(costTag, trust == null ? 0 : trust.generation(), reason);
+            if (reason != BudgetTrustStore.FenceReason.ACTIVATING) {
+                trustStore.fence(costTag, trust == null ? 0 : trust.generation(), reason);
             }
             count.fenced = reason;
             int index = result.get(2).intValue();
@@ -1007,12 +1020,76 @@ public class LimitRuleEngine {
         }
     }
 
-    /** Write a tag's epoch for a generation PostgreSQL already trusts - only where none exists. */
-    private void installEpoch(RedisScriptExecutor executor, String tag, long generation) {
-        if (epochInstallScript == null) {
-            epochInstallScript = executor.longScript("lua/budget_epoch_install.lua");
+    private static boolean isFenced(List<Long> result) {
+        return result != null && result.size() >= 4 && result.get(0) < 0;
+    }
+
+    /**
+     * Resolve a possibly transient fenced result, per the design's handling table. Returns the trust to rerun the
+     * complete reservation with, or null when this request must not rerun (the result then stands and is recorded).
+     * <ul>
+     *   <li>GENERATION: a newer generation elsewhere (an attestation) - reload; rerun only if it really is newer.</li>
+     *   <li>ACTIVATING: the durable row may already be ACTIVE (step A3 done, A4 not) - the activator completes it.</li>
+     *   <li>EPOCH_MISSING: rerun once. This replica cached ACTIVE, and A2 writes the epoch before A3 records ACTIVE,
+     *       so an epoch still missing on the rerun is a loss.</li>
+     * </ul>
+     */
+    private BudgetTrustStore.Trust resolveTransient(RedisScriptExecutor executor, String tag,
+                                                    BudgetTrustStore.Trust cached, BudgetTrustStore.FenceReason reason) {
+        trustStore.invalidate(tag);
+        switch (reason) {
+            case GENERATION -> {
+                BudgetTrustStore.State state = trustStore.read(tag);
+                if (!state.trusted() || state.generation() <= cached.generation()) {
+                    return null;   // no newer generation: the epoch's generation is a genuine mismatch
+                }
+                if (activator.activate(executor, tag, List.of()) != BudgetEpochActivator.Outcome.ACTIVE) {
+                    return null;
+                }
+                return trustStore.trusted(tag).orElse(null);
+            }
+            case ACTIVATING -> {
+                BudgetEpochActivator.Outcome outcome = activator.activate(executor, tag, List.of());
+                return outcome == BudgetEpochActivator.Outcome.ACTIVE ? trustStore.trusted(tag).orElse(null) : null;
+            }
+            case EPOCH_MISSING -> {
+                return trustStore.trusted(tag).orElse(null);
+            }
+            default -> {
+                return null;
+            }
         }
-        executor.evalLong(epochInstallScript, List.of(epochKey(tag), countersKey(tag)), Long.toString(generation));
+    }
+
+    /** The fenced ARGV rebuilt for a different trusted generation (its generation and init values change). */
+    private static String[] fencedArgv(List<String> args, List<Object> entries, BudgetTrustStore.Trust trust) {
+        List<String> rebuilt = new ArrayList<>(args.subList(0, args.size() - entries.size() - 2));
+        rebuilt.add(Long.toString(trust.generation()));
+        rebuilt.add("0");
+        for (Object entry : entries) {
+            rebuilt.add(entry instanceof TrackedCost c
+                    ? trust.initFor(c.ruleKey, c.bucket.start().toEpochMilli()) : "-");
+        }
+        return rebuilt.toArray(String[]::new);
+    }
+
+    /** Refuse on a tag with no usable trust. Nothing was sent to Redis, so nothing is recorded as a fence here. */
+    private void refuseFenced(Count count, List<TrackedCost> costs, BudgetTrustStore.FenceReason reason) {
+        count.fenced = reason;
+        count.refusedEntry = costs.stream().filter(c -> !"0".equals(c.gateFlag)).findFirst().orElse(null);
+        meters.counter("pointsman.budget.fenced_attempts", "reason", reason.wire()).increment();
+    }
+
+    /** Why a tag with no usable trust refuses: TRUSTED means an activation this request did not complete (another
+     *  replica's, in progress or just finished) - transient, retry; anything else is a tag that is not trusted. */
+    private BudgetTrustStore.FenceReason activatingOrUntrusted(String tag) {
+        return trustStore.read(tag).trusted()
+                ? BudgetTrustStore.FenceReason.ACTIVATING : BudgetTrustStore.FenceReason.UNTRUSTED;
+    }
+
+    /** The activator this engine activates through (test seam for the deterministic interleavings). */
+    public BudgetEpochActivator activator() {
+        return activator;
     }
 
     /** What WARN emits: a counter and a log line naming the rule, the scope and the number

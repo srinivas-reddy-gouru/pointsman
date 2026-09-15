@@ -616,7 +616,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
         LimitRule second = orgCostRule("1", monthly);
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(second));
-        trust.fenced(orgTag(), 1, BudgetTrustStore.FenceReason.RUN_ID);
+        trust.fence(orgTag(), 1, BudgetTrustStore.FenceReason.RUN_ID);
         trust.attest(orgTag(), java.util.Map.of(), MID_MONTH.toEpochMilli());   // attested nothing for this counter
 
         LimitRuleEngine.Count count = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC))
@@ -635,7 +635,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 LimitAction.WARN, LimitAttribute.SCOPE, null);
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(warn));
         IdentityBundle bundle = budgetBundle();
-        trust.fenced(orgTag(), 1, BudgetTrustStore.FenceReason.RUN_ID);   // the tag is fenced
+        trust.fence(orgTag(), 1, BudgetTrustStore.FenceReason.RUN_ID);   // the tag is fenced
 
         LimitRuleEngine.Count count = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC))
                 .attempt(bundle, orgPath, 0, new BigDecimal("0.5"));

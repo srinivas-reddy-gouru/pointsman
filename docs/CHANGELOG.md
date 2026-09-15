@@ -16,6 +16,8 @@ whatever `pointsman.budget.failure-mode` is set to, because admitting would re-g
 until the balance is recovered or an operator attests it. A WARN cost rule stays advisory, and request and
 token rate limits are unaffected.
 
+A tag's epoch is activated through a durable protocol, so when several replicas meet a new tenant at once a budgeted
+request may be refused `503 budget_recovering` briefly while another replica finishes activating it; retry succeeds.
 On upgrade, the first boot adopts the budget counters already in Redis, once, so existing budgets carry on without
 interruption. **Every Redis restart, including a clean one, now refuses budgeted traffic until trust is
 re-established.**

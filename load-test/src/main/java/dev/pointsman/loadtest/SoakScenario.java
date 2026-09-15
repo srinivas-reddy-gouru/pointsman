@@ -74,6 +74,14 @@ public final class SoakScenario {
     static final Path   BASELINE_MD = Path.of(env("BASELINE_MD", "../docs/project/record/perf-baseline.md"));
     static final int    DRAIN_STABLE_SECONDS  = 10;
     static final int    DRAIN_TIMEOUT_SECONDS = 120;
+    /** The warmup must actually work: at least this fraction of completed warmup requests 2xx (and some completed). */
+    static final double WARMUP_MIN_SUCCESS   = Double.parseDouble(env("WARMUP_MIN_SUCCESS", "0.99"));
+    /** The measured phase must schedule at least this fraction of RPS x SOAK_MIN x 60 (ticker drift allowance). */
+    static final double MIN_LOAD_RATIO       = Double.parseDouble(env("MIN_LOAD_RATIO", "0.98"));
+    /** No request completing for this long while load is scheduled is a stall: fail fast, never hang. */
+    static final int    PROGRESS_STALL_SECONDS = Integer.parseInt(env("PROGRESS_STALL_SECONDS", "90"));
+    /** Beyond warmup + soak + this margin the process halts, whatever it is waiting on. */
+    static final int    DEADLINE_MARGIN_MIN  = Integer.parseInt(env("DEADLINE_MARGIN_MIN", "20"));
 
     // Provider stub arithmetic (wiremock/mappings/chat-completions.json): 25 in / 50 out per call.
     static final BigDecimal COST_PER_CALL = new BigDecimal("0.0002").multiply(BigDecimal.valueOf(25))
@@ -97,26 +105,151 @@ public final class SoakScenario {
     static final AtomicLong inFlight = new AtomicLong();
     static final List<String> promSeries = new ArrayList<>();   // csv rows, synchronized adds
 
-    public static void main(String[] args) throws Exception {
-        log("soak config: RPS=%d warmup=%dmin soak=%dmin repeat=%d%%".formatted(RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT));
+    // ── the five counts a report must keep apart (a ledger count is not what the generator attempted) ──
+    /** Warmup: requests started, completed (answered or failed), and answered 2xx. */
+    static final AtomicLong warmupStarted = new AtomicLong();
+    static final AtomicLong warmupCompleted = new AtomicLong();
+    static final AtomicLong warmupSuccessful = new AtomicLong();
+    /** Measured soak: ticks scheduled, requests started, requests completed. Successful = statusCounts 2xx. */
+    static final AtomicLong scheduled = new AtomicLong();
+    static final AtomicLong started = new AtomicLong();
+    static final AtomicLong completed = new AtomicLong();
+    /** Why the run was stopped early, when a watchdog stopped it. */
+    static final java.util.concurrent.atomic.AtomicReference<String> stopReason =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /**
+     * Never hangs, never hides the cause (review of the 15 September soak: an exception ended main, a non-daemon
+     * executor kept the JVM alive, and Maven waited forever in joinNonDaemonThreads). Every executor is daemon and
+     * closed in {@code finally}; the original exception is logged with its stack; the process always exits, with 0
+     * only for a PASS; a deadline halts it outright.
+     */
+    public static void main(String[] args) {
+        List<ExecutorService> executors = new java.util.concurrent.CopyOnWriteArrayList<>();
+        startDeadline();
+        int code;
+        try {
+            code = run(executors) ? 0 : 1;
+        } catch (Throwable t) {
+            log("SOAK ABORTED: " + (stopReason.get() != null ? stopReason.get() + " - " : "") + t);
+            t.printStackTrace(System.out);
+            code = 2;
+        } finally {
+            for (ExecutorService executor : executors) {
+                executor.shutdownNow();
+            }
+        }
+        log("exit code " + code);
+        System.out.flush();
+        System.exit(code);
+    }
+
+    static java.util.concurrent.ThreadFactory daemon(String name) {
+        return runnable -> {
+            Thread thread = new Thread(runnable, name);
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
+
+    /** The overall deadline: a daemon thread that halts the JVM if the run outlives warmup + soak + margin. */
+    static void startDeadline() {
+        long deadlineMillis = Duration.ofMinutes(WARMUP_MIN + SOAK_MIN + DEADLINE_MARGIN_MIN).toMillis();
+        Thread deadline = new Thread(() -> {
+            try {
+                Thread.sleep(deadlineMillis);
+                log("DEADLINE EXCEEDED after %d min: halting (exit 3)".formatted(deadlineMillis / 60_000));
+                System.out.flush();
+                Runtime.getRuntime().halt(3);
+            } catch (InterruptedException ignored) {
+                // the run finished first
+            }
+        }, "soak-deadline");
+        deadline.setDaemon(true);
+        deadline.start();
+    }
+
+    /** The progress watchdog: while load is scheduled, some request must complete every PROGRESS_STALL_SECONDS. */
+    static void watchProgress(ScheduledExecutorService watchdog, Thread main) {
+        AtomicLong last = new AtomicLong(-1);
+        AtomicLong lastChange = new AtomicLong(System.currentTimeMillis());
+        watchdog.scheduleAtFixedRate(() -> {
+            long done = warmupCompleted.get() + completed.get();
+            long now = System.currentTimeMillis();
+            if (done != last.getAndSet(done)) {
+                lastChange.set(now);
+            } else if (now - lastChange.get() > PROGRESS_STALL_SECONDS * 1000L && stopReason.get() == null) {
+                stopReason.set("NO PROGRESS: no request completed for %ds (completed=%d)"
+                        .formatted(PROGRESS_STALL_SECONDS, done));
+                log(stopReason.get());
+                main.interrupt();
+            }
+        }, 5, 5, TimeUnit.SECONDS);
+    }
+
+    /** The warmup gate: a run whose warmup did not work measures nothing, so it stops there. Null = passes. */
+    static String warmupFailure(long completedRequests, long successfulRequests, boolean drained) {
+        if (completedRequests == 0) {
+            return "warmup completed no requests";
+        }
+        if (successfulRequests < Math.ceil(completedRequests * WARMUP_MIN_SUCCESS)) {
+            return "warmup unsuccessful: %d of %d completed requests were 2xx (need %.0f%%)"
+                    .formatted(successfulRequests, completedRequests, WARMUP_MIN_SUCCESS * 100);
+        }
+        if (!drained) {
+            return "warmup ledger did not drain";
+        }
+        return null;
+    }
+
+    /** The achieved-load gate over the measured phase. Null = passes. */
+    static String loadFailure(long expectedScheduled, long scheduledTicks, long startedRequests, long completedRequests) {
+        if (scheduledTicks < Math.floor(expectedScheduled * MIN_LOAD_RATIO)) {
+            return "insufficient load: %d scheduled of %d expected".formatted(scheduledTicks, expectedScheduled);
+        }
+        if (startedRequests != scheduledTicks) {
+            return "scheduled %d but started %d".formatted(scheduledTicks, startedRequests);
+        }
+        if (completedRequests != startedRequests) {
+            return "started %d but completed %d".formatted(startedRequests, completedRequests);
+        }
+        return null;
+    }
+
+    static boolean run(List<ExecutorService> executors) throws Exception {
+        log("soak config: RPS=%d warmup=%dmin soak=%dmin repeat=%d%% stall=%ds deadline+%dmin"
+                .formatted(RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT, PROGRESS_STALL_SECONDS, DEADLINE_MARGIN_MIN));
         waitForHealth(GATEWAY_A); waitForHealth(GATEWAY_B);
         setUpIdentityAndRegistry();
 
-        ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+        ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(daemon("soak-poller"));
+        executors.add(poller);
         poller.scheduleAtFixedRate(SoakScenario::pollPrometheus, 0, 15, TimeUnit.SECONDS);
+        ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(daemon("soak-progress"));
+        executors.add(watchdog);
+        watchProgress(watchdog, Thread.currentThread());
         ExecutorService vthreads = Executors.newVirtualThreadPerTaskExecutor();
+        executors.add(vthreads);
         AtomicLong sent = new AtomicLong();
         long periodNanos = 1_000_000_000L / RPS;
 
         // ── warmup phase (its own ticker; everything it produces is later subtracted as a baseline) ──
         log("warmup %d min…".formatted(WARMUP_MIN));
-        ScheduledExecutorService warmupTicker = Executors.newSingleThreadScheduledExecutor();
+        ScheduledExecutorService warmupTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-warmup"));
+        executors.add(warmupTicker);
         warmupTicker.scheduleAtFixedRate(() -> vthreads.submit(() -> fire(sent.incrementAndGet(), false)),
                 0, periodNanos, TimeUnit.NANOSECONDS);
         Thread.sleep(Duration.ofMinutes(WARMUP_MIN));
         warmupTicker.shutdownNow();
         quiesceInFlight();
-        drainUntilStable();                                     // settle async writers before baselining
+        boolean warmupDrained = drainUntilStable();             // settle async writers before baselining
+        String warmupProblem = warmupFailure(warmupCompleted.get(), warmupSuccessful.get(), warmupDrained);
+        log("warmup: started=%d completed=%d successful=%d drained=%s"
+                .formatted(warmupStarted.get(), warmupCompleted.get(), warmupSuccessful.get(), warmupDrained));
+        if (warmupProblem != null) {
+            log("VERDICT: FAIL (" + warmupProblem + ")");
+            return false;
+        }
         long warmupFloorA = settledPostGcHeap(GATEWAY_A);       // tightening #1: the trough, forced,
         long warmupFloorB = settledPostGcHeap(GATEWAY_B);       // sampled with zero load in flight
         LedgerSnapshot baseline = ledgerSnapshot();
@@ -128,15 +261,19 @@ public final class SoakScenario {
         statusCounts.clear(); cacheHeaderCounts.clear();
         Instant soakStart = Instant.now();
         log("soak %d min…".formatted(SOAK_MIN));
-        ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor();
+        ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-ticker"));
+        executors.add(soakTicker);
         // Every request FIRED by the soak ticker is recorded — including ones that complete after the
         // window closes (we quiesce before reading counts). Client tally and ledger delta then count
         // the same population; a wall-clock recording flag leaks the in-flight tail.
-        soakTicker.scheduleAtFixedRate(() -> vthreads.submit(() -> fire(sent.incrementAndGet(), true)),
-                0, periodNanos, TimeUnit.NANOSECONDS);
+        soakTicker.scheduleAtFixedRate(() -> {
+                    scheduled.incrementAndGet();
+                    vthreads.submit(() -> fire(sent.incrementAndGet(), true));
+                }, 0, periodNanos, TimeUnit.NANOSECONDS);
         Thread.sleep(Duration.ofMinutes(SOAK_MIN));
         soakTicker.shutdownNow();
         quiesceInFlight();
+        watchdog.shutdownNow();
         poller.shutdownNow();
 
         // ── tightening #2: drain the async writers, THEN assert (deltas vs the warmup baseline) ──
@@ -148,12 +285,21 @@ public final class SoakScenario {
         long endFloorA = settledPostGcHeap(GATEWAY_A);
         long endFloorB = settledPostGcHeap(GATEWAY_B);
 
-        Report r = new Report(soakStart, total2xx, drain, baseline, warmupFloorA, warmupFloorB, endFloorA, endFloorB);
+        Report r = new Report(soakStart, total2xx, drain, baseline, warmupFloorA, warmupFloorB, endFloorA, endFloorB,
+                new LoadCounts((long) RPS * SOAK_MIN * 60, scheduled.get(), started.get(), completed.get()));
         r.print();
         r.appendBaselineMd();
         Files.write(Path.of("out/prom-series.csv"), promSeries, StandardCharsets.UTF_8);
-        vthreads.shutdownNow();
-        System.exit(r.pass ? 0 : 1);
+        return r.pass;
+    }
+
+    /** What the generator attempted in the measured phase, kept apart from what succeeded and what the ledger holds. */
+    record LoadCounts(long expectedScheduled, long scheduled, long started, long completed) {
+        /** Counts that satisfy the load gate trivially, for reports built without a generator (the gate tests). */
+        static LoadCounts observed(long requests) {
+            long expected = (long) Math.ceil(requests / MIN_LOAD_RATIO);
+            return new LoadCounts(Math.max(expected, requests), requests, requests, requests);
+        }
     }
 
     // ── load ──
@@ -179,6 +325,7 @@ public final class SoakScenario {
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         inFlight.incrementAndGet();
+        (record ? started : warmupStarted).incrementAndGet();
         long start = System.nanoTime();
         try {
             HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
@@ -188,10 +335,13 @@ public final class SoakScenario {
                 statusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
                 String xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 cacheHeaderCounts.computeIfAbsent(xCache, k -> new AtomicLong()).incrementAndGet();
+            } else if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                warmupSuccessful.incrementAndGet();
             }
         } catch (Exception e) {
             if (record) statusCounts.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
         } finally {
+            (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
     }
@@ -386,9 +536,18 @@ public final class SoakScenario {
         final long unfinishedRequests;
         final BigDecimal expectedCost;
         final long rowsDelta; final BigDecimal costDelta; final long budgetDeltaMicros;
+        final LoadCounts load; final String loadProblem;
 
         Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
                long wfA, long wfB, long efA, long efB) {
+            this(soakStart, total2xx, drain, baseline, wfA, wfB, efA, efB,
+                    LoadCounts.observed(statusCounts.values().stream().mapToLong(AtomicLong::get).sum()));
+        }
+
+        Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
+               long wfA, long wfB, long efA, long efB, LoadCounts load) {
+            this.load = load;
+            this.loadProblem = loadFailure(load.expectedScheduled(), load.scheduled(), load.started(), load.completed());
             this.soakStart = soakStart; this.total2xx = total2xx; this.drain = drain; this.baseline = baseline;
             this.wfA = wfA; this.wfB = wfB; this.efA = efA; this.efB = efB;
             this.expectedCost = COST_PER_CALL.multiply(BigDecimal.valueOf(total2xx)).setScale(6, RoundingMode.HALF_UP);
@@ -402,12 +561,15 @@ public final class SoakScenario {
             long observed = statusCounts.values().stream().mapToLong(AtomicLong::get).sum();
             this.successfulTraffic = total2xx > 0 && observed == total2xx;
             this.unfinishedRequests = inFlight.get();
-            this.pass = exact && successfulTraffic && unfinishedRequests == 0;
+            this.pass = exact && successfulTraffic && unfinishedRequests == 0 && loadProblem == null;
         }
 
         void print() {
             Histogram h; synchronized (latencies) { h = latencies.copy(); }
             log("──────────── SOAK RESULT ────────────");
+            log("load: expected=%d scheduled=%d started=%d completed=%d successful(2xx)=%d ledger rows=%d%s".formatted(
+                    load.expectedScheduled(), load.scheduled(), load.started(), load.completed(), total2xx, rowsDelta,
+                    loadProblem == null ? "" : "  <- " + loadProblem));
             log("observed traffic successful=%s; unfinished requests=%d"
                     .formatted(successfulTraffic, unfinishedRequests));
             log("requests recorded: %d  (2xx=%d, statuses=%s, X-Cache=%s)".formatted(
@@ -438,7 +600,7 @@ public final class SoakScenario {
             | | |
             |---|---|
             | gateway commit | `%s` |
-            | host | %s · %d cores · JVMs `-Xmx512m` ×2 (local, Colima docker for PG/Redis/WireMock) |
+            | host | %s · %d visible CPUs (the generator's view; shared vCPU on cloud plans) · gateway JVMs `-Xmx512m` ×2 on the host, PG/Redis/WireMock in Docker |
             | load | open-loop %d RPS · warmup %d min (discarded) · soak %d min · repeat %d%% |
             | provider stub | lognormal median 250 ms σ 0.4 · 25 in / 50 out tokens |
             | recorded requests | %d (2xx %d · statuses %s · X-Cache %s) |

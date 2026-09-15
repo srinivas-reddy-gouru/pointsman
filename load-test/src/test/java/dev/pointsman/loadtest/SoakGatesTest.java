@@ -53,4 +53,30 @@ class SoakGatesTest {
         SoakScenario.statusCounts.put(200, new AtomicLong(100));
         assertThat(balancedReport(100).pass).isTrue();
     }
+
+    // ── review of the 15 September soak: a run that did not do its work must fail, loudly and early ──
+
+    @Test
+    void aWarmupWhoseRequestsWereRefusedFailsTheRunBeforeMeasuring() {
+        // The soak's actual warmup: tens of thousands of requests, almost all 503 budget_recovering.
+        assertThat(SoakScenario.warmupFailure(36_004, 78, true)).contains("warmup unsuccessful");
+        assertThat(SoakScenario.warmupFailure(0, 0, true)).contains("no requests");
+        assertThat(SoakScenario.warmupFailure(60_000, 60_000, false)).contains("did not drain");
+        assertThat(SoakScenario.warmupFailure(60_000, 59_990, true)).isNull();
+    }
+
+    @Test
+    void insufficientOrUnfinishedLoadFailsEvenWithBalancedAccounting() {
+        assertThat(SoakScenario.loadFailure(2_880_000, 36_004, 36_004, 36_004)).contains("insufficient load");
+        assertThat(SoakScenario.loadFailure(2_880_000, 2_870_000, 2_869_000, 2_869_000)).contains("started");
+        assertThat(SoakScenario.loadFailure(2_880_000, 2_870_000, 2_870_000, 2_860_000)).contains("completed");
+        assertThat(SoakScenario.loadFailure(2_880_000, 2_870_000, 2_870_000, 2_870_000)).isNull();
+
+        SoakScenario.statusCounts.put(200, new AtomicLong(100));
+        var baseline = new SoakScenario.LedgerSnapshot(0, BigDecimal.ZERO, 0);
+        var end = new SoakScenario.LedgerSnapshot(100, BigDecimal.valueOf(3_500, 6), 3_500);
+        var starved = new SoakScenario.Report(Instant.EPOCH, 100, new SoakScenario.DrainResult(true, 10, end), baseline,
+                0, 0, 0, 0, new SoakScenario.LoadCounts(2_880_000, 100, 100, 100));
+        assertThat(starved.pass).as("100 balanced requests are not a four-hour soak").isFalse();
+    }
 }

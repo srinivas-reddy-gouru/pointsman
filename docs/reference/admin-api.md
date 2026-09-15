@@ -115,7 +115,7 @@ two endpoints are the phase-1 way to establish one. Both are operator-only (root
 
 | | |
 |---|---|
-| `GET /admin/budget/trust` | Every tenant slot (`tag`) with its `generation`, `state` (`TRUSTED`, `FENCED`, `RECOVERING`) and `epoch_installed`. Fenced slots first. *Run (the backup-restore drill).* |
+| `GET /admin/budget/trust` | Every tenant slot (`tag`) with its `generation`, `state` (`TRUSTED`, `FENCED`, `RECOVERING`) and `activation` (`NONE`, `ACTIVATING`, `ACTIVE`: whether its Redis epoch is durably activated and admitting traffic). Fenced slots first. *Run (the backup-restore drill).* |
 | `POST /admin/budget/trust/{tag}/attest` | Body `{evidence_ref, balances: {counter_key: micros}}`. Opens generation + 1 on a `FENCED` or `RECOVERING` slot. Each named cost counter starts at its attested balance; a counter whose period began before the attestation and is not named stays refused, and a new period starts at zero. Recorded in the audit log (`budget.attest`). `evidence_ref` is required (400 without it); a counter key outside the slot or a negative balance is a 400; an unknown slot is a 404; a slot that is not fenced is a 409. *Run (the backup-restore drill).* |
 
 ## Scopes, grants, and policy (the tree)

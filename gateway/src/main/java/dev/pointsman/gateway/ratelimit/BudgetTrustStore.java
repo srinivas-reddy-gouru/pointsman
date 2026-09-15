@@ -2,38 +2,57 @@ package dev.pointsman.gateway.ratelimit;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
- * The durable half of the budget fence (budget recovery design 4.1): which generation of a hash tag's cost counters
- * is trusted, and what a counter not yet in that generation's set starts from.
+ * The durable half of the budget fence (budget recovery design 4.1 and its "Phase 1 correction: epoch activation
+ * protocol"): which generation of a hash tag's cost counters is trusted, whether its Redis epoch is durably ACTIVE, and
+ * what a counter not yet in that generation's set starts from.
  *
- * <p>The limits engine asks this before every fenced reservation and tells it when a script fenced. The Redis half,
- * the epoch and the counter set, is checked inside the scripts; this never decides admission on its own.
+ * <p>The limits engine asks {@link #trusted} before every fenced reservation. The Redis half (epoch, counter set,
+ * activation flag) is checked inside the scripts. Activation itself runs only through {@link BudgetEpochActivator},
+ * which uses {@link #claimActivation} and {@link #acknowledgeActivation}.
  */
 public interface BudgetTrustStore {
 
-    /**
-     * The trusted generation for {@code tag}, or empty when the tag is fenced or recovering (refuse). A tag that has
-     * never had a trust row is created here as generation 1 with no counters: under the fence no cost counter can
-     * exist for it, and the one-time installation adopted every counter present before the fence.
-     */
+    /** A trusted generation whose activation is durably ACTIVE, cached per instance; empty otherwise. */
     Optional<Trust> trusted(String tag);
 
     /**
-     * A script reported that {@code tag}'s epoch is not the trusted one. Records the fence durably (state
-     * FENCED, reason logged) unless the epoch is merely not yet written for a generation this store just created,
-     * in which case it returns true and the caller may install the epoch and re-attempt once.
+     * The tag's current durable state, read fresh (never from a cache). A tag that has never had a trust row is created
+     * here as generation 1, TRUSTED, activation NONE: under the fence no cost counter can exist for it, and the one-time
+     * installation adopted every counter present before the fence.
      */
-    boolean fenced(String tag, long generation, FenceReason reason);
+    State read(String tag);
 
-    /** The epoch for {@code tag}'s current generation is now written in Redis: from here a missing epoch is a loss. */
-    void epochInstalled(String tag, long generation);
+    /**
+     * Step A1: claim activation of {@code generation}. Succeeds from NONE, or from an ACTIVATING claim older than
+     * {@code leaseMillis} (a takeover - the epoch that claim may have written admitted nothing). Returns the new
+     * activation id, or empty when another claim holds it or the generation is not the trusted one.
+     */
+    Optional<UUID> claimActivation(String tag, long generation, long leaseMillis);
 
-    /** Forget anything cached for {@code tag}: an attestation changed its trust, and this instance must see it now. */
-    default void invalidate(String tag) {
+    /** Step A3: ACTIVATING becomes ACTIVE, only if {@code activationId} still owns the claim. */
+    boolean acknowledgeActivation(String tag, long generation, UUID activationId);
+
+    /** Record a durable fence (state FENCED) for {@code generation} and drop cached trust. */
+    void fence(String tag, long generation, FenceReason reason);
+
+    /** Forget anything cached for {@code tag}: a fence, a generation change, or an attestation changed its trust. */
+    void invalidate(String tag);
+
+    /** The durable state of one tag. {@code activationId} is null for NONE and for a legacy phase-1 ACTIVE row. */
+    record State(long generation, String trustState, Activation activation, UUID activationId,
+                 long activationStartedAtMillis) {
+
+        public boolean trusted() {
+            return "TRUSTED".equals(trustState);
+        }
     }
 
-    /** One trusted generation. */
+    enum Activation { NONE, ACTIVATING, ACTIVE }
+
+    /** One trusted, durably active generation. */
     record Trust(long generation, Map<String, Long> initialMicros, long trustedAtMillis) {
 
         /**
@@ -53,23 +72,12 @@ public interface BudgetTrustStore {
             }
             return "-";
         }
-
-        /**
-         * The init value for a counter not yet in this generation's set: generation 1 starts every counter at zero
-         * (installation adopted the ones that existed), a later generation only from an explicit row, else none.
-         */
-        public String initFor(String counterKey) {
-            if (generation == 1) {
-                return "z";   // zero only where the counter does not exist: an unadopted pre-fence counter fences
-            }
-            Long micros = initialMicros.get(counterKey);
-            return micros == null ? "-" : Long.toString(micros);
-        }
     }
 
     /** The script's fence reasons, in the script's numbering. */
     enum FenceReason {
-        EPOCH_MISSING(1), RUN_ID(2), GENERATION(3), COUNTER_LOST(4), SEQ(5), UNINITIALIZED(6), UNTRUSTED(0);
+        EPOCH_MISSING(1), RUN_ID(2), GENERATION(3), COUNTER_LOST(4), SEQ(5), UNINITIALIZED(6), ACTIVATING(7),
+        UNTRUSTED(0);
 
         private final int code;
 
@@ -84,6 +92,11 @@ public interface BudgetTrustStore {
                 }
             }
             return UNTRUSTED;
+        }
+
+        /** Whether this result may be transient (resolved by activation, a rerun or a reload) rather than a loss. */
+        public boolean mayBeTransient() {
+            return this == EPOCH_MISSING || this == ACTIVATING || this == GENERATION;
         }
 
         public String wire() {

@@ -32,10 +32,13 @@ public class BudgetAttestationService {
     private final AdminAuditor auditor;
     private final ObjectProvider<RedisScriptExecutor> redis;
     private final ObjectProvider<BudgetTrustStore> trustStores;
+    private final io.micrometer.core.instrument.MeterRegistry meters;
 
     public BudgetAttestationService(JdbcTemplate jdbc, TransactionTemplate tx, AdminAuditor auditor,
                                     ObjectProvider<RedisScriptExecutor> redis,
-                                    ObjectProvider<BudgetTrustStore> trustStores) {
+                                    ObjectProvider<BudgetTrustStore> trustStores,
+                                    io.micrometer.core.instrument.MeterRegistry meters) {
+        this.meters = meters;
         this.trustStores = trustStores;
         this.jdbc = jdbc;
         this.tx = tx;
@@ -43,14 +46,14 @@ public class BudgetAttestationService {
         this.redis = redis;
     }
 
-    public record TrustRow(String tag, long generation, String state, boolean epochInstalled) { }
+    public record TrustRow(String tag, long generation, String state, String activation) { }
 
     public record Attested(String tag, long generation, UUID recoveryId, int counters) { }
 
     public List<TrustRow> list() {
-        return jdbc.query("select tag, generation, state, epoch_installed_at is not null from budget_trust "
+        return jdbc.query("select tag, generation, state, activation_state from budget_trust "
                         + "order by state <> 'FENCED', tag",
-                (rs, i) -> new TrustRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getBoolean(4)));
+                (rs, i) -> new TrustRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4)));
     }
 
     public Attested attest(String tag, String evidenceRef, Map<String, Long> balances) {
@@ -86,13 +89,14 @@ public class BudgetAttestationService {
                         evidenceRef);
             }
             jdbc.update("update budget_trust set generation = ?, state = 'TRUSTED', recovery_id = ?, trusted_at = current_timestamp, "
-                    + "epoch_installed_at = null, updated_at = current_timestamp where tag = ?", generation, recoveryId, tag);
+                    + "activation_state = 'NONE', activation_id = null, activation_started_at = null, "
+                    + "updated_at = current_timestamp where tag = ?", generation, recoveryId, tag);
             auditor.record("budget.attest", "budget_tag", tag, Map.of(
                     "generation", generation, "counters", balances.size(), "evidence_ref", evidenceRef,
                     "recovery_id", recoveryId.toString()));
             return new Attested(tag, generation, recoveryId, balances.size());
         });
-        installEpoch(tag, attested.generation());
+        activate(tag);
         // This instance cached the refusal; drop it so the attested generation serves now. Other instances re-read
         // a refused tag within JdbcBudgetTrustStore.UNTRUSTED_RECHECK_MILLIS.
         BudgetTrustStore store = trustStores.getIfAvailable();
@@ -102,15 +106,15 @@ public class BudgetAttestationService {
         return attested;
     }
 
-    void installEpoch(String tag, long generation) {
+    /** Activate the attested generation through the protocol: its A2 replaces the older generation's epoch. A failure
+     *  here leaves the generation TRUSTED and not ACTIVE, which the engine's next reservation activates. */
+    void activate(String tag) {
         RedisScriptExecutor executor = redis.getIfAvailable();
-        if (executor == null) {
+        BudgetTrustStore store = trustStores.getIfAvailable();
+        if (executor == null || store == null) {
             return;
         }
-        executor.evalLong(executor.longScript("lua/budget_epoch_replace.lua"),
-                List.of(LimitRuleEngine.epochKey(tag), LimitRuleEngine.countersKey(tag)), Long.toString(generation));
-        jdbc.update("update budget_trust set epoch_installed_at = now() where tag = ? and generation = ? "
-                + "and epoch_installed_at is null", tag, generation);
+        new BudgetEpochActivator(store, meters, java.time.Clock.systemUTC()).activate(executor, tag, List.of());
     }
 }
 
