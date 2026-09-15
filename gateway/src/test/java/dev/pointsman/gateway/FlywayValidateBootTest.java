@@ -153,8 +153,9 @@ class FlywayValidateBootTest {
                 "53",   // V53 provider_dispatches outcome NOT_SENT: proven not to have left the gateway
                 "54",   // V54 budget_trust / budget_counter_init / budget_fence_install: the durable half
                         //     of the budget fence (budget recovery design 4.1, phase 1)
-                "55"    // V55 budget_trust activation_state / activation_id / activation_started_at: the epoch
+                "55",   // V55 budget_trust activation_state / activation_id / activation_started_at: the epoch
                         //     activation protocol (phase 1 correction after the 15 September soak)
+                "56"    // V56 budget_trust.activation_seq: the activation claim's fencing token
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

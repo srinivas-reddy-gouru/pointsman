@@ -105,15 +105,23 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
     }
 
     @Override
-    public Optional<UUID> claimActivation(String tag, long generation, long leaseMillis) {
+    public Optional<Claim> claimActivation(String tag, long generation, long leaseMillis) {
         UUID id = UUID.randomUUID();
         Timestamp leaseExpiredBefore = new Timestamp(clock.millis() - leaseMillis);
         int claimed = jdbc.update("update budget_trust set activation_state = 'ACTIVATING', activation_id = ?, "
+                + "activation_seq = activation_seq + 1, "
                 + "activation_started_at = current_timestamp, updated_at = current_timestamp "
                 + "where tag = ? and generation = ? and state = 'TRUSTED' and (activation_state = 'NONE' "
                 + "or (activation_state = 'ACTIVATING' and activation_started_at < ?))",
                 id, tag, generation, leaseExpiredBefore);
-        return claimed == 1 ? Optional.of(id) : Optional.empty();
+        if (claimed != 1) {
+            return Optional.empty();
+        }
+        // The seq this claim's own compare-and-set produced, read by the claim's id: if a later claim has already
+        // replaced ours, the row no longer carries our id and there is no seq to act on.
+        List<Long> seq = jdbc.queryForList("select activation_seq from budget_trust where tag = ? and activation_id = ?",
+                Long.class, tag, id);
+        return seq.isEmpty() ? Optional.empty() : Optional.of(new Claim(id, seq.get(0)));
     }
 
     @Override
@@ -149,7 +157,8 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
     static void insertGenerationOne(JdbcTemplate jdbc, String tag) {
         try {
             jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, trusted_at, activation_state, "
-                    + "updated_at) values (?, 1, 'TRUSTED', 0, current_timestamp, 'NONE', current_timestamp)", tag);
+                    + "activation_seq, updated_at) values (?, 1, 'TRUSTED', 0, current_timestamp, 'NONE', 0, "
+                    + "current_timestamp)", tag);
         } catch (org.springframework.dao.DuplicateKeyException alreadyTrusted) {
             // another instance recorded it first: the same generation, nothing to do
         }

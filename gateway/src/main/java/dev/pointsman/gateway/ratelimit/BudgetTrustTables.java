@@ -56,6 +56,9 @@ final class BudgetTrustTables {
         @Column(name = "activation_started_at")
         private Instant activationStartedAt;
 
+        @Column(name = "activation_seq", nullable = false)
+        private Long activationSeq;
+
         @Column(name = "updated_at", nullable = false)
         private Instant updatedAt;
 

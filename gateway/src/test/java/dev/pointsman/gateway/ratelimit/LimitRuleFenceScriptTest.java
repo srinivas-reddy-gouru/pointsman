@@ -71,22 +71,25 @@ class LimitRuleFenceScriptTest extends AbstractRedisStrategyTest {
     void activationScriptsHonourGenerationAndId() {
         RedisScript<Long> activate = executor.longScript("lua/budget_epoch_activate.lua");
         RedisScript<Long> complete = executor.longScript("lua/budget_epoch_complete.lua");
-        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-a", costKey)).isEqualTo(1L);
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-a", "1", costKey)).isEqualTo(1L);
         assertThat(raw.opsForHash().get(epoch, "active")).isEqualTo("0");
         assertThat(raw.opsForSet().isMember(counters, costKey)).as("adopted into the set").isTrue();
-        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-b"))
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-b", "2"))
                 .as("an unfinished activation of this generation may be taken over").isEqualTo(1L);
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-stale", "1"))
+                .as("a stale claim never overwrites its successor's inactive epoch").isEqualTo(-1L);
+        assertThat(raw.opsForHash().get(epoch, "activation_id")).isEqualTo("id-b");
         assertThat(executor.evalLong(complete, List.of(epoch), "1", "id-a")).as("the superseded id").isZero();
         assertThat(executor.evalLong(complete, List.of(epoch), "2", "id-b")).as("another generation").isZero();
         assertThat(executor.evalLong(complete, List.of(epoch), "1", "id-b")).isEqualTo(1L);
         assertThat(raw.opsForHash().get(epoch, "active")).isEqualTo("1");
-        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-c"))
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-c", "3"))
                 .as("an ACTIVE epoch of this generation is never replaced").isZero();
-        assertThat(executor.evalLong(activate, List.of(epoch, counters), "2", "id-d"))
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "2", "id-d", "1"))
                 .as("a newer generation replaces it, inactive, with an empty counter set").isEqualTo(1L);
         assertThat(raw.opsForHash().get(epoch, "active")).isEqualTo("0");
         assertThat(raw.hasKey(counters)).isFalse();
-        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-e"))
+        assertThat(executor.evalLong(activate, List.of(epoch, counters), "1", "id-e", "9"))
                 .as("an older generation never replaces a newer one").isZero();
         raw.delete(epoch);
         assertThat(executor.evalLong(complete, List.of(epoch), "2", "id-d")).as("missing epoch").isEqualTo(-1L);

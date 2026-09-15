@@ -27,10 +27,14 @@ public interface BudgetTrustStore {
 
     /**
      * Step A1: claim activation of {@code generation}. Succeeds from NONE, or from an ACTIVATING claim older than
-     * {@code leaseMillis} (a takeover - the epoch that claim may have written admitted nothing). Returns the new
-     * activation id, or empty when another claim holds it or the generation is not the trusted one.
+     * {@code leaseMillis} (a takeover - the epoch that claim may have written admitted nothing). Returns the new claim
+     * - its activation id and its fencing token {@code seq}, which increases with every claim of the tag under the same
+     * compare-and-set - or empty when another claim holds it or the generation is not the trusted one.
      */
-    Optional<UUID> claimActivation(String tag, long generation, long leaseMillis);
+    Optional<Claim> claimActivation(String tag, long generation, long leaseMillis);
+
+    /** One activation claim: its id, and its fencing token (strictly greater than every earlier claim's). */
+    record Claim(UUID id, long seq) { }
 
     /** Step A3: ACTIVATING becomes ACTIVE, only if {@code activationId} still owns the claim. */
     boolean acknowledgeActivation(String tag, long generation, UUID activationId);

@@ -1,0 +1,17 @@
+# Soak fixture override, VERSION 2 (15 September 2026). Used only by run-soak.sh and run-fixture-capacity.sh.
+#
+# The shared docker-compose.yml keeps fixture version 1 (synchronous WireMock, --no-request-journal) unchanged, so
+# every earlier result stays comparable with the fixture it ran against.
+#
+# Why version 2: WireMock recommends asynchronous responses for performance tests with delayed stubs, because a
+# synchronous delayed response holds a container thread for the whole delay. The instrumented smoke of 15 September saw
+# gateway-logged latency around 1,750 ms against the 250 ms-median lognormal stub, with synchronous WireMock pinned to
+# one CPU. That is a hypothesis, not an isolated cause: run-fixture-capacity.sh measures this fixture directly, at the
+# soak's rate and above, before any gateway run relies on it.
+services:
+  wiremock:
+    command:
+      - "--no-request-journal"
+      - "--async-response-enabled=true"
+      - "--async-response-threads=64"
+      - "--container-threads=128"

@@ -105,8 +105,12 @@ class SpanTreeShapeTest {
 
         SpanData server = one(spans, s -> s.getName().startsWith("http post /v1"));
 
-        // One tree: every span shares the server span's traceId.
-        assertThat(spans).allSatisfy(s -> assertThat(s.getTraceId()).isEqualTo(server.getTraceId()));
+        // One tree: every span shares the server span's traceId. Excluded: the root span of a scheduled
+        // task that happened to finish inside the capture window (15 September estate: the one-second
+        // `task usage-journal.replay` rooted its own trace between reset and snapshot). Such a span is not
+        // part of any request; a request seam that lost its context would root a trace under its OWN name.
+        assertThat(spans.stream().filter(s -> !isScheduledTaskRoot(s)).toList())
+                .allSatisfy(s -> assertThat(s.getTraceId()).isEqualTo(server.getTraceId()));
 
         // The gateway seams, present as named spans in the tree.
         one(spans, named("identity.auth"));
@@ -273,6 +277,11 @@ class SpanTreeShapeTest {
 
     private static Predicate<SpanData> named(String name) {
         return s -> s.getName().equals(name);
+    }
+
+    /** A root span from Spring's {@code @Scheduled} observation ("task <bean>.<method>"), never from a request. */
+    private static boolean isScheduledTaskRoot(SpanData span) {
+        return span.getName().startsWith("task ") && !span.getParentSpanContext().isValid();
     }
 
     private static String str(SpanData span, String key) {

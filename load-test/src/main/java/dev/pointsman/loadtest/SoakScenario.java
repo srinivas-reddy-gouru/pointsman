@@ -110,6 +110,12 @@ public final class SoakScenario {
     static final AtomicLong warmupStarted = new AtomicLong();
     static final AtomicLong warmupCompleted = new AtomicLong();
     static final AtomicLong warmupSuccessful = new AtomicLong();
+    /** Warmup outcomes by HTTP status (-1 = the request threw), kept apart from the measured phase's statusCounts. */
+    static final Map<Integer, AtomicLong> warmupStatusCounts = new ConcurrentHashMap<>();
+    /** The first few distinct failure descriptions (exception class and message, or status and body head), both phases:
+     *  a failed run must say what failed, not only how many (smoke of 15 September: 17,777 unexplained failures). */
+    static final Map<String, AtomicLong> failureSamples = new ConcurrentHashMap<>();
+    static final int FAILURE_SAMPLE_LIMIT = 10;
     /** Measured soak: ticks scheduled, requests started, requests completed. Successful = statusCounts 2xx. */
     static final AtomicLong scheduled = new AtomicLong();
     static final AtomicLong started = new AtomicLong();
@@ -244,10 +250,14 @@ public final class SoakScenario {
         quiesceInFlight();
         boolean warmupDrained = drainUntilStable();             // settle async writers before baselining
         String warmupProblem = warmupFailure(warmupCompleted.get(), warmupSuccessful.get(), warmupDrained);
-        log("warmup: started=%d completed=%d successful=%d drained=%s"
-                .formatted(warmupStarted.get(), warmupCompleted.get(), warmupSuccessful.get(), warmupDrained));
+        log("warmup: started=%d completed=%d successful=%d drained=%s statuses=%s"
+                .formatted(warmupStarted.get(), warmupCompleted.get(), warmupSuccessful.get(), warmupDrained,
+                        warmupStatusCounts));
+        if (!failureSamples.isEmpty()) {
+            log("warmup failures: " + failureSummary());
+        }
         if (warmupProblem != null) {
-            log("VERDICT: FAIL (" + warmupProblem + ")");
+            log("VERDICT: FAIL (" + warmupProblem + "; statuses=" + warmupStatusCounts + ")");
             return false;
         }
         long warmupFloorA = settledPostGcHeap(GATEWAY_A);       // tightening #1: the trough, forced,
@@ -335,15 +345,45 @@ public final class SoakScenario {
                 statusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
                 String xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 cacheHeaderCounts.computeIfAbsent(xCache, k -> new AtomicLong()).incrementAndGet();
-            } else if (res.statusCode() >= 200 && res.statusCode() < 300) {
-                warmupSuccessful.incrementAndGet();
+            } else {
+                warmupStatusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
+                if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                    warmupSuccessful.incrementAndGet();
+                }
+            }
+            if (res.statusCode() < 200 || res.statusCode() >= 300) {
+                String responseBody = res.body() == null ? "" : res.body().replaceAll("\\s+", " ");
+                sampleFailure("HTTP " + res.statusCode() + ": "
+                        + responseBody.substring(0, Math.min(160, responseBody.length())));
             }
         } catch (Exception e) {
             if (record) statusCounts.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
+            else warmupStatusCounts.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            sampleFailure(e.getClass().getSimpleName() + (root != e ? " <- " + root.getClass().getSimpleName() : "")
+                    + ": " + String.valueOf(root.getMessage()));
         } finally {
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
+    }
+
+    /** Count a failure description; keeps at most FAILURE_SAMPLE_LIMIT distinct ones (the rest count under "(other)"). */
+    static void sampleFailure(String description) {
+        String key = description.length() > 200 ? description.substring(0, 200) : description;
+        AtomicLong existing = failureSamples.get(key);
+        if (existing == null && failureSamples.size() >= FAILURE_SAMPLE_LIMIT) {
+            key = "(other)";
+        }
+        failureSamples.computeIfAbsent(key, k -> new AtomicLong()).incrementAndGet();
+    }
+
+    static String failureSummary() {
+        return failureSamples.entrySet().stream()
+                .sorted((x, y) -> Long.compare(y.getValue().get(), x.getValue().get()))
+                .map(e -> e.getValue().get() + " x " + e.getKey())
+                .collect(java.util.stream.Collectors.joining(" | "));
     }
 
     static void quiesceInFlight() throws InterruptedException {
@@ -580,6 +620,9 @@ public final class SoakScenario {
             log("post-GC floor A: %s → %s (Δ %s)   B: %s → %s (Δ %s)".formatted(
                     mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB)));
             log("drain: converged=%s in %ds".formatted(drain.converged, drain.seconds));
+            if (!failureSamples.isEmpty()) {
+                log("failures (both phases): " + failureSummary());
+            }
             log("exactness (Δ vs warmup baseline): rows %d/%d · cost %s/%s · budget %dµ$/%dµ$".formatted(
                     rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(),
                     budgetDeltaMicros, expectedCost.movePointRight(6).longValueExact()));

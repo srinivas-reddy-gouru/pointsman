@@ -18,6 +18,7 @@ public class InMemoryBudgetTrustStore implements BudgetTrustStore {
         String state = "TRUSTED";
         Activation activation = Activation.NONE;
         UUID activationId;
+        long activationSeq;
         long activationStartedAt;
         long trustedAt;
         Map<String, Long> inits = Map.of();
@@ -52,7 +53,7 @@ public class InMemoryBudgetTrustStore implements BudgetTrustStore {
     }
 
     @Override
-    public synchronized Optional<UUID> claimActivation(String tag, long generation, long leaseMillis) {
+    public synchronized Optional<Claim> claimActivation(String tag, long generation, long leaseMillis) {
         Row r = row(tag);
         boolean claimable = r.activation == Activation.NONE
                 || (r.activation == Activation.ACTIVATING && r.activationStartedAt < now - leaseMillis);
@@ -61,8 +62,9 @@ public class InMemoryBudgetTrustStore implements BudgetTrustStore {
         }
         r.activation = Activation.ACTIVATING;
         r.activationId = UUID.randomUUID();
+        r.activationSeq += 1;
         r.activationStartedAt = now;
-        return Optional.of(r.activationId);
+        return Optional.of(new Claim(r.activationId, r.activationSeq));
     }
 
     @Override

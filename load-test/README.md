@@ -339,6 +339,29 @@ FIXTURE_CONCURRENCY=32 FIXTURE_ROUNDS=40 \
   -Dexec.mainClass=dev.pointsman.loadtest.ProviderFixtureBurstCalibrationScenario
 ```
 
+For an open-loop rate (the soak's shape), check the fixture alone at the soak rate and above before a gateway run
+relies on it. `run-fixture-capacity.sh` starts only WireMock, drives `ProviderFixtureRateScenario` at each rate with the
+soak's request bodies, samples generator and WireMock CPU, and writes one `TERMINAL` line after verified cleanup:
+
+```bash
+EVIDENCE=out/fixture RATES="200 400" FIXTURE_SECONDS=180 ./run-fixture-capacity.sh
+EVIDENCE=out/fixture-v1 FIXTURE_OVERRIDE=none RATES=200 ./run-fixture-capacity.sh   # the shared version-1 fixture
+```
+
+`soak-fixture.compose.yml` (version 2, asynchronous responses) is the soak's fixture override; the shared
+`docker-compose.yml` fixture (version 1) is kept as it was. On the 15 September test host version 1 answered 4,106 of
+24,001 requests at 200 rps and version 2 answered every request at 200 and 400 rps with p99 near 630 ms
+(`docs/project/record/soak-validation-2026-09-15.md`).
+
+Wait on long runs with `watch-run.sh`, not a loop on a finish line. It exits `0` when the status file shows the finish
+pattern, `2` when nothing under `WATCH_PATHS` changed for `STALL_MINUTES` or a step exceeded its `STEP_BUDGETS`, `4` when
+the run's session has no processes left, `3` past `DEADLINE_MINUTES`, printing status, newest files, the session's
+processes and `dev.pointsman` thread frames. It never stops anything. Launch the run with `setsid` and record its PID:
+
+```bash
+STATUS=out/soak/status WATCH_PATHS="out/soak" RUN_PIDFILE=out/soak.pid STALL_MINUTES=15 ./watch-run.sh
+```
+
 Session rows record their own nonempty-workload, 99% completed-turn and 1% non-200 gates;
 they do not inherit the overhead scenario's 99.9% success or cache-composition thresholds.
 Linux host labels distinguish the presence of a container marker without asserting bare metal;

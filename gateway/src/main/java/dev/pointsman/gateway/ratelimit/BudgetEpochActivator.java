@@ -49,6 +49,10 @@ public class BudgetEpochActivator {
 
     /** Test seam: pause at the two points the design's deterministic tests interleave. */
     public interface Pauses {
+        /** After step A1 (the durable claim), before step A2 writes Redis. */
+        default void afterClaim(String tag) {
+        }
+
         default void afterEpochWritten(String tag) {
         }
 
@@ -90,22 +94,35 @@ public class BudgetEpochActivator {
                 && clock.millis() - state.activationStartedAtMillis() < LEASE_MILLIS) {
             return count(Outcome.IN_PROGRESS);
         }
-        Optional<UUID> claim = store.claimActivation(tag, state.generation(), LEASE_MILLIS);
-        if (claim.isEmpty()) {
+        Optional<BudgetTrustStore.Claim> claimed = store.claimActivation(tag, state.generation(), LEASE_MILLIS);
+        if (claimed.isEmpty()) {
             BudgetTrustStore.State now = store.read(tag);   // lost the claim race: someone else is activating
             return count(now.activation() == BudgetTrustStore.Activation.ACTIVE
                     ? complete(executor, tag, now) : Outcome.IN_PROGRESS);
         }
-        UUID id = claim.get();
-        List<String> args = new ArrayList<>(adoptKeys.size() + 2);
+        BudgetTrustStore.Claim claim = claimed.get();
+        UUID id = claim.id();
+        pauses.afterClaim(tag);
+        List<String> args = new ArrayList<>(adoptKeys.size() + 3);
         args.add(Long.toString(state.generation()));
         args.add(id.toString());
+        args.add(Long.toString(claim.seq()));
         args.addAll(adoptKeys);
         Long written = executor.evalLong(activateScript(executor),
                 List.of(LimitRuleEngine.epochKey(tag), LimitRuleEngine.countersKey(tag)), args.toArray(String[]::new));
+        if (written != null && written == -1L) {
+            // Our claim is stale: a newer claim (our lease expired while we paused) owns this generation's inactive
+            // epoch. The script refused atomically, so the successor's epoch is untouched; stand down. Never a loss.
+            return count(Outcome.IN_PROGRESS);
+        }
         if (written == null || written != 1) {
-            // An active epoch of this or a newer generation exists while PostgreSQL still holds our claim: the stores
-            // disagree about which generation admitted traffic, and nothing here can prove which one is right.
+            // An active epoch of this or a newer generation. If PostgreSQL no longer carries our claim, a successor
+            // finished activating it: stand down. This read only chooses the outcome; the script already refused.
+            if (!id.equals(store.read(tag).activationId())) {
+                return count(Outcome.IN_PROGRESS);
+            }
+            // PostgreSQL still holds our claim while Redis holds an active epoch it may not replace: the stores
+            // disagree about which activation admitted traffic, and nothing here can prove which one is right.
             log.error("budget epoch activation for tag {} generation {} found an active epoch it may not replace; "
                     + "fencing rather than guessing", tag, state.generation());
             return count(Outcome.LOST);

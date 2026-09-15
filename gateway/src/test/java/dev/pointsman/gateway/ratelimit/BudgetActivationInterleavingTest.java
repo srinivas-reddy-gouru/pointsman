@@ -202,10 +202,10 @@ class BudgetActivationInterleavingTest extends AbstractRedisStrategyTest {
         Replica c = replica();
         long generation = a.store().read(tag).generation();
         java.util.UUID aClaim = a.store().claimActivation(tag, generation, BudgetEpochActivator.LEASE_MILLIS)
-                .orElseThrow();
+                .orElseThrow().id();
         c.clock().offset.set(BudgetEpochActivator.LEASE_MILLIS + 5_000);
         java.util.UUID cClaim = c.store().claimActivation(tag, generation, BudgetEpochActivator.LEASE_MILLIS)
-                .orElseThrow();   // C is past A's lease: a takeover
+                .orElseThrow().id();   // C is past A's lease: a takeover
 
         assertThat(a.store().acknowledgeActivation(tag, generation, aClaim))
                 .as("only the claim's owner may acknowledge").isFalse();
@@ -215,6 +215,54 @@ class BudgetActivationInterleavingTest extends AbstractRedisStrategyTest {
         assertThat(c.store().acknowledgeActivation(tag, generation, cClaim)).isTrue();
         assertThat(row().get("activation_state")).isEqualTo("ACTIVE");
         assertThat(row().get("state")).isEqualTo("TRUSTED");
+    }
+
+    @Test
+    @DisplayName("A STALE ACTIVATOR paused before its Redis write cannot overwrite its successor's epoch, and stands down")
+    void aStaleActivatorCannotOverwriteItsSuccessorsEpoch() throws Exception {
+        Replica a = replica();
+        Replica b = replica();
+        CountDownLatch bAcknowledged = new CountDownLatch(1);
+        CountDownLatch aFinished = new CountDownLatch(1);
+        AtomicReference<LimitRuleEngine.Count> bResult = new AtomicReference<>();
+        AtomicReference<Throwable> bFailure = new AtomicReference<>();
+        b.clock().offset.set(BudgetEpochActivator.LEASE_MILLIS + 5_000);
+        b.engine().activator().pauses(new BudgetEpochActivator.Pauses() {
+            @Override
+            public void afterAcknowledged(String t) {
+                // B claimed after A's lease, wrote its inactive epoch and recorded ACTIVE - but has not flipped it.
+                bAcknowledged.countDown();
+                await(aFinished);
+            }
+        });
+        Thread bThread = Thread.ofVirtual().unstarted(() -> {
+            try {
+                bResult.set(spend(b, "0.1"));
+            } catch (Throwable t) {
+                bFailure.set(t);
+            }
+        });
+        a.engine().activator().pauses(new BudgetEpochActivator.Pauses() {
+            @Override
+            public void afterClaim(String t) {
+                bThread.start();   // A has claimed but not written Redis; B takes over meanwhile
+                await(bAcknowledged);
+            }
+        });
+
+        LimitRuleEngine.Count aResult = spend(a, "0.1");   // A resumes with its stale claim
+        String epochOwner = String.valueOf(raw.opsForHash().get(LimitRuleEngine.epochKey(tag), "activation_id"));
+        String durableOwner = String.valueOf(row().get("activation_id"));
+        aFinished.countDown();
+        bThread.join();
+
+        assertThat(bFailure.get()).isNull();
+        assertThat(epochOwner).as("A did not overwrite B's epoch").isEqualTo(durableOwner);
+        assertThat(aResult.fenceReason()).as("the stale activator stands down: transient, never a fence")
+                .isEqualTo(BudgetTrustStore.FenceReason.ACTIVATING);
+        assertThat(bResult.get().costVerdict()).as("B completes its activation and admits").isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(row().get("state")).isEqualTo("TRUSTED");
+        assertThat(row().get("activation_state")).isEqualTo("ACTIVE");
     }
 
     @Test
@@ -335,11 +383,18 @@ class BudgetActivationInterleavingTest extends AbstractRedisStrategyTest {
         assertThat(raw.opsForValue().get(costKey())).as("the adopted 0.30 kept, plus two spends").isEqualTo("500000");
     }
 
+    /**
+     * Bounded, so a broken protocol fails the test instead of hanging it: a mutation that stops one replica reaching its
+     * pause point would otherwise leave the other parked forever (the mutation run of 15 September stalled exactly so).
+     */
     private static void await(CountDownLatch latch) {
         try {
-            latch.await();
+            if (!latch.await(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new AssertionError("interleaving did not reach its pause point within 30 s");
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while waiting for the interleaving", e);
         }
     }
 }

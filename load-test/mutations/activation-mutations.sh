@@ -51,5 +51,8 @@ mutate no-generation-reload "$EN" 's/            case GENERATION -> \{\n/       
 # m6: a replica finding PostgreSQL ACTIVE and the epoch inactive does not complete step A4.
 mutate no-completion "$EN" 's/            case ACTIVATING -> \{\n/            case ACTIVATING -> { if (true) return null; \/\/ MUTATED\n/' \
   "$T" anAcknowledgedActivationIsCompletedByAnotherReplica
+# m7: the activation script ignores the claim's fencing token, so a stale activator overwrites its successor's epoch.
+mutate stale-claim-overwrites "$AS" 's/      return -1                                -- a newer claim owns this inactive epoch[^\n]*/      -- MUTATED stale claim allowed/' \
+  "$T" aStaleActivatorCannotOverwriteItsSuccessorsEpoch
 echo "all_red=$all_red"
 echo "markers-left=$(cat "$RS" "$AS" "$EN" "$TS" | grep -c MUTATED)"
