@@ -39,11 +39,14 @@ fi
 started="$(date +%s)"
 stamp() { date -u +%FT%TZ; }
 
-newest_change() {   # epoch seconds of the newest modification under the watched paths
+newest_change() {   # epoch seconds of the newest modification under the watched paths, directories included
+  # Directories count: a journal's record files live for milliseconds (written, renamed, replayed, deleted), so what stays
+  # on disk is an old lock file while the DIRECTORY's own mtime moves on every create, rename and delete. Watching files
+  # alone reported a healthy journal-enabled smoke as stuck (15 September).
   local p newest=0 t
   for p in $WATCH_PATHS; do
     [ -e "$p" ] || continue
-    t="$(find "$p" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)"
+    t="$(find "$p" -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)"
     [ -n "$t" ] && [ "$t" -gt "$newest" ] && newest="$t"
   done
   echo "$newest"

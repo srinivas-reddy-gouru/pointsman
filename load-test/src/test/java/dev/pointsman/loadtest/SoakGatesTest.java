@@ -28,6 +28,18 @@ class SoakGatesTest {
                 new SoakScenario.DrainResult(true, 10, end), baseline, 0, 0, 0, 0);
     }
 
+    /** 15 September journal smoke: the watchdog aborted a run whose warmup had finished and whose ledger was draining. */
+    @Test
+    void theProgressWatchdogIgnoresQuietPhasesWithoutScheduledLoad() {
+        assertThat(SoakScenario.stalled(false, 600_000, 90)).as("draining after a phase is not a stall").isFalse();
+    }
+
+    @Test
+    void theProgressWatchdogStopsScheduledLoadThatCompletesNothing() {
+        assertThat(SoakScenario.stalled(true, 90_001, 90)).isTrue();
+        assertThat(SoakScenario.stalled(true, 90_000, 90)).as("the limit itself is not yet a stall").isFalse();
+    }
+
     @Test
     void emptyWorkloadCannotPassEvenWhenZeroSpendMatches() {
         assertThat(balancedReport(0).pass).isFalse();

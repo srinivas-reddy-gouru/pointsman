@@ -136,6 +136,13 @@ for PORT in 8080 8081; do
   if [ "${JOURNAL:-off}" = "on" ]; then
     mkdir -p "out/journal-$PORT"
     JOURNAL_ENV=(POINTSMAN_USAGE_JOURNAL_DIRECTORY="$(pwd)/out/journal-$PORT")
+    # Replay capacity knobs, passed only when set so an unset run measures the shipped defaults (batch 100 per 1000 ms).
+    if [ -n "${JOURNAL_REPLAY_BATCH:-}" ]; then
+      JOURNAL_ENV+=(POINTSMAN_USAGE_JOURNAL_REPLAY_BATCH_SIZE="$JOURNAL_REPLAY_BATCH")
+    fi
+    if [ -n "${JOURNAL_REPLAY_INTERVAL_MS:-}" ]; then
+      JOURNAL_ENV+=(POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS="$JOURNAL_REPLAY_INTERVAL_MS")
+    fi
   fi
   env "${COMMON_ENV[@]}" "${JOURNAL_ENV[@]}" SERVER_PORT=$PORT \
     "${JAVA_HOME:-$(dirname $(dirname $(command -v java)))}/bin/java" \

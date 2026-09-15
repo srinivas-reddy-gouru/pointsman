@@ -151,6 +151,13 @@ docker update --cpuset-cpus "$CPUS_PG" "$PROJECT-postgres-1" > /dev/null \
   || fail_setup 11 "container pinning failed"
 
 step GATEWAYS
+# A journal left by an earlier run belongs to that run's database: replayed into this run's fresh one it would add rows
+# nobody sent (15 September replay-capacity arms). Keep it as evidence of the earlier run, never as input to this one.
+for stale in out/journal-*; do
+  [ -d "$stale" ] || continue
+  echo "stale journal moved aside: $stale ($(find "$stale" -type f \( -name '*.json' -o -name '*.intent' \) | wc -l) records)" >> "$EVIDENCE/facts.txt"
+  mv "$stale" "$EVIDENCE/stale-$(basename "$stale")" || fail_setup 12 "could not move the stale journal $stale aside"
+done
 JOURNAL="$JOURNAL" OTEL_ENABLED="$OTEL_ENABLED" ./run-gateways.sh > "$EVIDENCE/run-gateways.log" 2>&1 \
   || fail_setup 12 "gateways did not start"
 PA="$(sed -n 1p .gateway-pids)"; PB="$(sed -n 2p .gateway-pids)"

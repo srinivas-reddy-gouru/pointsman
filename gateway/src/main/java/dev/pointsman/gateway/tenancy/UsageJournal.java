@@ -21,7 +21,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Per-instance durable delivery journal. Contains usage metadata, never prompts or credentials.
  * A persistent local volume and a filesystem supporting atomic rename/fsync are required.
@@ -31,6 +36,16 @@ import java.util.UUID;
  * Every record file's name begins with the identity it belongs to, so capacity ({@code journal-max-entries}) is
  * the number of distinct identities with any record still pending: a request keeps its slot until its row AND
  * every one of its dispatch records are delivered.
+ *
+ * <p><b>Concurrency (15 September soak smoke).</b> Every write method used to be {@code synchronized} and to list the
+ * whole directory and force the record and the directory inside the monitor, so a gateway journaled one record at a
+ * time, and on Java 21 each request waiting for the monitor held a virtual-thread carrier: with the journal on, a
+ * replica served about 30 requests per second and requests whose Redis replies had arrived could not resume. Now
+ * only the slot index - how many pending record files each identity has - is guarded, by a short lock that does no
+ * I/O. A slot is reserved before its record is written and released if the write fails, so concurrent writers never
+ * exceed capacity. The write, force, atomic rename and directory force run concurrently and still complete before the
+ * method returns. One identity's records are written by the request that owns it, in order; different identities never
+ * share a file name.
  */
 @Component
 public class UsageJournal {
@@ -44,6 +59,17 @@ public class UsageJournal {
             .setVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY);
     private FileChannel lockChannel;
     private FileLock lock;
+
+    /** Pending record files per identity: exactly the files ending {@code .json} or {@code .intent}, counted by the
+     *  name prefix before the first dot. Built from the directory at boot, then kept by every write and delete. */
+    private final Map<String, Integer> slots = new HashMap<>();
+    private final ReentrantLock slotLock = new ReentrantLock();
+
+    /** Test seam: runs after a record's bytes are written and before they are forced. */
+    interface FlushGate { void beforeFlush(String base); }
+    private volatile FlushGate flushGate = base -> { };
+
+    void flushGate(FlushGate gate) { this.flushGate = gate; }
 
     static final String DISPATCH_INTENT = ".dispatch.intent";
     static final String DISPATCH_SETTLED = ".dispatch.json";
@@ -95,13 +121,17 @@ public class UsageJournal {
                 }
             }
             forceDirectory();
+            try (var paths = Files.list(this.directory)) {
+                paths.map(p -> p.getFileName().toString()).filter(UsageJournal::isRecord)
+                        .forEach(name -> slots.merge(identityOf(name), 1, Integer::sum));
+            }
             meters.gauge("gateway.usage.journal.pending", this, UsageJournal::pending);
         }
     }
 
     public boolean enabled() { return directory != null; }
 
-    public synchronized UUID begin(IdentityBundle bundle, String model, String provider, UUID credential) {
+    public UUID begin(IdentityBundle bundle, String model, String provider, UUID credential) {
         UUID attempt = UUID.randomUUID();
         if (!enabled()) return attempt;
         if (bundle == null) throw new IllegalStateException("durable dispatch requires an identity bundle");
@@ -114,7 +144,7 @@ public class UsageJournal {
     }
 
     /** Synchronous fsync before returning to the caller. Delivery to Postgres is asynchronous. */
-    public synchronized void append(UsageEvent event) {
+    public void append(UsageEvent event) {
         if (!enabled()) throw new IllegalStateException("journal disabled");
         // V52: a row carrying its client request identity is journaled UNDER that identity, so one client
         // request is one event_id whatever its origin. An UPSTREAM row still settles its attempt's intent,
@@ -129,18 +159,19 @@ public class UsageJournal {
         }
         write(event, ".json", settlesAttemptIntent);
         try {
-            Files.deleteIfExists(directory.resolve(event.getEventId() + ".intent"));
-            if (settlesAttemptIntent != null) Files.deleteIfExists(directory.resolve(settlesAttemptIntent + ".intent"));
+            deleteRecord(directory.resolve(event.getEventId() + ".intent"));
+            if (settlesAttemptIntent != null) deleteRecord(directory.resolve(settlesAttemptIntent + ".intent"));
             forceDirectory();
         } catch (IOException failure) { throw unavailable(failure); }
     }
 
     /** Mark a failed dispatch as uncertain. An error response is not proof of zero provider spend. */
-    public synchronized void uncertain(UUID attempt) {
+    public void uncertain(UUID attempt) {
         if (!enabled() || attempt == null) return;
         Path intent = directory.resolve(attempt + ".intent");
         try {
             if (Files.exists(intent)) {
+                // Same identity, one record file replacing another: the slot count does not move.
                 Files.move(intent, directory.resolve(attempt + ".json"), StandardCopyOption.ATOMIC_MOVE);
                 forceDirectory();
             }
@@ -153,7 +184,7 @@ public class UsageJournal {
      * {@code <request_id>.intent}), as does the terminal failure row, and boot recovery turns a leftover
      * one into a single 503 {@code accounting_interrupted} request row. Per-send facts never live here.
      */
-    public synchronized void beginRequest(IdentityBundle bundle, RequestIdentity identity, String model, String provider) {
+    public void beginRequest(IdentityBundle bundle, RequestIdentity identity, String model, String provider) {
         if (!enabled() || identity == null || identity.requestId() == null) return;
         if (bundle == null) throw new IllegalStateException("durable dispatch requires an identity bundle");
         if (Files.exists(directory.resolve(identity.requestId() + ".intent"))) return;
@@ -167,7 +198,7 @@ public class UsageJournal {
 
     /** V52: one physical send is about to leave. Written and fsynced BEFORE the send, as UNKNOWN, so a crash
      *  from here on recovers as a send that may have been billed, never as a free one. */
-    public synchronized void beginDispatch(ProviderDispatch intent) {
+    public void beginDispatch(ProviderDispatch intent) {
         if (!enabled()) return;
         if (intent.getOutcome() != ProviderDispatch.Outcome.UNKNOWN)
             throw new IllegalArgumentException("a dispatch intent is UNKNOWN until its outcome is observed");
@@ -182,12 +213,12 @@ public class UsageJournal {
 
     /** V52: the send's outcome is known. Replaces its intent; a full journal never refuses this, because the
      *  provider was already dispatched. */
-    public synchronized void settleDispatch(ProviderDispatch settled) {
+    public void settleDispatch(ProviderDispatch settled) {
         if (!enabled()) return;
         String base = dispatchBase(settled);
         writeRecord(settled.getRequestId().toString(), base, DISPATCH_SETTLED, settled);
         try {
-            Files.deleteIfExists(directory.resolve(base + DISPATCH_INTENT));
+            deleteRecord(directory.resolve(base + DISPATCH_INTENT));
             forceDirectory();
         } catch (IOException failure) { throw unavailable(failure); }
     }
@@ -197,8 +228,8 @@ public class UsageJournal {
     private void write(UsageEvent event, String suffix, UUID settlesIntent) {
         String id = event.getEventId().toString();
         // A row settling a legacy attempt intent lives under that attempt's identity until it is replaced.
-        String holder = settlesIntent != null && !pendingIdentities().contains(id)
-                && pendingIdentities().contains(settlesIntent.toString()) ? settlesIntent.toString() : id;
+        String holder = settlesIntent != null && !holdsSlot(id) && holdsSlot(settlesIntent.toString())
+                ? settlesIntent.toString() : id;
         writeRecord(holder, id, suffix, event);
     }
 
@@ -208,20 +239,78 @@ public class UsageJournal {
     private void writeRecord(String identity, String base, String suffix, Object record) {
         Path destination = directory.resolve(base + suffix);
         Path temporary = directory.resolve(base + ".tmp");
+        String fileIdentity = identityOf(base);
         try {
-            java.util.Set<String> held = pendingIdentities();
-            if (!held.contains(identity) && held.size() >= maxEntries)
-                throw new IOException("usage journal capacity exhausted");
+            reserve(identity, fileIdentity);
+        } catch (IOException refused) {
+            throw unavailable(refused);   // nothing was reserved, so nothing is released
+        }
+        boolean counted = false;
+        try {
             byte[] bytes = mapper.writeValueAsBytes(record);
             try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
                 ByteBuffer buffer = ByteBuffer.wrap(bytes);
                 while (buffer.hasRemaining()) file.write(buffer);
+                flushGate.beforeFlush(base);
                 file.force(true);
             }
+            boolean fresh = !Files.exists(destination);
             Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            // The file is in place from here on, even if forcing the directory fails. Replacing an existing record
+            // keeps the file count, so that reservation is returned below.
+            counted = fresh;
             forceDirectory();
-        } catch (IOException failure) { throw unavailable(failure); }
+        } catch (IOException failure) {
+            throw unavailable(failure);
+        } finally {
+            if (!counted) release(fileIdentity);
+        }
+    }
+
+    /** Reserves one record file for {@code fileIdentity}, refusing only when {@code identity} holds no slot and every
+     *  slot is taken. The check and the reservation are one step, so concurrent writers cannot both take the last slot.
+     *  Throws with nothing reserved. */
+    private void reserve(String identity, String fileIdentity) throws IOException {
+        slotLock.lock();
+        try {
+            if (!slots.containsKey(identity) && slots.size() >= maxEntries)
+                throw new IOException("usage journal capacity exhausted");
+            slots.merge(fileIdentity, 1, Integer::sum);
+        } finally {
+            slotLock.unlock();
+        }
+    }
+
+    private void release(String fileIdentity) {
+        slotLock.lock();
+        try {
+            slots.computeIfPresent(fileIdentity, (key, count) -> count == 1 ? null : count - 1);
+        } finally {
+            slotLock.unlock();
+        }
+    }
+
+    private boolean holdsSlot(String identity) {
+        slotLock.lock();
+        try {
+            return slots.containsKey(identity);
+        } finally {
+            slotLock.unlock();
+        }
+    }
+
+    private void deleteRecord(Path record) throws IOException {
+        if (Files.deleteIfExists(record)) release(identityOf(record.getFileName().toString()));
+    }
+
+    private static boolean isRecord(String name) {
+        return name.endsWith(".json") || name.endsWith(".intent");
+    }
+
+    private static String identityOf(String name) {
+        int dot = name.indexOf('.');
+        return dot < 0 ? name : name.substring(0, dot);
     }
 
     private RuntimeException unavailable(Exception failure) {
@@ -233,33 +322,44 @@ public class UsageJournal {
         try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ)) { dir.force(true); }
     }
 
-    public synchronized long pending() {
+    public long pending() {
         if (!enabled()) return 0;
         try (var paths = Files.list(directory)) {
-            return paths.filter(p -> p.toString().endsWith(".json") || p.toString().endsWith(".intent")).count();
+            return paths.filter(p -> isRecord(p.toString())).count();
         } catch (IOException e) { return maxEntries; }
     }
 
     /** The identities holding a slot: the distinct name prefixes (before the first dot) of every pending record,
-     *  request rows, request intents and dispatch records alike. What {@code journal-max-entries} bounds. An
-     *  unreadable directory reads as full, so capacity fails closed. */
-    synchronized java.util.Set<String> pendingIdentities() {
-        try (var paths = Files.list(directory)) {
-            return paths.map(p -> p.getFileName().toString())
-                    .filter(name -> name.endsWith(".json") || name.endsWith(".intent"))
-                    .map(name -> name.substring(0, name.indexOf('.')))
-                    .collect(java.util.stream.Collectors.toSet());
-        } catch (IOException e) {
-            java.util.Set<String> full = new java.util.HashSet<>();
-            for (int i = 0; i < maxEntries; i++) full.add("unreadable-" + i);
-            return full;
+     *  request rows, request intents and dispatch records alike. What {@code journal-max-entries} bounds. */
+    Set<String> pendingIdentities() {
+        slotLock.lock();
+        try {
+            return new HashSet<>(slots.keySet());
+        } finally {
+            slotLock.unlock();
         }
     }
 
+    /**
+     * One replay pass: delivers batches until the journal is caught up (a batch comes back short), a delivery fails (the
+     * rest stays durable for the next pass) or the thread is interrupted. It used to deliver one batch per interval, a
+     * fixed cap of 100 records per second by default, while a gateway serving 100 requests per second writes about 200;
+     * the journal filled and refused requests (15 September replay-capacity measurement). The batch size now sizes each
+     * round, not the rate. Fixed delay keeps passes from overlapping.
+     */
     @Scheduled(fixedDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}",
             initialDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}")
     public void replay() {
         if (!enabled()) return;
+        while (!Thread.currentThread().isInterrupted()) {
+            int delivered = replayBatch();
+            if (delivered < replayBatchSize) return;
+        }
+    }
+
+    /** @return the records delivered, or -1 when a delivery failed and the pass must stop */
+    private int replayBatch() {
+        int delivered = 0;
         try (var paths = Files.list(directory)) {
             for (Path path : paths.filter(p -> p.toString().endsWith(".json")).limit(replayBatchSize).toList()) {
                 if (path.getFileName().toString().endsWith(DISPATCH_SETTLED)) {
@@ -272,18 +372,21 @@ public class UsageJournal {
                     UsageEvent event = mapper.readValue(Files.readAllBytes(path), UsageEvent.class);
                     if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
                 }
-                Files.delete(path);
+                deleteRecord(path);
                 forceDirectory();
                 meters.counter("gateway.usage.journal.delivered").increment();
+                delivered++;
             }
+            return delivered;
         } catch (Exception failure) {
             // Keep the file, including on an uncertain database acknowledgement. event_id makes replay idempotent.
             meters.counter("gateway.usage.journal.replay_failures").increment();
+            return -1;
         }
     }
 
     @PreDestroy
-    public synchronized void close() throws IOException {
+    public void close() throws IOException {
         if (lock != null) lock.release();
         if (lockChannel != null) lockChannel.close();
     }

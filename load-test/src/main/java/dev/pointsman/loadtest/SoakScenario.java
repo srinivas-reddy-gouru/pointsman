@@ -175,6 +175,15 @@ public final class SoakScenario {
         deadline.start();
     }
 
+    /** True only while a ticker is scheduling requests. Quiescing and draining are bounded by their own timeouts and by
+     *  the deadline; the 15 September journal smoke was aborted by this watchdog while the ledger was still draining. */
+    static final java.util.concurrent.atomic.AtomicBoolean loadScheduled = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** The stall decision: no completion for longer than the limit while load is scheduled. */
+    static boolean stalled(boolean scheduling, long millisSinceLastCompletion, int stallSeconds) {
+        return scheduling && millisSinceLastCompletion > stallSeconds * 1000L;
+    }
+
     /** The progress watchdog: while load is scheduled, some request must complete every PROGRESS_STALL_SECONDS. */
     static void watchProgress(ScheduledExecutorService watchdog, Thread main) {
         AtomicLong last = new AtomicLong(-1);
@@ -182,9 +191,10 @@ public final class SoakScenario {
         watchdog.scheduleAtFixedRate(() -> {
             long done = warmupCompleted.get() + completed.get();
             long now = System.currentTimeMillis();
-            if (done != last.getAndSet(done)) {
-                lastChange.set(now);
-            } else if (now - lastChange.get() > PROGRESS_STALL_SECONDS * 1000L && stopReason.get() == null) {
+            boolean scheduling = loadScheduled.get();
+            if (done != last.getAndSet(done) || !scheduling) {
+                lastChange.set(now);   // outside scheduled load the clock restarts, so a new phase gets a full window
+            } else if (stalled(scheduling, now - lastChange.get(), PROGRESS_STALL_SECONDS) && stopReason.get() == null) {
                 stopReason.set("NO PROGRESS: no request completed for %ds (completed=%d)"
                         .formatted(PROGRESS_STALL_SECONDS, done));
                 log(stopReason.get());
@@ -243,10 +253,12 @@ public final class SoakScenario {
         log("warmup %d min…".formatted(WARMUP_MIN));
         ScheduledExecutorService warmupTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-warmup"));
         executors.add(warmupTicker);
+        loadScheduled.set(true);
         warmupTicker.scheduleAtFixedRate(() -> vthreads.submit(() -> fire(sent.incrementAndGet(), false)),
                 0, periodNanos, TimeUnit.NANOSECONDS);
         Thread.sleep(Duration.ofMinutes(WARMUP_MIN));
         warmupTicker.shutdownNow();
+        loadScheduled.set(false);
         quiesceInFlight();
         boolean warmupDrained = drainUntilStable();             // settle async writers before baselining
         String warmupProblem = warmupFailure(warmupCompleted.get(), warmupSuccessful.get(), warmupDrained);
@@ -276,12 +288,14 @@ public final class SoakScenario {
         // Every request FIRED by the soak ticker is recorded — including ones that complete after the
         // window closes (we quiesce before reading counts). Client tally and ledger delta then count
         // the same population; a wall-clock recording flag leaks the in-flight tail.
+        loadScheduled.set(true);
         soakTicker.scheduleAtFixedRate(() -> {
                     scheduled.incrementAndGet();
                     vthreads.submit(() -> fire(sent.incrementAndGet(), true));
                 }, 0, periodNanos, TimeUnit.NANOSECONDS);
         Thread.sleep(Duration.ofMinutes(SOAK_MIN));
         soakTicker.shutdownNow();
+        loadScheduled.set(false);
         quiesceInFlight();
         watchdog.shutdownNow();
         poller.shutdownNow();

@@ -45,15 +45,31 @@ class UsageJournalTest {
                 ProviderDispatch.Outcome.OBSERVED, 200, null, 25, 50, new BigDecimal("0.000035"), "OBSERVED");
     }
 
-    @Test void configuredReplayBatchLeavesTheRemainderDurableForTheNextPass() throws Exception {
+    /** 15 September replay-capacity measurement: one batch per interval capped delivery below what a gateway writes, so
+     *  the journal filled. A pass now drains the backlog, the batch size only sizing each round. (Adapted: this test used
+     *  to pin one batch per pass.) */
+    @Test void aReplayPassDrainsTheWholeBacklogInConfiguredBatches() throws Exception {
         try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
             ignored.journal.append(event(UUID.randomUUID()));
             ignored.journal.append(event(UUID.randomUUID()));
+            ignored.journal.append(event(UUID.randomUUID()));
+            ignored.journal.replay();
+            verify(repo, times(3)).saveAndFlush(any());
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    @Test void aFailedDeliveryStopsThePassAndLeavesTheRestDurable() throws Exception {
+        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
+            ignored.journal.append(event(UUID.randomUUID()));
+            ignored.journal.append(event(UUID.randomUUID()));
+            ignored.journal.append(event(UUID.randomUUID()));
+            when(repo.existsByEventId(any())).thenReturn(false).thenThrow(new RuntimeException("db unavailable"));
             ignored.journal.replay();
             verify(repo, times(1)).saveAndFlush(any());
-            assertThat(ignored.journal.pending()).isEqualTo(1);
+            assertThat(ignored.journal.pending()).as("the pass stopped at the failure").isEqualTo(2);
+            reset(repo);
             ignored.journal.replay();
-            verify(repo, times(2)).saveAndFlush(any());
             assertThat(ignored.journal.pending()).isZero();
         }
     }
@@ -328,6 +344,119 @@ class UsageJournalTest {
             ignored.journal.beginRequest(TestBundles.expiringAt(null), identity, "model", "provider");
             ignored.journal.beginRequest(TestBundles.expiringAt(null), identity, "model", "provider");
             assertThat(ignored.journal.pending()).isEqualTo(1);
+        }
+    }
+
+    // ── concurrency (15 September soak smoke: the journal serialized every request of a gateway) ──────────
+
+    /** Two requests' durable writes must be able to be in flight at the same moment. Under a journal-wide monitor the
+     *  second writer cannot reach its flush while the first waits at its own, and the barrier times out. */
+    @Test void writesOfDifferentRequestsAreNotSerialized() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            var journal = ignored.journal;
+            var bothFlushing = new java.util.concurrent.CyclicBarrier(2);
+            journal.flushGate(base -> {
+                try {
+                    bothFlushing.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new IllegalStateException("the other request's write never reached its flush", e);
+                }
+            });
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var first = pool.submit(() -> journal.beginRequest(TestBundles.expiringAt(null),
+                        new RequestIdentity(UUID.randomUUID(), null), "model", "provider"));
+                var second = pool.submit(() -> journal.beginRequest(TestBundles.expiringAt(null),
+                        new RequestIdentity(UUID.randomUUID(), null), "model", "provider"));
+                assertThatCode(() -> first.get(30, java.util.concurrent.TimeUnit.SECONDS)).doesNotThrowAnyException();
+                assertThatCode(() -> second.get(30, java.util.concurrent.TimeUnit.SECONDS)).doesNotThrowAnyException();
+            } finally {
+                pool.shutdownNow();
+            }
+            assertThat(journal.pending()).isEqualTo(2);
+        }
+    }
+
+    /** Capacity is checked and reserved in one step: concurrent new requests never take more slots than exist. */
+    @Test void concurrentNewRequestsNeverExceedCapacity() throws Exception {
+        int limit = 5, writers = 48;
+        try (var ignored = new AutoClose(openWithDispatches(limit))) {
+            var journal = ignored.journal;
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var admitted = new java.util.concurrent.atomic.AtomicInteger();
+            var refused = new java.util.concurrent.atomic.AtomicInteger();
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(writers);
+            try {
+                var done = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                for (int i = 0; i < writers; i++) {
+                    done.add(pool.submit(() -> {
+                        start.await();
+                        try {
+                            journal.beginRequest(TestBundles.expiringAt(null),
+                                    new RequestIdentity(UUID.randomUUID(), null), "model", "provider");
+                            admitted.incrementAndGet();
+                        } catch (UsageJournal.JournalUnavailableException full) {
+                            refused.incrementAndGet();
+                        }
+                        return null;
+                    }));
+                }
+                start.countDown();
+                for (var future : done) future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            } finally {
+                pool.shutdownNow();
+            }
+            assertThat(admitted.get()).as("admitted new requests").isEqualTo(limit);
+            assertThat(refused.get()).isEqualTo(writers - limit);
+            assertThat(journal.pending()).isEqualTo(limit);
+            assertThat(journal.pendingIdentities()).hasSize(limit);
+        }
+    }
+
+    /** The in-memory slot index must describe the directory exactly: after concurrent requests, sends, settlements and
+     *  replay, it equals the index a fresh boot builds from the files, and it empties when everything is delivered. */
+    @Test void theSlotIndexAgreesWithTheDirectoryAfterConcurrentTraffic() throws Exception {
+        java.util.Set<String> live;
+        int requests = 40;
+        try (var ignored = new AutoClose(openWithDispatches(1000))) {
+            var journal = ignored.journal;
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(16);
+            var stop = new java.util.concurrent.atomic.AtomicBoolean();
+            var replayer = new Thread(() -> { while (!stop.get()) journal.replay(); });
+            replayer.start();
+            try {
+                var done = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                for (int i = 0; i < requests; i++) {
+                    boolean settleRow = i % 2 == 0;
+                    done.add(pool.submit(() -> {
+                        UUID request = UUID.randomUUID();
+                        journal.beginRequest(TestBundles.expiringAt(null), new RequestIdentity(request, null), "model", "provider");
+                        UUID dispatch = UUID.randomUUID();
+                        journal.beginDispatch(dispatchIntent(dispatch, request));
+                        journal.settleDispatch(dispatchObserved(dispatch, request));
+                        if (settleRow) {
+                            UsageEvent row = event(dispatch);
+                            row.requestIdentity(request, null);
+                            journal.append(row);
+                        }
+                        return null;
+                    }));
+                }
+                for (var future : done) future.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            } finally {
+                stop.set(true);
+                replayer.join(30_000);
+                pool.shutdownNow();
+            }
+            live = journal.pendingIdentities();
+            assertThat(live).as("half the requests never settled their row, so their intents still hold slots")
+                    .hasSizeGreaterThanOrEqualTo(requests / 2);
+        }
+        try (var ignored = new AutoClose(openWithDispatches(1000))) {
+            // Boot turns the leftover intents into rows; identities are unchanged, so the rebuilt index must match.
+            assertThat(ignored.journal.pendingIdentities()).isEqualTo(live);
+            while (ignored.journal.pending() > 0) ignored.journal.replay();
+            assertThat(ignored.journal.pendingIdentities()).as("everything delivered frees every slot").isEmpty();
         }
     }
 
