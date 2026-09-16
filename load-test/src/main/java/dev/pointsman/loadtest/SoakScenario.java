@@ -271,6 +271,10 @@ public final class SoakScenario {
         long periodNanos = 1_000_000_000L / RPS;
 
         // ── warmup phase (its own ticker; everything it produces is later subtracted as a baseline) ──
+        // The client outcomes open BEFORE warmup. The ledger the reconciliation reads is scoped to the run, warmup
+        // included, and outcomes opened only for the measured phase left every warmup row without its client
+        // request (mixed smoke of 16 September: 23,747 unexplained rows). Rows carry their phase, so nothing is mixed.
+        OutcomeLog.open();
         log("warmup %d min…".formatted(WARMUP_MIN));
         ScheduledExecutorService warmupTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-warmup"));
         executors.add(warmupTicker);
@@ -302,7 +306,6 @@ public final class SoakScenario {
         // ── measured soak (fresh ticker; exactness asserts DELTAS against the baseline) ──
         synchronized (latencies) { latencies.reset(); }
         statusCounts.clear(); cacheHeaderCounts.clear(); cohortCounts.clear(); nonCancelFailures.set(0);
-        OutcomeLog.open();
         Instant soakStart = Instant.now();
         log("soak %d min…".formatted(SOAK_MIN));
         ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-ticker"));

@@ -31,6 +31,20 @@ class ClientOutcomeRecordTest {
     }
 
     @Test
+    @DisplayName("the error code is read from a streamed refusal too, whose body arrives SSE-framed")
+    void streamedRefusalsYieldTheirErrorCode() {
+        // Mixed smoke of 16 September: a stream refused with 503 answered `data:{"error":{...}}`. Parsed as plain
+        // JSON that is "(unparsed)", so a stream shed before admission would read as an unexplained missing
+        // settlement instead of the documented refusal it was.
+        String json = "{\"error\":{\"message\":\"Gateway is at capacity\",\"type\":\"overloaded_error\",\"code\":\"overloaded\"}}";
+        assertThat(FaultScenario.errorCode(json)).isEqualTo("overloaded");
+        assertThat(FaultScenario.errorCode("data:" + json + "\n\n")).isEqualTo("overloaded");
+        assertThat(FaultScenario.errorCode("data: " + json + "\n\ndata: [DONE]\n\n")).isEqualTo("overloaded");
+        assertThat(FaultScenario.errorCode("data: not json\n\n")).isEqualTo("(unparsed)");
+        assertThat(FaultScenario.errorCode(null)).isEqualTo("(empty)");
+    }
+
+    @Test
     @DisplayName("the header names every column the reconciliation joins on")
     void headerCarriesTheJoinKeyAndOutcome() {
         assertThat(FaultScenario.CLIENT_OUTCOME_HEADER.split(",", -1))

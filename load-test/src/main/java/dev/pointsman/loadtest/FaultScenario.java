@@ -420,8 +420,14 @@ public final class FaultScenario {
 
     static String errorCode(String body) {
         if (body == null) return "(empty)";
+        String text = body.strip();
+        // A refused STREAM answers with its error as one SSE event (`data:{"error":...}`), not a bare JSON body.
+        if (text.startsWith("data:")) {
+            int end = text.indexOf('\n');
+            text = (end < 0 ? text.substring(5) : text.substring(5, end)).strip();
+        }
         try {
-            JsonNode error = SoakScenario.JSON.readTree(body).get("error");
+            JsonNode error = SoakScenario.JSON.readTree(text).get("error");
             if (error != null && error.get("code") != null) return error.get("code").asText();
         } catch (Exception notJson) {
             // fall through: the body is the evidence either way
