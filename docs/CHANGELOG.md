@@ -4,6 +4,18 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Every completed stream settles; none keeps its budget reservation
+
+Caller-visible on budgeted streaming requests. About one stream in two hundred that the caller read to `[DONE]` was
+never settled: no usage row, and the budget kept the request's full reservation (the prompt estimate plus the default
+output estimate) instead of the call's real cost. A caller's budget therefore ran down faster than its recorded spend
+- by about $0.35 across 30,000 streams in a ten-minute mixed-workload run. The settlement read the response status
+after the stream had already handed the response back to the servlet container, lost that race to the container
+recycling it, and stopped before settling; the error was dropped without a log line. The status is now recorded when
+it is set, and a settlement that fails for any other reason is logged with the request's ids and counted
+(`gateway.stream.settlement.failures`). Introduced by the unreleased streaming-dispatch settlement change on this
+branch; no released version carried it.
+
 ## Unreleased — Budgeted traffic recovers in seconds after a counter-store outage, not at the next store check
 
 Caller-visible on budgeted requests once the counter Redis starts answering again. The budget fence's store

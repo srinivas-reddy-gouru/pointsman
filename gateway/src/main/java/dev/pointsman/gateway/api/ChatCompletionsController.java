@@ -1254,6 +1254,13 @@ public class ChatCompletionsController {
         // D-A5: the terminal error, read by doFinally (which receives only the signal type).
         final java.util.concurrent.atomic.AtomicReference<Throwable> streamError =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        // The status the client received, as the request's own callbacks set it. doFinally must not read servletResponse:
+        // it runs after the terminal consumer called emitter.complete(), which hands the response back to the container,
+        // and reading it there raced Tomcat recycling it. When the race was lost the settlement threw before anything
+        // ran and Reactor dropped the error (mixed smoke of 16 September: 143 of 30,001 completed streams with no ledger
+        // row, no settled dispatch and their budget reservation still held). Pinned by StreamSettlementResponseGuardTest.
+        final java.util.concurrent.atomic.AtomicInteger clientStatusSet =
+                new java.util.concurrent.atomic.AtomicInteger(servletResponse.getStatus());
         Disposable subscription = streamFlux
                 .doOnNext(accumulator::add)
                 .doOnError(streamError::set)
@@ -1299,8 +1306,8 @@ public class ChatCompletionsController {
                     // send that left or may have left is charged; a stream whose every send was proven NOT_SENT is
                     // refunded below and still writes its request row.
                     boolean unsettled = assembled == null && routing.possiblyDelivered();
-                    // The onError consumer ran before this and set the mapped status while still uncommitted.
-                    int clientStatus = servletResponse.getStatus();
+                    // The onError consumer ran before this and recorded the mapped status it set while uncommitted.
+                    int clientStatus = clientStatusSet.get();
                     long unsettledPrompt = unsettled ? admittedPrompt(request, routing) : 0L;
                     if (unsettled) {
                         String attemptedModel = routing.startedStreamModel() != null
@@ -1369,6 +1376,15 @@ public class ChatCompletionsController {
                                     null, null, null, "UNKNOWN", null));
                         }
                     }
+                    } catch (RuntimeException settlementFailure) {
+                        // A settlement that throws here is otherwise invisible: Reactor drops errors raised in doFinally,
+                        // without the request's context. It leaves a request unsettled and a reservation held, so it
+                        // must be loud and attributable. MDC is deliberately not restored here; the ids are explicit.
+                        meters.counter("gateway.stream.settlement.failures").increment();
+                        log.error("[stream] settlement FAILED ({}) trace={} request={}: the request may be unsettled and "
+                                        + "its budget reservation held", signalType, streamTraceId,
+                                routing.requestIdentity() == null ? null : routing.requestIdentity().requestId(),
+                                settlementFailure);
                     } finally {
                         if (slot != null) slot.release();
                     }
@@ -1432,6 +1448,7 @@ public class ChatCompletionsController {
                                     var typed = ex instanceof dev.pointsman.gateway.exception.GatewayException ge
                                             ? ge : exceptionMapper.map("gateway", request.model(), ex);
                                     servletResponse.setStatus(typed.getHttpStatus());
+                                    clientStatusSet.set(typed.getHttpStatus());
                                 }
                                 sendInBandErrorAndComplete(emitter, request, ex);
                             } finally {
