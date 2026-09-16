@@ -131,6 +131,30 @@ expect_match "samples: spend sums executed during the fault"          "$(run_sam
 expect_match "samples: pool fully checked out with no waiter sampled" "$(run_samples s_occupied)" "fully checked out"
 expect_match "samples: spend-query counters unreadable"               "$(run_samples s_nodb)"     "went unread"
 
+# ── the sequencer's phase-acceptance rule ────────────────────────────────────────────────────────────────────
+# Reviewed 16 September: the rule accepted ANY child that exited zero, including one that published TERMINAL FAIL
+# or no verdict at all, because the case fell through to `return "${rc:-1}"`. The recorded qualifications were
+# unaffected (their own status files and exit codes genuinely say PASS), but the sequencer's protection for
+# future runs was not there. These five cases are the ones that distinguish the rule from the bug.
+say() { :; }   # phase_verdict logs through say(); silence it here
+# shellcheck disable=SC1090
+. <(awk '/^phase_verdict\(\) \{/,/^\}/' overnight.sh)
+check_verdict() {   # check_verdict <label> <child rc> <status file contents> <expected exit>
+  local d got; d="$(mktemp -d)"
+  if [ -n "$3" ]; then printf '%s\n' "$3" > "$d/status"; else : > "$d/status"; fi
+  phase_verdict "$d" "$2" fixture; got=$?
+  rm -rf "$d"
+  if [ "$got" = "$4" ]; then note "$1" "ok"
+  else note "$1" "FAIL - returned $got, wanted $4"; failures=$((failures + 1)); fi
+}
+check_verdict "acceptance: exit 0 + TERMINAL PASS accepted"          0 "TERMINAL PASS rc=0 all gates passed" 0
+check_verdict "acceptance: exit 0 + NO verdict rejected"             0 "" 47
+check_verdict "acceptance: exit 0 + TERMINAL FAIL rejected"          0 "TERMINAL FAIL rc=1 a gate failed" 48
+check_verdict "acceptance: exit 0 + TERMINAL ERROR rejected"         0 "TERMINAL ERROR rc=15 cleanup failed" 48
+check_verdict "acceptance: exit 0 + contradictory verdicts rejected" 0 "TERMINAL PASS rc=0 a
+TERMINAL FAIL rc=1 b" 46
+check_verdict "acceptance: nonzero exit is never a pass"             3 "TERMINAL PASS rc=0 all gates passed" 3
+
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"
   exit 1

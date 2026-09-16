@@ -175,12 +175,35 @@ run_phase() {   # run_phase <name> <deadline_min> <command...>
   say "  $name ${terminal:-<no terminal line published>}"
   grep -E 'FAULT RESULT|GATE FAILED|VERDICT|SOAK RESULT' "$e"/*.log 2>/dev/null | sed -e 's/^.*[]] //' | head -12 \
     | while read -r l; do say "    $l"; done
-  # A phase passes only if BOTH its exit code and its own published verdict agree. A zero exit with no terminal
-  # line is not a pass: it means the driver died before verifying cleanup.
+  phase_verdict "$e" "$rc" "$name"
+}
+
+# THE ACCEPTANCE RULE, extracted so it can be tested without spawning a child. A phase passes only if BOTH its
+# exit code and its own published verdict agree - and this used to SAY exactly that while doing the opposite: the
+# case matched only TERMINAL PASS and then fell through to `return "${rc:-1}"`, which returns SUCCESS for any
+# child that exited zero. A run that published TERMINAL FAIL, or none at all because the driver died before
+# verifying cleanup, was accepted as a pass. The comment asserting the rule sat two lines above the code breaking
+# it, which is why this now has fixtures rather than a comment.
+#
+# 46 = contradictory or duplicate verdicts (the contract allows exactly one, published last)
+# 47 = exited zero without publishing a verdict
+# 48 = exited zero but published a non-PASS verdict
+phase_verdict() {   # phase_verdict <evidence dir> <child rc> <name>
+  local e="$1" rc="$2" name="${3:-phase}" verdicts terminal
+  verdicts="$(grep -c '^TERMINAL ' "$e/status" 2>/dev/null)" || verdicts=0
+  case "$verdicts" in ''|*[!0-9]*) verdicts=0 ;; esac
+  terminal="$(grep -m1 '^TERMINAL ' "$e/status" 2>/dev/null)"
+  if [ "$verdicts" -gt 1 ]; then
+    # The first line is not authoritative over a contradicting second, so neither is trusted.
+    say "  $name REJECTED: $verdicts terminal lines published; the contract allows exactly one"
+    return 46
+  fi
+  [ "$rc" -ne 0 ] && return "$rc"
   case "$terminal" in
-    "TERMINAL PASS "*) [ "$rc" -eq 0 ] && return 0 ;;
+    "TERMINAL PASS "*) return 0 ;;
+    "")  say "  $name REJECTED: exited 0 without publishing a terminal verdict"; return 47 ;;
+    *)   say "  $name REJECTED: exited 0 but published a non-PASS verdict: $terminal"; return 48 ;;
   esac
-  return "${rc:-1}"
 }
 
 # ── preflight ────────────────────────────────────────────────────────────────────────────────────────────────

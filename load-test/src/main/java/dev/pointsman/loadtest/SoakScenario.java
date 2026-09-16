@@ -476,6 +476,13 @@ public final class SoakScenario {
         return heapUsed(base);
     }
 
+    /** A scraped metric, or the string NA when this scrape did not contain it. Never a default that reads as
+     *  a healthy value: an absent gauge and a gauge observed at zero are different facts. */
+    private static String promValue(java.util.Map<String, Double> seen, String key, String format) {
+        Double v = seen.get(key);
+        return v == null ? "NA" : format.formatted(v);
+    }
+
     static long heapUsed(String base) throws Exception {
         String prom = get(base + "/actuator/prometheus");
         long sum = 0;
@@ -491,18 +498,47 @@ public final class SoakScenario {
         try {
             for (String base : List.of(GATEWAY_A, GATEWAY_B)) {
                 String prom = get(base + "/actuator/prometheus");
-                long heap = 0; double gcCount = 0, gcMax = 0, hikariPending = 0, registryVersion = -9;
+                // A METRIC THAT WAS NOT SCRAPED IS NOT A ZERO. hikariPending initialised to 0 and was written as
+                // 0 whether or not the scrape contained it, so "pending was 0 in every sample" could only ever
+                // support "no sample RECORDED a waiter" - not that every sample observed one absent. The file
+                // already knew the difference: registryVersion used -9 as a sentinel. Presence is now tracked per
+                // metric and a missing one is written NA, so an unread gauge can never read as healthy.
+                java.util.Map<String, Double> seen = new java.util.HashMap<>();
+                long heap = 0; boolean heapSeen = false;
                 for (String line : prom.split("\n")) {
                     String v = line.substring(line.lastIndexOf(' ') + 1);
-                    if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) heap += (long) Double.parseDouble(v);
-                    else if (line.startsWith("jvm_gc_pause_seconds_count")) gcCount += Double.parseDouble(v);
-                    else if (line.startsWith("jvm_gc_pause_seconds_max")) gcMax = Math.max(gcMax, Double.parseDouble(v));
-                    else if (line.startsWith("hikaricp_connections_pending")) hikariPending = Math.max(hikariPending, Double.parseDouble(v));
-                    else if (line.startsWith("gateway_registry_version")) registryVersion = Double.parseDouble(v);
+                    if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) {
+                        heap += (long) Double.parseDouble(v); heapSeen = true;
+                    } else if (line.startsWith("jvm_gc_pause_seconds_count")) {
+                        seen.merge("gcCount", Double.parseDouble(v), Double::sum);
+                    } else if (line.startsWith("jvm_gc_pause_seconds_max")) {
+                        seen.merge("gcMax", Double.parseDouble(v), Math::max);
+                    } else if (line.startsWith("hikaricp_connections_pending")) {
+                        seen.merge("hikariPending", Double.parseDouble(v), Math::max);
+                    } else if (line.startsWith("hikaricp_connections_active")) {
+                        seen.merge("hikariActive", Double.parseDouble(v), Math::max);
+                    } else if (line.startsWith("hikaricp_connections_max")) {
+                        seen.merge("hikariMax", Double.parseDouble(v), Math::max);
+                    } else if (line.startsWith("jvm_threads_live_threads")) {
+                        seen.merge("threads", Double.parseDouble(v), Math::max);
+                    } else if (line.startsWith("process_files_open_files")) {
+                        seen.merge("openFds", Double.parseDouble(v), Math::max);
+                    } else if (line.startsWith("gateway_registry_version")) {
+                        seen.put("registryVersion", Double.parseDouble(v));
+                    }
                 }
                 synchronized (promSeries) {
-                    promSeries.add("%d,%s,%d,%.0f,%.3f,%.0f,%.0f".formatted(
-                            System.currentTimeMillis(), base, heap, gcCount, gcMax, hikariPending, registryVersion));
+                    if (promSeries.isEmpty()) {
+                        promSeries.add("epoch_ms,endpoint,heap_bytes,gc_pause_count,gc_pause_max_s,"
+                                + "hikari_pending,hikari_active,hikari_max,threads_live,open_fds,registry_version");
+                    }
+                    promSeries.add("%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s".formatted(
+                            System.currentTimeMillis(), base,
+                            heapSeen ? String.valueOf(heap) : "NA",
+                            promValue(seen, "gcCount", "%.0f"), promValue(seen, "gcMax", "%.3f"),
+                            promValue(seen, "hikariPending", "%.0f"), promValue(seen, "hikariActive", "%.0f"),
+                            promValue(seen, "hikariMax", "%.0f"), promValue(seen, "threads", "%.0f"),
+                            promValue(seen, "openFds", "%.0f"), promValue(seen, "registryVersion", "%.0f")));
                 }
             }
         } catch (Exception e) {
