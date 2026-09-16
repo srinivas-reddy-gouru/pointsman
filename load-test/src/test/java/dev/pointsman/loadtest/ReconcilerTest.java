@@ -178,10 +178,27 @@ class ReconcilerTest {
     }
 
     @Test
-    @DisplayName("MIXED: an aborted sync call settled only as a failure row is UNEXPLAINED, not waved through")
-    void anAbortedSyncCallSettledAsAFailureIsUnexplained(@TempDir Path dir) throws IOException {
+    @DisplayName("MIXED: an aborted sync call the gateway REFUSED, uncharged, is a documented outcome and reconciles")
+    void anAbortedSyncCallThatWasRefusedUnchargedReconciles(@TempDir Path dir) throws IOException {
+        // Mixed smoke 2: five sync calls aborted at 100 ms had been refused 503 budget_recovering while the counter
+        // recovered at startup. The client left before reading the refusal; the gateway still wrote its one refusal
+        // row, charged nothing. The first version of the cohort rule called that unexplained.
         mixedEvidence(dir, List.of(), List.of(),
-                List.of("E6,R6,lts-m-syc-B-6,,UPSTREAM,UNKNOWN,502,provider_error,0.000000,0,false"));
+                List.of("E6,R6,lts-m-syc-B-6,,UPSTREAM,UNKNOWN,503,budget_recovering,0.000000,0,false"));
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.count("sync_cancel_refused_uncharged")).isEqualTo(1);
+        assertThat(report.count("sync_cancel_unexpected_settlement")).isZero();
+    }
+
+    @Test
+    @DisplayName("MIXED: an aborted sync call settled as an ESTIMATE is UNEXPLAINED, not waved through")
+    void anAbortedSyncCallSettledAsAnEstimateIsUnexplained(@TempDir Path dir) throws IOException {
+        // A non-streaming call that keeps running settles on the provider's usage; an estimate there fits no rule.
+        mixedEvidence(dir, List.of(), List.of(),
+                List.of("E6,R6,lts-m-syc-B-6,D6,UPSTREAM,ESTIMATED,200,,0.000004,17,false"),
+                List.of("D6,R6,1,ESTIMATED,200,15,2,0.000004,ESTIMATED"));
         Reconciler.Report report = reconcileMixed(dir);
 
         assertThat(report.qualifies()).isFalse();

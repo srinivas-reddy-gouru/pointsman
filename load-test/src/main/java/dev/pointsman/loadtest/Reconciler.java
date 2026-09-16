@@ -737,7 +737,8 @@ public final class Reconciler {
      *       settles UPSTREAM with OBSERVED usage - or as a COALESCED follower of an identical in-flight call;</li>
      *   <li>a stream the client left after its first chunk settles ESTIMATED (partial answer, no usage) or, when the
      *       usage chunk had already been read upstream, OBSERVED;</li>
-     *   <li>a non-streaming call the client aborted keeps running and settles OBSERVED, once.</li>
+     *   <li>a non-streaming call the client aborted keeps running and settles OBSERVED, once - unless the gateway had
+ *       already refused it, in which case its one row is the uncharged refusal.</li>
      * </ul>
      *
      * A settlement outside its cohort's documented outcomes is a VIOLATION; one the rules do not cover at all is
@@ -758,6 +759,7 @@ public final class Reconciler {
         report.declare("stream_cancel_settled_estimated", NOTE);
         report.declare("stream_cancel_completed_before_disconnect", NOTE);
         report.declare("sync_cancel_settled_observed", NOTE);
+        report.declare("sync_cancel_refused_uncharged", NOTE);
 
         for (Map<String, String> c : clients) {
             MixedWorkload.Cohort cohort = MixedWorkload.Cohort.ofCode(val(c, "cohort"));
@@ -806,6 +808,11 @@ public final class Reconciler {
                             && val(row, "status").equals("200")) {
                         report.add("sync_cancel_settled_observed", NOTE, key);
                         expectCallCost(cost, key, options, report);
+                    } else if (!val(row, "status").equals("200") && !charged(cost)) {
+                        // Refused or failed before the provider answered; the client left before reading it. The
+                        // gateway's one request row for a refusal is uncharged, whatever the caller did next.
+                        report.add("sync_cancel_refused_uncharged", NOTE, key + " status=" + val(row, "status")
+                                + " error_type=" + orNone(val(row, "error_type")));
                     } else {
                         report.add("sync_cancel_unexpected_settlement", UNEXPLAINED, key + " status=" + val(row, "status")
                                 + " error_type=" + orNone(val(row, "error_type")));
