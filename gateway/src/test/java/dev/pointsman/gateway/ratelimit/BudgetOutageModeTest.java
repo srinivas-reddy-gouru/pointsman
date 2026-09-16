@@ -11,27 +11,25 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * G10 (September 2026 review, ruling R9): when the counter store errors, admission falls through
- * to the ledger oracle - which can answer for the credential, the principal and the derived app
- * and org scopes, and returns null for an authored deep scope, the platform ceiling and any model-
- * or session-keyed cap. Those were skipped and counted, and a request with no answerable cap left
- * was admitted: "under budget" where the truth was "nothing was checked".
+ * The budget gate when the counter store has errored (September 2026 review G10, ruling R9; review of the 15 September
+ * stores smoke).
  *
- * <p>That behaviour is unchanged and is now named {@code allow}. The default is {@code deny},
- * which refuses with a retryable 503 rather than admitting spend it cannot verify - and bites
- * ONLY when a cap actually applies and cannot be proved, so unbudgeted traffic is untouched
- * during an outage. See {@link BudgetFailureMode} for why the default differs from the majority
- * default for RATE limits, which fail open here as everywhere.
+ * <p>{@code deny}, the default, decides on the enforcing cost caps the engine resolved from the in-memory rule snapshot
+ * and NEVER reads the ledger: a historical balance is not a reservation, so it could never admit a capped request, and
+ * reading it during an outage held every pooled database connection in a stalled soak gateway. Any enforcing cap
+ * refuses with a 503, unknown applicability refuses, and only traffic with no enforcing cap passes. {@code allow} admits
+ * on the ledger estimate, through a bound on concurrent ledger reads. Rate limits fail open in both.
  */
 class BudgetOutageModeTest {
 
@@ -41,20 +39,23 @@ class BudgetOutageModeTest {
 
     private static final IdentityBundle BUNDLE = TestBundles.expiringAt(null);
 
-    private RequestBudgetGate gate(boolean storeErrored, BudgetFailureMode mode) {
+    private RequestBudgetGate gate(boolean storeErrored, BudgetFailureMode mode, int enforcingCaps) {
+        return gate(storeErrored, mode, enforcingCaps, new Semaphore(4));
+    }
+
+    private RequestBudgetGate gate(boolean storeErrored, BudgetFailureMode mode, int enforcingCaps, Semaphore ledger) {
         when(snapshot.isPriced(anyString())).thenReturn(true);
         when(snapshot.cost(anyString(), org.mockito.ArgumentMatchers.anyInt(),
                 org.mockito.ArgumentMatchers.anyInt())).thenReturn(new BigDecimal("0.01"));
         return new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE), meters,
                 BUNDLE, Requirements.none(), snapshot, 100, 50, Optional.empty(),
                 null, RuleCostVerdict.UNSPOKEN, storeErrored, oracle,
-                null, null, null, null, mode);
+                null, null, null, null, mode, enforcingCaps, ledger);
     }
 
     private void oracleSays(boolean withinAnswerable, int unanswerable) {
         when(oracle.prove(any(), any(), anyString(), any()))
                 .thenReturn(new BudgetOracle.Proof(withinAnswerable, unanswerable));
-        when(oracle.withinBudget(any(), any(), anyString(), any())).thenReturn(withinAnswerable);
     }
 
     private double failClosedActive() {
@@ -66,17 +67,16 @@ class BudgetOutageModeTest {
     @DisplayName("allow: an over-cap deep scope the ledger cannot read is skipped and the request admitted")
     void allowAdmitsWhatItCannotProve() {
         oracleSays(true, 1);
-        assertThat(gate(true, BudgetFailureMode.ALLOW).reserve("gpt-4o-mini").allowed())
-                .as("the behaviour before this review, now under a name that admits what it is")
+        assertThat(gate(true, BudgetFailureMode.ALLOW, 1).reserve("gpt-4o-mini").allowed())
+                .as("the behaviour before the review, under a name that admits what it is")
                 .isTrue();
         assertThat(failClosedActive()).as("and the degraded state is visible to an operator").isEqualTo(1.0);
     }
 
     @Test
-    @DisplayName("deny: the same request is refused with a 503 that is not the budget's 402")
-    void denyRefusesWhatItCannotProve() {
-        oracleSays(true, 1);
-        assertThatThrownBy(() -> gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini"))
+    @DisplayName("deny: an enforcing cap refuses with a 503 that is not the budget's 402, and the ledger is never read")
+    void denyRefusesAnEnforcingCapWithoutReadingTheLedger() {
+        assertThatThrownBy(() -> gate(true, BudgetFailureMode.DENY, 2).reserve("gpt-4o-mini"))
                 .isInstanceOf(BudgetUnverifiableException.class)
                 .satisfies(e -> {
                     BudgetUnverifiableException b = (BudgetUnverifiableException) e;
@@ -87,36 +87,35 @@ class BudgetOutageModeTest {
                             .isFalse();
                 })
                 .hasMessageContaining("cannot be verified");
+        verifyNoInteractions(oracle);
         assertThat(failClosedActive()).as("still counted: the degraded state is visible in both modes").isEqualTo(1.0);
         assertThat(meters.counter("pointsman.budget.unverifiable_refusals").count()).isEqualTo(1.0);
     }
 
     @Test
-    @DisplayName("deny: readable historical spend is not an atomic reservation")
-    void denyRefusesEvenReadableCaps() {
-        oracleSays(true, 0);
-        assertThatThrownBy(() -> gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini"))
+    @DisplayName("deny: traffic with no enforcing spend cap passes, and the ledger is never read")
+    void denyStillAdmitsTrafficWithNoEnforcingCap() {
+        assertThat(gate(true, BudgetFailureMode.DENY, 0).reserve("gpt-4o-mini").allowed()).isTrue();
+        verifyNoInteractions(oracle);
+    }
+
+    @Test
+    @DisplayName("deny: when applicability could not be established the request fails closed")
+    void denyFailsClosedWhenApplicabilityIsUnknown() {
+        assertThatThrownBy(() -> gate(true, BudgetFailureMode.DENY, -1).reserve("gpt-4o-mini"))
                 .isInstanceOf(BudgetUnverifiableException.class);
+        verifyNoInteractions(oracle);
     }
 
     @Test
-    void denyStillAdmitsTrafficWithNoApplicableCap() {
-        when(oracle.prove(any(), any(), anyString(), any()))
-                .thenReturn(new BudgetOracle.Proof(true, 0, 0));
-        assertThat(gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini").allowed()).isTrue();
-    }
-
-    @Test
-    @DisplayName("deny: an over-cap AND unreadable mix is the 402, not the 503 - being over wins")
-    void anOverCapWinsOverUnverifiability() {
-        // The ordering the review pass found untested: withinAnswerable=false says the caller IS
-        // over a cap the ledger could read, which is a money stop the 402 already names. The 503
-        // is for "cannot tell", so it must not swallow a cap that actually spoke.
-        oracleSays(false, 2);
-        assertThat(gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini").allowed()).isFalse();
-        assertThat(meters.find("pointsman.budget.unverifiable_refusals").counter())
-                .as("no 503 was raised: the caller is over budget, which is not an outage")
-                .isNull();
+    @DisplayName("deny: a caller already over a readable cap gets the outage's 503, not the ledger's 402")
+    void denyRefusesAnOverCapAsTheOutageNotTheLedgersDenial() {
+        // Changed by the review of the stores smoke: this used to read the ledger to return a 402. Telling "over" from
+        // "cannot tell" is exactly the historical read that is gone, and under deny it could never admit anyway.
+        oracleSays(false, 0);
+        assertThatThrownBy(() -> gate(true, BudgetFailureMode.DENY, 1).reserve("gpt-4o-mini"))
+                .isInstanceOf(BudgetUnverifiableException.class);
+        verifyNoInteractions(oracle);
     }
 
     @Test
@@ -128,28 +127,41 @@ class BudgetOutageModeTest {
                 BudgetFailureMode.DENY);
         when(snapshot.isPriced(anyString())).thenReturn(true);
         assertThatThrownBy(() -> noOracle.reserve("gpt-4o-mini"))
-                .as("nothing can be proved, so it is the same condition, not a different one")
+                .as("the short constructor carries no resolved caps: unknown applicability fails closed")
                 .isInstanceOf(BudgetUnverifiableException.class);
     }
 
     @Test
-    @DisplayName("an answerable cap that is genuinely over is a denial in both modes, not a 503")
-    void anOverCapIsStillADenialNotAnOutage() {
+    @DisplayName("allow: an answerable cap that is genuinely over is a denial, not a 503")
+    void allowStillDeniesAnAnswerableCapThatIsOver() {
         oracleSays(false, 0);
-        for (BudgetFailureMode mode : BudgetFailureMode.values()) {
-            assertThat(gate(true, mode).reserve("gpt-4o-mini").allowed())
-                    .as("%s: the caller IS over budget, which the 402 path already says", mode)
-                    .isFalse();
-        }
+        assertThat(gate(true, BudgetFailureMode.ALLOW, 1).reserve("gpt-4o-mini").allowed())
+                .as("the caller IS over budget, which the 402 path already says")
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("allow: ledger reads are bounded - with no permit free the request is the outage's 503, unread")
+    void allowLedgerReadsAreBoundedAndOverflowIsTheOutage() {
+        oracleSays(true, 0);
+        Semaphore none = new Semaphore(0);
+        assertThatThrownBy(() -> gate(true, BudgetFailureMode.ALLOW, 1, none).reserve("gpt-4o-mini"))
+                .isInstanceOf(BudgetUnverifiableException.class);
+        verifyNoInteractions(oracle);
+        assertThat(meters.counter("pointsman.budget.ledger_fallback_saturated").count()).isEqualTo(1.0);
+
+        Semaphore one = new Semaphore(1);
+        assertThat(gate(true, BudgetFailureMode.ALLOW, 1, one).reserve("gpt-4o-mini").allowed()).isTrue();
+        assertThat(one.availablePermits()).as("the permit is returned after the read").isEqualTo(1);
     }
 
     @Test
     @DisplayName("a healthy store is untouched by the property: the whole thing is inert on the normal path")
     void aHealthyStoreNeverConsultsTheOracle() {
         for (BudgetFailureMode mode : BudgetFailureMode.values()) {
-            assertThat(gate(false, mode).reserve("gpt-4o-mini").allowed()).isTrue();
+            assertThat(gate(false, mode, 1).reserve("gpt-4o-mini").allowed()).isTrue();
         }
-        org.mockito.Mockito.verifyNoInteractions(oracle);
+        verifyNoInteractions(oracle);
         assertThat(failClosedActive()).as("nothing degraded, nothing counted").isZero();
     }
 }

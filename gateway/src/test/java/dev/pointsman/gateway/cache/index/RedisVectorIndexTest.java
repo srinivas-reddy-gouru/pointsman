@@ -90,6 +90,18 @@ class RedisVectorIndexTest {
 
     // ── tests ─────────────────────────────────────────────────────────────────────
 
+    /** The document guard reads this count; it must follow writes and deletes. */
+    @Test
+    void documentCountFollowsWritesAndDeletes() {
+        assertThat(index.documentCount()).isZero();
+        index.upsert("t:sem:text", "id1", basis(0), Map.of(), TTL);
+        index.upsert("t:sem:text", "id2", basis(1), Map.of(), TTL);
+        index.upsert("u:sem:text", "id3", basis(2), Map.of(), TTL);
+        await().atMost(Duration.ofSeconds(5)).until(() -> index.documentCount() == 3);
+        index.deleteByPrefix("t:");
+        await().atMost(Duration.ofSeconds(5)).until(() -> index.documentCount() == 1);
+    }
+
     @Test
     void exactVectorMatchesAboveThreshold() {
         float[] a = basis(0);

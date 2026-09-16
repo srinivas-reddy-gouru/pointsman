@@ -83,6 +83,19 @@ public class RequestAdmission {
 
     /** R9: the budget's posture when spend cannot be proved during a counter-store outage. */
     private final dev.pointsman.gateway.ratelimit.BudgetFailureMode budgetFailureMode;
+
+    /** Bounds concurrent ledger reads gateway-wide while the counter store is errored and failure-mode is allow (see
+     *  RequestBudgetGate#failClosedAdmit and {@link #advisoryBalance}). Replaced by the configured size at startup. */
+    private java.util.concurrent.Semaphore ledgerFallbackReads =
+            new java.util.concurrent.Semaphore(dev.pointsman.gateway.ratelimit.RequestBudgetGate.DEFAULT_LEDGER_FALLBACK_READS);
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setLedgerFallbackMaxConcurrent(@Value("${pointsman.budget.ledger-fallback-max-concurrent:4}") int permits) {
+        if (permits < 1) {
+            throw new IllegalArgumentException("pointsman.budget.ledger-fallback-max-concurrent must be positive");
+        }
+        this.ledgerFallbackReads = new java.util.concurrent.Semaphore(permits);
+    }
     private final ObjectProvider<ConcurrencyDimension> concurrencyDimension;
     private final ObjectProvider<BudgetOracle> budgetOracle;
     private final ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor;
@@ -533,7 +546,8 @@ public class RequestAdmission {
         BudgetOracle oracle = budgetOracle.getIfAvailable();
         java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
                 ? ruleCount.budgetRemaining()
-                : advisoryTightestRemaining(oracle, bundle, scopePath, meters);
+                : advisoryBalance(ruleCount.costVerdict(), ruleCount.storeErrored(), budgetFailureMode,
+                        ledgerFallbackReads, oracle, bundle, scopePath, meters);
         // The model-keyed recheck consults the engine for any arm whose model differs from what
         // admission already resolved: a group's EVERY arm (admission saw null), and a Target's
         // LADDER HOPS. The admission model itself is skipped: reserved once.
@@ -541,10 +555,55 @@ public class RequestAdmission {
         return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
                 estPrompt, estOutput, tightest, tracing, ruleCount.costVerdict(),
                 ruleCount.storeErrored(), oracle, limitRuleEngine, scopePath, admissionModel, sessionId,
-                budgetFailureMode);
+                budgetFailureMode, ruleCount.enforcingCostCaps(), ledgerFallbackReads);
     }
 
     static final String ADVISORY_READ_FAILURES = "pointsman.budget.advisory_read_failures";
+    static final String ADVISORY_READ_SKIPPED = "pointsman.budget.advisory_read_skipped";
+
+    /**
+     * The advisory balance, outage-aware (review of the 15 September stores smoke). With the counter store errored,
+     * {@code deny} never reads the ledger - the read decides nothing, and each one held a pooled connection while the
+     * gateway refused anyway - and {@code allow} reads it only with a permit from the gateway-wide ledger fallback bound,
+     * never waiting for one. A healthy store reads as before.
+     */
+    static java.util.Optional<BigDecimal> advisoryBalance(
+            dev.pointsman.gateway.ratelimit.RuleCostVerdict verdict, boolean storeErrored,
+            dev.pointsman.gateway.ratelimit.BudgetFailureMode mode, java.util.concurrent.Semaphore ledgerFallback,
+            BudgetOracle oracle, IdentityBundle bundle, dev.pointsman.gateway.core.scope.ScopePath scopePath,
+            MeterRegistry meters) {
+        // A REQUEST THAT IS ALREADY REFUSING READS NOTHING. FENCED and REFUSE are decided before this
+        // runs and no historical sum can overturn either; the read would only decorate a body the
+        // caller never receives. THE FENCED PATH IS THE ONE THAT ESCAPED the September stores review:
+        // storeErrored was false (the store answered - it answered that its balance cannot be believed),
+        // so this fell through to the unbounded read and put month-long spend sums back on the admission
+        // path for the whole window between a counter recovering and its store checks passing.
+        if (verdict == dev.pointsman.gateway.ratelimit.RuleCostVerdict.FENCED
+                || verdict == dev.pointsman.gateway.ratelimit.RuleCostVerdict.REFUSE) {
+            meters.counter(ADVISORY_READ_SKIPPED, "reason", "refusing").increment();
+            return java.util.Optional.empty();
+        }
+        if (storeErrored && mode == dev.pointsman.gateway.ratelimit.BudgetFailureMode.DENY) {
+            meters.counter(ADVISORY_READ_SKIPPED, "reason", "deny").increment();
+            return java.util.Optional.empty();
+        }
+        // EVERY advisory read takes a permit, breaker state included, and never waits for one. This is
+        // an optional balance for a 402 body and the affordability filter: it must never be able to
+        // occupy the connection pool that identity resolution needs. The HEALTHY path was unbounded
+        // before, and that is what exhausted the pool during WARMUP - before any fault was injected -
+        // while capped counters were still initialising against a five-million-row ledger (fault runs,
+        // 16 September: total=20, active=20, idle=0, waiting=202, and both gateways then refused every
+        // request, capped and uncapped alike, at the auth filter).
+        if (!ledgerFallback.tryAcquire()) {
+            meters.counter(ADVISORY_READ_SKIPPED, "reason", "bounded").increment();
+            return java.util.Optional.empty();
+        }
+        try {
+            return advisoryTightestRemaining(oracle, bundle, scopePath, meters);
+        } finally {
+            ledgerFallback.release();
+        }
+    }
 
     /**
      * The ADVISORY balance for a request that reserved no cost counter - best-effort, for the 402 body

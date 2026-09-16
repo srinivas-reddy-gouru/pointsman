@@ -240,6 +240,71 @@ class LedgerBudgetOracleTest {
                 .as("the fix must not turn the oracle into a wall").isTrue();
     }
 
+    /**
+     * THE TOTAL BUDGET FOR ONE ADVISORY READ, which is a different bound from the per-query timeout on the spend
+     * sums and is the one an operator controls. Four caps mean four queries, so a one-second per-query ceiling
+     * still permits a multi-second advisory operation - and this read is best-effort (a 402 body, the
+     * affordability filter), never the gate, so it gives up rather than spending more of the connection pool.
+     *
+     * <p>Written because a mutation disabling the deadline SURVIVED the rest of the suite: the budget was
+     * validated and defaulted, but nothing asserted it ever fired.
+     */
+    @Test
+    @DisplayName("an exhausted advisory budget returns no balance rather than finishing the read, and is counted")
+    void anExhaustedAdvisoryBudgetReturnsNoBalance() {
+        UUID orgId = UUID.randomUUID();
+        record(orgId, null, "60.00", Instant.now());
+        seedBudgetRule("org", orgId, "100.00");
+
+        // A CONTROLLED CLOCK, not a race against the machine. The first version gave the oracle a 1 ms budget and
+        // relied on a real Postgres round trip taking longer than that - true on this host, but a timing
+        // assumption, not a decision test. This advances the clock past the budget deterministically: the read
+        // must give up whatever the hardware does. (Real cancellation and connection release are a different
+        // question, and this does not speak to them.)
+        java.util.concurrent.atomic.AtomicLong nanos = new java.util.concurrent.atomic.AtomicLong();
+        LedgerBudgetOracle bounded = new LedgerBudgetOracle(usageEvents, limitRules, java.time.Clock.systemUTC(),
+                meters, 50L, () -> nanos.getAndAdd(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(40)));
+
+        assertThat(bounded.tightestRemaining(orgBundle(orgId), mirrorPath(orgBundle(orgId))))
+                .as("an advisory balance is optional; an unbounded one is not")
+                .isEmpty();
+        assertThat(meters.find(LedgerBudgetOracle.BUDGET_EXCEEDED).counter())
+                .as("giving up is counted, never silent")
+                .isNotNull();
+        assertThat(meters.find(LedgerBudgetOracle.BUDGET_EXCEEDED).counter().count()).isEqualTo(1.0);
+    }
+
+    /**
+     * THE CHECK BEFORE RETURNING, which the test above never reaches: with a fixed increment the in-loop check
+     * fires first, so a sum that starts inside the budget and finishes outside it was free to hand back a balance.
+     * A scripted clock puts the read exactly there - inside the budget when the sum starts, past it when the sum
+     * returns.
+     *
+     * <p>The fallback reading is 0, deliberately: if this fixture ever resolves more caps than the script expects,
+     * the extra readings look EARLY, the oracle answers a value, and the test fails. An assumption about call
+     * counts should break the test, not quietly satisfy it.
+     */
+    @Test
+    @DisplayName("a sum that finishes after the budget hands back nothing, rather than a balance it did not buy")
+    void aLateFinalSumReturnsNoBalance() {
+        UUID orgId = UUID.randomUUID();
+        record(orgId, null, "60.00", Instant.now());
+        seedBudgetRule("org", orgId, "100.00");
+
+        java.util.Iterator<Long> readings = List.of(
+                0L,                                                          // deadline = 0 + 100 ms
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(10),      // before the sum: inside the budget
+                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500))     // after the sum: well past it
+                .iterator();
+        LedgerBudgetOracle bounded = new LedgerBudgetOracle(usageEvents, limitRules, java.time.Clock.systemUTC(),
+                meters, 100L, () -> readings.hasNext() ? readings.next() : 0L);
+
+        assertThat(bounded.tightestRemaining(orgBundle(orgId), mirrorPath(orgBundle(orgId))))
+                .as("the unbounded oracle answers 40.00 for this same fixture")
+                .isEmpty();
+        assertThat(meters.find(LedgerBudgetOracle.BUDGET_EXCEEDED).counter().count()).isEqualTo(1.0);
+    }
+
     @Test
     @DisplayName("the tightest-remaining surface sees the rules-door budget too")
     void tightestRemainingSeesTheRulesDoorBudget() {

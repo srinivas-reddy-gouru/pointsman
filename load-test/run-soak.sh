@@ -8,7 +8,8 @@
 #                     waiter must never see PASS while cleanup is unfinished or failing).
 #   exit code         0 only for PASS. 1 = the harness failed a gate; 2 = the harness aborted; 3 = the harness hit its
 #                     deadline; 124 = this driver's timeout; 10-14 = the driver could not set up; 15 = cleanup failed
-#                     (this overrides any run verdict, which the reason still reports).
+#                     (this overrides any run verdict, which the reason still reports); 16 = the store checks never
+#                     passed, so no load was sent.
 #   A waiter polls:   until grep -q '^TERMINAL ' "$EVIDENCE/status"; do sleep 30; done
 #   This run's processes are identified by what it recorded - the harness process group and the gateway PIDs - never by
 #   a machine-wide name match.
@@ -21,8 +22,15 @@
 # fixture with run-fixture-capacity.sh before relying on a gateway run.
 #
 # KNOBS (env): RPS (200) WARMUP_MIN (5) SOAK_MIN (240) JOURNAL (on) OTEL_ENABLED (false) PROJECT (soak)
-#              CPUS_HARNESS (0-3) CPUS_A (4-7) CPUS_B (8-11) CPUS_PG (12-13) CPUS_REDIS (14) CPUS_WIREMOCK (15)
-#              FIXTURE_OVERRIDE (soak-fixture.compose.yml) SAMPLE_SECONDS (5)
+#              CPUS_HARNESS (0-2) CPUS_COUNTER_REDIS (3) CPUS_A (4-7) CPUS_B (8-11) CPUS_PG (12-13) CPUS_REDIS (14)
+#              CPUS_WIREMOCK (15) FIXTURE_OVERRIDE (soak-fixture.compose.yml) SAMPLE_SECONDS (5)
+#              STORES_OVERRIDE (soak-stores.compose.yml; "none" = the single shared Redis of every run before 15 September)
+#              CACHE_MAX_DOCUMENTS (200000) CACHE_REDIS_MAXMEMORY (2gb)
+#
+# STORES (15 September four-hour soak: the semantic cache and the budget counters shared one Redis, the cache index grew
+# to 2.3 million documents, that Redis ran out of CPU and both gateways stalled): by default the counters run on a
+# dedicated Redis (noeviction, AOF, fence ACL) and the cache on its own memory-bounded one. Both store checks are
+# enforced, and no load is sent until both gateways report them passing (exit 16 otherwise).
 #              EVIDENCE (required: an empty directory for this run)
 #              DRILL_SKIP_GATEWAY_STOP (drill only: 1 leaves the gateways running so cleanup verification must fail)
 set -uo pipefail
@@ -31,7 +39,16 @@ cd "$(dirname "$0")"
 : "${EVIDENCE:?set EVIDENCE to the evidence directory for this run}"
 RPS="${RPS:-200}"; WARMUP_MIN="${WARMUP_MIN:-5}"; SOAK_MIN="${SOAK_MIN:-240}"
 JOURNAL="${JOURNAL:-on}"; OTEL_ENABLED="${OTEL_ENABLED:-false}"; PROJECT="${PROJECT:-soak}"
-CPUS_HARNESS="${CPUS_HARNESS:-0-3}"; CPUS_A="${CPUS_A:-4-7}"; CPUS_B="${CPUS_B:-8-11}"
+CPUS_HARNESS="${CPUS_HARNESS:-0-2}"; CPUS_COUNTER_REDIS="${CPUS_COUNTER_REDIS:-3}"; CPUS_A="${CPUS_A:-4-7}"; CPUS_B="${CPUS_B:-8-11}"
+STORES_OVERRIDE="${STORES_OVERRIDE:-soak-stores.compose.yml}"; CACHE_MAX_DOCUMENTS="${CACHE_MAX_DOCUMENTS:-200000}"
+CACHE_REDIS_MAXMEMORY="${CACHE_REDIS_MAXMEMORY:-2gb}"
+if [ "$STORES_OVERRIDE" != none ]; then
+  STORE_ENV=(COUNTER_REDIS_PORT=6381 BUDGET_STORE_CHECKS=enforce CACHE_STORE_CHECKS=enforce CACHE_MAX_DOCUMENTS="$CACHE_MAX_DOCUMENTS")
+  HARNESS_REDIS_URI="redis://localhost:6381"
+else
+  STORE_ENV=()
+  HARNESS_REDIS_URI="redis://localhost:6380"
+fi
 CPUS_PG="${CPUS_PG:-12-13}"; CPUS_REDIS="${CPUS_REDIS:-14}"; CPUS_WIREMOCK="${CPUS_WIREMOCK:-15}"
 FIXTURE_OVERRIDE="${FIXTURE_OVERRIDE:-soak-fixture.compose.yml}"; SAMPLE_SECONDS="${SAMPLE_SECONDS:-5}"
 mkdir -p "$EVIDENCE"
@@ -41,7 +58,9 @@ rm -f .gateway-pids
 
 stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
-compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f "$FIXTURE_OVERRIDE" "$@"; }
+compose_files=(-f docker-compose.yml -f "$FIXTURE_OVERRIDE")
+if [ "$STORES_OVERRIDE" != none ]; then compose_files+=(-f "$STORES_OVERRIDE"); fi
+compose() { CACHE_REDIS_MAXMEMORY="$CACHE_REDIS_MAXMEMORY" docker compose -p "$PROJECT" "${compose_files[@]}" "$@"; }
 
 verdict_word=""; verdict_rc=""; verdict_reason=""
 set_verdict() {   # the first verdict stands; cleanup may later override it with ERROR 15
@@ -136,18 +155,26 @@ fail_setup() { set_verdict ERROR "$1" "$2"; finish; exit "$verdict_rc"; }
   echo "arm: RPS=$RPS total alternating gateways, WARMUP_MIN=$WARMUP_MIN SOAK_MIN=$SOAK_MIN, journal=$JOURNAL (one directory per replica), otel=$OTEL_ENABLED"
   echo "fixture: docker-compose.yml + $FIXTURE_OVERRIDE ($(grep -m1 -o 'VERSION [0-9]*' "$FIXTURE_OVERRIDE" 2>/dev/null || echo 'no version line'))"
   echo "placement: harness host JVM (Maven exec, own process group) taskset $CPUS_HARNESS; gateway :8080 host JVM taskset $CPUS_A; gateway :8081 host JVM taskset $CPUS_B; containers postgres $CPUS_PG, redis $CPUS_REDIS, wiremock $CPUS_WIREMOCK"
+  if [ "$STORES_OVERRIDE" != none ]; then
+    echo "stores: $STORES_OVERRIDE ($(grep -m1 -o 'VERSION [0-9]*' "$STORES_OVERRIDE" 2>/dev/null || echo 'no version line')); counter Redis :6381 taskset $CPUS_COUNTER_REDIS (noeviction, AOF, fence ACL); cache Redis :6380 maxmemory $CACHE_REDIS_MAXMEMORY allkeys-lru; budget store checks enforce; cache L2 store checks enforce, max-documents $CACHE_MAX_DOCUMENTS"
+  else
+    echo "stores: one shared Redis :6380 for cache and counters (STORES_OVERRIDE=none)"
+  fi
 } > "$EVIDENCE/facts.txt"
 
 step INFRA
 compose up -d > "$EVIDENCE/infra-up.log" 2>&1 || fail_setup 10 "infra did not start"
 for _ in $(seq 1 60); do
   docker exec "$PROJECT-postgres-1" pg_isready -U postgres > /dev/null 2>&1 \
-    && docker exec "$PROJECT-redis-1" redis-cli ping 2>/dev/null | grep -q PONG && break
+    && docker exec "$PROJECT-redis-1" redis-cli ping 2>/dev/null | grep -q PONG \
+    && { [ "$STORES_OVERRIDE" = none ] || docker exec "$PROJECT-redis-counter-1" redis-cli ping 2>/dev/null | grep -q PONG; } \
+    && break
   sleep 1
 done
 docker update --cpuset-cpus "$CPUS_PG" "$PROJECT-postgres-1" > /dev/null \
   && docker update --cpuset-cpus "$CPUS_REDIS" "$PROJECT-redis-1" > /dev/null \
   && docker update --cpuset-cpus "$CPUS_WIREMOCK" "$PROJECT-wiremock-1" > /dev/null \
+  && { [ "$STORES_OVERRIDE" = none ] || docker update --cpuset-cpus "$CPUS_COUNTER_REDIS" "$PROJECT-redis-counter-1" > /dev/null; } \
   || fail_setup 11 "container pinning failed"
 
 step GATEWAYS
@@ -158,12 +185,35 @@ for stale in out/journal-*; do
   echo "stale journal moved aside: $stale ($(find "$stale" -type f \( -name '*.json' -o -name '*.intent' \) | wc -l) records)" >> "$EVIDENCE/facts.txt"
   mv "$stale" "$EVIDENCE/stale-$(basename "$stale")" || fail_setup 12 "could not move the stale journal $stale aside"
 done
-JOURNAL="$JOURNAL" OTEL_ENABLED="$OTEL_ENABLED" ./run-gateways.sh > "$EVIDENCE/run-gateways.log" 2>&1 \
+env "${STORE_ENV[@]}" JOURNAL="$JOURNAL" OTEL_ENABLED="$OTEL_ENABLED" ./run-gateways.sh > "$EVIDENCE/run-gateways.log" 2>&1 \
   || fail_setup 12 "gateways did not start"
 PA="$(sed -n 1p .gateway-pids)"; PB="$(sed -n 2p .gateway-pids)"
 taskset -a -p -c "$CPUS_A" "$PA" > "$EVIDENCE/taskset-8080.txt" && taskset -a -p -c "$CPUS_B" "$PB" > "$EVIDENCE/taskset-8081.txt" \
   || fail_setup 13 "gateway pinning failed"
 echo "gateway pids: $PA $PB; threads pinned: $(grep -c 'new affinity' "$EVIDENCE/taskset-8080.txt") / $(grep -c 'new affinity' "$EVIDENCE/taskset-8081.txt")" >> "$EVIDENCE/facts.txt"
+
+if [ "$STORES_OVERRIDE" != none ]; then
+  step STORES
+  # Enforced store checks never stop a gateway from booting: a failing counter Redis refuses every budgeted request and
+  # a failing cache Redis stops L2 writes, both silently from a load test's point of view. So no load until both gateways
+  # say, in their own health, that both checks pass and cache writes are admitted.
+  stores_ok=0
+  for _ in $(seq 1 90); do
+    all=1
+    for port in 8080 8081; do
+      curl -s -m 5 "http://localhost:$port/actuator/health" > "$EVIDENCE/health-stores-$port.json" 2>/dev/null || all=0
+      jq -e '.components.budgetStoreChecks.details.passing == true
+             and .components.l2WriteAdmission.details.storeChecksPassing == true
+             and .components.l2WriteAdmission.details.writesAdmitted == true' \
+        "$EVIDENCE/health-stores-$port.json" > /dev/null 2>&1 || all=0
+    done
+    if [ "$all" = 1 ]; then stores_ok=1; break; fi
+    sleep 2
+  done
+  stores_detail="$(jq -c '[.components.budgetStoreChecks.details, .components.l2WriteAdmission.details]' "$EVIDENCE/health-stores-8080.json" 2>/dev/null | cut -c1-400)"
+  [ "$stores_ok" = 1 ] || fail_setup 16 "store checks not passing after 180 s: $stores_detail"
+  echo "store checks passing on both gateways: $stores_detail" >> "$EVIDENCE/facts.txt"
+fi
 
 step COMPILE
 # The harness compiles as its own step: a compile failure is a driver ERROR before any load.
@@ -195,7 +245,7 @@ SAMPLER_PID=$!
 
 # The driver's own ceiling sits past the harness's deadline, so the harness normally reports its own (exit 3).
 DRIVER_LIMIT_MIN=$((WARMUP_MIN + SOAK_MIN + 40))
-RPS="$RPS" WARMUP_MIN="$WARMUP_MIN" SOAK_MIN="$SOAK_MIN" REPEAT_PCT=0 \
+RPS="$RPS" WARMUP_MIN="$WARMUP_MIN" SOAK_MIN="$SOAK_MIN" REPEAT_PCT=0 REDIS_URI="$HARNESS_REDIS_URI" \
   setsid timeout --kill-after=60 "${DRIVER_LIMIT_MIN}m" taskset -c "$CPUS_HARNESS" \
   mvn --no-transfer-progress -q exec:java > "$EVIDENCE/soak.log" 2>&1 &
 HARNESS_PGID=$!

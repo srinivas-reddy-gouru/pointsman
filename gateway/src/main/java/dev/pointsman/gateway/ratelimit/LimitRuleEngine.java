@@ -169,6 +169,8 @@ public class LimitRuleEngine {
         private final AtomicBoolean done = new AtomicBoolean();
         private String wouldRefuse;
         private boolean storeErrored;
+        /** Rule resolution ran to the end, so {@link #costs} is complete. See {@link #enforcingCostCaps}. */
+        private boolean resolutionComplete;
         private long rpmRemaining = Long.MAX_VALUE;
         private long tpmRemaining = Long.MAX_VALUE;
         private long budgetRemainingMicros = Long.MAX_VALUE;
@@ -270,9 +272,23 @@ public class LimitRuleEngine {
         }
 
         /** True when the counter store was unreachable: no verdict exists. Rate limits fail
-         *  OPEN; the budget gate fails CLOSED through the ledger oracle. */
+         *  OPEN; the budget gate fails CLOSED on {@link #enforcingCostCaps}. */
         public boolean storeErrored() {
             return storeErrored;
+        }
+
+        /**
+         * How many ENFORCING cost caps (block, halt, throttle, degrade - not warn) this request resolved, or -1 when
+         * resolution did not complete and applicability is unknown. Decided from the in-memory rule snapshot before the
+         * counter store is touched, so it stays true when the store then fails: under {@code failure-mode=deny} the
+         * budget gate refuses on it without reading the ledger (review of the 15 September stores smoke, where refusals
+         * held every pooled database connection in historical spend sums).
+         */
+        public int enforcingCostCaps() {
+            if (!resolutionComplete) {
+                return -1;
+            }
+            return (int) costs.stream().filter(c -> !"0".equals(c.gateFlag)).count();
         }
 
         /** The cost decision for the budget gate: UNSPOKEN when no cost rule resolved (no
@@ -472,9 +488,10 @@ public class LimitRuleEngine {
                     count.tokens.add(tracked);
                 }
             }
+            count.resolutionComplete = true;   // every applicable counter is known before the store is touched
             reserveOnce(executor, count);
         } catch (Throwable t) {
-            count.storeErrored = true;   // no verdict: rate fails open, budget fails closed via oracle
+            count.storeErrored = true;   // no verdict: rate fails open, budget fails closed on enforcingCostCaps
             meters.counter(ERRORS, "stage", "attempt").increment();
         }
         return count;
@@ -548,6 +565,7 @@ public class LimitRuleEngine {
                     count.tokens.add(tracked);
                 }
             }
+            count.resolutionComplete = true;   // every model-touching counter is known before the store is touched
             if (count.requests.isEmpty() && count.tokens.isEmpty() && count.costs.isEmpty()) {
                 return count;   // no model-touching rule governs this arm: free
             }

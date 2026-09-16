@@ -44,7 +44,7 @@ fi
 COMMON_ENV=(
   POSTGRES_PORT=5434
   REDIS_CACHE_PORT=6380
-  REDIS_COUNTER_PORT=6380
+  REDIS_COUNTER_PORT=${COUNTER_REDIS_PORT:-6380}      # run-soak.sh points this at its dedicated counter Redis
   OPENAI_BASE_URL=http://localhost:8089
   SPRING_AI_ANTHROPIC_BASE_URL=http://localhost:8089
   OLLAMA_BASE_URL=http://localhost:8089
@@ -89,6 +89,16 @@ COMMON_ENV=(
   POINTSMAN_CACHE_ENABLED=${CACHE_ENABLED:-true}
   POINTSMAN_REDIS_ENABLED=${REDIS_ENABLED:-true}
 )
+# Store qualification knobs, passed only when set so an unset run keeps the shipped defaults.
+if [ -n "${BUDGET_STORE_CHECKS:-}" ]; then
+  COMMON_ENV+=(POINTSMAN_BUDGET_FENCE_STORE_CHECKS="$BUDGET_STORE_CHECKS")
+fi
+if [ -n "${CACHE_STORE_CHECKS:-}" ]; then
+  COMMON_ENV+=(POINTSMAN_CACHE_L2_STORE_CHECKS="$CACHE_STORE_CHECKS")
+fi
+if [ -n "${CACHE_MAX_DOCUMENTS:-}" ]; then
+  COMMON_ENV+=(POINTSMAN_CACHE_L2_MAX_DOCUMENTS="$CACHE_MAX_DOCUMENTS")
+fi
 
 # The combination that cannot boot, refused where it is readable rather than 90 seconds later in a
 # health-check timeout. Redis off with the memory vector backend is a legitimate pairing and is

@@ -362,6 +362,104 @@ processes and `dev.pointsman` thread frames. It never stops anything. Launch the
 STATUS=out/soak/status WATCH_PATHS="out/soak" RUN_PIDFILE=out/soak.pid STALL_MINUTES=15 ./watch-run.sh
 ```
 
+Never put a file that something keeps appending to regardless of progress in `WATCH_PATHS`: on 15 September the harness
+log kept receiving "prometheus poll failed" lines for 50 minutes after both gateways had stalled, and the waiter read
+that as progress. Watch the status file, the setup logs and the journal directories (they change only while traffic
+flows).
+
+`run-soak.sh` runs the soak's stores the way production should (`soak-stores.compose.yml`): budget and rate-limit
+counters on a dedicated Redis (`:6381`, `noeviction`, AOF, `redis-counter-users.acl` denying the commands the budget
+fence checks), and the semantic cache on its own Redis with `maxmemory` (`CACHE_REDIS_MAXMEMORY`, default `2gb`) and
+`allkeys-lru`. Both store checks are enforced, the cache document guard is `CACHE_MAX_DOCUMENTS` (default 200,000), and
+no load is sent until both gateways report both checks passing and cache writes admitted (exit 16 otherwise). The load
+generator moves to CPUs 0-2 and the counter Redis takes CPU 3. `STORES_OVERRIDE=none` restores the single shared Redis
+of every earlier run, for comparison only. The lab counter Redis runs with `--protected-mode no` and no password, so its
+port is published on `127.0.0.1` only: every client runs on the test host, and the command-denial ACL is not
+authentication. A production counter Redis sets a password on the `default` user and the gateway sends
+`REDIS_COUNTER_PASSWORD`. Check a Redis the way its clients reach it - through the published port - not with
+`docker exec redis-cli`, which connects over loopback and passes where the gateway is refused.
+
+## Fault qualification (`run-fault.sh`)
+
+A soak fails on any refusal. A fault run REQUIRES refusals of a stated shape while a dependency is broken, and requires
+them to stop when it is fixed, so it has its own driver and its own gates on the same two-replica split-stores stack:
+
+```bash
+EVIDENCE=out/fault-counter-pause FAULT=counter-pause ./run-fault.sh
+EVIDENCE=out/fault-cache-latency FAULT=cache-latency CAPPED_UNDER_FAULT=served ./run-fault.sh
+```
+
+Two identities run side by side for the whole run: the CAPPED key (an organisation budget and a key budget, both
+blocking cost rules) and an UNCAPPED key (an organisation with no budget). The run refuses to start if that second key
+turns out to have a cost rule, because then it could not show fail-open. Before the load, `LEDGER_ROWS` (default
+5,000,000) usage rows are seeded in the current calendar month on the capped identity, so that ANY historical spend sum
+still reaching the admission path is expensive enough to show.
+
+The default is five million because 50,000 was not: the first rehearsal passed at that size while two such paths were
+still open - the FENCED path (the counter store answered, and answered that its balance cannot be believed) and the
+ordinary healthy path during warmup, before any fault was injected. At five million rows each exhausted the twenty-
+connection pool, and a gateway that cannot get a pooled connection cannot resolve an identity, so **both** traffic
+classes were refused 503 at the auth filter - the budgeted one and the uncapped one alike. Seeding small does not make
+the run cheaper; it makes it unable to fail.
+
+The driver owns the schedule and the fault and writes `none`, `active` or `removed` into a marker file; the scenario
+labels every completed request with the marker it saw, so there is one clock rather than two.
+
+| `FAULT` | Injected | What must happen |
+|---|---|---|
+| `counter-pause` | `docker pause` on the counter Redis | capped traffic refuses `503 budget_unverifiable`, bounded (p99 `REFUSAL_P99_MS`, default 1000 ms); uncapped traffic keeps being served; no spend-sum EXECUTIONS and no pool waiters in `samples.csv`; the first capped success comes within `RECOVERY_WITHIN_MS` (default 30 s) of the unpause **on each replica**, with no gateway restart |
+| `counter-latency` | `netem delay NETEM_DELAY_MS` (400 ms) in the counter Redis's network namespace, above its 250 ms command timeout | the same |
+| `cache-latency` | `netem delay CACHE_DELAY_MS` (100 ms) on the cache Redis, above the L2 tier's 50 ms budget | the cache steps aside: both classes stay 2xx (`CAPPED_UNDER_FAULT=served`) |
+| `cache-threshold` | no fault: a small `CACHE_MAX_DOCUMENTS`, then `maxmemory` lowered mid-run | writes close at the cap, eviction brings the index under it, writes reopen - all visible in `samples.csv` |
+
+Recovery is judged in two parts, because it is not instant by design. With `store-checks=enforce` a counter-store outage
+also fails the budget fence's store checks, and budgeted traffic stays refused (`503 budget_recovering`) until a check
+passes. That used to mean the next SCHEDULED check, up to one `POINTSMAN_BUDGET_FENCE_STORE_CHECK_MS` interval away -
+65.6 s in the first five-million-row pause run, and in the latency run budgeted traffic never recovered inside the
+window. The counter breaker closing now asks for a fresh check, so the wait is the check itself rather than the
+schedule: 3.2-4.2 s across four five-million-row runs, on both replicas, with removal timed at both ends of the check
+cycle. The two-part gate stays, because settling is still not instantaneous: a first capped success within
+`RECOVERY_WITHIN_MS`, then near-perfect service (99 percent) and a `SETTLED_P99_MS` latency ceiling for BOTH classes
+only after `SETTLE_ALLOWANCE_MS` (default 30 s), reported as the `RECOVERY_SETTLING` and `RECOVERY_SETTLED` phases.
+Averaging over the whole window instead would count the designed settling period as failure.
+
+### What the harness proves, and what it could not prove before
+
+The 16 September runs failed in a way the gates did not describe, so the gates changed too. Every item below exists
+because its absence hid something real:
+
+- **The spend-sum detector matches what Postgres SEES.** The repository says `sum(u.costUsd)`; Hibernate emits
+  `sum(ue1_0.cost_usd)` with a generated alias. Matching the JPQL spelling reported a confident zero through every run
+  while the sums executed in plain sight. The pattern now matches any alias, and the run REFUSES TO START (exit 19)
+  unless the detector first matches a deliberately executed spend query - a detector that has never seen a positive
+  cannot evidence a negative.
+- **Executions, not snapshots.** `pg_stat_activity` shows only what is running at the instant it is sampled, so a flood
+  between two samples leaves no trace. `samples.csv` now also carries the cumulative `pg_stat_statements` count, and the
+  verdict fails on any spend sum EXECUTED during the fault or recovery window. The stores override starts Postgres with
+  `shared_preload_libraries=pg_stat_statements` for this.
+- **Missing telemetry is missing evidence.** 18 of 19 samples in the latency run carried no pool metrics, because the
+  actuator could not answer within the timeout - while the gateway was saturated, which is the opposite of what a blank
+  would suggest. Unreachable gateways now record `NA`/`no`, never a blank or a zero, and a run whose pool state went
+  unobserved through the fault fails.
+- **Both replicas, always.** Only gateway A was sampled and only an estate-wide recovery was gated, so a half-recovered
+  estate would have read as recovered. Both are sampled, and recovery is required of each replica separately.
+- **Removal is verified before the marker says so.** The marker is the clock every request is labelled by; `tc qdisc del`
+  writes nothing on success or on some failures, so the state is read back (unpaused, no `netem`, `maxmemory` restored)
+  and a removal that cannot be verified fails the run.
+- **Every failed gate is reported.** The run used to return the first failure, so each re-run revealed one more problem.
+  The latency run reported only "the capped class never recovered" while BOTH gateways were in fact refusing all
+  traffic - capped and uncapped - at the auth filter.
+- **The ledger surplus is bounded.** Missing rows are spend that was served and never recorded. A surplus is explicable
+  only up to the number of requests that actually aborted; the previous assertion accepted any surplus, so it could not
+  tell exactly-once from double billing. Identifier-level reconciliation - echoing a request id and matching it back -
+  is NOT implemented, and exact equality with zero aborts is evidence rather than that proof.
+
+Evidence per run: `status` (one `TERMINAL` line, published after verified cleanup), `fault.log` (per phase and class:
+completed, 2xx, statuses, error codes, p50/p99), `samples.csv` (spend-sum queries and active backends in PostgreSQL,
+Hikari pending and active, breaker state, cache admission and document count, every 5 s), `fault-injection.log`,
+`facts.txt`. Exit codes follow `run-soak.sh`, plus 16 (the store checks never passed) and 17 (the fault could not be
+injected or removed).
+
 Session rows record their own nonempty-workload, 99% completed-turn and 1% non-200 gates;
 they do not inherit the overhead scenario's 99.9% success or cache-composition thresholds.
 Linux host labels distinguish the presence of a container marker without asserting bare metal;

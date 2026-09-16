@@ -137,6 +137,15 @@ public class CacheService {
                 (r, executor) -> storeDropped.increment());
     }
 
+    /** The Redis tier's bound, present only with the Redis vector backend. Setter-injected so the constructor's callers
+     *  are unchanged; absent means no bound beyond TTL (the in-memory backend). */
+    private volatile L2WriteAdmission l2WriteAdmission;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setL2WriteAdmission(L2WriteAdmission l2WriteAdmission) {
+        this.l2WriteAdmission = l2WriteAdmission;
+    }
+
     @jakarta.annotation.PreDestroy
     void shutdownStoreExecutor() {
         l2StoreExecutor.shutdown();
@@ -346,11 +355,26 @@ public class CacheService {
             ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
             List<ContentPart> queryParts = ctx.embedParts();
             if (semanticEligibility(request, queryParts, mode) == CacheResult.SemanticOutcome.CONSULTED) {
+                L2WriteAdmission admission = l2WriteAdmission;
+                if (admission != null && !admission.admitsWrite()) {
+                    // The Redis tier's bound: a closed write is a cache entry not made, never a slower or refused
+                    // response. Counted by why.
+                    metrics.counter("gateway.cache.store.skipped", "reason", admission.reason()).increment();
+                    return;
+                }
                 String scope = contractScope(request, ctx.scopeKey());
                 java.time.Duration ttl = props.l2TtlFor(modelKey(request));
                 // Fire-and-forget: the response path never waits on Redis. Failures inside the task
                 // feed the breaker and are swallowed (a lost cache write, nothing more).
                 l2StoreExecutor.execute(() -> {
+                    // Rechecked when the write actually runs: a write queued while the guard was open must not land
+                    // after it closed. This is the check that holds the guard; the one before queueing only spares the
+                    // queue (review of the stores smoke).
+                    L2WriteAdmission atWrite = l2WriteAdmission;
+                    if (atWrite != null && !atWrite.admitsWrite()) {
+                        metrics.counter("gateway.cache.store.skipped", "reason", atWrite.reason()).increment();
+                        return;
+                    }
                     try {
                         l2Guarded("store", () -> {
                             l2.store(queryParts, tenantId, scope, ttl, response);

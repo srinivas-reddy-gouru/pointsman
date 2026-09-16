@@ -92,20 +92,22 @@ The fast counters live in Redis, and the failure posture is split on purpose:
 - **Rate limits fail open** - requests are admitted uncounted. A rate limit protects a
   provider from bursts; refusing all traffic because the limiter's store died is a worse
   outage than the burst it prevents.
-- **Budgets fall back to the ledger, and the posture is yours to choose**
-  (`pointsman.budget.failure-mode`, default `deny`) - spend checks read the
-  durable record in Postgres (`usage_events`) instead of the counters. What that enforces,
-  precisely: cost caps keyed by credential, by user, by the app scope or by the org scope,
-  each answered by a sum over committed ledger rows. What it cannot enforce, because the
-  ledger does not carry the dimension: a cost cap on an authored deep scope, the platform
-  ceiling, a per-model cap or a per-session cap. Each such cap is skipped rather than
-  enforced, and every skip increments `pointsman.budget.oracle.unanswerable`, so an operator
-  can see during the outage how many caps nobody could read were met. What HAPPENS at such a
-  cap is the mode below: refused by default, skipped under `allow`. And the ledger read does
-  not reserve: concurrent requests at the boundary of an ANSWERABLE cap each read the same
-  committed sum, so several can be admitted against the last dollar at once. Overshoot during
-  a Redis outage is therefore possible in BOTH modes; it is bounded by the length of the
-  outage and by the traffic that arrives during it, and the counter above is its measure.
+- **Budgets fail closed, and the posture is yours to choose** (`pointsman.budget.failure-mode`,
+  default `deny`). Under `deny` the ledger is not read during the outage: a request governed by
+  any enforcing spend cap is refused with a 503 (`budget_unverifiable`), including a caller already
+  over a cap, and traffic with no enforcing spend cap passes. No capped spend is admitted, so there
+  is no overshoot, and a counter-store outage cannot turn into a database outage through spend sums
+  (it did before the 15 September review: a stalled gateway held every pooled connection in them - and the
+  16 September fault runs showed that review had closed only PART of it, see below).
+  Under `allow` spend checks read the durable record in Postgres (`usage_events`) instead of the
+  counters: cost caps keyed by credential, by user, by the app scope or by the org scope are answered
+  by a sum over committed ledger rows, and a cap on an authored deep scope, the platform ceiling, a
+  model or a session cannot be read, so it is skipped and counted in
+  `pointsman.budget.oracle.unanswerable`. At most `pointsman.budget.ledger-fallback-max-concurrent`
+  such reads run at once; a request that finds none free gets the same 503. The ledger read does not
+  reserve: concurrent requests at the boundary of an answerable cap each read the same committed sum,
+  so under `allow` several can be admitted against the last dollar at once. That overshoot is bounded
+  by the length of the outage and the traffic that arrives during it.
 
   **The two modes, and what each guarantees.** `deny` is the default: when the counter store
   is down and an applicable cap cannot be read from the ledger, the request is refused with a
@@ -121,6 +123,18 @@ The fast counters live in Redis, and the failure posture is split on purpose:
   counter store, and it is not in this release
   ([known-issues.md](known-issues.md), KI-6).
 
+  **A request that is already refusing reads no ledger at all (16 September 2026).** The bound above applies to reads
+  that can still decide something. Two paths were reaching the ledger when they could not: a FENCED request - the store
+  answered, and answered that its balance cannot be believed - which is refused `budget_recovering` whatever the sum
+  says; and the ordinary healthy path, which was not bounded at all, because the bound had been written as an
+  outage-only measure. Both now return no advisory balance rather than querying, and every advisory read takes one of
+  the permits regardless of breaker state. This is not a tuning detail: at 200 rps against a five-million-row ledger
+  those sums occupied all twenty pooled connections during plain warmup, before any fault was injected, and a gateway
+  that cannot obtain a connection cannot resolve an identity - so **both** gateways refused **every** request, budgeted
+  and unbudgeted alike, with 503 at the auth filter. Spend-sum execution time on the request path is capped at one
+  second; the admin spend view reads the same sum unbounded, since one deliberate operator query is not what floods a
+  pool.
+
   **When the store is reachable but cannot be believed: `budget_recovering`.** The modes above cover a store that
   does not answer. A store that answers after losing data is a different failure: a counter restored from an older
   snapshot, flushed, or lost on its own used to read as unspent and grant the spend again. Every cost counter now
@@ -135,6 +149,23 @@ The fast counters live in Redis, and the failure posture is split on purpose:
   denying `RESTORE`, `FLUSHALL` and similar to the gateway's Redis user, and `maxmemory-policy noeviction`) report
   rather than refuse by default, because the shipped Compose runs one shared Redis without an ACL user.
   Design: [budget-recovery.md](project/design/budget-recovery.md).
+
+  **How long a store-check fence lasts, and what shortens it.** Under `store-checks=enforce` a counter-store outage
+  also fails these checks, so budgeted traffic stays refused `budget_recovering` until a check PASSES - which used to
+  mean the next scheduled one, up to a full `pointsman.budget.fence.store-check-ms` (default 60s) after the store had
+  recovered. The counter breaker closing now asks for a fresh check instead of waiting for the schedule: it runs
+  asynchronously, one at a time per gateway (the scheduled sweep included), coalesces a flapping breaker into a single
+  follow-up, and publishes a pass only on what the check itself found. Expect seconds rather than an interval;
+  measured at 3.2-4.2s on both replicas across four five-million-row fault runs, against 65.6s before. **This changes
+  only the transient case.** For genuine counter loss the fence still requires a recovered or attested balance, so the
+  operator-time wait described above is unchanged - see [known-issues.md](known-issues.md), KI-7.
+
+  **An ACL check that cannot be read is a failure, not a pass.** `ACL DRYRUN` answers a denied command with an ordinary
+  reply, so an exception from it means the check did not run - a lost connection, a server error, an unsupported form.
+  That case previously read the error as the answer and, since the error is not `OK`, certified the very ACL it had
+  failed to inspect. Health now reports `<COMMAND> denial unverified: <cause>` and the check fails, so under `enforce`
+  the fence stays closed until the denials are genuinely read. If you see that string, the gateway is telling you it
+  could not inspect the counter store - not that the store is misconfigured.
 
   **Why `deny` is the default, given that rate limits above fail open.** The asymmetry is the
   point. Over-admitting on a rate limit is bounded - one window, per instance - and repairs

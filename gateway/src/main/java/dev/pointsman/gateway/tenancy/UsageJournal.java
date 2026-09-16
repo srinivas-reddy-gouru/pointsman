@@ -9,7 +9,6 @@ import dev.pointsman.gateway.identity.IdentityBundle;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -54,6 +53,9 @@ public class UsageJournal {
     private final Path directory;
     private final int maxEntries;
     private final int replayBatchSize;
+    private final long replayIntervalMs;
+    /** The journal's own replay thread (see {@link #startReplay}); null until Spring starts it. */
+    private volatile java.util.concurrent.ScheduledExecutorService replayExecutor;
     private final ObjectMapper mapper = JsonMapper.builder().addModule(new JavaTimeModule()).build()
             .setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.NONE)
             .setVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY);
@@ -96,6 +98,7 @@ public class UsageJournal {
         if (replayBatchSize < 1 || replayIntervalMs < 1)
             throw new IllegalArgumentException("pointsman.usage.journal-replay-batch-size and journal-replay-interval-ms must be positive");
         this.replayBatchSize = replayBatchSize;
+        this.replayIntervalMs = replayIntervalMs;
         this.repository = repository;
         this.meters = meters;
         if (maxEntries < 1) throw new IllegalArgumentException("journal max entries must be positive");
@@ -345,10 +348,9 @@ public class UsageJournal {
      * rest stays durable for the next pass) or the thread is interrupted. It used to deliver one batch per interval, a
      * fixed cap of 100 records per second by default, while a gateway serving 100 requests per second writes about 200;
      * the journal filled and refused requests (15 September replay-capacity measurement). The batch size now sizes each
-     * round, not the rate. Fixed delay keeps passes from overlapping.
+     * round, not the rate. Called by the journal's own replay thread ({@link #startReplay}) with a fixed delay between
+     * passes, so passes never overlap.
      */
-    @Scheduled(fixedDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}",
-            initialDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}")
     public void replay() {
         if (!enabled()) return;
         while (!Thread.currentThread().isInterrupted()) {
@@ -385,8 +387,44 @@ public class UsageJournal {
         }
     }
 
+    /**
+     * Starts replay on the journal's OWN thread, every {@code journal-replay-interval-ms} after the previous pass ends.
+     * Not {@code @Scheduled} (review of the 15 September stores smoke): Spring runs every fixed-delay job on one shared
+     * scheduler thread, and a pass that drains a backlog runs for as long as the backlog lasts, so it delayed the cache
+     * write admission, the budget store checks and the reconcilers. Started by Spring after construction; a journal built
+     * directly (tests) replays only when told to.
+     */
+    @jakarta.annotation.PostConstruct
+    void startReplay() {
+        if (!enabled() || replayExecutor != null) return;
+        java.util.concurrent.ScheduledExecutorService executor =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "usage-journal-replay");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        // A task that throws is never run again by a scheduled executor, so a pass must never throw out of here.
+        executor.scheduleWithFixedDelay(() -> {
+            try {
+                replay();
+            } catch (RuntimeException unexpected) {
+                meters.counter("gateway.usage.journal.replay_failures").increment();
+            }
+        }, replayIntervalMs, replayIntervalMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        replayExecutor = executor;
+    }
+
     @PreDestroy
     public void close() throws IOException {
+        java.util.concurrent.ScheduledExecutorService executor = replayExecutor;
+        if (executor != null) {
+            executor.shutdownNow();   // interrupts a draining pass between records
+            try {
+                executor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (lock != null) lock.release();
         if (lockChannel != null) lockChannel.close();
     }

@@ -22,10 +22,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * metric) and the 402's numbers (cheapest estimate + the rule counters' remaining balance).
  *
  * <p><b>Fail-closed survives the columns (B-8).</b> When the counter store was unreachable the
- * rules yield no verdict; rate limits fail open, but SPEND MUST NEVER RUN UNBOUNDED - so the gate
- * validates against the durable ledger via {@link BudgetOracle} and admits only if that says the
- * identity is still under cap, firing {@code pointsman_budget_failclosed_active} so the degraded
- * posture is operator-visible.
+ * rules yield no verdict; rate limits fail open, but SPEND MUST NEVER RUN UNBOUNDED. Under
+ * {@code failure-mode=deny} the gate refuses any request with an enforcing cost cap, without
+ * reading the ledger; under {@code allow} it consults the ledger via {@link BudgetOracle}, bounded
+ * gateway-wide. Both fire {@code pointsman_budget_failclosed_active} so the degraded posture is
+ * operator-visible. See {@link #failClosedAdmit}.
  *
  * <p>Per-attempt correctness: each {@link Attempt} settles <b>exactly once</b> (B-6 guard). A
  * failed attempt that reports no usage counts on the drift metric (REQ-S4-04); the money itself
@@ -50,6 +51,12 @@ public final class RequestBudgetGate implements BudgetGate {
 
     /** R9: what to do when an applicable cap cannot be proved. Default DENY; see the enum. */
     private final BudgetFailureMode failureMode;
+    /** Enforcing cost caps admission resolved, or -1 when unknown ({@link LimitRuleEngine.Count#enforcingCostCaps}). */
+    private final int enforcingCostCaps;
+    /** Bounds concurrent ledger reads under {@code allow} while the store is errored - gateway-wide when admission
+     *  passes its shared semaphore; the shorter constructors get a gate-local one. */
+    private final java.util.concurrent.Semaphore ledgerFallback;
+    public static final int DEFAULT_LEDGER_FALLBACK_READS = 4;
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
     /** The model-keyed recheck (null engine = off): see {@link #reserve}. */
     private final LimitRuleEngine engine;
@@ -95,7 +102,7 @@ public final class RequestBudgetGate implements BudgetGate {
                 admissionModel, sessionId, BudgetFailureMode.DENY);
     }
 
-    /** The full shape, with R9's outage posture. */
+    /** R9's outage posture without the resolved caps: applicability is UNKNOWN, so an errored store fails closed. */
     public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
                              long estPromptTokens, long estOutputTokens,
@@ -106,6 +113,27 @@ public final class RequestBudgetGate implements BudgetGate {
                              dev.pointsman.gateway.core.scope.ScopePath scopePath,
                              String admissionModel, String sessionId,
                              BudgetFailureMode failureMode) {
+        this(affordability, meters, bundle, requirements, snapshot, estPromptTokens, estOutputTokens,
+                tightestRemaining, tracing, ruleVerdict, storeErrored, oracle, engine, scopePath,
+                admissionModel, sessionId, failureMode, -1,
+                new java.util.concurrent.Semaphore(DEFAULT_LEDGER_FALLBACK_READS));
+    }
+
+    /** The full shape: admission's resolved enforcing caps and the gateway-wide ledger fallback bound. */
+    public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
+                             IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
+                             long estPromptTokens, long estOutputTokens,
+                             Optional<BigDecimal> tightestRemaining,
+                             dev.pointsman.gateway.observability.GatewayTracing tracing,
+                             RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle,
+                             LimitRuleEngine engine,
+                             dev.pointsman.gateway.core.scope.ScopePath scopePath,
+                             String admissionModel, String sessionId,
+                             BudgetFailureMode failureMode, int enforcingCostCaps,
+                             java.util.concurrent.Semaphore ledgerFallback) {
+        this.enforcingCostCaps = enforcingCostCaps;
+        this.ledgerFallback = ledgerFallback == null
+                ? new java.util.concurrent.Semaphore(DEFAULT_LEDGER_FALLBACK_READS) : ledgerFallback;
         this.failureMode = failureMode == null ? BudgetFailureMode.DENY : failureMode;
         this.engine = engine;
         this.scopePath = scopePath;
@@ -196,7 +224,7 @@ public final class RequestBudgetGate implements BudgetGate {
             // UNSPOKEN: no cost rule resolved. With a healthy store that means no budget is
             // configured for this identity - admit. With the store DOWN it means the rules
             // could not speak at all: fail CLOSED through the durable ledger (B-8).
-            case UNSPOKEN -> !storeErrored || failClosedAdmit(model, estCost);   // may THROW under deny
+            case UNSPOKEN -> !storeErrored || failClosedAdmit(model, estCost, enforcingCostCaps);   // may THROW
             // FENCED: the store answered that a gating balance cannot be believed. Admitting would
             // re-grant spend a lost counter had recorded, so this refuses under allow as well (D4).
             // Thrown, like budget_unverifiable, because the cap belongs to the identity: every arm
@@ -235,7 +263,7 @@ public final class RequestBudgetGate implements BudgetGate {
                         new ModelLimit(modelCount.wouldRefuse(), modelCount.retryAfterMillis()));
             }
             if (modelCount.storeErrored()) {
-                if (!failClosedAdmit(model, estCost)) return DENIED;
+                if (!failClosedAdmit(model, estCost, modelCount.enforcingCostCaps())) return DENIED;
                 modelCount = null;   // no verdict, nothing reserved - nothing to reconcile
             }
         }
@@ -264,32 +292,46 @@ public final class RequestBudgetGate implements BudgetGate {
     }
 
     /**
-     * The store is down: DENY requires atomic reservation; ALLOW may use a historical estimate.
+     * The store is down: no atomic reservation is possible.
      *
-     * <h2>What the ledger can and cannot answer (September 2026 review, G10)</h2>
-     * It answers for the credential, the principal, and the derived app and org scopes. An
-     * authored deep scope, the platform ceiling and any model- or session-keyed cap come back
-     * null: the usage table carries the identity chain and nothing else, so there is no query
-     * behind them. Those caps used to be skipped and counted, and a request with NO answerable
-     * cap left was admitted - which reads as "under budget" and means "nothing was checked".
+     * <h2>DENY never reads the ledger (review of the 15 September stores smoke)</h2>
+     * A readable ledger balance is historical evidence, not a reservation, so under DENY it could never admit a capped
+     * request: it only chose between a 402 and a 503. Reading it anyway turned a counter-store outage into a database
+     * outage - a stalled soak gateway held every pooled connection in organisation and key spend sums while refusing.
+     * The decision now rests on what the engine resolved from the in-memory rule snapshot before it touched the store
+     * ({@code enforcingCaps}): any enforcing cost cap refuses {@code 503 budget_unverifiable}, unknown applicability
+     * (-1) refuses, and only a request with no enforcing cap passes. A caller already over a readable cap therefore gets
+     * the 503 during an outage, not the 402 - telling those apart is exactly the read that is gone. The refusal is
+     * thrown rather than returned as a denial: a denial eliminates the ARM and advances the ladder, and a spend cap
+     * belongs to the identity, so every arm would reach the same answer.
      *
-     * A readable ledger balance is historical evidence, not a reservation. In DENY mode every
-     * applicable cap therefore requires the atomic counter store; concurrent requests cannot
-     * spend the same remaining balance during an outage. Only explicitly uncapped traffic passes.
+     * <h2>ALLOW reads the ledger, bounded</h2>
+     * ALLOW admits on the ledger estimate. The ledger answers for the credential, the principal, and the derived app and
+     * org scopes; an authored deep scope, the platform ceiling and any model- or session-keyed cap cannot be read and are
+     * counted unanswerable. Reads take a permit from the gateway-wide ledger fallback bound without waiting; when none is
+     * free the request takes the same path as a failed read (503), so ALLOW cannot flood the database either.
      */
-    private boolean failClosedAdmit(String model, BigDecimal estCost) {
+    private boolean failClosedAdmit(String model, BigDecimal estCost, int enforcingCaps) {
         meters.counter("pointsman_budget_failclosed_active").increment();
+        if (enforcingCaps == 0) {
+            return true;   // no enforcing spend cap applies to this request: nothing to verify, in either mode
+        }
+        if (failureMode == BudgetFailureMode.DENY) {
+            meters.counter("pointsman.budget.unverifiable_refusals").increment();
+            log.warn("Budget UNVERIFIABLE for model '{}' - the counter store is unavailable and {} applicable "
+                    + "spend cap(s) cannot be reserved atomically. Refusing (503) without reading the ledger because "
+                    + "pointsman.budget.failure-mode=deny.", model, enforcingCaps < 0 ? "an unknown number of" : enforcingCaps);
+            throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(Math.max(enforcingCaps, 0));
+        }
         if (oracle == null) {
-            // Nothing can be proved at all. Under deny that is the 503's condition, not the 402's:
-            // presenting "you are over your cap" would be the same lie this commit removes one
-            // branch over. Under allow it stays a denial, which is what it has always been.
-            log.warn("Budget UNENFORCED for model '{}' - the counter store is unavailable and there "
-                    + "is no ledger oracle to fall back to (mode={}).", model, failureMode);
-            if (failureMode == BudgetFailureMode.DENY) {
-                meters.counter("pointsman.budget.unverifiable_refusals").increment();
-                throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(0);
-            }
+            log.warn("Budget UNENFORCED for model '{}' - the counter store is unavailable and there is no ledger "
+                    + "oracle to fall back to (mode=allow).", model);
             return false;
+        }
+        if (!ledgerFallback.tryAcquire()) {
+            meters.counter("pointsman.budget.ledger_fallback_saturated").increment();
+            meters.counter("pointsman.budget.unverifiable_refusals").increment();
+            throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(Math.max(enforcingCaps, 0));
         }
         BudgetOracle.Proof proof;
         try {
@@ -297,23 +339,13 @@ public final class RequestBudgetGate implements BudgetGate {
         } catch (RuntimeException unavailable) {
             meters.counter("pointsman.budget.unverifiable_refusals").increment();
             throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(0);
-        }
-        if (failureMode == BudgetFailureMode.DENY && proof.applicable() > 0 && proof.withinAnswerable()) {
-            // Applicable caps the ledger cannot read. NOT a 402: the caller is not over budget,
-            // the gateway cannot tell. Thrown rather than returned as a denial because a denial
-            // eliminates the ARM and advances the ladder, and a spend cap belongs to the identity
-            // - every arm is equally unprovable, so hopping would burn the ladder to reach the
-            // same answer. Same throw site as the 402, so it propagates the same way.
-            meters.counter("pointsman.budget.unverifiable_refusals").increment();
-            log.warn("Budget UNVERIFIABLE for model '{}' - the counter store is unavailable and {} "
-                    + "applicable cap(s) cannot be reserved atomically. Refusing (503) because "
-                    + "pointsman.budget.failure-mode=deny.", model, proof.applicable());
-            throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(proof.applicable());
+        } finally {
+            ledgerFallback.release();
         }
         log.warn("Budget in FAIL-CLOSED mode for model '{}' — counter store unavailable, enforcing on "
                 + "the ledger-oracle estimate only (no reconcile to actual). Spend is estimate-bounded "
-                + "for this request. Caps the ledger could not read: {} (mode={}).",
-                model, proof.unanswerable(), failureMode);
+                + "for this request. Caps the ledger could not read: {} (mode=allow).",
+                model, proof.unanswerable());
         return proof.withinAnswerable();
     }
 

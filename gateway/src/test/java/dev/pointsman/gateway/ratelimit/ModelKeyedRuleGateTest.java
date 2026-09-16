@@ -259,14 +259,10 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 
-    @Test
-    @DisplayName("store down: the model gate fails OPEN like every rate limit - never a stuck group")
+    /** A real engine whose executor throws: attemptForModel must catch and mark storeErrored, having resolved the arm's
+     *  model-keyed counters from the snapshot first. */
     @SuppressWarnings("unchecked")
-    void storeErrorWithoutAnOracleRefusesUnverifiableSpend() {
-        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
-        // A real engine whose executor throws: attemptForModel must catch, mark storeErrored,
-        // and the gate must treat that as no-verdict (rate limits fail open - the engine's own
-        // documented posture; the budget's fail-closed rides the ledger oracle, not this gate).
+    private LimitRuleEngine engineWithTheStoreDown() {
         RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
                 List.of(new TokenBucketStrategy(executor, java.time.Clock.systemUTC())), "token-bucket");
         ObjectProvider<RateLimitStrategyRegistry> regProvider = mock(ObjectProvider.class);
@@ -277,12 +273,35 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
                 });
         ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> brokenProvider = mock(ObjectProvider.class);
         when(brokenProvider.getIfAvailable()).thenReturn(broken);
-        LimitRuleEngine down = new LimitRuleEngine(snapshot, props, regProvider, brokenProvider,
+        return new LimitRuleEngine(snapshot, props, regProvider, brokenProvider,
                 meters, java.time.Clock.systemUTC(), new PlatformCeilingRules(props),
                 new DefaultKeyCeilingRules(new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
                         new RateLimitProperties()), new InMemoryBudgetTrustStore());
+    }
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gate(down, true).reserve("kimi-k2.6"))
+    @Test
+    @DisplayName("store down: a model-keyed REQUESTS rule fails OPEN like every rate limit - never a stuck group")
+    void storeErrorOnAModelKeyedRequestsRuleFailsOpen() {
+        // Changed by the review of the stores smoke: this used to refuse with budget_unverifiable because the gate could
+        // not tell whether a spend cap applied. It now knows from the resolved counters that none does.
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
+        assertThat(gate(engineWithTheStoreDown(), true).reserve("kimi-k2.6").allowed())
+                .as("no spend cap governs this arm, so the rate side's fail-open posture decides")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("store down: a model-keyed SPEND cap refuses the arm as unverifiable, with no oracle to ask")
+    void storeErrorOnAModelKeyedSpendCapRefusesAsUnverifiable() {
+        LimitRule cap = new LimitRule(UUID.nameUUIDFromBytes(("model-cap-down" + orgId).getBytes()),
+                orgScope, Map.of(LimitAttribute.MODEL, "kimi-k2.6"), List.of(LimitAttribute.SCOPE),
+                LimitAmount.COST, new BigDecimal("100"),
+                new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH,
+                        new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, 1)),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(cap));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gate(engineWithTheStoreDown(), true).reserve("kimi-k2.6"))
                 .isInstanceOf(dev.pointsman.gateway.exception.BudgetUnverifiableException.class);
     }
 

@@ -4,6 +4,42 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Budgeted traffic recovers in seconds after a counter-store outage, not at the next store check
+
+Caller-visible on budgeted requests once the counter Redis starts answering again. The budget fence's store
+checks - the ACL denials and `noeviction` that make an in-process flush or an eviction detectable - ran only on a
+fixed schedule (`pointsman.budget.fence.store-check-ms`, default 60s). A store that had recovered therefore kept
+refusing **503** `budget_recovering` until the next scheduled sweep: 65.6s in a five-million-row fault run,
+against a 30s recovery expectation, and in a second run budgeted traffic never recovered within the window at
+all. The counter breaker CLOSING now asks for a fresh check rather than declaring budgets safe. The check runs
+asynchronously, one at a time per gateway (the scheduled sweep included), coalesces a flapping breaker into a
+single follow-up, and publishes a pass only on what the check itself found. The periodic check stays as the
+fallback, and epoch validation and operator attestation for genuine counter loss are unchanged. Measured across
+four five-million-row runs with removal timed at both ends of the check cycle: 3.2-4.2s, on both replicas.
+
+## Unreleased — During a counter-store outage, deny refuses capped spend without reading the ledger
+
+Caller-visible on budgeted requests while the counter Redis is unreachable, under the default
+`pointsman.budget.failure-mode=deny`. A request governed by an enforcing spend cap is refused with **503**,
+`error.code = "budget_unverifiable"`, as before - but a caller already over a cap the ledger could read now receives that
+503 too, where it received the budget's **402** `budget_exhausted`. The gateway no longer reads historical spend sums to
+tell the two apart: under deny those sums could never admit a capped request, and reading them during an outage held
+every pooled database connection. Traffic with no enforcing spend cap is unaffected. Under `allow`, ledger reads are now
+bounded (`pointsman.budget.ledger-fallback-max-concurrent`, default 4); a request that finds no read free gets the same
+503.
+
+**Amended 16 September 2026, after five-million-row fault runs.** The first version of this change closed the path where
+the counter store was UNREACHABLE and left open the one where it ANSWERED - and answered that its balance cannot be
+believed. Those fenced requests (**503** `budget_recovering`) still read month-long spend sums to decorate a body the
+caller never receives, for the whole window between a counter recovering and its store checks passing. A request that is
+already refusing now reads nothing. Separately, EVERY advisory balance read now takes one of those bounded permits and
+never waits for one, breaker state or not: the supposedly healthy path was unbounded, and it exhausted the connection
+pool during ordinary warmup at 200 rps against a five-million-row ledger with no fault injected at all. The
+caller-visible consequence of that exhaustion was never confined to budgeted traffic - with no pooled connection the
+gateway cannot resolve an identity, so **every** request, budgeted or not, was refused 503 at the door. Spend-sum
+execution time is bounded too (one second), on the request path only; the admin spend view reads the same sum unbounded,
+because one deliberate operator query is not the thing that floods a pool.
+
 ## Unreleased — A budget whose counter cannot be trusted refuses with 503 budget_recovering
 
 Caller-visible on budgeted requests. A lost Redis cost counter used to read as unspent, so a Redis restart from

@@ -85,6 +85,19 @@ too long gives up and calls the provider itself.
   the honest flush after a change that makes old answers wrong.
 - **Lifetimes:** L2 entries live 24 hours, hits extend them, a hard cap (168h) stops popular
   entries living forever, and volatile models can carry shorter per-model TTLs.
+- **Size (Redis backend):** every qualifying miss adds an index document and a response for its whole lifetime, so a
+  workload of unique prompts grows the tier until something stops it - a four-hour soak grew it to 2.3 million
+  documents and 12 GB, and the Redis it shared with the budget counters ran out of CPU. Two bounds now apply. New L2
+  writes stop while the index holds `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` (default 200,000, checked every
+  `POINTSMAN_CACHE_L2_SIZE_CHECK_MS`, rechecked when a queued write runs, and closed if the checks stop running) and
+  reopen as entries expire or are evicted. That cap is a soft threshold - writes admitted since the last check,
+  including writes already queued on other replicas, can still land - so the Redis memory limit below is the hard
+  bound; a skipped write is counted in
+  `gateway.cache.store.skipped` by reason and never slows or refuses a request. And the cache Redis should bound its own
+  memory: run it as its own Redis with `maxmemory` and an `allkeys-lru` or `allkeys-lfu` policy.
+  `POINTSMAN_CACHE_L2_STORE_CHECKS=enforce` stops L2 writes while that is missing; `report`, the default, shows it in
+  the `l2WriteAdmission` health detail and `gateway.cache.l2.store_checks_failing`. Never give a Redis that also holds
+  budget counters an eviction policy: the budget fence requires `noeviction` there.
 - **Reading it:** hit rate, hit-vs-miss latency, and estimated savings are on
   `GET /admin/observe/analytics/cache`; per-response verdicts ride the `X-Cache-*` headers
   ([the full vocabulary](reference/response-headers.md)).

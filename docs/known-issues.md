@@ -367,6 +367,13 @@ uses that same rule when the store fails between admission and dispatch. Explici
 can still proceed. ALLOW remains a deliberate availability tradeoff, without a hard-spend guarantee.
 See [the follow-up record](project/process/launch-readiness-followup.md) for release evidence.
 
+**Amended 2026-09-15 (review of the stores smoke).** DENY still consulted the ledger before refusing: it read the
+historical spend sums only to choose between a 402 and a 503, and a stalled soak gateway held every pooled database
+connection in them. DENY now decides on the enforcing cost caps resolved from the in-memory rule snapshot and never reads
+the ledger during a counter-store outage; unknown applicability refuses. A caller already over a readable cap therefore
+receives the 503 `budget_unverifiable`, no longer the 402. ALLOW's ledger reads are bounded by
+`pointsman.budget.ledger-fallback-max-concurrent`.
+
 ## KI-7 🟠 OPEN (accepted, phase 1 of budget recovery) - every Redis restart refuses budgeted traffic until an operator attests
 
 **Symptom.** After any counter-store restart, failover, reload or data loss, requests governed by an enforcing cost
@@ -388,6 +395,25 @@ shared Redis with no ACL user, so those checks fail there. `pointsman.budget.fen
 default) shows the failure on health and on `pointsman.budget.store_checks_failing`; `enforce` refuses budgeted
 traffic while a check fails. Closing this needs a dedicated counter Redis with an ACL user, which Compose does not
 ship yet.
+
+**An ACL check that cannot be READ is a failure (corrected 16 September 2026).** `ACL DRYRUN` answers a denied
+command with an ordinary reply, so an exception from that call means the check did not run - a lost connection, a
+server error, an unsupported form - and never that the command is denied. The catch block read the exception's
+message as the answer, and since that message is not `OK`, **every inspection failure certified the very ACL it had
+failed to inspect**. Unverified is now recorded as a failure (`<COMMAND> denial unverified: <cause>`), so the fence
+stays closed until the denials are actually read. Pinned by `BudgetStoreChecksTest.anUnverifiableAclCheckIsAFailure`,
+which was itself written twice: the first version stubbed a varargs call that never matched, so it exercised nothing
+and still looked plausible.
+
+**A recovering store is re-checked on demand (16 September 2026), which is NOT a change to attestation.** The checks
+ran only on `pointsman.budget.fence.store-check-ms` (default 60s), so a counter store that had started answering again
+kept budgeted traffic refused until the next sweep - 65.6s in a five-million-row fault run, and in a second run
+budgeted traffic did not recover inside the window at all. The counter breaker closing now ASKS for a fresh check:
+asynchronous, one at a time per gateway including the scheduled sweep, coalesced across a flapping breaker, and
+publishing a pass only on what the check itself found. Measured recovery afterwards, over four five-million-row runs
+with removal timed at both ends of the check cycle: 3.2-4.2s on both replicas. This shortens only the case where the
+checks had simply not re-run yet. For genuine counter loss the fence still requires an attested balance, so
+"recovery time is operator time" above stands unchanged for that case, and KI-7 stays open.
 
 **A limit of attestation.** After an attestation, a cost counter whose period began before it starts only from an
 attested balance. A new period starts at zero. A rule created after the attestation, whose current period began

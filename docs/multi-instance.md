@@ -31,7 +31,7 @@ many gateways you run.
 | Identity and virtual keys (L2) | cache endpoint | With pub/sub invalidation, so a revoked key stops working everywhere without waiting for a TTL. Expiry is not an event and is not waited for either: every instance judges the cached bundle's `expires_at` against its clock on each authentication, and no cache entry outlives the deadline (G09). |
 | Model registry snapshot | cache endpoint | Pub/sub on commit; every instance reloads and converges on the same version. |
 | Control-plane snapshots (limit rules, policy values, guardrail settings, guardrail tenant settings) | cache endpoint | `control.changed` on commit with a `control_version` row; every instance reloads all four, and a reconciler compares its version with the row every minute as the missed-message backstop. Until 2026-09-05 these reloaded only on the instance that took the write, so a tightened limit or a guardrail flipped to enforce took effect on one instance of N (multi-instance finding M-1). |
-| Semantic cache (L2 vector tier) | cache endpoint | Tenant-scoped. A hit stored by one instance serves from another. |
+| Semantic cache (L2 vector tier) | cache endpoint | Tenant-scoped. A hit stored by one instance serves from another. Bounded by an index document cap every instance reads, and by the cache Redis's own memory limit (`docs/semantic-cache.md`, size). |
 | Semantic cache invalidation (L1 drop) | cache endpoint | `illg:cache:invalidate` after the door flushes L2; every instance drops its own L1, so an invalidation is not a fifteen-minute stale window on N-1 instances. |
 | The usage ledger | Postgres | The durable record of spend. Authoritative; counters are a fast projection of it. |
 
@@ -217,6 +217,23 @@ costs only the rate at which routing improves.
 ---
 
 ## Topology
+
+### One Redis or two
+
+Point the counter endpoint (`REDIS_COUNTER_HOST`, `REDIS_COUNTER_PORT`) and the cache endpoint (`REDIS_CACHE_HOST`,
+`REDIS_CACHE_PORT`) at **two separate Redis servers** for production. It is configuration only; every component already
+names the endpoint it uses. The two want opposite settings, and one can starve the other:
+
+- **Counter Redis:** `maxmemory-policy noeviction`, persistence, and a user denied `RESTORE`, `SWAPDB`, `FLUSHALL`,
+  `FLUSHDB`, `DEBUG` and `CONFIG SET`, which the budget fence's store checks verify
+  (`POINTSMAN_BUDGET_FENCE_STORE_CHECKS=enforce` refuses budgeted requests while they fail). The gateway logs in without a
+  username, so those denials belong on the `default` user.
+- **Cache Redis:** Redis Stack (the query engine), a `maxmemory` limit and an `allkeys-*` eviction policy, verified by
+  `POINTSMAN_CACHE_L2_STORE_CHECKS`. Identity L2 and the pub/sub channels live here too.
+
+The shipped `docker/docker-compose.yml` still runs one `redis-stack` for both, which is fine for evaluation and wrong for
+load: on 15 September a four-hour soak on one shared Redis grew the semantic index until that Redis ran out of CPU,
+counter calls timed out, the counter breaker opened and both gateways stalled.
 
 ### Redis Cluster
 

@@ -21,6 +21,9 @@ import static org.mockito.Mockito.when;
  */
 class AdvisoryBudgetReadTest {
 
+    private static final dev.pointsman.gateway.ratelimit.RuleCostVerdict UNSPOKEN =
+            dev.pointsman.gateway.ratelimit.RuleCostVerdict.UNSPOKEN;
+
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     private final BudgetOracle oracle = mock(BudgetOracle.class);
 
@@ -50,6 +53,87 @@ class AdvisoryBudgetReadTest {
         assertThatThrownBy(() -> RequestAdmission.advisoryTightestRemaining(oracle, null, null, meters))
                 .isSameAs(defect);
         assertThat(failures()).isZero();
+    }
+
+    @Test
+    @DisplayName("counter store errored under deny: the advisory ledger read is skipped entirely")
+    void denyOutageNeverReadsTheLedger() {
+        assertThat(RequestAdmission.advisoryBalance(UNSPOKEN, true,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.DENY,
+                new java.util.concurrent.Semaphore(4), oracle, null, null, meters)).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(oracle);
+        assertThat(meters.counter(RequestAdmission.ADVISORY_READ_SKIPPED, "reason", "deny").count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("counter store errored under allow: the advisory read never waits for a permit, and returns it")
+    void allowOutageReadIsBounded() {
+        java.util.concurrent.Semaphore none = new java.util.concurrent.Semaphore(0);
+        assertThat(RequestAdmission.advisoryBalance(UNSPOKEN, true,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.ALLOW,
+                none, oracle, null, null, meters)).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(oracle);
+
+        when(oracle.tightestRemaining(any(), any())).thenReturn(Optional.of(new BigDecimal("1.50")));
+        java.util.concurrent.Semaphore one = new java.util.concurrent.Semaphore(1);
+        assertThat(RequestAdmission.advisoryBalance(UNSPOKEN, true,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.ALLOW,
+                one, oracle, null, null, meters)).contains(new BigDecimal("1.50"));
+        assertThat(one.availablePermits()).as("the permit is returned").isEqualTo(1);
+    }
+
+    /**
+     * THE FENCED PATH, which is the one that escaped the September review: the store ANSWERED, so
+     * {@code storeErrored} is false and the deny guard above never sees it, while the request is already
+     * refusing 503 budget_recovering. It read month-long spend sums to decorate a body nobody receives, for
+     * the whole window between a counter recovering and its store checks passing - 20 connections held
+     * against a five-million-row ledger, until identity resolution itself could not get one and BOTH
+     * gateways refused all traffic, capped and uncapped, at the auth filter (fault runs, 16 September).
+     */
+    @Test
+    @DisplayName("a fenced request reads no ledger: it is already refusing, and no historical sum can change that")
+    void fencedNeverReadsTheLedger() {
+        assertThat(RequestAdmission.advisoryBalance(
+                dev.pointsman.gateway.ratelimit.RuleCostVerdict.FENCED, false,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.ALLOW,
+                new java.util.concurrent.Semaphore(4), oracle, null, null, meters)).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(oracle);
+        assertThat(meters.counter(RequestAdmission.ADVISORY_READ_SKIPPED, "reason", "refusing").count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("a refused request reads no ledger either: the reservation already ran out")
+    void refusedNeverReadsTheLedger() {
+        assertThat(RequestAdmission.advisoryBalance(
+                dev.pointsman.gateway.ratelimit.RuleCostVerdict.REFUSE, false,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.ALLOW,
+                new java.util.concurrent.Semaphore(4), oracle, null, null, meters)).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(oracle);
+    }
+
+    /**
+     * The HEALTHY path is bounded too, and that is not belt-and-braces: the pool exhaustion in the fault runs
+     * began during WARMUP, minutes before any fault was injected, while capped counters were still
+     * initialising and every such request fell through to an unbounded sum.
+     */
+    @Test
+    @DisplayName("the healthy advisory read takes a permit as well - an outage is not the only way to flood the pool")
+    void healthyReadIsBoundedToo() {
+        java.util.concurrent.Semaphore none = new java.util.concurrent.Semaphore(0);
+        assertThat(RequestAdmission.advisoryBalance(UNSPOKEN, false,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.DENY,
+                none, oracle, null, null, meters)).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(oracle);
+        assertThat(meters.counter(RequestAdmission.ADVISORY_READ_SKIPPED, "reason", "bounded").count())
+                .isEqualTo(1.0);
+
+        when(oracle.tightestRemaining(any(), any())).thenReturn(Optional.of(new BigDecimal("2.75")));
+        java.util.concurrent.Semaphore one = new java.util.concurrent.Semaphore(1);
+        assertThat(RequestAdmission.advisoryBalance(UNSPOKEN, false,
+                dev.pointsman.gateway.ratelimit.BudgetFailureMode.DENY,
+                one, oracle, null, null, meters)).contains(new BigDecimal("2.75"));
+        assertThat(one.availablePermits()).as("the permit is returned").isEqualTo(1);
     }
 
     @Test

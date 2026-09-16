@@ -1,0 +1,46 @@
+# Soak stores override, VERSION 1 (15 September 2026). Used by run-soak.sh on top of docker-compose.yml and the fixture
+# override.
+#
+# Why: the four-hour soak of ef153ee3 ran the semantic cache and the budget counters on ONE Redis pinned to one CPU. The
+# cache index grew to 2.3 million documents and 12 GB, that Redis ran out of CPU, counter calls timed out, the counter
+# breaker opened and both gateways stalled. Qualification needs what production should run:
+#   - redis:          the CACHE Redis (Redis Stack, RediSearch), memory-bounded with an allkeys eviction policy set on
+#                     the server itself, so the gateway's cache store check verifies the server rather than its own
+#                     CONFIG SET.
+#   - redis-counter:  a DEDICATED counter Redis for budgets and rate limits: noeviction, AOF, and a default user denied
+#                     the commands the budget fence's store checks require denied (redis-counter-users.acl). Probed on
+#                     the test host on 15 September: all six ACL DRYRUN checks denied, EVAL, SCRIPT LOAD, INFO, SCAN and
+#                     CONFIG GET permitted. Plain redis-server from the same pinned image: counters need no modules.
+# The shared docker-compose.yml is unchanged, so earlier single-Redis results stay comparable.
+services:
+  postgres:
+    # pg_stat_statements, for CUMULATIVE execution evidence. "No spend queries ran" is a claim about
+    # executions, and pg_stat_activity can only ever say what was running at the instant it was sampled - a
+    # flood between two samples leaves no trace in it. The 16 September runs sampled a constant zero while
+    # the sums were executing in plain sight (the detector also had the wrong pattern; both faults had to be
+    # fixed, because either one alone still yields an unfalsifiable zero). Needs shared_preload_libraries at
+    # server start, so it is an override here rather than a CREATE EXTENSION at run time.
+    command: ["postgres",
+              "-c", "shared_preload_libraries=pg_stat_statements",
+              "-c", "pg_stat_statements.track=all",
+              "-c", "pg_stat_statements.max=5000"]
+
+  redis:
+    environment:
+      REDIS_ARGS: "--maxmemory ${CACHE_REDIS_MAXMEMORY:-2gb} --maxmemory-policy allkeys-lru"
+
+  redis-counter:
+    image: redis/redis-stack-server:7.4.0-v8@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
+    # Plain redis-server bypasses the image's entrypoint, which is what turns protected mode off. With protected mode on
+    # and a passwordless default user, Redis accepts loopback clients only, so the gateways - reaching it through the
+    # published port - were DENIED and never became healthy (first stores smoke, 15 September; the ACL probe had used
+    # docker exec, which is loopback). Every client of this lab fixture runs on the test host, so the port is published
+    # on 127.0.0.1 only: with protected mode off and no password, the command-denial ACL is not authentication, and the
+    # fixture itself must keep the counter Redis local rather than rely on a host firewall (review, 15 September). A
+    # production counter Redis sets a password on the default user and the gateway sends REDIS_COUNTER_PASSWORD.
+    entrypoint: ["/usr/bin/redis-server"]
+    command: ["--port", "6379", "--protected-mode", "no", "--aclfile", "/etc/redis/users.acl",
+              "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    ports: ["127.0.0.1:6381:6379"]
+    volumes:
+      - ./redis-counter-users.acl:/etc/redis/users.acl:ro

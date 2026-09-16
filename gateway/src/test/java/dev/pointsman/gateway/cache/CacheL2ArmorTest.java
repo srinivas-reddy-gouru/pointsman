@@ -132,6 +132,54 @@ class CacheL2ArmorTest {
         storeBlocked.countDown();
     }
 
+    /** 15 September four-hour soak: the Redis tier grew without bound. A closed write admission skips the write, counts
+     *  why, and never reaches the semantic cache. */
+    @Test
+    void aClosedWriteAdmissionSkipsTheL2WriteAndCountsIt() {
+        CacheService svc = service(100);
+        L2WriteAdmission admission = mock(L2WriteAdmission.class);
+        when(admission.admitsWrite()).thenReturn(false);
+        when(admission.reason()).thenReturn("full");
+        svc.setL2WriteAdmission(admission);
+
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", CacheService.CacheControl.DEFAULT);
+        svc.awaitStores();
+
+        Mockito.verify(l2, Mockito.never()).store(any(), anyString(), anyString(), any(Duration.class), any());
+        assertThat(metrics.counter("gateway.cache.store.skipped", "reason", "full").count()).isEqualTo(1.0);
+    }
+
+    /** Review of the stores smoke: admission was checked only before queueing, so a write queued while the guard was
+     *  open still landed after it closed. The writer rechecks when the write runs. */
+    @Test
+    void aWriteQueuedBeforeTheGuardClosedIsSkippedWhenItRuns() throws Exception {
+        CacheService svc = service(100);
+        java.util.concurrent.atomic.AtomicBoolean open = new java.util.concurrent.atomic.AtomicBoolean(true);
+        L2WriteAdmission admission = mock(L2WriteAdmission.class);
+        when(admission.admitsWrite()).thenAnswer(inv -> open.get());
+        when(admission.reason()).thenReturn("full");
+        svc.setL2WriteAdmission(admission);
+        CountDownLatch writerBusy = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger writes = new AtomicInteger();
+        Mockito.doAnswer(inv -> {
+            writes.incrementAndGet();
+            writerBusy.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any());
+
+        svc.store(req(LONG_PROMPT + " first"), resp("A."), "_anon", CacheService.CacheControl.DEFAULT);
+        assertThat(writerBusy.await(5, TimeUnit.SECONDS)).as("the first write is in progress").isTrue();
+        svc.store(req(LONG_PROMPT + " second"), resp("B."), "_anon", CacheService.CacheControl.DEFAULT);   // queued while open
+        open.set(false);                                                                                   // the guard closes
+        release.countDown();
+        svc.awaitStores();
+
+        assertThat(writes.get()).as("the queued write did not land after the guard closed").isEqualTo(1);
+        assertThat(metrics.counter("gateway.cache.store.skipped", "reason", "full").count()).isEqualTo(1.0);
+    }
+
     /** temperature 0 on purpose (ruling R4, September 2026 review): an ABSENT temperature is a
      *  sampled request that the default exact-only mode keeps off the semantic tier, and these
      *  scenes are about the semantic tier's armour. Until this slice the null read as 0.0. */

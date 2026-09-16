@@ -152,6 +152,21 @@ public class CacheBackendConfig {
                 maxMemory, maxMemoryPolicy, Duration.ofMillis(bootstrapTimeoutMs));
     }
 
+    /** The Redis tier's bound: the document guard and the cache Redis store checks (see {@link L2WriteAdmission}). */
+    @Bean
+    @ConditionalOnProperty(name = "pointsman.cache.vector-backend", havingValue = "redis")
+    L2WriteAdmission l2WriteAdmission(VectorIndex redisVectorIndex, CacheRedisConnection cacheRedis,
+            io.micrometer.core.instrument.MeterRegistry meters,
+            @Value("${pointsman.cache.l2.max-documents:200000}") long maxDocuments,
+            @Value("${pointsman.cache.l2.size-check-ms:10000}") long sizeCheckMs,
+            @Value("${pointsman.cache.l2.store-checks:report}") String storeChecks) {
+        RedisVectorIndex index = (RedisVectorIndex) redisVectorIndex;
+        // An open decision expires after three missed checks: if the scheduler stops running the check, writes close.
+        return new L2WriteAdmission(index::documentCount,
+                () -> cacheRedis.sync().configGet("maxmemory", "maxmemory-policy"),
+                maxDocuments, storeChecks, meters, sizeCheckMs * 3, System::currentTimeMillis);
+    }
+
     // ── ResponseStore (L2 body store) ─────────────────────────────────────────────
     // Tied to the SAME vector-backend switch as VectorIndex: bodies must share the vectors'
     // locality, otherwise a cross-instance vector hit finds no body and degrades to a miss.

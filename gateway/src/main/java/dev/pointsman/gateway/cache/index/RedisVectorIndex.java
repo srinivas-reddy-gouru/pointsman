@@ -174,6 +174,17 @@ public class RedisVectorIndex implements VectorIndex {
         }
     }
 
+    // ── Size ──────────────────────────────────────────────────────────────────────
+
+    /**
+     * The documents the index holds now: a zero-row wildcard search, whose total is the index's document count. Read
+     * by {@link dev.pointsman.gateway.cache.L2WriteAdmission} on its own schedule, never on the request path. Throws
+     * while Redis is unreachable; the caller treats that as an unknown size.
+     */
+    public long documentCount() {
+        return cmd().ftSearch(INDEX, utf8("*"), SearchArgs.<String, byte[]>builder().limit(0, 0).build()).getCount();
+    }
+
     // ── Delete ────────────────────────────────────────────────────────────────────
 
     @Override

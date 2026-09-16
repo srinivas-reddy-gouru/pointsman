@@ -17,6 +17,10 @@ import java.time.Instant;
  * the rules and the ledger, so a Redis outage changes the source of truth, not its shape.
  * key -> user -> app -> org, the same levels the rule engine enforces; a level with no budget
  * rule is skipped, query and all.
+ *
+ * <p>Consulted only under {@code failure-mode=allow} while the counter store is errored, and only within the gateway-wide
+ * ledger fallback bound: under {@code deny} the gate refuses capped requests without reading the ledger (review of the 15
+ * September stores smoke, where these sums held every pooled database connection).
  */
 @Component
 @ConditionalOnProperty(name = "pointsman.redis.enabled", havingValue = "true")
@@ -32,14 +36,78 @@ public class LedgerBudgetOracle implements BudgetOracle {
     private final java.time.Clock clock;
     private final io.micrometer.core.instrument.Counter unanswerable;
 
+    /** Advisory reads that hit the total budget below and returned no balance rather than keep querying. */
+    static final String BUDGET_EXCEEDED = "pointsman.budget.oracle.advisory_budget_exceeded";
+
+    /** Shipped total budget for ONE advisory read ({@code pointsman.budget.advisory-read-budget-ms}). */
+    static final long DEFAULT_ADVISORY_BUDGET_MS = 2_000L;
+
+    private final long advisoryBudgetNanos;
+    private final io.micrometer.core.instrument.Counter budgetExceeded;
+    /** Injectable so the elapsed-time decisions are testable without depending on how fast a machine runs a query. */
+    private final java.util.function.LongSupplier nanoTime;
+
     public LedgerBudgetOracle(UsageEventRepository usageEvents,
                               dev.pointsman.gateway.core.store.LimitRuleRepository limitRules,
                               java.time.Clock clock,
                               io.micrometer.core.instrument.MeterRegistry meters) {
+        this(usageEvents, limitRules, clock, meters, DEFAULT_ADVISORY_BUDGET_MS);
+    }
+
+    /**
+     * A COOPERATIVE ELAPSED-TIME BUDGET for one advisory read. It is NOT a hard total deadline, and the difference
+     * matters enough to name: it decides whether to START further work and whether a result may be RETURNED, but it
+     * cannot interrupt a query already in flight. A 10 ms rule lookup followed by a 900 ms sum still takes 910 ms
+     * against a 50 ms budget - that sum is not cut short; it is simply not allowed to hand back a balance the budget
+     * did not buy. Each individual query is bounded separately by the per-query CEILING on the repository sums (one
+     * second, fixed, because a JPA query hint cannot take a property placeholder), and the fleet is bounded by the
+     * permit in {@code RequestAdmission}. Turning this into a true total deadline means propagating the remaining
+     * time into connection acquisition and statement execution, and releasing the connection on cancellation; that
+     * is a separate change and is not what this does today.
+     *
+     * <p>Two constructors, so the injected one says which it is: the other shape left a component with no
+     * unambiguous candidate and refused the boot ("No default constructor found"), which is how two gateways
+     * failed to start earlier in this work.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public LedgerBudgetOracle(UsageEventRepository usageEvents,
+                              dev.pointsman.gateway.core.store.LimitRuleRepository limitRules,
+                              java.time.Clock clock,
+                              io.micrometer.core.instrument.MeterRegistry meters,
+                              @org.springframework.beans.factory.annotation.Value(
+                                      "${pointsman.budget.advisory-read-budget-ms:2000}") long advisoryBudgetMillis) {
+        this(usageEvents, limitRules, clock, meters, advisoryBudgetMillis, System::nanoTime);
+    }
+
+    LedgerBudgetOracle(UsageEventRepository usageEvents,
+                       dev.pointsman.gateway.core.store.LimitRuleRepository limitRules,
+                       java.time.Clock clock,
+                       io.micrometer.core.instrument.MeterRegistry meters,
+                       long advisoryBudgetMillis,
+                       java.util.function.LongSupplier nanoTime) {
+        if (advisoryBudgetMillis < 1) {
+            throw new IllegalStateException("pointsman.budget.advisory-read-budget-ms must be positive, was "
+                    + advisoryBudgetMillis + ". It is the elapsed-time budget for an advisory balance read - a "
+                    + "best-effort figure for a 402 body and the affordability filter - and an unbounded read "
+                    + "occupied every pooled connection until identity resolution itself could not get one "
+                    + "(fault runs, 16 September).");
+        }
         this.usageEvents = usageEvents;
         this.limitRules = limitRules;
         this.clock = clock;
         this.unanswerable = meters.counter(UNANSWERABLE);
+        this.advisoryBudgetNanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(advisoryBudgetMillis);
+        this.budgetExceeded = meters.counter(BUDGET_EXCEEDED);
+        this.nanoTime = nanoTime;
+    }
+
+    /** True once the elapsed-time budget is gone. Counted on the read that gives up, never silent. */
+    private boolean spent(long deadline) {
+        if (nanoTime.getAsLong() - deadline > 0) {
+            budgetExceeded.increment();
+            return true;
+        }
+        return false;
     }
 
     /** One resolved cost cap: the ceiling, the start of ITS calendar period, and the ledger sum
@@ -188,9 +256,25 @@ public class LedgerBudgetOracle implements BudgetOracle {
     @Override
     public java.util.Optional<BigDecimal> tightestRemaining(IdentityBundle bundle,
             dev.pointsman.gateway.core.scope.ScopePath path) {
+        // The window starts HERE, before the rule lookup, because costCaps queries too - a budget that began after
+        // it would leave the read's first database round trip entirely unmeasured. TWO check sites, not three: one
+        // before each sum, and one BEFORE RETURNING, which is what stops a sum that finished late from handing back
+        // a balance the budget did not buy. A third check between the lookup and the loop was removed as dead: it
+        // shares this deadline with the loop check that runs before the first sum, so no input reaches one and not
+        // the other - and a mutation deleting it changed no test, correctly. An advisory balance is optional; it
+        // decorates a 402 body and filters arms, and spending more of the connection pool to finish computing one
+        // is the trade that took both gateways down.
+        long deadline = nanoTime.getAsLong() + advisoryBudgetNanos;
+        java.util.List<Cap> caps = costCaps(bundle, path, null).readable();
         BigDecimal tightest = null;
-        for (Cap cap : costCaps(bundle, path, null).readable()) {
+        for (Cap cap : caps) {
+            if (spent(deadline)) {
+                return java.util.Optional.empty();
+            }
             tightest = min(tightest, cap.value().subtract(cap.spent().get()));
+        }
+        if (spent(deadline)) {
+            return java.util.Optional.empty();
         }
         // Floor at zero: an over-cap level reads $0 remaining, never a negative that would let cost through.
         return tightest == null ? java.util.Optional.empty()

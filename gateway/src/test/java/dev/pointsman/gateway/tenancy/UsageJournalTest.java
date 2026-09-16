@@ -59,6 +59,26 @@ class UsageJournalTest {
         }
     }
 
+    /** Review of the stores smoke: fixed-delay @Scheduled jobs share one scheduler thread, so a replay pass draining a
+     *  backlog delayed the cache guard and the budget store checks. Replay runs on the journal's own thread instead. */
+    @Test void replayRunsOnTheJournalsOwnThreadNotTheSharedScheduler() throws Exception {
+        assertThat(UsageJournal.class.getMethod("replay")
+                .isAnnotationPresent(org.springframework.scheduling.annotation.Scheduled.class))
+                .as("replay must not be a job on the shared scheduler").isFalse();
+        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 100, 20))) {
+            var replayThread = new java.util.concurrent.atomic.AtomicReference<String>();
+            when(repo.saveAndFlush(any())).thenAnswer(inv -> {
+                replayThread.set(Thread.currentThread().getName());
+                return null;
+            });
+            ignored.journal.startReplay();
+            ignored.journal.append(event(UUID.randomUUID()));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5))
+                    .until(() -> ignored.journal.pending() == 0);
+            assertThat(replayThread.get()).isEqualTo("usage-journal-replay");
+        }
+    }
+
     @Test void aFailedDeliveryStopsThePassAndLeavesTheRestDurable() throws Exception {
         try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
             ignored.journal.append(event(UUID.randomUUID()));

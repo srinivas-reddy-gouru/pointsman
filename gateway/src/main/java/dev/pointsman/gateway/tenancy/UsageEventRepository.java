@@ -22,26 +22,55 @@ import java.util.UUID;
 public interface UsageEventRepository extends JpaRepository<UsageEvent, Long> {
     boolean existsByEventId(java.util.UUID eventId);
 
+    /**
+     * EVERY SPEND SUM BELOW RUNS ON THE REQUEST PATH and is bounded here as well as by concurrency.
+     * The pool's server-side {@code statement_timeout} is 10 s - a bound against a hung database, far
+     * too generous for an advisory read: twenty of these against a five-million-row ledger held the
+     * whole pool long enough that identity resolution failed and both gateways refused all traffic
+     * (fault runs, 16 September). A sum that cannot answer in a second is not worth a connection; it
+     * cancels, is classified as unavailability, and the caller proceeds with no advisory balance.
+     */
+    String SPEND_SUM_TIMEOUT_MS = "1000";
 
     /** Total USD spent by one API key since {@code since} (0 when there are no events). */
+    @org.springframework.data.jpa.repository.QueryHints(
+            @jakarta.persistence.QueryHint(name = "jakarta.persistence.query.timeout", value = SPEND_SUM_TIMEOUT_MS))
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
             + "where u.apiKeyId = :apiKeyId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByApiKeyIdSince(@Param("apiKeyId") UUID apiKeyId, @Param("since") Instant since);
 
     /** Total USD spent by one user since {@code since}, across all their keys. */
+    @org.springframework.data.jpa.repository.QueryHints(
+            @jakarta.persistence.QueryHint(name = "jakarta.persistence.query.timeout", value = SPEND_SUM_TIMEOUT_MS))
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
             + "where u.userId = :userId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByUserIdSince(@Param("userId") UUID userId, @Param("since") Instant since);
 
     /** Total USD spent by one app since {@code since}, across all its users/keys. */
+    @org.springframework.data.jpa.repository.QueryHints(
+            @jakarta.persistence.QueryHint(name = "jakarta.persistence.query.timeout", value = SPEND_SUM_TIMEOUT_MS))
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
             + "where u.appId = :appId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByAppIdSince(@Param("appId") UUID appId, @Param("since") Instant since);
 
     /** Total USD spent by one organization since {@code since}, across all apps/users/keys beneath it. */
+    @org.springframework.data.jpa.repository.QueryHints(
+            @jakarta.persistence.QueryHint(name = "jakarta.persistence.query.timeout", value = SPEND_SUM_TIMEOUT_MS))
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
             + "where u.orgId = :orgId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByOrgIdSince(@Param("orgId") UUID orgId, @Param("since") Instant since);
+
+    /**
+     * THE SAME SUM, UNBOUNDED, for the admin surface. The timeout above is a REQUEST-PATH bound: those sums run
+     * at arrival rate, and twenty of them against a five-million-row ledger occupied the whole connection pool.
+     * An operator asking one organisation's month-to-date spend is a single deliberate read, and cutting it off
+     * after a second would turn a large but perfectly healthy ledger into a broken admin page - so the bound
+     * follows the CALLER'S INTENT, not the query. Kept adjacent to its twin so the two cannot drift unnoticed;
+     * the only difference between them is the hint.
+     */
+    @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
+            + "where u.orgId = :orgId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
+    BigDecimal sumCostByOrgIdSinceForAdmin(@Param("orgId") UUID orgId, @Param("since") Instant since);
 
     /**
      * The observe "requests" list (P4a): one org's ledger rows, newest first, optionally

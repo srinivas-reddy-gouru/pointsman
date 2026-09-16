@@ -592,8 +592,10 @@ pointsman:
 
     # Redis L2 eviction (only used when vector-backend=redis). Entries already carry per-key TTL;
     # these add memory-pressure eviction, applied best-effort via CONFIG SET at startup (a managed
-    # Redis may ignore them). Recommended: volatile-lru (evicts only TTL'd cache keys — safe on a
-    # shared Redis) or allkeys-lfu (keeps the hot set). Blank = leave the server's policy untouched.
+    # Redis may ignore them). Run the cache on its OWN Redis and prefer setting eviction on that server:
+    # allkeys-lru or allkeys-lfu (volatile-* never evicts a cache hash whose expiry command failed).
+    # Never give a Redis that also holds budget counters an eviction policy - the budget fence requires
+    # noeviction there. l2.store-checks verifies the cache Redis. Blank = leave the server's policy untouched.
     redis-maxmemory: ""                 # e.g. 512mb
     redis-maxmemory-policy: ""          # e.g. volatile-lru | allkeys-lfu | allkeys-lru
 
@@ -614,6 +616,18 @@ pointsman:
     l2:
       ttl-hours: 24
       warn-threshold: 0.85
+      # The bound on the Redis tier (vector-backend=redis; L2WriteAdmission). The 15 September soak grew the index to
+      # 2.3 million documents and 12 GB and its Redis ran out of CPU. New L2 writes stop while the index holds
+      # max-documents or more (counted as gateway.cache.store.skipped{reason=full}); expiry and eviction reopen them.
+      # Checked every size-check-ms and rechecked when a queued write runs; an open decision older than three checks
+      # closes writes. A SOFT threshold: writes admitted since the last check, including writes queued on other
+      # replicas, can still land, so the cache Redis's maxmemory is the hard bound. 200,000 documents was about 1 GB in
+      # that soak.
+      max-documents: 200000
+      size-check-ms: 10000
+      # report | enforce: the cache Redis must have maxmemory and an allkeys-* eviction policy (health detail and
+      # gateway.cache.l2.store_checks_failing). enforce also stops L2 writes while that fails; requests are served.
+      store-checks: report
     modalities:
       text:
         enabled: true

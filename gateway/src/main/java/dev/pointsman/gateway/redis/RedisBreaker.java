@@ -131,10 +131,32 @@ public class RedisBreaker {
         }
     }
 
+    /** Run when the circuit goes open -> closed. See {@link #onClose}. */
+    private final java.util.List<Runnable> closeListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /**
+     * Register work for the moment the circuit CLOSES. The budget fence's store checks use this to re-inspect a
+     * store that has started answering, instead of leaving budgets fenced until the next scheduled sweep.
+     *
+     * <p>Listeners run ON THE REQUEST THREAD that closed the circuit, so a listener must hand off and return; it
+     * must never block or perform I/O. A listener that throws is logged and swallowed - the request that happened
+     * to close the breaker is not the place to surface a bookkeeping failure.
+     */
+    public void onClose(Runnable listener) {
+        closeListeners.add(listener);
+    }
+
     private void onSuccess() {
         consecutiveFailures.set(0);
         if (openedAt.getAndSet(0) != 0) {
             log.info("Redis counter-store breaker CLOSED - the store answered, normal operation resumes");
+            for (Runnable listener : closeListeners) {
+                try {
+                    listener.run();
+                } catch (RuntimeException e) {
+                    log.warn("A breaker close listener failed: {}", e.toString());
+                }
+            }
         }
     }
 

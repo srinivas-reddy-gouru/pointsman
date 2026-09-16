@@ -179,7 +179,15 @@ public final class SoakScenario {
      *  the deadline; the 15 September journal smoke was aborted by this watchdog while the ledger was still draining. */
     static final java.util.concurrent.atomic.AtomicBoolean loadScheduled = new java.util.concurrent.atomic.AtomicBoolean();
 
-    /** The stall decision: no completion for longer than the limit while load is scheduled. */
+    /** 2xx responses in the measured phase so far. */
+    static long soakSuccessful() {
+        return statusCounts.entrySet().stream()
+                .filter(e -> e.getKey() >= 200 && e.getKey() < 300)
+                .mapToLong(e -> e.getValue().get())
+                .sum();
+    }
+
+    /** The stall decision: no success for longer than the limit while load is scheduled. */
     static boolean stalled(boolean scheduling, long millisSinceLastCompletion, int stallSeconds) {
         return scheduling && millisSinceLastCompletion > stallSeconds * 1000L;
     }
@@ -189,13 +197,15 @@ public final class SoakScenario {
         AtomicLong last = new AtomicLong(-1);
         AtomicLong lastChange = new AtomicLong(System.currentTimeMillis());
         watchdog.scheduleAtFixedRate(() -> {
-            long done = warmupCompleted.get() + completed.get();
+            // Successes, not completions: the 15 September four-hour soak kept "completing" 503s and timeouts for 70
+            // minutes after both gateways had stalled, and a watchdog counting completions saw progress.
+            long done = warmupSuccessful.get() + soakSuccessful();
             long now = System.currentTimeMillis();
             boolean scheduling = loadScheduled.get();
             if (done != last.getAndSet(done) || !scheduling) {
                 lastChange.set(now);   // outside scheduled load the clock restarts, so a new phase gets a full window
             } else if (stalled(scheduling, now - lastChange.get(), PROGRESS_STALL_SECONDS) && stopReason.get() == null) {
-                stopReason.set("NO PROGRESS: no request completed for %ds (completed=%d)"
+                stopReason.set("NO PROGRESS: no request succeeded for %ds (successful=%d)"
                         .formatted(PROGRESS_STALL_SECONDS, done));
                 log(stopReason.get());
                 main.interrupt();
@@ -544,7 +554,8 @@ public final class SoakScenario {
         }
     }
 
-    private static Connection postgresConnection() throws SQLException {
+    /** Package-private: {@link FaultScenario} seeds and reads the ledger through the same connection settings. */
+    static Connection postgresConnection() throws SQLException {
         return DriverManager.getConnection(PG_URL, PG_USER, PG_PASSWORD);
     }
 

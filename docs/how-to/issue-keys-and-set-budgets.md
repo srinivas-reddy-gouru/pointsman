@@ -120,12 +120,14 @@ all traffic because the limiter is down is a worse outage than the burst. Money 
 One qualification. The ledger records the identity chain only, so a cost rule it cannot answer
 from that chain - one counted by an authored tree scope, a platform ceiling, a model or a session
 rule - cannot be read at all, and each one increments `pointsman.budget.oracle.unanswerable`.
-What happens next is `pointsman.budget.failure-mode`: under the default, `deny`, the request is
-refused with a 503 and the code `budget_unverifiable` rather than admitted against a cap nobody
-could read; under `allow` it is skipped and admitted, which was the behaviour before the
-September 2026 review. Budgets set on an organization, app, user or key are answered from the
-ledger and are enforced in both modes. See [KI-6](../known-issues.md) for the history and the
-residuals that remain in both.
+What happens next is `pointsman.budget.failure-mode`. Under the default, `deny`, the ledger is not
+read at all during the outage: any request governed by an enforcing spend cap - on an organization,
+app, user, key or any other scope - is refused with a 503 and the code `budget_unverifiable`,
+including a caller already over a cap the ledger could have shown, and traffic with no enforcing
+spend cap passes. Under `allow` the gateway admits on the ledger estimate: readable caps are checked
+against committed spend, unreadable ones are skipped and counted, and at most
+`POINTSMAN_BUDGET_LEDGER_FALLBACK_MAX_CONCURRENT` ledger reads run at once. See
+[KI-6](../known-issues.md) for the history and the residuals.
 
 ## What happens if Redis restarts or loses data
 

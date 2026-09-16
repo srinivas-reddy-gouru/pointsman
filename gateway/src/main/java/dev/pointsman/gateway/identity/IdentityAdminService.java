@@ -399,7 +399,7 @@ public class IdentityAdminService {
     public UsageSummary usageSummary(UUID orgId) {
         Organization org = requireOrg(orgId);
         Instant monthStart = YearMonth.now(ZoneOffset.UTC).atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC);
-        BigDecimal spent = usageEvents.sumCostByOrgIdSince(orgId, monthStart);
+        BigDecimal spent = usageEvents.sumCostByOrgIdSinceForAdmin(orgId, monthStart);
         return new UsageSummary(orgId, org.getName(), spent, ruleDecimalOf("org", "budget", orgId),
                 YearMonth.now(ZoneOffset.UTC).toString());   // e.g. "2026-07"
     }

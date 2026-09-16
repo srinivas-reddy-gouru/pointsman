@@ -130,17 +130,29 @@ What the gateway requires of the context arithmetic before admitting a request (
 
 - `POINTSMAN_CONTEXT_ADMISSION_POLICY` - defaults to `provider-compatible`.
 
-What the budget does when Redis is down and an applicable spend cap cannot be read from the usage ledger (September 2026 review, G10). deny (the default) refuses with a retryable 503 rather than admitting spend it cannot verify; allow admits, which is the behaviour before that review. It bites only when a cap actually applies, so traffic with no budget configured is unaffected either way. See docs/gateway-controls.md.
+What the budget does when the counter Redis is down and a spend cap applies. deny (the default) refuses with a 503 (budget_unverifiable) without reading the usage ledger, including a caller already over a cap the ledger could show; allow admits on a ledger estimate. Traffic with no enforcing spend cap is unaffected either way. See docs/gateway-controls.md.
 
 - `POINTSMAN_BUDGET_FAILURE_MODE` - defaults to `deny`.
+
+Under allow, at most this many ledger reads run at once while the counter Redis is down; a request that finds none free is refused with the same 503, rather than queueing for a database connection. deny never reads the ledger during an outage.
+
+- `POINTSMAN_BUDGET_LEDGER_FALLBACK_MAX_CONCURRENT` - defaults to `4`.
 
 What the budget fence does when its store checks fail (budget recovery design 4.1). The fence detects a restarted, failed-over or reloaded Redis by run_id on its own; it detects an in-process restore or eviction only when the gateway's Redis user is denied RESTORE, SWAPDB, FLUSHALL, FLUSHDB, DEBUG and CONFIG SET, and the server runs maxmemory-policy noeviction. report (the default) shows a failing check on health and pointsman.budget.store_checks_failing and keeps budgets open; enforce refuses budgeted requests with 503 budget_recovering while a check fails. The shipped Compose runs one shared Redis with no ACL user, so the checks fail there. See docs/known-issues.md, KI-7.
 
 - `POINTSMAN_BUDGET_FENCE_STORE_CHECKS` - defaults to `report`.
 
-How often the budget fence store checks run, in milliseconds.
+How often the budget fence store checks run, in milliseconds. Health also reports how old the last result is (lastCheckAgeMs) and flags it stale after three intervals, with the gauge pointsman.budget.store_checks_stale. A stale PASS keeps admitting: checks that stop running are an operator signal, not a reason to refuse every budgeted request.
 
 - `POINTSMAN_BUDGET_FENCE_STORE_CHECK_MS` - defaults to `60000`.
+
+How long a recovery recheck keeps trying for the single-inspection permit before giving up. The counter breaker closing asks for a fresh store check rather than waiting for the schedule above; that recheck shares one permit with the scheduled sweep, so it may have to wait for a sweep already in progress. Too short and the recheck is abandoned while the sweep that beat it publishes a result taken BEFORE the store recovered, leaving budgets fenced until the next schedule - the failure this wait exists to avoid. Falls back to the periodic check either way.
+
+- `POINTSMAN_BUDGET_FENCE_RECHECK_WAIT_MS` - defaults to `30000`.
+
+A COOPERATIVE elapsed-time budget for ONE advisory balance read. It is NOT the per-query timeout on the spend sums, and it is NOT a hard deadline - the distinction matters, so read it before relying on either. What it does: the clock starts before the rule lookup, and the read checks it before each spend sum and again before returning. Once the budget is gone it starts no further work and returns NO balance - not even one it has already computed, because that balance was bought with time the budget did not cover. What it does NOT do: interrupt anything already in flight. It cannot cut short a rule lookup, a connection acquisition, or a query that has already begun. With a 50 ms budget, a 10 ms lookup followed by a 900 ms sum still occupies the request for about 910 ms; the difference this setting makes is that the request then hands back nothing instead of a stale figure. Bounding the elapsed time itself would mean propagating the remaining budget into connection acquisition and statement execution and cancelling in a way that releases the connection; that is not implemented. What bounds each individual query is the fixed one-second CEILING on the spend sums (a JPA query hint cannot take a property placeholder, so it is not settable here). What bounds the fleet is POINTSMAN_BUDGET_LEDGER_FALLBACK_MAX_CONCURRENT. An identity can be subject to four caps - credential, principal, app scope, org scope - each a separate query, so that ceiling alone permits a multi-second operation. The balance is best-effort (a 402 body, the affordability filter) and is never the gate, so giving up costs nothing but the figure, and is counted on pointsman.budget.oracle.advisory_budget_exceeded. Must be positive; the gateway refuses to start otherwise.
+
+- `POINTSMAN_BUDGET_ADVISORY_READ_BUDGET_MS` - defaults to `2000`.
 
 Sample credentials, and the two that are knobs. Set these before the stack sits anywhere with an address other people can reach (docs/security.md, "What the stack publishes").
 
@@ -311,6 +323,16 @@ Redis limits for the cache instance. Blank leaves the server's own configuration
 
 - `POINTSMAN_CACHE_REDIS_MAXMEMORY` - defaults to empty.
 - `POINTSMAN_CACHE_REDIS_MAXMEMORY_POLICY` - defaults to empty.
+
+The Redis tier's bound (vector-backend=redis). New L2 writes stop while the index holds MAX_DOCUMENTS or more, checked every SIZE_CHECK_MS - a soft threshold: writes admitted since the last check, including writes queued on other replicas, can still land, so the cache Redis's maxmemory is the hard bound. STORE_CHECKS=enforce also stops them unless the cache Redis has maxmemory and an allkeys-* eviction policy; report only shows it in health. Run the cache on its own Redis: budget counters need noeviction, so never give a Redis that holds them an eviction policy.
+
+- `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` - defaults to `200000`.
+- `POINTSMAN_CACHE_L2_SIZE_CHECK_MS` - defaults to `10000`.
+- `POINTSMAN_CACHE_L2_STORE_CHECKS` - defaults to `report`.
+
+Threads for the gateway's periodic jobs (cache write admission, budget store checks, reconcilers, parameter polls). At least 2: jobs on one thread wait for each other, so a slow job used to delay the checks that decide admission.
+
+- `POINTSMAN_SCHEDULING_POOL_SIZE` - defaults to `4`.
 - `POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` - defaults to `50`.
 
 The COLD-PATH budget, deliberately separate from the request-path one above: creating the RediSearch index and setting the eviction policy happen once, on a JIT-cold JVM, and 50ms is the number for a lookup that must not delay a request. Sharing it made the gateway warn that Redis was unreachable when Redis was fine.

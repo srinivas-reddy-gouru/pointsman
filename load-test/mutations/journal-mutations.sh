@@ -38,6 +38,13 @@ mutate replay-keeps-slot "$J" 's/deleteRecord\(path\);/Files.delete(path);/' \
 # j4: a replay pass delivers one batch and stops, the fixed per-interval cap the replay-capacity measurement exposed.
 mutate one-batch-per-pass "$J" 's/if \(delivered < replayBatchSize\) return;/return;/' \
   "$T" aReplayPassDrainsTheWholeBacklogInConfiguredBatches
+# j5: replay goes back on the shared scheduler, where a draining pass delays every other fixed-delay job.
+mutate replay-on-shared-scheduler "$J" 's/    public void replay\(\) \{/    \@org.springframework.scheduling.annotation.Scheduled(fixedDelay = 1000)\n    public void replay() {/' \
+  "$T" replayRunsOnTheJournalsOwnThreadNotTheSharedScheduler
+# j6: the gateway's scheduler has one thread, so one blocked fixed-delay job stops the others.
+mutate scheduler-single-thread src/main/java/dev/pointsman/gateway/config/SchedulingConfig.java \
+  's/scheduler\.setPoolSize\(poolSize\);/scheduler.setPoolSize(1);/' \
+  SchedulingConfigTest aBlockedFixedDelayJobDoesNotStopTheOthers
 echo "all_red=$all_red"
 echo "markers-left=$(grep -c 'MUTATED' "$J")"
 [ "$all_red" = 1 ]
