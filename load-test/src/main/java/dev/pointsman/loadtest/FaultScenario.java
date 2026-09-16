@@ -297,19 +297,29 @@ public final class FaultScenario {
         }
         String replica = (n % 4 < 2) ? "A" : "B";
         String target = ("A".equals(replica) ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";
+        // THE JOIN KEY, supplied by the client. RequestCorrelationFilter accepts an inbound X-Request-ID within
+        // [A-Za-z0-9._-]{1,128}, stores it as client_request_id on the ledger row, and echoes it back. That is the
+        // whole correlation chain, already built: this id -> usage_events.client_request_id -> request_id ->
+        // attempt_id, which IS provider_dispatches.dispatch_id (ModelRouter mints one UUID for both). No new
+        // identity scheme is introduced here, because introducing one would only invite the two to disagree.
+        String clientRequestId = clientRequestId(klass, replica, n);
         HttpRequest request = HttpRequest.newBuilder(URI.create(target))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
+                .header("X-Request-ID", clientRequestId)
                 .header("Authorization", "Bearer " + key.value())
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         inFlight.incrementAndGet();
         long start = System.nanoTime();
+        long startedAt = System.currentTimeMillis();
         int status = -1;
         String code = "(none)";
+        String echoed = "";
         try {
             HttpResponse<String> response = SoakScenario.HTTP.send(request, HttpResponse.BodyHandlers.ofString());
             status = response.statusCode();
+            echoed = response.headers().firstValue("X-Request-ID").orElse("");
             if (status < 200 || status >= 300) {
                 code = errorCode(response.body());
             }
@@ -319,7 +329,55 @@ public final class FaultScenario {
             long millis = (System.nanoTime() - start) / 1_000_000;
             Phase phase = phase((System.currentTimeMillis() - startedAtMillis) / 1000);
             record(phase, klass, replica, status, code, millis);
+            // The CLIENT's own account of what it asked for and what it observed, written per request rather
+            // than aggregated into a counter. Without this there is nothing on the client side to join a ledger
+            // row to, which is why the +178 and the 252 could never be resolved from the retained evidence.
+            // http_status is -1 when the request never received one at all: the client gave up, or the
+            // connection failed. echoed_id is the gateway's confirmation that it saw the same id we sent.
+            clientOutcomes.add("%s,%s,%s,%s,%d,%d,%d,%s,%s".formatted(
+                    clientRequestId, phase, klass, replica, startedAt, millis, status,
+                    code.replace(',', ';'), echoed.equals(clientRequestId) ? "yes" : "no"));
             inFlight.decrementAndGet();
+        }
+    }
+
+    /** One line per request: the client's observed outcome, keyed by the id the gateway echoes back. */
+    static final java.util.Queue<String> clientOutcomes = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    static final String CLIENT_OUTCOME_HEADER =
+            "client_request_id,phase,class,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed";
+
+    /**
+     * The join key the client sends and the gateway echoes. Kept as a named function, not an inline format
+     * string, so a test can assert the shape the correlation filter must accept: RequestCorrelationFilter
+     * silently REGENERATES any inbound id outside [A-Za-z0-9._-]{1,128}, which would replace our key with a
+     * random UUID, break the echo, and leave client_request_id holding an id the harness never recorded.
+     */
+    static String clientRequestId(Class_ klass, String replica, long n) {
+        return "ltc-%s-%s-%d".formatted(klass == Class_.CAPPED ? "cap" : "unc", replica, n);
+    }
+
+    /** Written to the evidence directory so the reconciliation has both sides of the join. */
+    static void writeClientOutcomes() {
+        writeClientOutcomes(Path.of(SoakScenario.env("EVIDENCE", "out"), "client-outcomes.csv"));
+    }
+
+    /** The writer itself, taking its target, so a test drives this code rather than a copy of it. */
+    static void writeClientOutcomes(Path out) {
+        try {
+            if (out.getParent() != null) Files.createDirectories(out.getParent());
+            try (java.io.BufferedWriter w = Files.newBufferedWriter(out)) {
+                w.write(CLIENT_OUTCOME_HEADER);
+                w.newLine();
+                for (String line : clientOutcomes) {
+                    w.write(line);
+                    w.newLine();
+                }
+            }
+            log("client outcomes written: %d rows -> %s".formatted(clientOutcomes.size(), out));
+        } catch (Exception e) {
+            // A retention failure must be VISIBLE. Losing the client side of the join silently is how the last
+            // investigation ended with nothing to join against.
+            log("CLIENT OUTCOME RETENTION FAILED: " + e);
         }
     }
 
@@ -520,6 +578,9 @@ public final class FaultScenario {
     }
 
     private boolean report() throws Exception {
+        // FIRST, before any gate can return early. The client side of the correlation join is worthless if it is
+        // only written on the happy path: a failing run is exactly the one whose evidence gets examined.
+        writeClientOutcomes();
         for (Phase phase : Phase.values()) {
             for (Class_ klass : Class_.values()) {
                 String bucket = bucket(phase, klass);

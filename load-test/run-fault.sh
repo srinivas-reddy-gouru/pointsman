@@ -44,7 +44,11 @@ FAULT_S="${FAULT_SECONDS:-120}"; RECOVERY_S="${FAULT_RECOVERY_SECONDS:-180}"
 LEDGER_ROWS="${LEDGER_ROWS:-5000000}"
 CPUS_HARNESS="${CPUS_HARNESS:-0-2}"; CPUS_COUNTER_REDIS="${CPUS_COUNTER_REDIS:-3}"; CPUS_A="${CPUS_A:-4-7}"
 CPUS_B="${CPUS_B:-8-11}"; CPUS_PG="${CPUS_PG:-12-13}"; CPUS_REDIS="${CPUS_REDIS:-14}"; CPUS_WIREMOCK="${CPUS_WIREMOCK:-15}"
-FIXTURE_OVERRIDE="${FIXTURE_OVERRIDE:-soak-fixture.compose.yml}"
+# FIXTURE VERSION 3 for fault runs: identical to version 2 except that it keeps a BOUNDED provider request
+# journal, so the reconciliation can answer "which physical attempts did the provider actually receive?" from the
+# provider's own side. A fault run is about eight minutes and ~90,000 requests, well inside the bound; the
+# four-hour soak keeps version 2 with no journal, and its results stay comparable with every earlier soak.
+FIXTURE_OVERRIDE="${FIXTURE_OVERRIDE:-fault-fixture.compose.yml}"
 STORES_OVERRIDE="${STORES_OVERRIDE:-soak-stores.compose.yml}"
 CACHE_MAX_DOCUMENTS="${CACHE_MAX_DOCUMENTS:-200000}"; CACHE_REDIS_MAXMEMORY="${CACHE_REDIS_MAXMEMORY:-2gb}"
 NETEM_DELAY_MS="${NETEM_DELAY_MS:-400}"; CACHE_DELAY_MS="${CACHE_DELAY_MS:-100}"
@@ -62,7 +66,7 @@ compose_files=(-f docker-compose.yml -f "$FIXTURE_OVERRIDE")
 if [ "$STORES_OVERRIDE" != none ]; then compose_files+=(-f "$STORES_OVERRIDE"); fi
 compose() { CACHE_REDIS_MAXMEMORY="$CACHE_REDIS_MAXMEMORY" docker compose -p "$PROJECT" "${compose_files[@]}" "$@"; }
 
-verdict_word=""; verdict_rc=""; verdict_reason=""
+verdict_word=""; verdict_rc=""; verdict_reason=""; reconcile_problem=""
 set_verdict() { if [ -z "$verdict_word" ]; then verdict_word="$1"; verdict_rc="$2"; verdict_reason="$3"; fi; }
 HARNESS_PGID=""; SAMPLER_PID=""; SCHEDULE_PID=""; finished=0; NETEM_PID=""
 group_alive() { [ -n "$1" ] && pgrep -g "$1" > /dev/null 2>&1; }
@@ -106,11 +110,77 @@ stop_run() {
   echo "$left"
 }
 
+# EVERYTHING THE RECONCILIATION NEEDS, CAPTURED WHILE THE STORES ARE STILL UP.
+#
+# PostgreSQL runs on tmpfs here, so `compose down` destroys the ledger, the dispatch records and the budget trust
+# state together. That is exactly how the 16 September evidence was lost: the audit logs survived, the rows they
+# would have been joined against did not, and no amount of later analysis could reconstruct them. This runs BEFORE
+# teardown, and a retention failure is recorded rather than swallowed - a run that lost its own evidence must not
+# read as fully qualified.
+capture_evidence() {
+  local d="$EVIDENCE/capture" failed=""
+  mkdir -p "$d"
+  # A consistent logical snapshot of the whole database, plus flat CSVs for the tables the report joins.
+  compose exec -T postgres pg_dump -U postgres -d pointsman -Fc > "$d/pointsman.dump" 2>"$d/pg_dump.err" \
+    || failed="$failed pg_dump;"
+  [ -s "$d/pointsman.dump" ] && (cd "$d" && sha256sum pointsman.dump > pointsman.dump.sha256)
+  for t in usage_events provider_dispatches budget_trust budget_counter_init; do
+    compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
+      -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
+      || failed="$failed $t;"
+    echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
+  done
+  # Per-replica journal manifests: what each replica still held, by name, before anything was torn down.
+  for port in 8080 8081; do
+    local jd="out/journal-$port"
+    { echo "journal-$port: $( [ -d "$jd" ] && ls -A "$jd" | wc -l || echo "ABSENT") entries"
+      [ -d "$jd" ] && ls -la "$jd"; } > "$d/journal-$port.manifest" 2>&1 || failed="$failed journal-$port;"
+    [ -d "$jd" ] && cp -a "$jd" "$d/journal-$port" 2>/dev/null
+  done
+  # Redis counter state, which the trust rows are about.
+  docker exec "$PROJECT-redis-counter-1" redis-cli --scan --pattern 'pointsman*' > "$d/counter-keys.txt" 2>&1 \
+    || failed="$failed counter-keys;"
+  # PROVIDER RECEIPTS, from the provider's own side: which physical attempts actually arrived. Only fixture v3
+  # keeps this journal; with v2 the endpoint answers with journalling disabled, and that is recorded as a category
+  # NOT CAPTURED rather than as zero receipts - an absent journal is not evidence that nothing was received.
+  if curl -fsS -m 30 "http://localhost:8089/__admin/requests?limit=200000" > "$d/provider-receipts.json" 2>"$d/provider-receipts.err"; then
+    echo "  provider receipts: $(grep -o '"url"' "$d/provider-receipts.json" 2>/dev/null | wc -l) entries" >> "$d/manifest.txt"
+  else
+    echo "  provider receipts: NOT CAPTURED (journal disabled or admin API unreachable - not a count of zero)" >> "$d/manifest.txt"
+  fi
+  chmod -R go-rwx "$d" 2>/dev/null   # diagnostic artefacts stay access-restricted
+  if [ -n "$failed" ]; then
+    echo "EVIDENCE RETENTION INCOMPLETE:$failed" >> "$EVIDENCE/facts.txt"
+    echo "evidence retention incomplete:$failed" | tee -a "$STATUS"
+  else
+    echo "evidence captured before teardown: $(du -sh "$d" 2>/dev/null | cut -f1)" >> "$EVIDENCE/facts.txt"
+  fi
+}
+
+# RECONCILIATION, over the captured evidence, before the verdict is announced. A fault run exists to qualify the
+# ACCOUNTING, so a run whose accounting cannot be reconciled has not qualified however cleanly its HTTP traffic
+# behaved. Receipts are mandatory here: this profile ships fixture v3 precisely so the provider's own side is
+# recorded, and an accidental capture failure must fail the gate rather than become an accepted limitation.
+reconcile_evidence() {
+  local rc=0
+  RECONCILE_REQUIRE_RECEIPTS=1 FIXTURE_JOURNAL_ENTRIES="${FIXTURE_JOURNAL_ENTRIES:-150000}" \
+    ./reconcile.sh "$EVIDENCE" > "$EVIDENCE/reconcile.log" 2>&1 || rc=$?
+  echo "reconciliation rc=$rc" >> "$EVIDENCE/facts.txt"
+  case "$rc" in
+    0)  ;;
+    30) reconcile_problem="reconciliation found rule violations (see reconciliation.txt);" ;;
+    31) reconcile_problem="reconciliation ran on incomplete inputs (see reconciliation.txt);" ;;
+    *)  reconcile_problem="the reconciler did not reach a verdict, rc=$rc (see reconcile.log);" ;;
+  esac
+}
+
 finish() {
   [ "$finished" = 1 ] && return
   finished=1
   local problem="" left remaining
   left="$(stop_run)"
+  capture_evidence
+  reconcile_evidence
   [ -n "$left" ] && problem="$problem processes still running: $left;"
   cp -a out/gateway-8080.log out/gateway-8081.log "$EVIDENCE/" 2>/dev/null
   compose logs --no-color > "$EVIDENCE/infra.log" 2>&1 || true
@@ -118,6 +188,11 @@ finish() {
   remaining="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | tr '\n' ' ')"
   [ -n "${remaining// /}" ] && problem="$problem containers remain: $remaining;"
   echo "cleanup verified: ${problem:-yes}" >> "$EVIDENCE/facts.txt"
+  # Accounting first: a PASS on traffic that cannot be reconciled is the claim this whole profile exists to refuse.
+  if [ -n "$reconcile_problem" ]; then
+    local was_r="$verdict_word rc=$verdict_rc $verdict_reason"
+    verdict_word=FAIL; verdict_rc=21; verdict_reason="$reconcile_problem (traffic verdict was: $was_r)"
+  fi
   if [ -n "$problem" ]; then
     local was="$verdict_word rc=$verdict_rc $verdict_reason"
     verdict_word=ERROR; verdict_rc=15; verdict_reason="cleanup failed:$problem (run verdict was: $was)"

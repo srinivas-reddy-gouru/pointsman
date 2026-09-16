@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs the reconciliation over a retained evidence directory and returns a REAL exit code.
+#
+# Why java directly rather than `mvn exec:java`: exec:java runs the main class inside Maven's own JVM, where
+# System.exit is intercepted or (on Java 21, with the security manager gone) takes the whole build down with it.
+# Either way the reconciler's exit code stops being trustworthy, and a gate built on an untrustworthy code is the
+# same defect as the sequencer that accepted any child exiting 0. The classpath is built once and cached.
+#
+# Exit codes:  0 reconciled, no rule violations
+#             30 documented lifecycle or charging rules broken
+#             31 required inputs missing or malformed (the categories are not exhaustive)
+#             40 the reconciler could not be built or run at all
+set -uo pipefail
+cd "$(dirname "$0")"
+
+EVID="${1:-${EVIDENCE:-out}}"
+CP_FILE=target/reconciler-classpath.txt
+
+if [ ! -s "$CP_FILE" ] || [ ! -d target/classes ]; then
+  mvn -o -q -B compile dependency:build-classpath -Dmdep.outputFile="$CP_FILE" >/dev/null 2>&1 \
+    || { echo "reconcile: could not build the reconciler (offline maven or a compile error)"; exit 40; }
+fi
+[ -s "$CP_FILE" ] || { echo "reconcile: classpath file is empty"; exit 40; }
+
+java -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
+rc=$?
+# 0/30/31 are the reconciler's own verdicts; anything else means it did not run to a verdict.
+case "$rc" in 0|30|31) exit "$rc" ;; *) echo "reconcile: the reconciler exited $rc without a verdict"; exit 40 ;; esac

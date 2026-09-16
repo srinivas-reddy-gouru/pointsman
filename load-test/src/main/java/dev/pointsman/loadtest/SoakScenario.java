@@ -542,7 +542,7 @@ public final class SoakScenario {
                     }
                     // An explicit failed observation, so the gap is visible in the series rather than inferred
                     // from a missing row.
-                    promSeries.add("%d,%s,SCRAPE_FAILED,NA,NA,NA,NA,NA,NA,NA,NA".formatted(
+                    promSeries.add("%d,%s,SCRAPE_FAILED,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA".formatted(
                             System.currentTimeMillis(), base));
                 }
                 log("prometheus poll failed for " + base + ": " + e);
@@ -551,7 +551,8 @@ public final class SoakScenario {
     }
 
     static final String PROM_HEADER = "epoch_ms,endpoint,heap_bytes,gc_pause_count,gc_pause_max_s,"
-            + "hikari_pending,hikari_active,hikari_max,threads_live,open_fds,registry_version";
+            + "hikari_pending,hikari_active,hikari_max,threads_live,open_fds,registry_version,"
+            + "journal_pending,journal_delivered,journal_failures,journal_replay_failures";
 
     private static void pollOne(String base) throws Exception {
                 String prom = get(base + "/actuator/prometheus");
@@ -586,6 +587,17 @@ public final class SoakScenario {
                         seen.merge("threads", v, Math::max);
                     } else if (line.startsWith("process_files_open_files")) {
                         seen.merge("openFds", v, Math::max);
+                    } else if (line.startsWith("gateway_usage_journal_pending")) {
+                        // JOURNAL BACKLOG, SAMPLED DURING THE RUN. Convergence after drain says the backlog
+                        // emptied at the end; it says nothing about whether it grew without bound in the middle,
+                        // which is the shape a replay that cannot keep up actually has.
+                        seen.merge("journalPending", v, Math::max);
+                    } else if (line.startsWith("gateway_usage_journal_delivered")) {
+                        seen.merge("journalDelivered", v, Math::max);
+                    } else if (line.startsWith("gateway_usage_journal_replay_failures")) {
+                        seen.merge("journalReplayFailures", v, Math::max);
+                    } else if (line.startsWith("gateway_usage_journal_failures")) {
+                        seen.merge("journalFailures", v, Math::max);
                     } else if (line.startsWith("gateway_registry_version")) {
                         seen.put("registryVersion", v);
                     }
@@ -594,13 +606,16 @@ public final class SoakScenario {
                     if (promSeries.isEmpty()) {
                         promSeries.add(PROM_HEADER);
                     }
-                    promSeries.add("%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s".formatted(
+                    promSeries.add("%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s".formatted(
                             System.currentTimeMillis(), base,
                             heapSeen ? String.valueOf(heap) : "NA",
                             promValue(seen, "gcCount", "%.0f"), promValue(seen, "gcMax", "%.3f"),
                             promValue(seen, "hikariPending", "%.0f"), promValue(seen, "hikariActive", "%.0f"),
                             promValue(seen, "hikariMax", "%.0f"), promValue(seen, "threads", "%.0f"),
-                            promValue(seen, "openFds", "%.0f"), promValue(seen, "registryVersion", "%.0f")));
+                            promValue(seen, "openFds", "%.0f"), promValue(seen, "registryVersion", "%.0f"),
+                            promValue(seen, "journalPending", "%.0f"), promValue(seen, "journalDelivered", "%.0f"),
+                            promValue(seen, "journalFailures", "%.0f"),
+                            promValue(seen, "journalReplayFailures", "%.0f")));
                 }
                 for (String required : REQUIRED_METRICS) {
                     if (!seen.containsKey(required)) {
