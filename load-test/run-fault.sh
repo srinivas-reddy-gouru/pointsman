@@ -162,9 +162,21 @@ capture_evidence() {
 # behaved. Receipts are mandatory here: this profile ships fixture v3 precisely so the provider's own side is
 # recorded, and an accidental capture failure must fail the gate rather than become an accepted limitation.
 reconcile_evidence() {
-  local rc=0
+  local rc=0 since=""
+  # Scope the report to THIS run. The seeded ledger is millions of historical rows; unscoped totals stay
+  # arithmetically true and become useless, leaving the reader to subtract the seed by hand - which is where
+  # mistakes about money get made.
+  # The format matters: facts.txt records 2026-09-16T14:03:46Z, psql renders 2026-09-16 14:03:46.221189+00, and
+  # the comparison is lexicographic. Passing the ISO form unchanged compares ' ' (0x20) against 'T' (0x54) at the
+  # separator, so every row on the START DATE sorts BEFORE the start and is thrown out as pre-existing - the run
+  # would scope away its own traffic and report an empty run against a full ledger. Rows from earlier days are
+  # unaffected, which is what makes it easy to miss: the bug only shows on the day the run happens, which is
+  # every day it actually runs.
+  since="$(sed -n 's/^started=\(.*\)Z$/\1/p' "$EVIDENCE/facts.txt" 2>/dev/null | head -1 | tr 'T' ' ')"
   RECONCILE_REQUIRE_RECEIPTS=1 FIXTURE_JOURNAL_ENTRIES="${FIXTURE_JOURNAL_ENTRIES:-150000}" \
+    RECONCILE_SINCE="$since" \
     ./reconcile.sh "$EVIDENCE" > "$EVIDENCE/reconcile.log" 2>&1 || rc=$?
+  echo "reconciliation scope: ${since:-UNSCOPED (no started= line found)}" >> "$EVIDENCE/facts.txt"
   echo "reconciliation rc=$rc" >> "$EVIDENCE/facts.txt"
   case "$rc" in
     0)  ;;

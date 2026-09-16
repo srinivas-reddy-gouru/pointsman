@@ -121,7 +121,10 @@ public final class Reconciler {
         Path evidence = Path.of(args.length > 0 ? args[0] : SoakScenario.env("EVIDENCE", "out"));
         boolean requireReceipts = !SoakScenario.env("RECONCILE_REQUIRE_RECEIPTS", "1").equals("0");
         Report report = reconcile(evidence, requireReceipts);
-        String text = render(evidence, report, requireReceipts);
+        String text = render(evidence, report, requireReceipts)
+                + "SCOPE " + (blank(SoakScenario.env("RECONCILE_SINCE", ""))
+                        ? "every retained row (RECONCILE_SINCE unset: seeded history is counted too)\n"
+                        : "rows at or after " + SoakScenario.env("RECONCILE_SINCE", "") + "\n");
         try {
             Files.createDirectories(evidence);
             Files.writeString(evidence.resolve("reconciliation.txt"), text, StandardCharsets.UTF_8);
@@ -142,7 +145,12 @@ public final class Reconciler {
 
     public static Report reconcile(Path evidence, boolean requireReceipts) throws IOException {
         return reconcile(evidence, requireReceipts,
-                number(SoakScenario.env("FIXTURE_JOURNAL_ENTRIES", "150000")));
+                number(SoakScenario.env("FIXTURE_JOURNAL_ENTRIES", "150000")),
+                SoakScenario.env("RECONCILE_SINCE", ""));
+    }
+
+    public static Report reconcile(Path evidence, boolean requireReceipts, long receiptCap) throws IOException {
+        return reconcile(evidence, requireReceipts, receiptCap, "");
     }
 
     /**
@@ -152,14 +160,28 @@ public final class Reconciler {
      *                        resulting qualification limit is stated in the report rather than hidden.
      * @param receiptCap      the fixture's bounded journal size. A receipt count at or above it is not evidence
      *                        of what arrived; it is evidence the record is incomplete.
+     * @param since           run start in PSQL's rendering - "2026-09-16 14:03:46", a SPACE separator, not the
+     *                        ISO "T". The comparison is lexicographic, and ' ' sorts before 'T', so an ISO
+     *                        start silently discards every row from the start date: the run scopes away its own
+     *                        traffic. Or "" for no
+     *                        scoping. A ledger seeded with five million historical rows otherwise drowns the
+     *                        run's own traffic: the totals stay arithmetically true and become useless, and the
+     *                        reader is left subtracting the seed by hand, which is where mistakes about money
+     *                        get made. Rows outside the window are counted as pre-existing, never silently
+     *                        dropped.
      */
-    public static Report reconcile(Path evidence, boolean requireReceipts, long receiptCap) throws IOException {
+    public static Report reconcile(Path evidence, boolean requireReceipts, long receiptCap, String since)
+            throws IOException {
         Report report = new Report();
         Path capture = evidence.resolve("capture");
 
         List<Map<String, String>> clients = readTable(evidence.resolve("client-outcomes.csv"), CLIENT_COLUMNS, report);
-        List<Map<String, String>> ledger = readTable(capture.resolve("usage_events.csv"), LEDGER_COLUMNS, report);
-        List<Map<String, String>> dispatches = readTable(capture.resolve("provider_dispatches.csv"), DISPATCH_COLUMNS, report);
+        List<Map<String, String>> allLedger = readTable(capture.resolve("usage_events.csv"), LEDGER_COLUMNS, report);
+        List<Map<String, String>> allDispatches = readTable(capture.resolve("provider_dispatches.csv"), DISPATCH_COLUMNS, report);
+        List<Map<String, String>> ledger = scope(allLedger, "created_at", since, "ledger", report);
+        List<Map<String, String>> dispatches = scope(allDispatches, "dispatched_at", since, "attempt", report);
+        report.populations.put("ledger_rows_pre_existing", allLedger.size() - ledger.size());
+        report.populations.put("provider_attempts_pre_existing", allDispatches.size() - dispatches.size());
 
         Map<String, List<Map<String, String>>> ledgerByClientId = index(ledger, "client_request_id");
         Map<String, List<Map<String, String>>> ledgerByRequestId = index(ledger, "request_id");
@@ -177,6 +199,33 @@ public final class Reconciler {
         readJournals(capture, ledger, dispatches, report);
         readReceipts(capture, dispatches, report, requireReceipts, receiptCap);
         return report;
+    }
+
+    /**
+     * Keep only rows at or after the run start. psql renders a timestamptz as "2026-09-16 14:03:46.221189+00",
+     * a fixed-width leading format, so a lexicographic comparison against "2026-09-16 14:03:46" is exact and
+     * avoids a parse that could fail on a value this code has never seen.
+     *
+     * <p>A row whose timestamp is missing or malformed is NOT dropped - dropping it would quietly shrink the
+     * population the whole report is about. It is counted in its own category and kept, because an unreadable
+     * date is an evidence problem, not an absent row.
+     */
+    private static List<Map<String, String>> scope(List<Map<String, String>> rows, String column, String since,
+                                                   String what, Report report) {
+        report.declare(what + "_timestamp_unreadable", UNMATCHED);
+        if (blank(since)) return rows;
+        List<Map<String, String>> kept = new ArrayList<>();
+        for (Map<String, String> row : rows) {
+            String at = val(row, column);
+            if (blank(at) || at.length() < since.length()) {
+                report.add(what + "_timestamp_unreadable", UNMATCHED,
+                        val(row, what.equals("ledger") ? "event_id" : "dispatch_id") + " " + column + "=" + orNone(at));
+                kept.add(row);   // kept, not dropped: an unreadable date must not shrink the population
+                continue;
+            }
+            if (at.compareTo(since) >= 0) kept.add(row);
+        }
+        return kept;
     }
 
     private static void populations(Report report, int clients, int ledger, int dispatches) {
@@ -649,7 +698,8 @@ public final class Reconciler {
                 .append(" for this profile.\n\n");
 
         out.append("POPULATIONS (counted apart, never summed)\n");
-        for (String bucket : List.of("client_requests", "ledger_rows", "provider_attempts", "provider_receipts",
+        for (String bucket : List.of("client_requests", "ledger_rows", "ledger_rows_pre_existing",
+                "provider_attempts", "provider_attempts_pre_existing", "provider_receipts",
                 "ledger_upstream_rows", "ledger_coalesced_rows", "ledger_cache_rows")) {
             out.append(String.format("  %-38s %8d%n", bucket, report.population(bucket)));
         }

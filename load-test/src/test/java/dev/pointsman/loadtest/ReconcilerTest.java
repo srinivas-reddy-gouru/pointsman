@@ -357,6 +357,87 @@ class ReconcilerTest {
                 .isZero();
     }
 
+    // ---------------------------------------------------------------- run scoping
+
+    /** psql's own rendering: a space separator, microseconds, and a +00 offset. */
+    private static final String SEEDED = "2026-09-03 02:04:06.221189+00";
+    private static final String IN_RUN = "2026-09-16 14:05:11.004411+00";
+    private static final String RUN_START = "2026-09-16 14:03:46";
+
+    @Test
+    @DisplayName("pre-existing rows are excluded from the run and counted, not silently mixed in")
+    void seededHistoryIsScopedOut(@TempDir Path dir) throws IOException {
+        evidenceAt(dir,
+                List.of(CLIENT_OK),
+                List.of("E0,R0,,,UPSTREAM,OBSERVED,200,,0.700000,2000,false," + SEEDED,
+                        "E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
+                List.of("D0,R0,1,OBSERVED,200,100,20,0.700000,OBSERVED," + SEEDED,
+                        "D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+
+        assertThat(report.population("ledger_rows")).isEqualTo(1);
+        assertThat(report.population("ledger_rows_pre_existing")).isEqualTo(1);
+        assertThat(report.population("provider_attempts")).isEqualTo(1);
+        assertThat(report.population("provider_attempts_pre_existing")).isEqualTo(1);
+        // The seed's 0.70 must not appear in this run's spend - that subtraction by hand is the mistake.
+        assertThat(report.money("ledger_spend_observed")).isEqualByComparingTo(new BigDecimal("0.000100"));
+        assertThat(report.total(Reconciler.VIOLATION)).isZero();
+    }
+
+    @Test
+    @DisplayName("an ISO run-start with a T separator scopes away the run's own rows")
+    void theSeparatorMismatchIsCaught(@TempDir Path dir) throws IOException {
+        // facts.txt records 2026-09-16T14:03:46Z; psql renders 2026-09-16 14:03:46...; the comparison is
+        // lexicographic. At the separator ' ' (0x20) sorts BEFORE 'T' (0x54), so a row from the start DATE is
+        // judged earlier than the start and thrown out as pre-existing: the run scopes away its own traffic and
+        // reports an empty run against a full ledger. Earlier days are unaffected, which is what makes it easy
+        // to miss - it only misfires on the day the run happens, which is every day it runs.
+        // The fixture therefore uses a SAME-DAY row: a seeded row from another day cannot tell the forms apart.
+        evidenceAt(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
+                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report wrong = Reconciler.reconcile(dir, false, 150000, "2026-09-16T14:03:46");
+        assertThat(wrong.population("ledger_rows"))
+                .as("the T-separated form discards this run's own rows")
+                .isZero();
+        assertThat(wrong.population("ledger_rows_pre_existing")).isEqualTo(1);
+
+        Reconciler.Report right = Reconciler.reconcile(dir, false, 150000, RUN_START);
+        assertThat(right.population("ledger_rows")).isEqualTo(1);
+        assertThat(right.population("ledger_rows_pre_existing")).isZero();
+    }
+
+    @Test
+    @DisplayName("a row with an unreadable timestamp is kept and named, never dropped")
+    void anUnreadableTimestampDoesNotShrinkThePopulation(@TempDir Path dir) throws IOException {
+        evidenceAt(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false,"),
+                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+
+        assertThat(report.count("ledger_timestamp_unreadable")).isEqualTo(1);
+        assertThat(report.population("ledger_rows")).as("kept, not dropped").isEqualTo(1);
+        assertThat(report.count("client_request_with_no_ledger_row")).isZero();
+    }
+
+    @Test
+    @DisplayName("with no run start given, every retained row is counted as before")
+    void noScopeKeepsEverything(@TempDir Path dir) throws IOException {
+        evidenceAt(dir, List.of(CLIENT_OK),
+                List.of("E0,R0,,,UPSTREAM,OBSERVED,200,,0.700000,2000,false," + SEEDED,
+                        "E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
+                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, "");
+
+        assertThat(report.population("ledger_rows")).isEqualTo(2);
+        assertThat(report.population("ledger_rows_pre_existing")).isZero();
+        assertThat(report.count("ledger_timestamp_unreadable")).isZero();
+    }
+
     // ---------------------------------------------------------------- inputs and parsing
 
     @Test
@@ -421,6 +502,16 @@ class ReconcilerTest {
         write(dir.resolve("client-outcomes.csv"), CLIENT_HEADER, clients);
         write(capture.resolve("usage_events.csv"), LEDGER_HEADER, ledger);
         write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, dispatches);
+    }
+
+    /** Fixtures carrying the timestamp columns run-scoping filters on. */
+    private static void evidenceAt(Path dir, List<String> clients, List<String> ledger, List<String> dispatches)
+            throws IOException {
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        write(dir.resolve("client-outcomes.csv"), CLIENT_HEADER, clients);
+        write(capture.resolve("usage_events.csv"), LEDGER_HEADER + ",created_at", ledger);
+        write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER + ",dispatched_at", dispatches);
     }
 
     private static Path journal(Path dir, String replica) throws IOException {

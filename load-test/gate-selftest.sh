@@ -155,6 +155,39 @@ check_verdict "acceptance: exit 0 + contradictory verdicts rejected" 0 "TERMINAL
 TERMINAL FAIL rc=1 b" 46
 check_verdict "acceptance: nonzero exit is never a pass"             3 "TERMINAL PASS rc=0 all gates passed" 3
 
+# ── the reconciliation verdict mapping ───────────────────────────────────────────────────────────────────────
+# reconcile.sh's own exit codes were proved directly (clean 0, violating 30, incomplete 31). What that does NOT
+# prove is the half that decides the run: finish() turning those codes into a verdict. A wrapper with correct
+# exit codes and a driver that ignores them is the same defect as the sequencer that accepted any child exiting
+# zero - the gate exists, and nothing consults it.
+# shellcheck disable=SC1090
+. <(awk '/^reconcile_evidence\(\) \{/,/^\}/' "$SRC")
+probe_reconcile() {   # $1 = the exit code a stubbed reconcile.sh returns; prints the resulting reconcile_problem
+  local d out; d="$(mktemp -d)"
+  printf '#!/bin/sh\nexit %s\n' "$1" > "$d/reconcile.sh"; chmod +x "$d/reconcile.sh"
+  out="$( cd "$d"; EVIDENCE="$d"; reconcile_problem=""; reconcile_evidence; printf '%s' "$reconcile_problem" )"
+  rm -rf "$d"
+  printf '%s' "$out"
+}
+expect_empty "reconcile: rc=0 leaves the traffic verdict alone"   "$(probe_reconcile 0)"
+expect_match "reconcile: rc=30 fails the run"                     "$(probe_reconcile 30)" "rule violations"
+expect_match "reconcile: rc=31 fails the run"                     "$(probe_reconcile 31)" "incomplete inputs"
+expect_match "reconcile: rc=40 fails the run"                     "$(probe_reconcile 40)" "did not reach a verdict"
+expect_match "reconcile: an unexpected rc is never silently fine" "$(probe_reconcile 7)"  "did not reach a verdict"
+
+# CANARY: if the probe never actually invokes the stub, every case above passes vacuously - an empty
+# reconcile_problem would read as "rc=0 accepted" whether or not a single line of the function ran.
+canary_d="$(mktemp -d)"
+printf '#!/bin/sh\nexit 30\n' > "$canary_d/reconcile.sh"; chmod +x "$canary_d/reconcile.sh"
+( cd "$canary_d"; EVIDENCE="$canary_d"; reconcile_problem=""; reconcile_evidence )
+if grep -q "reconciliation rc=30" "$canary_d/facts.txt" 2>/dev/null; then
+  note "reconcile: the probe really runs the shipped function" "ok"
+else
+  note "reconcile: the probe really runs the shipped function" "FAIL - no rc line in facts.txt, the cases above prove nothing"
+  failures=$((failures + 1))
+fi
+rm -rf "$canary_d"
+
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"
   exit 1
