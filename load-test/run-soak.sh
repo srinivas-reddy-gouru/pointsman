@@ -26,6 +26,9 @@
 #              CPUS_WIREMOCK (15) FIXTURE_OVERRIDE (soak-fixture.compose.yml) SAMPLE_SECONDS (5)
 #              STORES_OVERRIDE (soak-stores.compose.yml; "none" = the single shared Redis of every run before 15 September)
 #              CACHE_MAX_DOCUMENTS (200000) CACHE_REDIS_MAXMEMORY (2gb)
+#              SOAK_MIX (unset = the single-cohort soak; e.g. "sync=45,hit=15,sse=20,sse_slow=5,sse_cancel=5,sync_cancel=5,large=5")
+#              SOAK_SLOW_PAUSE_MS (100) SOAK_SYNC_ABORT_MS (100) SOAK_LARGE_PROMPT_WORDS (1200)
+#              RECONCILE_EXPECTED_CALL_COST (0.000035: the stub's 25 in / 50 out at the prices the harness registers)
 #
 # STORES (15 September four-hour soak: the semantic cache and the budget counters shared one Redis, the cache index grew
 # to 2.3 million documents, that Redis ran out of CPU and both gateways stalled): by default the counters run on a
@@ -117,6 +120,8 @@ summarize_latency() {   # the gateway's own audit latency_ms per replica, as log
 # capture manifest and in the reconciliation report - and it means this profile cannot answer which physical
 # attempts the provider actually received. Only the fault profile can.
 CAPTURE_RECEIPTS="${CAPTURE_RECEIPTS:-off}"
+# The reconciler holds each completed call to the stub's fixed price; exported so reconcile.sh inherits it.
+export RECONCILE_EXPECTED_CALL_COST="${RECONCILE_EXPECTED_CALL_COST:-0.000035}"
 CAPTURE_JOURNALS="$([ "$JOURNAL" = on ] && echo required || echo off)"
 CAPTURE_COUNTER_KEYS="$([ "$STORES_OVERRIDE" != none ] && echo required || echo off)"
 # shellcheck disable=SC1091
@@ -175,6 +180,11 @@ fail_setup() { set_verdict ERROR "$1" "$2"; finish; exit "$verdict_rc"; }
   free -g 2>/dev/null | sed -n 2p
   java -version 2>&1 | head -1
   echo "arm: RPS=$RPS total alternating gateways, WARMUP_MIN=$WARMUP_MIN SOAK_MIN=$SOAK_MIN, journal=$JOURNAL (one directory per replica), otel=$OTEL_ENABLED"
+  if [ -n "${SOAK_MIX:-}" ]; then
+    echo "workload: MIXED $SOAK_MIX; slow reader pause ${SOAK_SLOW_PAUSE_MS:-100} ms; sync abort at ${SOAK_SYNC_ABORT_MS:-100} ms; large prompt ${SOAK_LARGE_PROMPT_WORDS:-1200} words; expected call cost ${RECONCILE_EXPECTED_CALL_COST:-0.000035}"
+  else
+    echo "workload: single cohort (sync, unique prompts)"
+  fi
   echo "fixture: docker-compose.yml + $FIXTURE_OVERRIDE ($(grep -m1 -o 'VERSION [0-9]*' "$FIXTURE_OVERRIDE" 2>/dev/null || echo 'no version line'))"
   echo "placement: harness host JVM (Maven exec, own process group) taskset $CPUS_HARNESS; gateway :8080 host JVM taskset $CPUS_A; gateway :8081 host JVM taskset $CPUS_B; containers postgres $CPUS_PG, redis $CPUS_REDIS, wiremock $CPUS_WIREMOCK"
   if [ "$STORES_OVERRIDE" != none ]; then

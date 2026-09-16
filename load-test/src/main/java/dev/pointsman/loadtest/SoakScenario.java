@@ -62,6 +62,15 @@ public final class SoakScenario {
     static final int    WARMUP_MIN  = Integer.parseInt(env("WARMUP_MIN", "2"));
     static final int    SOAK_MIN    = Integer.parseInt(env("SOAK_MIN", "13"));
     static final int    REPEAT_PCT  = Integer.parseInt(env("REPEAT_PCT", "0"));   // 0 → exactness stays exact
+    /** Unset = the original single-cohort soak, gates unchanged. Set = the mixed workload (see MixedWorkload). */
+    static final MixedWorkload.Mix MIX = env("SOAK_MIX", "").isBlank() ? null : MixedWorkload.parse(env("SOAK_MIX", ""));
+    /** The slow reader's pause before each SSE line, and when the sync-cancel cohort aborts. */
+    static final long   SLOW_PAUSE_MS = Long.parseLong(env("SOAK_SLOW_PAUSE_MS", "100"));
+    static final long   SYNC_ABORT_MS = Long.parseLong(env("SOAK_SYNC_ABORT_MS", "100"));
+    /** Measured-phase requests and exercised observations per cohort: {requests, exercised}. */
+    static final Map<MixedWorkload.Cohort, AtomicLong[]> cohortCounts = new ConcurrentHashMap<>();
+    /** Measured-phase responses outside 2xx from cohorts that are NOT meant to be cut short. */
+    static final AtomicLong nonCancelFailures = new AtomicLong();
     static final int    COUNTER_SCAN_COUNT = Integer.parseInt(env("COUNTER_SCAN_COUNT", "500"));
     static final String PG_URL      = env("PG_URL", "jdbc:postgresql://localhost:5434/pointsman"
             + "?connectTimeout=10&socketTimeout=30&loginTimeout=10");   // a strangled PG must not hang main
@@ -243,8 +252,10 @@ public final class SoakScenario {
     }
 
     static boolean run(List<ExecutorService> executors) throws Exception {
-        log("soak config: RPS=%d warmup=%dmin soak=%dmin repeat=%d%% stall=%ds deadline+%dmin"
-                .formatted(RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT, PROGRESS_STALL_SECONDS, DEADLINE_MARGIN_MIN));
+        log("soak config: RPS=%d warmup=%dmin soak=%dmin repeat=%d%% stall=%ds deadline+%dmin mix=%s"
+                .formatted(RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT, PROGRESS_STALL_SECONDS, DEADLINE_MARGIN_MIN,
+                        MIX == null ? "(single cohort)" : MIX + " slow_pause=" + SLOW_PAUSE_MS + "ms sync_abort="
+                                + SYNC_ABORT_MS + "ms"));
         waitForHealth(GATEWAY_A); waitForHealth(GATEWAY_B);
         setUpIdentityAndRegistry();
 
@@ -290,7 +301,7 @@ public final class SoakScenario {
 
         // ── measured soak (fresh ticker; exactness asserts DELTAS against the baseline) ──
         synchronized (latencies) { latencies.reset(); }
-        statusCounts.clear(); cacheHeaderCounts.clear();
+        statusCounts.clear(); cacheHeaderCounts.clear(); cohortCounts.clear(); nonCancelFailures.set(0);
         OutcomeLog.open();
         Instant soakStart = Instant.now();
         log("soak %d min…".formatted(SOAK_MIN));
@@ -324,7 +335,8 @@ public final class SoakScenario {
         Report r = new Report(soakStart, total2xx, drain, baseline, warmupFloorA, warmupFloorB, endFloorA, endFloorB,
                 new LoadCounts((long) RPS * SOAK_MIN * 60, scheduled.get(), started.get(), completed.get()));
         r.print();
-        r.appendBaselineMd();
+        // The baseline table records single-cohort counter exactness; a mixed run has no such number to put in it.
+        if (MIX == null) r.appendBaselineMd();
         Files.write(Path.of("out/prom-series.csv"), promSeries, StandardCharsets.UTF_8);
         return r.pass;
     }
@@ -340,6 +352,10 @@ public final class SoakScenario {
 
     // ── load ──
     static void fire(long n, boolean record) {
+        if (MIX != null) {
+            fireMixed(n, record);
+            return;
+        }
         boolean repeat = REPEAT_PCT > 0 && (n % 100) < REPEAT_PCT;
         // Disjoint-by-construction corpus: under the HASHING embedder, templated prompts that differ
         // only by a counter are lexically near-identical -> L2 semantic hits on almost every request
@@ -408,10 +424,114 @@ public final class SoakScenario {
             // Written per request, including the ones that never got a status: a transport failure is an outcome
             // with accounting consequences, and a row that is simply absent cannot say so. status -1 means the
             // client never received one - NOT that the gateway never received the request.
-            OutcomeLog.record("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s".formatted(
+            OutcomeLog.record("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s,0,no,no,%d".formatted(
                     clientRequestId, cohort, record ? "MEASURED" : "WARMUP", replica, startedAt,
                     (System.nanoTime() - start) / 1_000_000, status, code.replace(',', ';'),
-                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';')));
+                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';'), content.length()));
+            (record ? completed : warmupCompleted).incrementAndGet();
+            inFlight.decrementAndGet();
+        }
+    }
+
+    /**
+     * One request of the mixed workload. The cohort decides the body, how the response is read and whether the client
+     * cuts it short; the outcome row records what was OBSERVED (chunks, terminator, disconnect, abort) so the cohort
+     * gate and the reconciliation judge behaviour that happened rather than behaviour that was configured.
+     */
+    static void fireMixed(long n, boolean record) {
+        MixedWorkload.Cohort cohort = MixedWorkload.pick(MIX, n);
+        String body = MixedWorkload.body(cohort, n);
+        int promptChars = MixedWorkload.prompt(cohort, n).length();
+        String replica = (n % 2 == 0) ? "A" : "B";
+        String target = ("A".equals(replica) ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";
+        String clientRequestId = clientRequestId(cohort.code, replica, n);
+        HttpRequest req = HttpRequest.newBuilder(URI.create(target))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .header("X-Request-ID", clientRequestId)
+                .header("Authorization", "Bearer " + apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        inFlight.incrementAndGet();
+        (record ? started : warmupStarted).incrementAndGet();
+        long start = System.nanoTime();
+        long startedAt = System.currentTimeMillis();
+        int status = -1;
+        String code = "(none)";
+        String echoed = "";
+        String xCache = "(absent)";
+        MixedWorkload.StreamRead stream = MixedWorkload.StreamRead.NONE;
+        boolean aborted = false;
+        try {
+            if (cohort == MixedWorkload.Cohort.SYNC_CANCEL) {
+                var future = HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+                try {
+                    HttpResponse<String> res = future.get(SYNC_ABORT_MS, TimeUnit.MILLISECONDS);
+                    status = res.statusCode();
+                    echoed = res.headers().firstValue("X-Request-ID").orElse("");
+                    xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
+                    if (status < 200 || status >= 300) code = FaultScenario.errorCode(res.body());
+                } catch (java.util.concurrent.TimeoutException expected) {
+                    future.cancel(true);   // the client leaves before the provider could have answered
+                    aborted = true;
+                    code = "client_abort";
+                }
+            } else if (cohort.streaming()) {
+                HttpResponse<java.io.InputStream> res = HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream());
+                status = res.statusCode();
+                echoed = res.headers().firstValue("X-Request-ID").orElse("");
+                xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
+                if (status == 200) {
+                    stream = MixedWorkload.readStream(res.body(), cohort, SLOW_PAUSE_MS);
+                } else {
+                    String errorBody;
+                    try (var in = res.body()) { errorBody = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+                    code = FaultScenario.errorCode(errorBody);
+                    sampleFailure("HTTP " + status + " (" + cohort.code + "): " + errorBody.replaceAll("\\s+", " ")
+                            .substring(0, Math.min(160, errorBody.length())));
+                }
+            } else {
+                HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+                status = res.statusCode();
+                echoed = res.headers().firstValue("X-Request-ID").orElse("");
+                xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
+                if (status < 200 || status >= 300) {
+                    code = FaultScenario.errorCode(res.body());
+                    String responseBody = res.body() == null ? "" : res.body().replaceAll("\\s+", " ");
+                    sampleFailure("HTTP " + status + " (" + cohort.code + "): "
+                            + responseBody.substring(0, Math.min(160, responseBody.length())));
+                }
+            }
+        } catch (Exception e) {
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            code = e.getClass().getSimpleName();
+            sampleFailure(cohort.code + " " + e.getClass().getSimpleName()
+                    + (root != e ? " <- " + root.getClass().getSimpleName() : "") + ": " + root.getMessage());
+        } finally {
+            long micros = (System.nanoTime() - start) / 1_000;
+            boolean exercised = MixedWorkload.exercised(cohort, status, xCache, stream, aborted);
+            boolean cutShort = cohort == MixedWorkload.Cohort.SYNC_CANCEL;
+            if (record) {
+                statusCounts.computeIfAbsent(status, k -> new AtomicLong()).incrementAndGet();
+                cacheHeaderCounts.computeIfAbsent(xCache, k -> new AtomicLong()).incrementAndGet();
+                AtomicLong[] counts = cohortCounts.computeIfAbsent(cohort,
+                        k -> new AtomicLong[] {new AtomicLong(), new AtomicLong()});
+                counts[0].incrementAndGet();
+                if (exercised) counts[1].incrementAndGet();
+                if (!cutShort && (status < 200 || status >= 300)) nonCancelFailures.incrementAndGet();
+                if (status >= 200 && status < 300 && !cutShort) {
+                    synchronized (latencies) { latencies.recordValue(Math.min(micros, latencies.getHighestTrackableValue())); }
+                }
+            } else {
+                warmupStatusCounts.computeIfAbsent(status, k -> new AtomicLong()).incrementAndGet();
+                if ((status >= 200 && status < 300) || (cutShort && aborted)) warmupSuccessful.incrementAndGet();
+            }
+            OutcomeLog.record("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s,%d,%s,%s,%d".formatted(
+                    clientRequestId, cohort.code, record ? "MEASURED" : "WARMUP", replica, startedAt, micros / 1_000,
+                    status, code.replace(',', ';'), echoed.equals(clientRequestId) ? "yes" : "no",
+                    xCache.replace(',', ';'), stream.chunks(), stream.done() ? "yes" : "no",
+                    stream.cancelled() || aborted ? "yes" : "no", promptChars));
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
@@ -846,6 +966,8 @@ public final class SoakScenario {
          *  reason telemetryProblem does: a run that retained no client outcomes cannot be reconciled against the
          *  ledger at all, and must not read as though its accounting had been checked. */
         final String outcomeProblem;
+        /** Mixed workload only: a configured cohort whose defining behaviour was not observed often enough. */
+        final String cohortProblem;
 
         Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
                long wfA, long wfB, long efA, long efB) {
@@ -863,12 +985,28 @@ public final class SoakScenario {
             this.rowsDelta = drain.end().rows() - baseline.rows();
             this.costDelta = drain.end().costSum().subtract(baseline.costSum());
             this.budgetDeltaMicros = drain.end().budgetKeyMicros() - baseline.budgetKeyMicros();
-            boolean exact = drain.converged
-                    && rowsDelta == total2xx
-                    && costDelta.compareTo(expectedCost) == 0
-                    && budgetDeltaMicros == expectedCost.movePointRight(6).longValueExact();
             long observed = statusCounts.values().stream().mapToLong(AtomicLong::get).sum();
-            this.successfulTraffic = total2xx > 0 && observed == total2xx;
+            boolean exact;
+            if (MIX == null) {
+                exact = drain.converged
+                        && rowsDelta == total2xx
+                        && costDelta.compareTo(expectedCost) == 0
+                        && budgetDeltaMicros == expectedCost.movePointRight(6).longValueExact();
+                this.successfulTraffic = total2xx > 0 && observed == total2xx;
+                this.cohortProblem = null;
+            } else {
+                // Mixed cohorts have no single per-call cost: cache hits are free and a disconnected stream is charged an
+                // estimate. What must still hold in-process is that the two independent stores agree - the key's budget
+                // counter moved by exactly what the ledger charged. Row-level accounting (every served request settled
+                // once, every charge equal to its attempt, each cohort settled the way the gateway documents) is the
+                // reconciliation's verdict over the retained evidence, which gates the driver.
+                exact = drain.converged
+                        && costDelta.movePointRight(6).compareTo(BigDecimal.valueOf(budgetDeltaMicros)) == 0;
+                this.successfulTraffic = total2xx > 0 && nonCancelFailures.get() == 0;
+                Map<MixedWorkload.Cohort, long[]> counts = new java.util.EnumMap<>(MixedWorkload.Cohort.class);
+                cohortCounts.forEach((c, v) -> counts.put(c, new long[] {v[0].get(), v[1].get()}));
+                this.cohortProblem = MixedWorkload.cohortFailure(MIX, counts);
+            }
             this.unfinishedRequests = inFlight.get();
             // TELEMETRY COVERAGE IS A GATE, not a decoration. The verdict tested traffic, accounting and drain and
             // never looked at whether the resource series existed, so a run could pass having measured no heap, no
@@ -878,7 +1016,7 @@ public final class SoakScenario {
                     java.time.Duration.between(soakStart, java.time.Instant.now()).toSeconds());
             this.outcomeProblem = OutcomeLog.problem();
             this.pass = exact && successfulTraffic && unfinishedRequests == 0
-                    && loadProblem == null && telemetryProblem == null && outcomeProblem == null;
+                    && loadProblem == null && telemetryProblem == null && outcomeProblem == null && cohortProblem == null;
         }
 
         void print() {
@@ -906,9 +1044,23 @@ public final class SoakScenario {
             if (!failureSamples.isEmpty()) {
                 log("failures (both phases): " + failureSummary());
             }
-            log("exactness (Δ vs warmup baseline): rows %d/%d · cost %s/%s · budget %dµ$/%dµ$".formatted(
-                    rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(),
-                    budgetDeltaMicros, expectedCost.movePointRight(6).longValueExact()));
+            if (MIX == null) {
+                log("exactness (Δ vs warmup baseline): rows %d/%d · cost %s/%s · budget %dµ$/%dµ$".formatted(
+                        rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(),
+                        budgetDeltaMicros, expectedCost.movePointRight(6).longValueExact()));
+            } else {
+                log("mixed: non-cancel responses outside 2xx=%d; store agreement (Δ): ledger cost %s = %sµ$ vs budget %dµ$; ledger rows Δ %d"
+                        .formatted(nonCancelFailures.get(), costDelta.toPlainString(),
+                                costDelta.movePointRight(6).toPlainString(), budgetDeltaMicros, rowsDelta));
+                for (MixedWorkload.Cohort c : MixedWorkload.Cohort.values()) {
+                    if (MIX.share(c) == 0) continue;
+                    AtomicLong[] v = cohortCounts.get(c);
+                    log("cohort %-11s share=%d%% requests=%d exercised=%d (need %.0f%%)".formatted(
+                            c.name().toLowerCase(java.util.Locale.ROOT), MIX.share(c), v == null ? 0 : v[0].get(),
+                            v == null ? 0 : v[1].get(), MixedWorkload.minimumExercisedShare(c) * 100));
+                }
+                if (cohortProblem != null) log("cohorts NOT exercised: " + cohortProblem);
+            }
             log("VERDICT: " + (pass ? "PASS" : "FAIL"));
         }
 
@@ -1063,7 +1215,7 @@ public final class SoakScenario {
      */
     static final class OutcomeLog {
         static final String HEADER = "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
-                + "http_status,error_code,id_echoed,cache_header";
+                + "http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars";
         static final int FLUSH_EVERY = Integer.parseInt(env("SOAK_OUTCOME_FLUSH_EVERY", "1000"));
         static final boolean ENABLED = !env("SOAK_CLIENT_OUTCOMES", "on").equals("off");
 

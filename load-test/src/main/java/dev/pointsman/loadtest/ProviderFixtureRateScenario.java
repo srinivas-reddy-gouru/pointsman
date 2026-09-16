@@ -41,6 +41,9 @@ public final class ProviderFixtureRateScenario {
     static final long P50_MIN_MS = Long.parseLong(SoakScenario.env("FIXTURE_P50_MIN_MS", "150"));
     static final long P50_MAX_MS = Long.parseLong(SoakScenario.env("FIXTURE_P50_MAX_MS", "400"));
     static final long P99_LIMIT_MS = Long.parseLong(SoakScenario.env("FIXTURE_P99_LIMIT_MS", "1000"));
+    /** Percent of requests sent with stream=true, to the SSE stub. A stream only counts as answered when its body
+     *  reaches the [DONE] terminator: a 200 whose dribble was cut short is not capacity. */
+    static final int STREAM_PCT = Integer.parseInt(SoakScenario.env("FIXTURE_STREAM_PCT", "0"));
 
     static final ObjectMapper JSON = new ObjectMapper();
     static final HttpClient HTTP = HttpClient.newBuilder()
@@ -52,6 +55,8 @@ public final class ProviderFixtureRateScenario {
     static final AtomicLong started = new AtomicLong();
     static final AtomicLong completed = new AtomicLong();
     static final AtomicLong ok = new AtomicLong();
+    static final AtomicLong streamsSent = new AtomicLong();
+    static final AtomicLong streamsComplete = new AtomicLong();
     static final Map<Integer, AtomicLong> statuses = new ConcurrentHashMap<>();
     static final Map<String, AtomicLong> failures = new ConcurrentHashMap<>();
     static final Histogram latencyMicros = new Histogram(TimeUnit.MINUTES.toMicros(2), 3);
@@ -88,7 +93,7 @@ public final class ProviderFixtureRateScenario {
     }
 
     static boolean run(List<ExecutorService> executors) throws Exception {
-        log("fixture rate test: url=%s rps=%d seconds=%d".formatted(FIXTURE_URL, RPS, SECONDS));
+        log("fixture rate test: url=%s rps=%d seconds=%d stream_pct=%d".formatted(FIXTURE_URL, RPS, SECONDS, STREAM_PCT));
         ExecutorService vthreads = Executors.newVirtualThreadPerTaskExecutor();
         executors.add(vthreads);
         ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor(SoakScenario.daemon("fixture-ticker"));
@@ -115,9 +120,9 @@ public final class ProviderFixtureRateScenario {
         long max = h.getTotalCount() == 0 ? -1 : h.getMaxValue() / 1000;
         long expected = (long) RPS * SECONDS;
         String problem = fixtureFailure(expected, scheduled.get(), started.get(), completed.get(), ok.get(), p50, p99);
-        log("FIXTURE RESULT rps=%d seconds=%d expected=%d scheduled=%d started=%d completed=%d ok=%d statuses=%s latency_ms p50=%d p90=%d p99=%d max=%d"
+        log("FIXTURE RESULT rps=%d seconds=%d expected=%d scheduled=%d started=%d completed=%d ok=%d statuses=%s latency_ms p50=%d p90=%d p99=%d max=%d streams sent=%d complete=%d"
                 .formatted(RPS, SECONDS, expected, scheduled.get(), started.get(), completed.get(), ok.get(), statuses,
-                        p50, p90, p99, max));
+                        p50, p90, p99, max, streamsSent.get(), streamsComplete.get()));
         if (!failures.isEmpty()) {
             log("fixture failures: " + failures);
         }
@@ -149,14 +154,23 @@ public final class ProviderFixtureRateScenario {
         return null;
     }
 
+    /** Same interleaving as the mixed soak: slot (id * 37) mod 100, so streams are spread, not bunched. */
+    static boolean streaming(long id, int streamPct) {
+        return streamPct > 0 && Math.floorMod(id * 37, 100L) < streamPct;
+    }
+
     static void fire(long id) {
         started.incrementAndGet();
         long start = System.nanoTime();
+        boolean stream = streaming(id, STREAM_PCT);
+        if (stream) streamsSent.incrementAndGet();
         try {
-            String body = JSON.writeValueAsString(Map.of(
-                    "model", "gpt-load",
-                    "temperature", 0.0,
-                    "messages", List.of(Map.of("role", "user", "content", SoakScenario.randomPrompt(id)))));
+            Map<String, Object> request = new java.util.LinkedHashMap<>();
+            request.put("model", "gpt-load");
+            request.put("temperature", 0.0);
+            request.put("messages", List.of(Map.of("role", "user", "content", SoakScenario.randomPrompt(id))));
+            if (stream) request.put("stream", true);
+            String body = JSON.writeValueAsString(request);
             HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(FIXTURE_URL))
                             .timeout(Duration.ofSeconds(30))
                             .header("Content-Type", "application/json")
@@ -165,7 +179,11 @@ public final class ProviderFixtureRateScenario {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             statuses.computeIfAbsent(response.statusCode(), k -> new AtomicLong()).incrementAndGet();
-            if (response.statusCode() == 200) {
+            boolean complete = !stream || (response.body() != null && response.body().contains("data: [DONE]"));
+            if (stream && complete) streamsComplete.incrementAndGet();
+            if (response.statusCode() == 200 && !complete) {
+                sample("stream answered 200 without the [DONE] terminator");
+            } else if (response.statusCode() == 200) {
                 ok.incrementAndGet();
                 long micros = (System.nanoTime() - start) / 1_000;
                 synchronized (latencyMicros) {

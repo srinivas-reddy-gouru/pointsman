@@ -55,6 +55,169 @@ class ReconcilerTest {
         assertThat(report.money("ledger_spend_observed")).isEqualByComparingTo(new BigDecimal("0.000100"));
     }
 
+    @Test
+    @DisplayName("the SOAK's client outcomes, written in its own header, reconcile rather than read as incomplete")
+    void soakClientOutcomesAreReadable(@TempDir Path dir) throws IOException {
+        // The reconciler required a `class` column that only the fault harness writes. The soak's OutcomeLog writes
+        // `cohort`, so every soak reconciliation would have stopped at INCOMPLETE before checking a single charge.
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER,
+                List.of("lts-r1-new-A-1,new,MEASURED,A,1700000000000,300,200,(none),yes,MISS,0,no,no,60"));
+        write(capture.resolve("usage_events.csv"), LEDGER_HEADER,
+                List.of("E1,R1,lts-r1-new-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"));
+        write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, List.of(DISPATCH_OK));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.inputProblems()).isEmpty();
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.population("settled_pairs_matching")).isEqualTo(1);
+    }
+
+    // ---------------------------------------------------------------- mixed-workload cohorts
+
+    static final String SOAK_HEADER = SoakScenario.OutcomeLog.HEADER;
+    static final String CALL = "0.000035";
+
+    /** One of each cohort, each settled the way the gateway documents it. */
+    private static void mixedEvidence(Path dir, List<String> extraClients, List<String> extraLedger,
+                                      List<String> ledgerOverrides) throws IOException {
+        mixedEvidence(dir, extraClients, extraLedger, ledgerOverrides, List.of());
+    }
+
+    private static void mixedEvidence(Path dir, List<String> extraClients, List<String> extraLedger,
+                                      List<String> ledgerOverrides, List<String> dispatchOverrides) throws IOException {
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        List<String> clients = new java.util.ArrayList<>(List.of(
+                "lts-m-syn-A-1,syn,MEASURED,A,1,300,200,(none),yes,MISS,0,no,no,60",
+                "lts-m-hit-B-2,hit,MEASURED,B,2,5,200,(none),yes,HIT-L1,0,no,no,60",
+                "lts-m-sse-A-3,sse,MEASURED,A,3,320,200,(none),yes,(absent),6,yes,no,60",
+                "lts-m-ssl-B-4,ssl,MEASURED,B,4,900,200,(none),yes,(absent),6,yes,no,60",
+                "lts-m-ssc-A-5,ssc,MEASURED,A,5,90,200,(none),yes,(absent),2,no,yes,60",
+                "lts-m-syc-B-6,syc,MEASURED,B,6,100,-1,client_abort,no,(absent),0,no,yes,60",
+                "lts-m-big-A-7,big,MEASURED,A,7,310,200,(none),yes,MISS,0,no,no,8400"));
+        clients.addAll(extraClients);
+        java.util.Map<String, String> ledger = new java.util.LinkedHashMap<>();
+        ledger.put("E1", "E1,R1,lts-m-syn-A-1,D1,UPSTREAM,OBSERVED,200,," + CALL + ",75,false");
+        ledger.put("E2", "E2,R2,lts-m-hit-B-2,,CACHE,OBSERVED,200,,0.000000,75,true");
+        ledger.put("E3", "E3,R3,lts-m-sse-A-3,D3,UPSTREAM,OBSERVED,200,," + CALL + ",75,false");
+        ledger.put("E4", "E4,R4,lts-m-ssl-B-4,D4,UPSTREAM,OBSERVED,200,," + CALL + ",75,false");
+        ledger.put("E5", "E5,R5,lts-m-ssc-A-5,D5,UPSTREAM,ESTIMATED,200,,0.000004,17,false");
+        ledger.put("E6", "E6,R6,lts-m-syc-B-6,D6,UPSTREAM,OBSERVED,200,," + CALL + ",75,false");
+        ledger.put("E7", "E7,R7,lts-m-big-A-7,D7,UPSTREAM,OBSERVED,200,," + CALL + ",75,false");
+        for (String o : ledgerOverrides) ledger.put(o.substring(0, o.indexOf(',')), o);
+        List<String> rows = new java.util.ArrayList<>(ledger.values());
+        rows.addAll(extraLedger);
+        write(dir.resolve("client-outcomes.csv"), SOAK_HEADER, clients);
+        write(capture.resolve("usage_events.csv"), LEDGER_HEADER, rows);
+        java.util.Map<String, String> dispatches = new java.util.LinkedHashMap<>();
+        for (String d : List.of("D1,R1,1,OBSERVED,200,25,50," + CALL + ",OBSERVED",
+                "D3,R3,1,OBSERVED,200,25,50," + CALL + ",OBSERVED",
+                "D4,R4,1,OBSERVED,200,25,50," + CALL + ",OBSERVED",
+                "D5,R5,1,ESTIMATED,200,15,2,0.000004,ESTIMATED",
+                "D6,R6,1,OBSERVED,200,25,50," + CALL + ",OBSERVED",
+                "D7,R7,1,OBSERVED,200,25,50," + CALL + ",OBSERVED")) {
+            dispatches.put(d.substring(0, d.indexOf(',')), d);
+        }
+        for (String o : dispatchOverrides) dispatches.put(o.substring(0, o.indexOf(',')), o);
+        write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, List.copyOf(dispatches.values()));
+    }
+
+    private static Reconciler.Report reconcileMixed(Path dir) throws IOException {
+        return Reconciler.reconcile(dir, new Reconciler.Options(false, 0, "", false,
+                Reconciler.Options.DEFAULT_PRE_ADMISSION, new BigDecimal(CALL)));
+    }
+
+    @Test
+    @DisplayName("MIXED: every cohort settled as documented reconciles, with the cancellations visible as notes")
+    void aMixedRunSettledAsDocumentedReconciles(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of(), List.of(), List.of());
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.inputProblems()).isEmpty();
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.count("stream_cancel_settled_estimated")).isEqualTo(1);
+        assertThat(report.count("sync_cancel_settled_observed")).isEqualTo(1);
+        assertThat(report.population("cohort_ssc_requests")).isEqualTo(1);
+        assertThat(report.population("cohort_big_requests")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: a response the client saw as a cache hit, charged as an upstream call, FAILS")
+    void aChargedCacheHitFails(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of(), List.of(),
+                List.of("E2,R2,lts-m-hit-B-2,D1,UPSTREAM,OBSERVED,200,," + CALL + ",75,false"));
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("cache_hit_not_settled_as_free_cache_row")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: a stream read to [DONE] whose usage chunk was ignored (ESTIMATED) FAILS")
+    void aCompletedStreamSettledAsAnEstimateFails(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of(), List.of(),
+                List.of("E3,R3,lts-m-sse-A-3,,UPSTREAM,ESTIMATED,200,,0.000004,17,false"));
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("completed_call_not_observed")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: an aborted sync call charged twice - the settled row plus a failure row - FAILS")
+    void anAbortedSyncCallWithASecondFailureRowFails(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of(),
+                List.of("E6b,R6,lts-m-syc-B-6,,UPSTREAM,UNKNOWN,502,provider_error,0.000000,0,false"), List.of());
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("duplicate_ledger_row_for_one_client_request")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: an aborted sync call settled only as a failure row is UNEXPLAINED, not waved through")
+    void anAbortedSyncCallSettledAsAFailureIsUnexplained(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of(), List.of(),
+                List.of("E6,R6,lts-m-syc-B-6,,UPSTREAM,UNKNOWN,502,provider_error,0.000000,0,false"));
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("sync_cancel_unexpected_settlement")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: a completed call charged other than the stub's fixed price FAILS when the price is known")
+    void anUnexpectedCallCostFails(@TempDir Path dir) throws IOException {
+        // Ledger and attempt agree with each other, so only the cohort's price expectation can catch it.
+        mixedEvidence(dir, List.of(), List.of(),
+                List.of("E7,R7,lts-m-big-A-7,D7,UPSTREAM,OBSERVED,200,,0.000450,2150,false"),
+                List.of("D7,R7,1,OBSERVED,200,2100,50,0.000450,OBSERVED"));
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("settled_cost_differs_from_attempt")).isZero();
+        assertThat(report.count("observed_call_cost_unexpected")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: the single-cohort soak's own cohort codes are not held to mixed-workload rules")
+    void singleCohortSoakCodesAreNotJudgedAsMixed(@TempDir Path dir) throws IOException {
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        write(dir.resolve("client-outcomes.csv"), SOAK_HEADER,
+                List.of("lts-r-rep-A-1,rep,MEASURED,A,1,5,200,(none),yes,HIT-L1,0,no,no,60"));
+        write(capture.resolve("usage_events.csv"), LEDGER_HEADER,
+                List.of("E1,R1,lts-r-rep-A-1,,CACHE,OBSERVED,200,,0.000000,75,true"));
+        write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, List.of());
+
+        Reconciler.Report report = reconcileMixed(dir);
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.population("cohort_hit_requests")).isZero();
+    }
+
     // ---------------------------------------------------------------- review reproductions (16 September)
 
     @Test

@@ -9,7 +9,7 @@
 #   exit code         0 only when every rate in RATES passed. 1-3 = the rate test's own verdict at the first failing
 #                     rate; 10 = the fixture did not start; 11 = pinning failed; 14 = compile failed; 15 = cleanup failed.
 #
-# KNOBS (env): RATES ("200 400") FIXTURE_SECONDS (180) PROJECT (fixture) CPUS_WIREMOCK (15) CPUS_HARNESS (0-3)
+# KNOBS (env): RATES ("200 400") FIXTURE_SECONDS (180) FIXTURE_STREAM_PCT (0) PROJECT (fixture) CPUS_WIREMOCK (15) CPUS_HARNESS (0-3)
 #              FIXTURE_OVERRIDE (soak-fixture.compose.yml; "none" = the shared docker-compose.yml fixture, version 1)
 #              SAMPLE_SECONDS (2) EVIDENCE (required)
 set -uo pipefail
@@ -79,6 +79,7 @@ fail_setup() { set_verdict ERROR "$1" "$2"; finish; exit "$verdict_rc"; }
   echo "source=$(cat ../source-commit.txt 2>/dev/null || git -C .. rev-parse --short HEAD 2>/dev/null || echo unknown)"
   lscpu 2>/dev/null | grep -E '^(Model name|CPU\(s\)|Hypervisor vendor)'
   echo "fixture files: ${files[*]} ($( [ "$FIXTURE_OVERRIDE" = none ] && echo 'fixture version 1' || grep -m1 -o 'VERSION [0-9]*' "$FIXTURE_OVERRIDE"))"
+  echo "stream share: ${FIXTURE_STREAM_PCT:-0}% of requests stream=true (SSE stub; complete only at [DONE])"
   echo "rates: $RATES rps, $FIXTURE_SECONDS s each; generator host JVM (Maven exec, own process group) taskset $CPUS_HARNESS; wiremock cpuset $CPUS_WIREMOCK"
 } > "$EVIDENCE/facts.txt"
 

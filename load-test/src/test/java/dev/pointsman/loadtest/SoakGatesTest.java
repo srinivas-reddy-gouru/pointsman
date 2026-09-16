@@ -62,7 +62,7 @@ class SoakGatesTest {
         SoakScenario.promScrapeAttempts.put(B, new AtomicLong(EXPECTED));
         try {
             SoakScenario.OutcomeLog.openAt(Files.createTempFile("soak-gates-outcomes", ".csv"));
-            SoakScenario.OutcomeLog.record("lts-t-new-A-1,new,MEASURED,A,1,1,200,(none),yes,MISS");
+            SoakScenario.OutcomeLog.record("lts-t-new-A-1,new,MEASURED,A,1,1,200,(none),yes,MISS,0,no,no,60");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

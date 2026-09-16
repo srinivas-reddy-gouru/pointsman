@@ -73,8 +73,10 @@ public final class Reconciler {
     static final Set<String> ORIGINS = Set.of("UPSTREAM", "COALESCED", "CACHE");
     static final Set<String> PROVENANCES = Set.of("OBSERVED", "ESTIMATED", "UNKNOWN");
 
+    /** Only the columns the checks READ are required. Requiring the fault harness's `class`, `phase` and `replica`
+     *  refused the soak's outcomes (which carry `cohort` instead) as incomplete without checking anything. */
     static final List<String> CLIENT_COLUMNS =
-            List.of("client_request_id", "phase", "class", "replica", "http_status", "error_code", "id_echoed");
+            List.of("client_request_id", "http_status", "error_code", "id_echoed");
     static final List<String> LEDGER_COLUMNS =
             List.of("event_id", "request_id", "client_request_id", "attempt_id", "origin", "usage_provenance",
                     "status", "error_type", "cost_usd", "total_tokens", "cache_hit");
@@ -97,19 +99,28 @@ public final class Reconciler {
      *                           status, and a dump whose checksum matches.
      * @param preAdmissionCodes  error codes of 503 refusals issued before admission, which write no ledger row
      *                           by design (IntakeBackpressureFilter sheds before any work is done).
+     * @param expectedCallCost   the provider stub's fixed charge for one completed call, when the profile knows it;
+     *                           null when it does not, and the per-cohort money check is then not made.
      */
     public record Options(boolean requireReceipts, long receiptCap, String since, boolean requireCapture,
-                          Set<String> preAdmissionCodes) {
+                          Set<String> preAdmissionCodes, BigDecimal expectedCallCost) {
 
         static final Set<String> DEFAULT_PRE_ADMISSION = Set.of("overloaded");
 
+        public Options(boolean requireReceipts, long receiptCap, String since, boolean requireCapture,
+                       Set<String> preAdmissionCodes) {
+            this(requireReceipts, receiptCap, since, requireCapture, preAdmissionCodes, null);
+        }
+
         static Options fromEnv() {
+            String callCost = SoakScenario.env("RECONCILE_EXPECTED_CALL_COST", "");
             return new Options(
                     !SoakScenario.env("RECONCILE_REQUIRE_RECEIPTS", "1").equals("0"),
                     number(SoakScenario.env("FIXTURE_JOURNAL_ENTRIES", "150000")),
                     SoakScenario.env("RECONCILE_SINCE", ""),
                     !SoakScenario.env("RECONCILE_REQUIRE_CAPTURE", "1").equals("0"),
-                    codes(SoakScenario.env("RECONCILE_PRE_ADMISSION_CODES", "overloaded")));
+                    codes(SoakScenario.env("RECONCILE_PRE_ADMISSION_CODES", "overloaded")),
+                    callCost.isBlank() ? null : new BigDecimal(callCost.trim()));
         }
 
         static Set<String> codes(String csv) {
@@ -293,6 +304,7 @@ public final class Reconciler {
         checkChargingRelationships(ledger, dispatchById, journal, report);
         joinAttemptsToLedger(dispatches, ledgerByRequestId, journal, report);
         joinClientsToLedger(clients, ledger, ledgerByClientId, dispatchByRequestId, journal, options, report);
+        checkCohortSettlements(clients, ledgerByClientId, options, report);
         readReceipts(capture, dispatches, journal, report, options);
         return report;
     }
@@ -709,6 +721,128 @@ public final class Reconciler {
             } else if (!clients.isEmpty() && !clientIds.contains(clientId)) {
                 report.add("ledger_row_with_no_client_request", UNEXPLAINED, val(r, "event_id") + " client=" + clientId);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ mixed-workload cohorts
+
+    /**
+     * EACH COHORT SETTLED THE WAY THE GATEWAY DOCUMENTS IT - judged from what the CLIENT observed, not from what the
+     * cohort was configured to do. Applies only to outcomes carrying a mixed-workload cohort code; the settlement
+     * rules come from the gateway source (ChatCompletionsController, ExecutionResult, UsageRecorder) and CHANGELOG:
+     *
+     * <ul>
+     *   <li>a response the client saw as a cache hit settles as a CACHE row charged nothing;</li>
+     *   <li>a completed non-streaming call, or a stream read to [DONE] (the stub's last chunk carries usage),
+     *       settles UPSTREAM with OBSERVED usage - or as a COALESCED follower of an identical in-flight call;</li>
+     *   <li>a stream the client left after its first chunk settles ESTIMATED (partial answer, no usage) or, when the
+     *       usage chunk had already been read upstream, OBSERVED;</li>
+     *   <li>a non-streaming call the client aborted keeps running and settles OBSERVED, once.</li>
+     * </ul>
+     *
+     * A settlement outside its cohort's documented outcomes is a VIOLATION; one the rules do not cover at all is
+     * UNEXPLAINED. Requests with no row, or several, are judged by the uniqueness and settlement checks already.
+     */
+    private static void checkCohortSettlements(List<Map<String, String>> clients,
+                                               Map<String, List<Map<String, String>>> ledgerByClientId,
+                                               Options options, Report report) {
+        if (clients.isEmpty() || !clients.get(0).containsKey("cohort")) return;
+        report.declare("cache_hit_not_settled_as_free_cache_row", VIOLATION);
+        report.declare("cache_row_without_client_hit", VIOLATION);
+        report.declare("completed_call_not_observed", VIOLATION);
+        report.declare("observed_call_cost_unexpected", VIOLATION);
+        report.declare("stream_without_terminator", UNEXPLAINED);
+        report.declare("stream_cancel_unexpected_settlement", UNEXPLAINED);
+        report.declare("sync_cancel_unexpected_settlement", UNEXPLAINED);
+        report.declare("coalesced_follower", NOTE);
+        report.declare("stream_cancel_settled_estimated", NOTE);
+        report.declare("stream_cancel_completed_before_disconnect", NOTE);
+        report.declare("sync_cancel_settled_observed", NOTE);
+
+        for (Map<String, String> c : clients) {
+            MixedWorkload.Cohort cohort = MixedWorkload.Cohort.ofCode(val(c, "cohort"));
+            if (cohort == null) continue;
+            report.countIn("cohort_" + cohort.code + "_requests");
+            String id = val(c, "client_request_id");
+            List<Map<String, String>> rows = ledgerByClientId.get(id);
+            if (rows == null || rows.size() != 1) continue;
+            Map<String, String> row = rows.get(0);
+            String status = val(c, "http_status");
+            String origin = val(row, "origin");
+            String provenance = val(row, "usage_provenance");
+            BigDecimal cost = cost(val(row, "cost_usd"), val(row, "event_id"), report);
+            String key = id + " event=" + val(row, "event_id") + " origin=" + origin + " provenance=" + provenance
+                    + " cost=" + orNone(val(row, "cost_usd"));
+            boolean clientHit = val(c, "cache_header").startsWith("HIT");
+            boolean cancelled = val(c, "cancelled").equals("yes");
+
+            if (clientHit) {
+                if (!origin.equals("CACHE") || charged(cost)) {
+                    report.add("cache_hit_not_settled_as_free_cache_row", VIOLATION, key + " x_cache=" + val(c, "cache_header"));
+                }
+                continue;
+            }
+            if (origin.equals("CACHE")) {
+                report.add("cache_row_without_client_hit", VIOLATION, key + " x_cache=" + val(c, "cache_header"));
+                continue;
+            }
+            switch (cohort) {
+                case SSE_CANCEL -> {
+                    if (!cancelled) {
+                        expectCompleted(c, cohort, row, cost, key, options, report);
+                    } else if (origin.equals("UPSTREAM") && provenance.equals("ESTIMATED") && charged(cost)) {
+                        report.add("stream_cancel_settled_estimated", NOTE, key);
+                    } else if (origin.equals("UPSTREAM") && provenance.equals("OBSERVED")) {
+                        report.add("stream_cancel_completed_before_disconnect", NOTE, key);
+                        expectCallCost(cost, key, options, report);
+                    } else {
+                        report.add("stream_cancel_unexpected_settlement", UNEXPLAINED, key);
+                    }
+                }
+                case SYNC_CANCEL -> {
+                    if (!cancelled) {
+                        expectCompleted(c, cohort, row, cost, key, options, report);
+                    } else if (origin.equals("UPSTREAM") && provenance.equals("OBSERVED")
+                            && val(row, "status").equals("200")) {
+                        report.add("sync_cancel_settled_observed", NOTE, key);
+                        expectCallCost(cost, key, options, report);
+                    } else {
+                        report.add("sync_cancel_unexpected_settlement", UNEXPLAINED, key + " status=" + val(row, "status")
+                                + " error_type=" + orNone(val(row, "error_type")));
+                    }
+                }
+                default -> {
+                    if (!status.equals("200")) continue;   // refusals and failures are judged by the settlement checks
+                    expectCompleted(c, cohort, row, cost, key, options, report);
+                }
+            }
+        }
+    }
+
+    private static void expectCompleted(Map<String, String> c, MixedWorkload.Cohort cohort, Map<String, String> row,
+                                        BigDecimal cost, String key, Options options, Report report) {
+        if (!val(c, "http_status").equals("200")) return;
+        if (cohort.streaming() && !val(c, "stream_done").equals("yes")) {
+            report.add("stream_without_terminator", UNEXPLAINED, key + " chunks=" + orNone(val(c, "stream_chunks")));
+            return;
+        }
+        String origin = val(row, "origin");
+        if (origin.equals("COALESCED")) {
+            report.add("coalesced_follower", NOTE, key);
+            return;
+        }
+        if (!origin.equals("UPSTREAM") || !val(row, "usage_provenance").equals("OBSERVED")) {
+            report.add("completed_call_not_observed", VIOLATION, key + " cohort=" + cohort.code);
+            return;
+        }
+        expectCallCost(cost, key, options, report);
+    }
+
+    private static void expectCallCost(BigDecimal cost, String key, Options options, Report report) {
+        if (options.expectedCallCost() == null) return;
+        if (cost == null || cost.compareTo(options.expectedCallCost()) != 0) {
+            report.add("observed_call_cost_unexpected", VIOLATION,
+                    key + " expected=" + options.expectedCallCost().toPlainString());
         }
     }
 
