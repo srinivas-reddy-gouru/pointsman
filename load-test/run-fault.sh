@@ -120,16 +120,69 @@ stop_run() {
 capture_evidence() {
   local d="$EVIDENCE/capture" failed=""
   mkdir -p "$d"
-  # A consistent logical snapshot of the whole database, plus flat CSVs for the tables the report joins.
-  compose exec -T postgres pg_dump -U postgres -d pointsman -Fc > "$d/pointsman.dump" 2>"$d/pg_dump.err" \
-    || failed="$failed pg_dump;"
-  [ -s "$d/pointsman.dump" ] && (cd "$d" && sha256sum pointsman.dump > pointsman.dump.sha256)
+  # A consistent logical snapshot of the whole database, plus flat CSVs for the tables the report joins - all
+  # of them describing ONE instant, dump included.
+  echo "capture began $(stamp)" >> "$d/manifest.txt"
+  # ONE SNAPSHOT ACROSS EVERY EXPORT.
+  #
+  # These four tables are JOINED by the reconciliation. Exporting them in four independently timed transactions
+  # means a request that settles between the usage_events copy and the provider_dispatches copy appears in one
+  # and not the other - a phantom unmatched row that no amount of later analysis can distinguish from a real
+  # one. At 200 rps the window between exports is thousands of requests wide.
+  #
+  # A holder transaction exports a snapshot id; every COPY then runs SET TRANSACTION SNAPSHOT against it, so all
+  # four see the identical instant. Each COPY still streams to stdout on the host rather than writing inside the
+  # container, because usage_events is over a gigabyte and the container must not absorb that.
+  # The id is written to a file INSIDE the container with \g rather than to psql's stdout. Redirected stdout is
+  # block-buffered, so the id would sit unflushed in psql's buffer while this loop timed out waiting for it and
+  # fell back to unsnapshotted exports - a silent downgrade of exactly the guarantee being added.
+  local snap="" holder_pid=""
+  compose exec -T postgres rm -f /tmp/pointsman-snap.txt 2>/dev/null
+  compose exec -T postgres psql -U postgres -d pointsman -At >> "$d/psql.err" 2>&1 <<'HOLDER' &
+begin isolation level repeatable read;
+select pg_export_snapshot() \g /tmp/pointsman-snap.txt
+select pg_sleep(600);
+HOLDER
+  holder_pid=$!
+  for _ in $(seq 1 60); do
+    snap="$(compose exec -T postgres cat /tmp/pointsman-snap.txt 2>/dev/null | tr -d '\r\n ')"
+    [ -n "$snap" ] && break
+    sleep 0.5
+  done
+  if [ -n "$snap" ]; then
+    echo "  snapshot: $snap (one instant shared by pg_dump and every CSV)" >> "$d/manifest.txt"
+  else
+    # Say so rather than letting four independent exports pass as a snapshot.
+    echo "  snapshot: NOT EXPORTED - the CSVs below are independently timed and may disagree across the join" \
+      >> "$d/manifest.txt"
+    failed="$failed snapshot;"
+  fi
   for t in usage_events provider_dispatches budget_trust budget_counter_init; do
-    compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
-      -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
-      || failed="$failed $t;"
+    if [ -n "$snap" ]; then
+      compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
+        -c "begin isolation level repeatable read; set transaction snapshot '$snap';
+            copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
+        || failed="$failed $t;"
+    else
+      compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
+        -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
+        || failed="$failed $t;"
+    fi
     echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
   done
+  # The dump shares the SAME snapshot, so the archival artefact and the reconciliation's inputs describe one
+  # instant rather than two. It MUST run before the holder is killed: the snapshot dies with its transaction.
+  if [ -n "$snap" ]; then
+    compose exec -T postgres pg_dump -U postgres -d pointsman -Fc --snapshot="$snap" \
+      > "$d/pointsman.dump" 2>"$d/pg_dump.err" || failed="$failed pg_dump;"
+  else
+    compose exec -T postgres pg_dump -U postgres -d pointsman -Fc \
+      > "$d/pointsman.dump" 2>"$d/pg_dump.err" || failed="$failed pg_dump;"
+  fi
+  [ -s "$d/pointsman.dump" ] && (cd "$d" && sha256sum pointsman.dump > pointsman.dump.sha256)
+  echo "capture ended $(stamp)" >> "$d/manifest.txt"
+  [ -n "$holder_pid" ] && kill "$holder_pid" 2>/dev/null
+  wait "$holder_pid" 2>/dev/null
   # Per-replica journal manifests: what each replica still held, by name, before anything was torn down.
   for port in 8080 8081; do
     local jd="out/journal-$port"

@@ -290,6 +290,19 @@ public final class Reconciler {
                     report.add("unsettled_row_refunded_to_zero", VIOLATION, key);
                 }
             }
+            // A SEEDED row is not this run's spend. The fault profile inserts millions of synthetic rows
+            // DIRECTLY, and their created_at is
+            //     date_trunc('month', now()) + random() * (now() - date_trunc('month', now()))
+            // so a fraction of them carry timestamps inside the measured window - seeding runs for minutes
+            // after the run starts, and `now()` advances with it. NO timestamp boundary can separate them:
+            // the seed deliberately writes rows at every instant up to and including the present. It took
+            // five wrong explanations to notice that, including one filed as a gateway accounting defect.
+            // The discriminator is structural instead: a seeded row was never served, so it carries no
+            // request identity AND no client status. A row with a status was served and still counts.
+            if (seeded(r)) {
+                report.countIn("ledger_rows_seeded");
+                continue;
+            }
             // Spend is the sum over UPSTREAM rows; delivery counts are the sum over all rows (V48).
             if (origin.equals("UPSTREAM")) {
                 if (provenance.equals("OBSERVED")) report.addMoney("ledger_spend_observed", cost);
@@ -388,6 +401,7 @@ public final class Reconciler {
         report.declare("ledger_row_with_no_client_request", UNMATCHED);
         report.declare("client_id_not_echoed", UNMATCHED);
         report.declare("ledger_row_without_client_request_id", NOTE);
+        report.declare("seeded_ledger_row", NOTE);
         report.declare("abandoned_client_with_charged_attempt", NOTE);
 
         Set<String> clientIds = new LinkedHashSet<>();
@@ -428,8 +442,10 @@ public final class Reconciler {
         if (clients.isEmpty()) return;   // no client side captured: every row would look orphaned, which is false
         for (Map<String, String> r : ledger) {
             String clientId = val(r, "client_request_id");
-            if (blank(clientId)) report.add("ledger_row_without_client_request_id", NOTE, val(r, "event_id"));
-            else if (!clientIds.contains(clientId)) {
+            if (blank(clientId)) {
+                if (seeded(r)) report.add("seeded_ledger_row", NOTE, val(r, "event_id"));
+                else report.add("ledger_row_without_client_request_id", NOTE, val(r, "event_id"));
+            } else if (!clientIds.contains(clientId)) {
                 report.add("ledger_row_with_no_client_request", UNMATCHED, val(r, "event_id") + " client=" + clientId);
             }
         }
@@ -678,7 +694,7 @@ public final class Reconciler {
 
         out.append("POPULATIONS (counted apart, never summed)\n");
         for (String bucket : List.of("client_requests", "ledger_rows", "ledger_rows_pre_existing",
-                "provider_attempts", "provider_attempts_pre_existing", "provider_receipts",
+                "ledger_rows_seeded", "provider_attempts", "provider_attempts_pre_existing", "provider_receipts",
                 "ledger_upstream_rows", "ledger_coalesced_rows", "ledger_cache_rows")) {
             out.append(String.format("  %-38s %8d%n", bucket, report.population(bucket)));
         }
@@ -912,6 +928,15 @@ public final class Reconciler {
     private static String text(JsonNode node, String field) {
         JsonNode v = node == null ? null : node.get(field);
         return v == null || v.isNull() ? "" : v.asText("");
+    }
+
+    /**
+     * A row the harness INSERTED rather than the gateway served: no request identity and no client status.
+     * Deliberately conservative - a row carrying a status was served by something and is never written off as
+     * seed, so this category cannot swallow a real unidentified delivery.
+     */
+    private static boolean seeded(Map<String, String> row) {
+        return blank(val(row, "request_id")) && blank(val(row, "status")) && blank(val(row, "attempt_id"));
     }
 
     static String val(Map<String, String> row, String column) {

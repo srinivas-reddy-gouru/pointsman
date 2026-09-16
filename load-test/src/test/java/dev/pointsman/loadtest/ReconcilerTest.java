@@ -438,6 +438,48 @@ class ReconcilerTest {
         assertThat(report.count("ledger_timestamp_unreadable")).isZero();
     }
 
+    @Test
+    @DisplayName("seeded rows inside the window are named as seed, not counted as this run's spend")
+    void seededRowsAreNotRunSpend(@TempDir Path dir) throws IOException {
+        // The seed's created_at is date_trunc('month', now()) + random() * (now() - date_trunc('month', now())),
+        // evaluated per batch while seeding runs for minutes AFTER the run starts - so a fraction of five
+        // million synthetic rows land inside the measured window and NO timestamp boundary excludes them.
+        // 462 of them did exactly that, and I filed it as a gateway accounting defect before measuring.
+        evidenceAt(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN,
+                        // seeded: no request_id, no status, no attempt_id - never served
+                        "E9,,,,UPSTREAM,OBSERVED,,,0.000035,75,false," + IN_RUN),
+                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+
+        assertThat(report.count("seeded_ledger_row")).isEqualTo(1);
+        assertThat(report.count("ledger_row_without_client_request_id")).isZero();
+        assertThat(report.money("ledger_spend_observed"))
+                .as("the seed's 0.000035 must not appear in this run's spend")
+                .isEqualByComparingTo(new BigDecimal("0.000100"));
+        assertThat(report.hasViolations()).isFalse();
+    }
+
+    @Test
+    @DisplayName("an unidentified row that WAS served is still reported, not written off as seed")
+    void aServedRowWithoutAClientIdIsStillReported(@TempDir Path dir) throws IOException {
+        // The seed test above must not become a blanket amnesty. A row carrying a client STATUS was served by
+        // something, so it stays in the reported category however little identity it has.
+        evidenceAt(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN,
+                        "E8,,,,UPSTREAM,OBSERVED,200,,0.000070,75,false," + IN_RUN),
+                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+
+        assertThat(report.count("ledger_row_without_client_request_id")).isEqualTo(1);
+        assertThat(report.count("seeded_ledger_row")).isZero();
+        assertThat(report.money("ledger_spend_observed"))
+                .as("a served row's spend still counts")
+                .isEqualByComparingTo(new BigDecimal("0.000170"));
+    }
+
     // ---------------------------------------------------------------- inputs and parsing
 
     @Test
