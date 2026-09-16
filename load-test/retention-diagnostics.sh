@@ -75,10 +75,17 @@ for port in 8080 8081; do
     continue
   fi
   {
+    # gateway_intake_shed_total and gateway_intake_in_flight belong here because the 16 September counter-pause
+    # run shed 2,085 requests with 503 overloaded, and the only evidence of it was a startup log line. The
+    # COUNTER matters more than the gauge: in warmup the clean run sat at 34-35 in flight against a ceiling of
+    # 256 and had still shed 51 requests, so the ceiling is crossed in BURSTS. Instantaneous depth sampled every
+    # twenty seconds misses those entirely; a monotonic counter differenced between samples cannot.
     for s in hikaricp_connections_active hikaricp_connections_idle hikaricp_connections_pending \
              hikaricp_connections_max hikaricp_connections_min hikaricp_connections_timeout_total \
              hikaricp_connections_usage_seconds_max hikaricp_connections_acquire_seconds_max \
-             hikaricp_connections_usage_seconds_sum hikaricp_connections_acquire_seconds_count; do
+             hikaricp_connections_usage_seconds_sum hikaricp_connections_acquire_seconds_count \
+             gateway_intake_in_flight gateway_intake_shed_total \
+             jvm_threads_live_threads process_open_fds; do
       printf '%s\t%s\n' "$s" "$(prom_series "$prom" "$s")"
     done
   } > "$OUT/hikari-$port.tsv"
