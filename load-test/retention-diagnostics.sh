@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# BOUNDED CONNECTION-RETENTION DIAGNOSTICS, taken DURING sustained saturation.
+#
+# The ~3-minute connection retention was never explained, and the reason is that nothing was ever captured while
+# it was happening: by the time anyone looked, the pool had drained and the evidence was gone. This takes one
+# bounded sample set per invocation, cheap enough to run on a schedule inside a measured run.
+#
+# Every command here is bounded. An unbounded diagnostic during saturation becomes part of the incident: a
+# thread dump that blocks, or a pg query that queues behind the very pool exhaustion being measured, changes the
+# thing it is measuring and can push a healthy run over a deadline.
+#
+# THE PIDS COME FROM .gateway-pids, NOT FROM A PATTERN. A pattern match on "GatewayApplication" once selected
+# postgres backends and then nothing at all, because the class name is not on the command line of a -jar launch.
+# A pattern that matches the wrong process produces confident, wrong evidence.
+#
+# Usage: retention-diagnostics.sh <evidence-dir> <label>
+set -uo pipefail
+cd "$(dirname "$0")"
+
+E="${1:?evidence directory}"; LABEL="${2:-sample}"
+OUT="$E/retention/$LABEL"
+mkdir -p "$OUT"
+stamp() { date -u +%FT%TZ; }
+echo "retention sample $LABEL at $(stamp)" >> "$E/retention/index.txt"
+
+# ── 1. JVM thread dumps, from the recorded pids ──────────────────────────────────────────────────────────────
+# DUMPS=skip takes everything else. At 200 rps a virtual-thread dump is large and not free, so a sampler that
+# dumps on every tick perturbs the saturation it is measuring; the cheap gauges below can be taken far more often.
+if [ "${DUMPS:-take}" = skip ]; then
+  echo "thread dumps skipped for this sample (DUMPS=skip) - NOT a claim that threads were healthy" \
+    > "$OUT/threads.skipped"
+elif [ -r .gateway-pids ]; then
+  while read -r pid; do
+    [ -n "$pid" ] || continue
+    kill -0 "$pid" 2>/dev/null || { echo "pid $pid is gone" > "$OUT/threads-$pid.txt"; continue; }
+    timeout 20 jcmd "$pid" Thread.print > "$OUT/threads-$pid.txt" 2>&1 \
+      || echo "jcmd Thread.print timed out or failed for $pid" >> "$OUT/threads-$pid.txt"
+    # Carrier-thread and blocked-count summary: the shape that matters, not 4000 lines of stack.
+    awk '/^"/{name=$1} /java.lang.Thread.State: BLOCKED/{b++} /java.lang.Thread.State: WAITING/{w++}
+         /java.lang.Thread.State: TIMED_WAITING/{t++} /java.lang.Thread.State: RUNNABLE/{r++}
+         END{printf "runnable=%d blocked=%d waiting=%d timed_waiting=%d\n", r, b, w, t}' \
+      "$OUT/threads-$pid.txt" >> "$OUT/thread-summary.txt" 2>/dev/null
+  done < .gateway-pids
+else
+  echo "NO .gateway-pids FILE - thread dumps not taken (NOT a claim that threads were healthy)" > "$OUT/threads.missing"
+fi
+
+# ── 2. Hikari gauges, per replica, from the actuator ─────────────────────────────────────────────────────────
+for port in 8080 8081; do
+  {
+    for m in hikaricp.connections.active hikaricp.connections.idle hikaricp.connections.pending \
+             hikaricp.connections.max hikaricp.connections.timeout hikaricp.connections.acquire; do
+      printf '%s\t' "$m"
+      curl -fsS -m 5 "http://localhost:$port/actuator/metrics/$m" 2>/dev/null \
+        | sed -n 's/.*"value":\([0-9.eE+-]*\).*/\1/p' | head -1 || printf 'UNREADABLE'
+      printf '\n'
+    done
+  } > "$OUT/hikari-$port.tsv" 2>&1
+  # An unreadable gauge is NOT zero. Saying so here keeps a failed scrape from reading as an idle pool.
+  grep -q 'UNREADABLE\|^$' "$OUT/hikari-$port.tsv" && \
+    echo "replica $port: at least one pool gauge was unreadable - not a measurement of zero" >> "$OUT/warnings.txt"
+done
+
+# ── 3. PostgreSQL activity and transaction state ─────────────────────────────────────────────────────────────
+timeout 20 docker compose -p "${PROJECT:-fault}" exec -T postgres \
+  psql -U postgres -d pointsman -At -F'|' -c "
+    select state, wait_event_type, wait_event, count(*),
+           max(extract(epoch from (now() - state_change)))::int as max_seconds_in_state,
+           max(extract(epoch from (now() - xact_start)))::int   as max_xact_seconds
+      from pg_stat_activity where datname = 'pointsman'
+     group by 1,2,3 order by 4 desc" > "$OUT/pg-activity.txt" 2>&1 \
+  || echo "pg_stat_activity could not be read - NOT evidence of an idle database" >> "$OUT/warnings.txt"
+
+# Connection ownership, where the server records it: which backend belongs to which application and client port.
+timeout 20 docker compose -p "${PROJECT:-fault}" exec -T postgres \
+  psql -U postgres -d pointsman -At -F'|' -c "
+    select application_name, client_addr, client_port, state, backend_start, xact_start, query_start
+      from pg_stat_activity where datname = 'pointsman' order by backend_start limit 200" \
+  > "$OUT/pg-ownership.txt" 2>&1 || true
+
+# ── 4. Per-replica journal backlog ───────────────────────────────────────────────────────────────────────────
+for port in 8080 8081; do
+  d="out/journal-$port"
+  if [ -d "$d" ]; then
+    printf 'journal-%s pending records: %s (intents: %s, settled: %s)\n' "$port" \
+      "$(find "$d" -maxdepth 1 -type f \( -name '*.json' -o -name '*.intent' \) 2>/dev/null | wc -l)" \
+      "$(find "$d" -maxdepth 1 -type f -name '*.intent' 2>/dev/null | wc -l)" \
+      "$(find "$d" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l)" >> "$OUT/journal-backlog.txt"
+  else
+    echo "journal-$port directory absent - backlog NOT measured (not a backlog of zero)" >> "$OUT/journal-backlog.txt"
+  fi
+done
+
+chmod -R go-rwx "$E/retention" 2>/dev/null   # diagnostic artefacts stay access-restricted
+echo "  retention sample $LABEL written to $OUT"
