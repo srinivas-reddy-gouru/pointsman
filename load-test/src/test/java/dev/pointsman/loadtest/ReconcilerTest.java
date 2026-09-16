@@ -177,6 +177,29 @@ class ReconcilerTest {
     }
 
     @Test
+    @DisplayName("a record written under the request identity still matches its committed row")
+    void requestIdentityAliasingIsHonoured(@TempDir Path dir) throws IOException {
+        // UsageJournal.journalIdentity OVERWRITES eventId with the request id, so a row carrying a request
+        // identity has event_id == request_id in the journal file AND in the usage_events column - the same
+        // field on the same object. The aliasing is symmetric, so the committed/deferred split still holds.
+        // If journalIdentity ever stops aliasing, this fails instead of every committed record being reported
+        // as a deferred settlement.
+        evidence(dir, List.of(CLIENT_OK),
+                List.of("R1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"),
+                List.of(DISPATCH_OK));
+        Path journal = journal(dir, "8080");
+        Files.writeString(journal.resolve("R1.json"),
+                "{\"eventId\":\"R1\",\"requestId\":\"R1\",\"costUsd\":\"0.000100\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("journal_record_already_committed")).isEqualTo(1);
+        assertThat(report.count("deferred_request_settlement")).isZero();
+        assertThat(report.count("journal_record_unmatched")).isZero();
+        assertThat(report.hasViolations()).isFalse();
+    }
+
+    @Test
     @DisplayName("an unreadable journal record is named, not skipped")
     void anUnreadableJournalRecordIsNamed(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));

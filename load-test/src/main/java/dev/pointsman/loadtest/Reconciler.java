@@ -494,6 +494,13 @@ public final class Reconciler {
                 continue;
             }
 
+            // REQUEST-IDENTITY ALIASING, and why matching on eventId is still correct here.
+            // UsageEvent.journalIdentity(UUID) assigns eventId, and append()/beginRequest() call it with the
+            // REQUEST id - so for any row carrying a request identity, event_id == request_id, in this file and
+            // in the usage_events column alike, because it is one field on one object. That is why a journaled
+            // record's name can be a request id while write() bases the name on getEventId(). The aliasing is
+            // symmetric, so comparing against usage_events.event_id still separates committed from deferred;
+            // "correcting" this to requestId would report every committed record as a deferred settlement.
             String eventId = text(record, "eventId");
             String requestId = text(record, "requestId");
             if (intent) {
