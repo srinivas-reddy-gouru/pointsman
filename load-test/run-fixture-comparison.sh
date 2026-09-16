@@ -8,6 +8,7 @@
 #
 #   v2  soak-fixture.compose.yml   --no-request-journal                     CAPTURE_RECEIPTS=off
 #   v3  fault-fixture.compose.yml  --max-request-journal-entries 150000     CAPTURE_RECEIPTS=required
+#   v4  receipts-fixture.compose.yml  journal, no bound (no per-request scan)  CAPTURE_RECEIPTS=required
 #
 # provider-path-sampler.py runs beside every arm identically (socket queues at each hop, per-thread-group CPU), so
 # an arm that fails leaves contemporaneous evidence of where calls waited, not a reconstruction after traffic.
@@ -27,14 +28,15 @@ stamp() { date -u +%FT%TZ; }
 
 for arm in $ARMS; do
   case "$arm" in
-    v2) fixture=soak-fixture.compose.yml;  receipts=off ;;
-    v3) fixture=fault-fixture.compose.yml; receipts=required ;;
+    v2) fixture=soak-fixture.compose.yml;    receipts=off;      journal_cap=150000 ;;
+    v3) fixture=fault-fixture.compose.yml;   receipts=required; journal_cap=150000 ;;
+    v4) fixture=receipts-fixture.compose.yml; receipts=required; journal_cap=0 ;;   # unbounded: no cap to judge
     *)  echo "ARM $arm UNKNOWN - stopping $(stamp)" >> "$SEQ"; exit 2 ;;
   esac
   E="$ROOT/$FAULT-fixture-$arm-$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$E"; chmod 700 "$E"
   {
-    echo "CONTROLLED COMPARISON ARM $arm of [$ARMS]: $FAULT, fixture $fixture, CAPTURE_RECEIPTS=$receipts."
+    echo "CONTROLLED COMPARISON ARM $arm of [$ARMS]: $FAULT, fixture $fixture, CAPTURE_RECEIPTS=$receipts, FIXTURE_JOURNAL_ENTRIES=$journal_cap."
     echo "Everything else is held identical across arms: tree, gateway source, harness, profile, sampler."
     echo "source=$(cat ../source-commit.txt 2>/dev/null || echo unknown)"
     echo "fixture sha256 $(sha256sum "$fixture" | cut -c1-64)"
@@ -73,7 +75,7 @@ for arm in $ARMS; do
   fi
   EVIDENCE="$E" FAULT="$FAULT" PROJECT=fault RPS=200 LEDGER_ROWS=5000000 \
     FAULT_WARMUP_SECONDS=120 FAULT_STEADY_SECONDS=60 FAULT_SECONDS=120 FAULT_RECOVERY_SECONDS=180 \
-    FIXTURE_OVERRIDE="$fixture" CAPTURE_RECEIPTS="$receipts" \
+    FIXTURE_OVERRIDE="$fixture" CAPTURE_RECEIPTS="$receipts" FIXTURE_JOURNAL_ENTRIES="$journal_cap" \
     flock -n "$LOCK" ./run-fault.sh > "$E/driver.log" 2>&1
   rc=$?
   # The driver publishes TERMINAL last; the sampler stops on it. A driver refused by the lock never wrote one.
