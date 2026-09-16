@@ -483,20 +483,69 @@ public final class SoakScenario {
         return v == null ? "NA" : format.formatted(v);
     }
 
+    /**
+     * Heap in use, or a THROW when the scrape carried no heap series at all. Returning the running total meant a
+     * scrape containing nothing reported 0 bytes - a missing measurement presented as a measurement, and one that
+     * would read as the healthiest possible heap. The post-GC floor comparisons are built on this, so a silent
+     * zero would make a floor look like it had collapsed to nothing rather than like it had not been read.
+     */
     static long heapUsed(String base) throws Exception {
-        String prom = get(base + "/actuator/prometheus");
+        return parseHeap(get(base + "/actuator/prometheus"), base);
+    }
+
+    /**
+     * The PARSE, separated from the fetch so the empty-scrape case is testable without a socket. A test that
+     * pointed at a dead port exercised connection failure, not this rule, and stayed green when the rule was
+     * removed - it looked like a pin and was not one.
+     */
+    static long parseHeap(String prom, String source) {
         long sum = 0;
+        boolean seen = false;
         for (String line : prom.split("\n")) {
             if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) {
                 sum += (long) Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1));
+                seen = true;
             }
+        }
+        if (!seen) {
+            throw new IllegalStateException("no jvm_memory_used_bytes{area=\"heap\"} series in the scrape of "
+                    + source + ": the heap was not measured, which is not the same as a heap of zero");
         }
         return sum;
     }
 
+    /** Scrapes that failed outright, per endpoint: a poll that threw recorded NOTHING, so an endpoint that stopped
+     *  answering left no trace in the series and simply thinned it. Counted so coverage can be judged. */
+    static final Map<String, AtomicLong> promScrapeFailures = new ConcurrentHashMap<>();
+    static final Map<String, AtomicLong> promScrapeAttempts = new ConcurrentHashMap<>();
+
     static void pollPrometheus() {
-        try {
-            for (String base : List.of(GATEWAY_A, GATEWAY_B)) {
+        // PER ENDPOINT. This loop used to sit inside one try: a throw scraping gateway A abandoned the whole
+        // poll, so B was never scraped either, and neither absence was recorded anywhere.
+        for (String base : List.of(GATEWAY_A, GATEWAY_B)) {
+            promScrapeAttempts.computeIfAbsent(base, k -> new AtomicLong()).incrementAndGet();
+            try {
+                pollOne(base);
+            } catch (Exception e) {
+                promScrapeFailures.computeIfAbsent(base, k -> new AtomicLong()).incrementAndGet();
+                synchronized (promSeries) {
+                    if (promSeries.isEmpty()) {
+                        promSeries.add(PROM_HEADER);
+                    }
+                    // An explicit failed observation, so the gap is visible in the series rather than inferred
+                    // from a missing row.
+                    promSeries.add("%d,%s,SCRAPE_FAILED,NA,NA,NA,NA,NA,NA,NA,NA".formatted(
+                            System.currentTimeMillis(), base));
+                }
+                log("prometheus poll failed for " + base + ": " + e);
+            }
+        }
+    }
+
+    static final String PROM_HEADER = "epoch_ms,endpoint,heap_bytes,gc_pause_count,gc_pause_max_s,"
+            + "hikari_pending,hikari_active,hikari_max,threads_live,open_fds,registry_version";
+
+    private static void pollOne(String base) throws Exception {
                 String prom = get(base + "/actuator/prometheus");
                 // A METRIC THAT WAS NOT SCRAPED IS NOT A ZERO. hikariPending initialised to 0 and was written as
                 // 0 whether or not the scrape contained it, so "pending was 0 in every sample" could only ever
@@ -529,8 +578,7 @@ public final class SoakScenario {
                 }
                 synchronized (promSeries) {
                     if (promSeries.isEmpty()) {
-                        promSeries.add("epoch_ms,endpoint,heap_bytes,gc_pause_count,gc_pause_max_s,"
-                                + "hikari_pending,hikari_active,hikari_max,threads_live,open_fds,registry_version");
+                        promSeries.add(PROM_HEADER);
                     }
                     promSeries.add("%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s".formatted(
                             System.currentTimeMillis(), base,
@@ -540,11 +588,53 @@ public final class SoakScenario {
                             promValue(seen, "hikariMax", "%.0f"), promValue(seen, "threads", "%.0f"),
                             promValue(seen, "openFds", "%.0f"), promValue(seen, "registryVersion", "%.0f")));
                 }
-            }
-        } catch (Exception e) {
-            log("prometheus poll failed: " + e);
-        }
+                for (String required : REQUIRED_METRICS) {
+                    if (!seen.containsKey(required)) {
+                        promMissing.computeIfAbsent(required, k -> new AtomicLong()).incrementAndGet();
+                    }
+                }
+                if (!heapSeen) {
+                    promMissing.computeIfAbsent("heap", k -> new AtomicLong()).incrementAndGet();
+                }
     }
+
+    /** The metrics a resource claim rests on. A run that did not observe these did not measure them, whatever
+     *  its traffic and accounting did. Absences are counted per metric so coverage is a number, not an
+     *  impression. */
+    static final List<String> REQUIRED_METRICS =
+            List.of("hikariPending", "hikariActive", "hikariMax", "threads", "openFds");
+    static final Map<String, AtomicLong> promMissing = new ConcurrentHashMap<>();
+
+    /**
+     * Why the telemetry cannot back a resource claim, or null when it can. Coverage is judged against the
+     * ATTEMPTS made, not against the rows written: a scrape that threw wrote a SCRAPE_FAILED row, and one that
+     * succeeded without a metric wrote NA - both are absences, and neither used to reach the verdict at all.
+     */
+    static String telemetryFailure() {
+        long attempts = promScrapeAttempts.values().stream().mapToLong(AtomicLong::get).sum();
+        if (attempts == 0) {
+            return "no prometheus scrape was ever attempted, so no resource evidence exists";
+        }
+        long failed = promScrapeFailures.values().stream().mapToLong(AtomicLong::get).sum();
+        double failedPct = 100.0 * failed / attempts;
+        if (failedPct > MAX_MISSING_PERCENT) {
+            return "%.1f%% of prometheus scrapes failed (%d of %d), above the %.0f%% allowed"
+                    .formatted(failedPct, failed, attempts, MAX_MISSING_PERCENT);
+        }
+        List<String> thin = new java.util.ArrayList<>();
+        for (Map.Entry<String, AtomicLong> e : promMissing.entrySet()) {
+            double missingPct = 100.0 * e.getValue().get() / attempts;
+            if (missingPct > MAX_MISSING_PERCENT) {
+                thin.add("%s absent from %.1f%% of scrapes".formatted(e.getKey(), missingPct));
+            }
+        }
+        return thin.isEmpty() ? null
+                : "required resource metrics were not observed: " + String.join("; ", thin);
+    }
+
+    /** How much of a required series may be missing before its absence invalidates the resource claim. */
+    static final double MAX_MISSING_PERCENT =
+            Double.parseDouble(env("SOAK_MAX_MISSING_TELEMETRY_PERCENT", "1.0"));
 
     // ── drain-then-assert (tightening #2) ──
     record LedgerSnapshot(long rows, BigDecimal costSum, long budgetKeyMicros) { }
@@ -638,6 +728,10 @@ public final class SoakScenario {
         final BigDecimal expectedCost;
         final long rowsDelta; final BigDecimal costDelta; final long budgetDeltaMicros;
         final LoadCounts load; final String loadProblem;
+        /** Why the resource telemetry cannot back a claim, or null. Kept beside loadProblem because it gates the
+         *  verdict the same way: a run that measured no connections, threads or descriptors has traffic evidence
+         *  and accounting evidence, but no resource evidence, and must not read as though it had all three. */
+        final String telemetryProblem;
 
         Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
                long wfA, long wfB, long efA, long efB) {
@@ -662,7 +756,13 @@ public final class SoakScenario {
             long observed = statusCounts.values().stream().mapToLong(AtomicLong::get).sum();
             this.successfulTraffic = total2xx > 0 && observed == total2xx;
             this.unfinishedRequests = inFlight.get();
-            this.pass = exact && successfulTraffic && unfinishedRequests == 0 && loadProblem == null;
+            // TELEMETRY COVERAGE IS A GATE, not a decoration. The verdict tested traffic, accounting and drain and
+            // never looked at whether the resource series existed, so a run could pass having measured no heap, no
+            // connections, no threads and no descriptors - and then be quoted for its resource behaviour. Traffic
+            // and accounting results are unaffected by this; what it bounds is what the RESOURCE evidence proves.
+            this.telemetryProblem = telemetryFailure();
+            this.pass = exact && successfulTraffic && unfinishedRequests == 0
+                    && loadProblem == null && telemetryProblem == null;
         }
 
         void print() {
@@ -681,6 +781,10 @@ public final class SoakScenario {
             log("post-GC floor A: %s → %s (Δ %s)   B: %s → %s (Δ %s)".formatted(
                     mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB)));
             log("drain: converged=%s in %ds".formatted(drain.converged, drain.seconds));
+            log("telemetry: %d scrape attempts, %d failed%s".formatted(
+                    promScrapeAttempts.values().stream().mapToLong(AtomicLong::get).sum(),
+                    promScrapeFailures.values().stream().mapToLong(AtomicLong::get).sum(),
+                    telemetryProblem == null ? "; required metrics covered" : "  <- " + telemetryProblem));
             if (!failureSamples.isEmpty()) {
                 log("failures (both phases): " + failureSummary());
             }
