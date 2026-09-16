@@ -503,7 +503,15 @@ public final class SoakScenario {
         boolean seen = false;
         for (String line : prom.split("\n")) {
             if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) {
-                sum += (long) Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1));
+                // THE SAME FINITENESS RULE AS THE SCRAPE LOOP. This kept its own bare parseDouble when finite()
+                // was added next door, so a heap series of NaN totalled NaN into sum, set seen, and returned a
+                // (long) cast of NaN - zero bytes - as a MEASURED heap. A test written for this caught it; the
+                // first reading of that failure was that the test was wrong, and it was not.
+                Double v = finite(line.substring(line.lastIndexOf(' ') + 1));
+                if (v == null) {
+                    continue;
+                }
+                sum += (long) v.doubleValue();
                 seen = true;
             }
         }
@@ -555,25 +563,31 @@ public final class SoakScenario {
                 java.util.Map<String, Double> seen = new java.util.HashMap<>();
                 long heap = 0; boolean heapSeen = false;
                 for (String line : prom.split("\n")) {
-                    String v = line.substring(line.lastIndexOf(' ') + 1);
+                    // NON-FINITE IS NOT A READING. Prometheus emits NaN for an uninitialised summary and +Inf for
+                    // an unbounded one; parseDouble takes both happily, and they were then stored, formatted and
+                    // counted as observations. A NaN pending-connection gauge would have read as "observed".
+                    Double v = finite(line.substring(line.lastIndexOf(' ') + 1));
+                    if (v == null) {
+                        continue;
+                    }
                     if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) {
-                        heap += (long) Double.parseDouble(v); heapSeen = true;
+                        heap += (long) v.doubleValue(); heapSeen = true;
                     } else if (line.startsWith("jvm_gc_pause_seconds_count")) {
-                        seen.merge("gcCount", Double.parseDouble(v), Double::sum);
+                        seen.merge("gcCount", v, Double::sum);
                     } else if (line.startsWith("jvm_gc_pause_seconds_max")) {
-                        seen.merge("gcMax", Double.parseDouble(v), Math::max);
+                        seen.merge("gcMax", v, Math::max);
                     } else if (line.startsWith("hikaricp_connections_pending")) {
-                        seen.merge("hikariPending", Double.parseDouble(v), Math::max);
+                        seen.merge("hikariPending", v, Math::max);
                     } else if (line.startsWith("hikaricp_connections_active")) {
-                        seen.merge("hikariActive", Double.parseDouble(v), Math::max);
+                        seen.merge("hikariActive", v, Math::max);
                     } else if (line.startsWith("hikaricp_connections_max")) {
-                        seen.merge("hikariMax", Double.parseDouble(v), Math::max);
+                        seen.merge("hikariMax", v, Math::max);
                     } else if (line.startsWith("jvm_threads_live_threads")) {
-                        seen.merge("threads", Double.parseDouble(v), Math::max);
+                        seen.merge("threads", v, Math::max);
                     } else if (line.startsWith("process_files_open_files")) {
-                        seen.merge("openFds", Double.parseDouble(v), Math::max);
+                        seen.merge("openFds", v, Math::max);
                     } else if (line.startsWith("gateway_registry_version")) {
-                        seen.put("registryVersion", Double.parseDouble(v));
+                        seen.put("registryVersion", v);
                     }
                 }
                 synchronized (promSeries) {
@@ -590,51 +604,108 @@ public final class SoakScenario {
                 }
                 for (String required : REQUIRED_METRICS) {
                     if (!seen.containsKey(required)) {
-                        promMissing.computeIfAbsent(required, k -> new AtomicLong()).incrementAndGet();
+                        promMissing.computeIfAbsent(missingKey(base, required), k -> new AtomicLong())
+                                .incrementAndGet();
                     }
                 }
                 if (!heapSeen) {
-                    promMissing.computeIfAbsent("heap", k -> new AtomicLong()).incrementAndGet();
+                    promMissing.computeIfAbsent(missingKey(base, "heap"), k -> new AtomicLong()).incrementAndGet();
                 }
     }
 
+    /** A finite reading, or null when the scrape carried NaN, an infinity, or something unparseable. */
+    static Double finite(String raw) {
+        try {
+            double d = Double.parseDouble(raw);
+            return Double.isFinite(d) ? d : null;
+        } catch (NumberFormatException notANumber) {
+            return null;
+        }
+    }
+
     /** The metrics a resource claim rests on. A run that did not observe these did not measure them, whatever
-     *  its traffic and accounting did. Absences are counted per metric so coverage is a number, not an
-     *  impression. */
+     *  its traffic and accounting did. */
     static final List<String> REQUIRED_METRICS =
             List.of("hikariPending", "hikariActive", "hikariMax", "threads", "openFds");
+
+    /** Absences keyed by ENDPOINT and metric, so one replica's blindness cannot hide behind the other's health. */
     static final Map<String, AtomicLong> promMissing = new ConcurrentHashMap<>();
+    static String missingKey(String base, String metric) { return base + "|" + metric; }
+
+    /** The poll cadence, so expected sample counts are derived from it rather than guessed. */
+    static final int POLL_INTERVAL_SECONDS = 15;
 
     /**
-     * Why the telemetry cannot back a resource claim, or null when it can. Coverage is judged against the
-     * ATTEMPTS made, not against the rows written: a scrape that threw wrote a SCRAPE_FAILED row, and one that
-     * succeeded without a metric wrote NA - both are absences, and neither used to reach the verdict at all.
+     * Why the telemetry cannot back a resource claim, or null when it can.
+     *
+     * <p>THREE THINGS THIS HAD WRONG, each of which let missing evidence read as healthy:
+     *
+     * <ol>
+     *   <li>It summed attempts across BOTH endpoints, so a replica that stopped answering entirely was diluted by
+     *       the one that did not. Coverage is now judged per replica and the worst one decides.</li>
+     *   <li>It measured failures as a fraction of ATTEMPTS, and attempts only increment when the poller runs. A
+     *       poller that died after one successful scrape produced 1/1 = perfect coverage for a four-hour window.
+     *       Attempts are now compared against what the cadence SHOULD have produced over the measured window.</li>
+     *   <li>Nothing rejected non-finite readings. Prometheus legitimately emits NaN and +Inf; those were parsed,
+     *       stored and formatted as observations. They are now counted as absences at the parse.</li>
+     * </ol>
      */
-    static String telemetryFailure() {
-        long attempts = promScrapeAttempts.values().stream().mapToLong(AtomicLong::get).sum();
-        if (attempts == 0) {
+    static String telemetryFailure(long windowSeconds) {
+        if (promScrapeAttempts.isEmpty()) {
             return "no prometheus scrape was ever attempted, so no resource evidence exists";
         }
-        long failed = promScrapeFailures.values().stream().mapToLong(AtomicLong::get).sum();
-        double failedPct = 100.0 * failed / attempts;
-        if (failedPct > MAX_MISSING_PERCENT) {
-            return "%.1f%% of prometheus scrapes failed (%d of %d), above the %.0f%% allowed"
-                    .formatted(failedPct, failed, attempts, MAX_MISSING_PERCENT);
-        }
-        List<String> thin = new java.util.ArrayList<>();
-        for (Map.Entry<String, AtomicLong> e : promMissing.entrySet()) {
-            double missingPct = 100.0 * e.getValue().get() / attempts;
-            if (missingPct > MAX_MISSING_PERCENT) {
-                thin.add("%s absent from %.1f%% of scrapes".formatted(e.getKey(), missingPct));
+        long expected = windowSeconds > 0 ? Math.max(1, windowSeconds / POLL_INTERVAL_SECONDS) : 0;
+        List<String> problems = new java.util.ArrayList<>();
+        for (Map.Entry<String, AtomicLong> e : promScrapeAttempts.entrySet()) {
+            String base = e.getKey();
+            long attempts = e.getValue().get();
+            if (attempts == 0) {
+                problems.add(base + " was never scraped");
+                continue;
+            }
+            // SPARSENESS: did the poller keep running for the whole window, or stop early and leave a perfect
+            // record of the few samples it managed?
+            if (expected > 0) {
+                double coverage = 100.0 * attempts / expected;
+                if (coverage < MIN_SAMPLE_COVERAGE_PERCENT) {
+                    problems.add("%s produced %d of about %d expected samples (%.0f%% of the window, need %.0f%%)"
+                            .formatted(base, attempts, expected, coverage, MIN_SAMPLE_COVERAGE_PERCENT));
+                    continue;
+                }
+            }
+            long failed = promScrapeFailures.getOrDefault(base, new AtomicLong()).get();
+            double failedPct = 100.0 * failed / attempts;
+            if (failedPct > MAX_MISSING_PERCENT) {
+                problems.add("%s: %.1f%% of scrapes failed (%d of %d), above the %.0f%% allowed"
+                        .formatted(base, failedPct, failed, attempts, MAX_MISSING_PERCENT));
+                continue;
+            }
+            for (String metric : REQUIRED_METRICS) {
+                long missing = promMissing.getOrDefault(missingKey(base, metric), new AtomicLong()).get();
+                double missingPct = 100.0 * missing / attempts;
+                if (missingPct > MAX_MISSING_PERCENT) {
+                    problems.add("%s: %s absent or unusable in %.1f%% of scrapes"
+                            .formatted(base, metric, missingPct));
+                }
+            }
+            long heapMissing = promMissing.getOrDefault(missingKey(base, "heap"), new AtomicLong()).get();
+            if (100.0 * heapMissing / attempts > MAX_MISSING_PERCENT) {
+                problems.add("%s: heap absent or unusable in %.1f%% of scrapes"
+                        .formatted(base, 100.0 * heapMissing / attempts));
             }
         }
-        return thin.isEmpty() ? null
-                : "required resource metrics were not observed: " + String.join("; ", thin);
+        return problems.isEmpty() ? null
+                : "resource telemetry cannot support a claim: " + String.join("; ", problems);
     }
 
     /** How much of a required series may be missing before its absence invalidates the resource claim. */
     static final double MAX_MISSING_PERCENT =
             Double.parseDouble(env("SOAK_MAX_MISSING_TELEMETRY_PERCENT", "1.0"));
+
+    /** How much of the measured window must actually have been sampled. A run that scraped twice and stopped has
+     *  a flawless failure rate and no evidence; this is the bound that says so. */
+    static final double MIN_SAMPLE_COVERAGE_PERCENT =
+            Double.parseDouble(env("SOAK_MIN_TELEMETRY_COVERAGE_PERCENT", "90.0"));
 
     // ── drain-then-assert (tightening #2) ──
     record LedgerSnapshot(long rows, BigDecimal costSum, long budgetKeyMicros) { }
@@ -760,7 +831,8 @@ public final class SoakScenario {
             // never looked at whether the resource series existed, so a run could pass having measured no heap, no
             // connections, no threads and no descriptors - and then be quoted for its resource behaviour. Traffic
             // and accounting results are unaffected by this; what it bounds is what the RESOURCE evidence proves.
-            this.telemetryProblem = telemetryFailure();
+            this.telemetryProblem = telemetryFailure(
+                    java.time.Duration.between(soakStart, java.time.Instant.now()).toSeconds());
             this.pass = exact && successfulTraffic && unfinishedRequests == 0
                     && loadProblem == null && telemetryProblem == null;
         }
