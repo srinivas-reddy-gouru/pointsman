@@ -16,6 +16,11 @@ it is set, and a settlement that fails for any other reason is logged with the r
 (`gateway.stream.settlement.failures`). Introduced by the unreleased streaming-dispatch settlement change on this
 branch; no released version carried it.
 
+Also caller-visible in usage views: a streaming request refused before any provider stream started - a budget refusal or
+a budget fence raised while routing - wrote no usage row at all, while the same refusal of a non-streaming request
+wrote one. Refused streams were missing from per-key request counts and error rates. They now write the same single,
+uncharged row, with the status the caller received.
+
 ## Unreleased — Budgeted traffic recovers in seconds after a counter-store outage, not at the next store check
 
 Caller-visible on budgeted requests once the counter Redis starts answering again. The budget fence's store

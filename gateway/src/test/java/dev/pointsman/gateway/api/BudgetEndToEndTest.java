@@ -425,6 +425,36 @@ class BudgetEndToEndTest {
         assertThat(response.getBody()).contains("budget_exhausted");
     }
 
+    /**
+     * Mixed-workload smoke 2 (16 September): 42 streams refused inside the stream pipeline before any provider stream
+     * started (503 budget_recovering while the counter recovered at startup) wrote NO request row, while the same
+     * refusal of a synchronous request writes one through the exception handler. A refusal raised inside the stream
+     * is delivered in-band, so the handler never sees it, and doFinally wrote a row only once a provider stream had
+     * started. Every request writes exactly one request row: uncharged, with the status the client received.
+     */
+    @Test
+    void aStreamRefusedBeforeAnyProviderStreamWritesItsOneRequestRow() throws Exception {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "0.00001")));
+        seedBudgetRule(key, "0.00001");
+        var response = chat("gpt-e2e-a", "stream-refusal-row-" + key, 50, true);
+        assertThat(response.getStatusCode().isError()).as("a refusal, never a 200").isTrue();
+
+        List<dev.pointsman.gateway.tenancy.UsageEvent> rows = List.of();
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (rows.isEmpty() && System.currentTimeMillis() < deadline) {
+            rows = usageEvents.findAll().stream().filter(e -> key.equals(e.getApiKeyId())).toList();
+            if (rows.isEmpty()) Thread.sleep(100);
+        }
+        Thread.sleep(500);   // a second row, if one were written, has time to land
+        rows = usageEvents.findAll().stream().filter(e -> key.equals(e.getApiKeyId())).toList();
+        assertThat(rows).as("exactly one request row for the refused stream").hasSize(1);
+        var row = rows.get(0);
+        assertThat(row.getStatus()).as("the status the client received").isEqualTo(response.getStatusCode().value());
+        assertThat(row.getCostUsd()).isEqualByComparingTo("0");
+        assertThat(row.getRequestId()).as("it carries the request's identity").isNotNull();
+    }
+
     @Test
     void budgetDeniesOverCapViaRedisCounterAndTheLedgerOracleSumsTheWriterRows() throws Exception {
         // A key with ONLY a $0.25 budget (rpm/tpm/concurrency unlimited → those dimensions pass trivially).

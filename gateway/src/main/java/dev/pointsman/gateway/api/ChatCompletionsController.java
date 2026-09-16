@@ -1348,6 +1348,15 @@ public class ChatCompletionsController {
                         usageRecorder.recordFailure(bundle, request.model(), clientStatus,
                                 streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
                                 streamTraceId, routing.requestIdentity());
+                    } else if (!routing.didStartProviderStream() && streamError.get() != null) {
+                        // Refused inside the stream pipeline before any provider stream started (a budget refusal or
+                        // fence raised by the router). The same refusal of a synchronous request writes its row through
+                        // GatewayExceptionHandler, but a stream delivers it in-band and the handler never sees it, so
+                        // without this the request left no row at all (mixed smoke of 16 September: 42 streams refused
+                        // 503 budget_recovering at startup). One request row, uncharged, with the status the client got.
+                        usageRecorder.recordFailure(bundle, request.model(), clientStatus,
+                                streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
+                                streamTraceId, routing.requestIdentity());
                     }
                     // The outbound tally, the FOURTH consumer of this completion and the one nothing
                     // ever wired. Only the synchronous attempt recorded to the health registry, so
