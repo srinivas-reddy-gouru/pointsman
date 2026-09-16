@@ -60,7 +60,9 @@ capture_evidence() {
   # transaction exports a snapshot id (written container-side with \g, because redirected stdout is
   # block-buffered and the id would sit unflushed while this loop timed out); every COPY and the dump use it.
   compose exec -T postgres rm -f /tmp/pointsman-snap.txt > /dev/null 2>&1
-  compose exec -T postgres psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 >> "$d/psql.err" 2>&1 <<'HOLDER' &
+  # The holder's own log is kept apart from psql.err: releasing it below cancels its pg_sleep on purpose, and that
+  # expected "canceling statement due to user request" must not sit in the file that holds real export errors.
+  compose exec -T postgres psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 >> "$d/snapshot-holder.log" 2>&1 <<'HOLDER' &
 begin isolation level repeatable read;
 select pg_export_snapshot() \g /tmp/pointsman-snap.txt
 select pg_sleep(900);
@@ -170,7 +172,7 @@ reconcile_evidence() {
   RECONCILE_REQUIRE_RECEIPTS=$require_receipts RECONCILE_REQUIRE_CAPTURE=1 \
     FIXTURE_JOURNAL_ENTRIES="${FIXTURE_JOURNAL_ENTRIES:-150000}" RECONCILE_SINCE="$since" \
     ./reconcile.sh "$EVIDENCE" > "$EVIDENCE/reconcile.log" 2>&1 || rc=$?
-  echo "reconciliation scope fallback: ${since:-UNSCOPED (no started= line found)}" >> "$EVIDENCE/facts.txt"
+  echo "reconciliation time scope, used only when no seed manifest exists: ${since:-UNSCOPED (no started= line found)}; the scope actually applied is the SCOPE line of reconciliation.txt" >> "$EVIDENCE/facts.txt"
   echo "reconciliation rc=$rc" >> "$EVIDENCE/facts.txt"
   case "$rc" in
     0)  ;;

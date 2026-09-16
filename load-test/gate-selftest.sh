@@ -293,6 +293,25 @@ else note "teardown: refused while evidence is incomplete" "ok (caught)"; fi
 if ( capture_problem=""; teardown_allowed ); then note "teardown: allowed once evidence is complete" "ok"
 else note "teardown: allowed once evidence is complete" "FAIL - refused"; failures=$((failures + 1)); fi
 
+# ── reconcile.sh never overwrites an earlier verdict ──────────────────────────────────────────────────────────
+# Found on a live proof run: a manual re-run after retry-capture replaced the driver's INCOMPLETE report in place, so
+# the failed verdict survived only because reconcile.log happened to hold stdout. This runs the SHIPPED wrapper with
+# a stub java on PATH (the wrapper only needs its cached classpath to exist) and checks both reports survive.
+rot="$(mktemp -d)"
+mkdir -p "$rot/tool/target/classes" "$rot/bin" "$rot/evid"
+cp reconcile.sh "$rot/tool/"; echo "stub.jar" > "$rot/tool/target/reconciler-classpath.txt"
+printf '#!/bin/sh\nfor a; do d="$a"; done\necho NEW > "$d/reconciliation.txt"\nexit 0\n' > "$rot/bin/java"; chmod +x "$rot/bin/java"
+echo OLD > "$rot/evid/reconciliation.txt"; touch -d '2026-01-02 03:04:05 UTC' "$rot/evid/reconciliation.txt" 2>/dev/null
+PATH="$rot/bin:$PATH" "$rot/tool/reconcile.sh" "$rot/evid" > /dev/null 2>&1; rot_rc=$?
+if [ "$rot_rc" = 0 ] && [ "$(cat "$rot/evid/reconciliation.txt" 2>/dev/null)" = NEW ] \
+   && [ "$(cat "$rot/evid"/reconciliation-*.txt 2>/dev/null)" = OLD ]; then
+  note "reconcile: an earlier report is moved aside, not overwritten" "ok"
+else
+  note "reconcile: an earlier report is moved aside, not overwritten" "FAIL - rc=$rot_rc, files: $(ls "$rot/evid" | tr '\n' ' ')"
+  failures=$((failures + 1))
+fi
+rm -rf "$rot"
+
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"
   exit 1

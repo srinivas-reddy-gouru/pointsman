@@ -6,8 +6,8 @@
 # Either way the reconciler's exit code stops being trustworthy, and a gate built on an untrustworthy code is the
 # same defect as the sequencer that accepted any child exiting 0. The classpath is built once and cached.
 #
-# Exit codes:  0 reconciled, no rule violations
-#             30 documented lifecycle or charging rules broken
+# Exit codes:  0 reconciled: no rule violations and no unexplained gaps
+#             30 not qualified: documented lifecycle or charging rules broken, or gaps no documented rule explains
 #             31 required inputs missing or malformed (the categories are not exhaustive)
 #             40 the reconciler could not be built or run at all
 set -uo pipefail
@@ -25,6 +25,12 @@ fi
 # A deliberate heap ceiling. The reader streams and keeps only the run's own rows, so this is headroom rather
 # than a fix for the 1.1 GB usage_events.csv that once exhausted the default heap - and if it is ever hit again,
 # it fails loudly here instead of somewhere subtler.
+# A report already in the directory is evidence of an earlier verdict, possibly a failed one: move it aside under
+# its own modification time instead of letting this run overwrite it.
+if [ -f "$EVID/reconciliation.txt" ]; then
+  mv "$EVID/reconciliation.txt" "$EVID/reconciliation-$(date -u -r "$EVID/reconciliation.txt" +%Y%m%dT%H%M%SZ).txt" \
+    || { echo "reconcile: could not preserve the previous reconciliation.txt"; exit 40; }
+fi
 java -Xmx2g -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
 rc=$?
 # 0/30/31 are the reconciler's own verdicts; anything else means it did not run to a verdict.
