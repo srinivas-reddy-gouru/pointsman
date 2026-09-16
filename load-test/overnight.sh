@@ -99,10 +99,21 @@ capture() {   # capture <evidence dir> <why>
   uptime > "$d/uptime.txt" 2>&1
   df -h > "$d/disk.txt" 2>&1
   free -m > "$d/memory.txt" 2>&1
-  for pid in $(pgrep -f 'pointsman.*gateway|GatewayApplication' 2>/dev/null | head -4); do
+  # THE GATEWAY JVMs, selected by what they actually are. The previous pattern matched any process whose command
+  # line mentioned the path - which caught postgres backends and the driver's own shell, and captured ZERO thread
+  # dumps on the one occasion diagnostics were needed. A thread dump is the single artefact that distinguishes a
+  # wedged gateway from a watchdog misfiring, so it must not depend on a loose string match.
+  local jvms
+  jvms="$(pgrep -f 'java .*(GatewayApplication|gateway.*\.jar)' 2>/dev/null | head -4)"
+  [ -z "$jvms" ] && jvms="$(jcmd -l 2>/dev/null | grep -iE 'gateway' | awk '{print $1}' | head -4)"
+  echo "gateway JVM pids considered: ${jvms:-none}" >> "$d/why.txt"
+  for pid in $jvms; do
     jcmd "$pid" Thread.print > "$d/threads-$pid.txt" 2>&1 || true
     jcmd "$pid" VM.native_memory summary > "$d/nmt-$pid.txt" 2>&1 || true
+    jcmd "$pid" GC.heap_info > "$d/heap-$pid.txt" 2>&1 || true
   done
+  # Liveness of the phase itself, independent of any filename this driver might guess wrong.
+  ls -lat "$e" | head -20 > "$d/evidence-mtimes.txt" 2>&1 || true
   tail -100 "$e/status" > "$d/status-tail.txt" 2>&1 || true
   tail -200 "$e/samples.csv" > "$d/samples-tail.csv" 2>&1 || true
   say "    diagnostics captured to $d"
@@ -121,18 +132,24 @@ run_phase() {   # run_phase <name> <deadline_min> <command...>
   mkdir -p "$e"
   say "PHASE $name -> $e (deadline ${deadline}m, stall ${STALL_MIN}m)"
   ( EVIDENCE="$e" "$@" > "$e/driver.out" 2>&1 ) &
-  local pid=$! start now last_change=0 last_size=-1
+  local pid=$! start now
   start=$(date +%s)
   while kill -0 "$pid" 2>/dev/null; do
     sleep 60
     now=$(date +%s)
-    local size
-    size=$(stat -c %s "$e/status" 2>/dev/null || echo 0)
-    if [ "$size" != "$last_size" ]; then last_size=$size; last_change=$now; fi
-    [ "$last_change" = 0 ] && last_change=$start
-    if [ $(( now - last_change )) -gt $(( STALL_MIN * 60 )) ]; then
-      say "  STALLED: $name wrote nothing to its status for $(( (now - last_change) / 60 ))m"
-      capture "$e" "stalled: no status progress for $(( (now - last_change) / 60 )) minutes"
+    # PROGRESS IS ANY FILE IN THE EVIDENCE DIRECTORY BEING WRITTEN - not the status file growing.
+    #
+    # Both sub-drivers write status at PHASE TRANSITIONS only. A fault run transitions every few minutes so
+    # watching status happened to work; a soak reaches LOAD and then runs silently for four hours while
+    # samples.csv, the gateway logs and the harness log grow every few seconds. Judging progress by status
+    # alone therefore declared a perfectly healthy soak stalled after thirteen minutes and killed it - the
+    # watchdog destroying the run it existed to protect. The signal must be the evidence the phase actually
+    # produces while it works.
+    if [ -n "$(find "$e" -type f -newermt "-${STALL_MIN} min" -print -quit 2>/dev/null)" ]; then
+      continue_check=fresh
+    else
+      say "  STALLED: $name wrote NOTHING anywhere in $e for ${STALL_MIN}m"
+      capture "$e" "stalled: no file in the evidence directory written for ${STALL_MIN} minutes"
       kill -TERM "$pid" 2>/dev/null; sleep 20; kill -KILL "$pid" 2>/dev/null
       set_verdict FAIL 45 "$name stalled and was terminated after diagnostics"
       say "PHASE $name STALLED"; return 45
