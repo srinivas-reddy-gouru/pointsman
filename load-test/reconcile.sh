@@ -22,16 +22,16 @@ if [ ! -s "$CP_FILE" ] || [ ! -d target/classes ]; then
 fi
 [ -s "$CP_FILE" ] || { echo "reconcile: classpath file is empty"; exit 40; }
 
-# A deliberate heap ceiling. The reader streams and keeps only the run's own rows, so this is headroom rather
-# than a fix for the 1.1 GB usage_events.csv that once exhausted the default heap - and if it is ever hit again,
-# it fails loudly here instead of somewhere subtler.
+# A deliberate heap ceiling. The reader streams, keeps only the run's own rows, and keeps only the columns its checks
+# read, so this is headroom rather than a fix for the 1.1 GB usage_events.csv that once exhausted the default heap -
+# and if it is ever hit, it fails loudly here instead of somewhere subtler. RECONCILE_HEAP sizes it for long runs.
 # A report already in the directory is evidence of an earlier verdict, possibly a failed one: move it aside under
 # its own modification time instead of letting this run overwrite it.
 if [ -f "$EVID/reconciliation.txt" ]; then
   mv "$EVID/reconciliation.txt" "$EVID/reconciliation-$(date -u -r "$EVID/reconciliation.txt" +%Y%m%dT%H%M%SZ).txt" \
     || { echo "reconcile: could not preserve the previous reconciliation.txt"; exit 40; }
 fi
-java -Xmx2g -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
+java -Xmx"${RECONCILE_HEAP:-2g}" -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
 rc=$?
 # 0/30/31 are the reconciler's own verdicts; anything else means it did not run to a verdict.
 case "$rc" in 0|30|31) exit "$rc" ;; *) echo "reconcile: the reconciler exited $rc without a verdict"; exit 40 ;; esac

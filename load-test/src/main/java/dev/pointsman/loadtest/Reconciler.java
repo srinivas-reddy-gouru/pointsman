@@ -1207,8 +1207,61 @@ public final class Reconciler {
     }
 
     /** Rows retained before the reader refuses to hold more. Not final: a safety net nothing can reach is a
-     *  safety net nothing has tested. */
-    static int MAX_RETAINED_ROWS = Integer.parseInt(SoakScenario.env("RECONCILE_MAX_ROWS", "1000000"));
+     *  safety net nothing has tested. Sized for a two-hour mixed soak (about 1.5 million client requests) with
+     *  room to spare; memory per row is what {@link CompactRow} bounds, and reconcile.sh's heap is set to match. */
+    static int MAX_RETAINED_ROWS = Integer.parseInt(SoakScenario.env("RECONCILE_MAX_ROWS", "4000000"));
+
+    /**
+     * THE ONLY COLUMNS A RETAINED ROW KEEPS: every column a check reads, the scope columns, and nothing else. A
+     * usage_events row has about forty columns and the checks read about a dozen; holding all of them in a
+     * LinkedHashMap per row put a ten-minute mixed smoke (144,000 requests) over half a gigabyte of heap, so a
+     * two-hour soak could not have been reconciled at all. {@code ReconcilerTest} extracts every column named in a
+     * {@code val(row, "...")} call from this source and fails if one is missing here, so a new check cannot read a
+     * dropped column as blank.
+     */
+    static final Set<String> READ_COLUMNS = Set.of(
+            // client outcomes
+            "client_request_id", "http_status", "error_code", "id_echoed", "cohort", "cache_header", "cancelled",
+            "stream_chunks", "stream_done",
+            // ledger
+            "event_id", "request_id", "attempt_id", "origin", "usage_provenance", "status", "error_type", "cost_usd",
+            "total_tokens", "cache_hit", "id", "trace_id", "created_at",
+            // provider dispatches
+            "dispatch_id", "sequence_no", "outcome", "prompt_tokens", "completion_tokens", "dispatched_at");
+
+    /** A retained CSV record: the kept columns' values against one index shared by every row of its table. */
+    static final class CompactRow extends java.util.AbstractMap<String, String> {
+        private final Map<String, Integer> index;
+        private final String[] values;
+
+        CompactRow(Map<String, Integer> index, String[] values) {
+            this.index = index;
+            this.values = values;
+        }
+
+        @Override
+        public String get(Object column) {
+            Integer i = index.get(column);
+            return i == null ? null : values[i];
+        }
+
+        @Override
+        public boolean containsKey(Object column) {
+            return index.containsKey(column);
+        }
+
+        @Override
+        public int size() {
+            return index.size();
+        }
+
+        @Override
+        public Set<Entry<String, String>> entrySet() {
+            Set<Entry<String, String>> entries = new java.util.LinkedHashSet<>();
+            index.forEach((column, i) -> entries.add(new java.util.AbstractMap.SimpleImmutableEntry<>(column, values[i])));
+            return entries;
+        }
+    }
 
     /**
      * Streams the file and keeps only what this run is about: each record is built, placed by the scope, and
@@ -1224,6 +1277,8 @@ public final class Reconciler {
         }
         List<Map<String, String>> table = new ArrayList<>();
         List<String> header = new ArrayList<>();
+        Map<String, Integer> keptIndex = new LinkedHashMap<>();
+        List<Integer> keptPositions = new ArrayList<>();
         long[] counters = new long[4];   // 0 records, 1 before scope, 2 refused for capacity, 3 malformed
         boolean[] usable = {true};
         try {
@@ -1243,6 +1298,14 @@ public final class Reconciler {
                                 + scope.column() + "'");
                         usable[0] = false;
                     }
+                    for (int c = 0; c < header.size(); c++) {
+                        String column = header.get(c);
+                        if ((READ_COLUMNS.contains(column) || required.contains(column)
+                                || column.equals(scope.column())) && !keptIndex.containsKey(column)) {
+                            keptIndex.put(column, keptIndex.size());
+                            keptPositions.add(c);
+                        }
+                    }
                     return;
                 }
                 if (!usable[0]) return;   // a file without its columns is not read as if it had them
@@ -1254,8 +1317,9 @@ public final class Reconciler {
                     }
                     return;
                 }
-                Map<String, String> map = new LinkedHashMap<>();
-                for (int c = 0; c < header.size(); c++) map.put(header.get(c), row.get(c));
+                String[] kept = new String[keptPositions.size()];
+                for (int k = 0; k < kept.length; k++) kept[k] = row.get(keptPositions.get(k));
+                Map<String, String> map = new CompactRow(keptIndex, kept);
                 if (everyRow != null) everyRow.accept(map);
 
                 switch (scope.place(map)) {

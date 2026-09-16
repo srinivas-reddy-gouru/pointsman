@@ -122,6 +122,9 @@ summarize_latency() {   # the gateway's own audit latency_ms per replica, as log
 CAPTURE_RECEIPTS="${CAPTURE_RECEIPTS:-off}"
 # The reconciler holds each completed call to the stub's fixed price; exported so reconcile.sh inherits it.
 export RECONCILE_EXPECTED_CALL_COST="${RECONCILE_EXPECTED_CALL_COST:-0.000035}"
+# A soak retains every run row for identifier-level reconciliation. With compact rows a ten-minute mixed smoke (144,000
+# requests) reconciles within 512 MB of heap; a two-hour soak is about ten times that, so the default leaves margin.
+export RECONCILE_HEAP="${RECONCILE_HEAP:-6g}"
 CAPTURE_JOURNALS="$([ "$JOURNAL" = on ] && echo required || echo off)"
 CAPTURE_COUNTER_KEYS="$([ "$STORES_OVERRIDE" != none ] && echo required || echo off)"
 # shellcheck disable=SC1091

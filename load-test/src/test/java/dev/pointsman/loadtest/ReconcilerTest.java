@@ -75,6 +75,39 @@ class ReconcilerTest {
         assertThat(report.population("settled_pairs_matching")).isEqualTo(1);
     }
 
+    @Test
+    @DisplayName("every column a check reads is retained by the compact row reader")
+    void everyColumnACheckReadsIsRetained() throws IOException {
+        // Rows keep only READ_COLUMNS, to fit a two-hour soak in memory. A check that reads a dropped column would
+        // see "" and silently misjudge - so the column names are taken from the shipped source, not a copied list.
+        String source = Files.readString(Path.of("src/main/java/dev/pointsman/loadtest/Reconciler.java"));
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("val\\(\\w+, \"([a-z_]+)\"\\)").matcher(source);
+        java.util.Set<String> read = new java.util.TreeSet<>();
+        while (m.find()) read.add(m.group(1));
+        assertThat(read).as("the extraction found the checks' columns").contains("cost_usd", "cohort", "dispatch_id");
+        assertThat(Reconciler.READ_COLUMNS).containsAll(read);
+    }
+
+    @Test
+    @DisplayName("a retained row answers for its kept columns and nothing else, and reconciles as before")
+    void compactRowsKeepWhatTheChecksRead(@TempDir Path dir) throws IOException {
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        write(dir.resolve("client-outcomes.csv"), CLIENT_HEADER, List.of(CLIENT_OK));
+        // The real ledger carries many columns no check reads; they must not change the verdict.
+        write(capture.resolve("usage_events.csv"), LEDGER_HEADER + ",org_id,model,prompt_tokens,latency_ms,trace_id",
+                List.of(LEDGER_OK + ",O1,gpt-load,100,42,T1"));
+        write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER + ",provider,model", List.of(DISPATCH_OK + ",openai,gpt-load"));
+
+        List<java.util.Map<String, String>> rows = Reconciler.readTable(capture.resolve("usage_events.csv"),
+                List.of("event_id"), new Reconciler.Report());
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).get("cost_usd")).isEqualTo("0.000100");
+        assertThat(rows.get(0).get("trace_id")).isEqualTo("T1");
+        assertThat(rows.get(0).containsKey("model")).as("unread columns are not held").isFalse();
+        assertThat(Reconciler.reconcile(dir).verdict()).isEqualTo("RECONCILED");
+    }
+
     // ---------------------------------------------------------------- mixed-workload cohorts
 
     static final String SOAK_HEADER = SoakScenario.OutcomeLog.HEADER;
