@@ -363,7 +363,7 @@ pg "select pg_stat_statements_reset()" > /dev/null
   # latency run carried no pool metrics at all because the actuator could not answer within the timeout - and the
   # gateway was saturated, which is the opposite of what a zero would have said. Missing telemetry is missing
   # evidence; gate_samples below refuses a run whose pool state went unobserved through the fault.
-  echo "time,marker,spend_sums_running,spend_sums_executed,pg_active_backends,cache_evicted_keys,gw8080_pending,gw8080_active,gw8080_max,gw8080_breaker,gw8080_writes,gw8080_documents,gw8080_reason,gw8080_maxdocs,gw8080_seen,gw8081_pending,gw8081_active,gw8081_max,gw8081_breaker,gw8081_writes,gw8081_documents,gw8081_reason,gw8081_maxdocs,gw8081_seen" > "$EVIDENCE/samples.csv"
+  echo "time,marker,spend_sums_running,spend_sums_executed,pg_active_backends,cache_evicted_keys,gw8080_pending,gw8080_active,gw8080_max,gw8080_breaker,gw8080_writes,gw8080_documents,gw8080_reason,gw8080_maxdocs,gw8080_inflight,gw8080_shed,gw8080_seen,gw8081_pending,gw8081_active,gw8081_max,gw8081_breaker,gw8081_writes,gw8081_documents,gw8081_reason,gw8081_maxdocs,gw8081_inflight,gw8081_shed,gw8081_seen" > "$EVIDENCE/samples.csv"
   while true; do
     now="$(date -u +%T)"
     # pid <> pg_backend_pid(): this very query contains the pattern, so without the exclusion the count is its own
@@ -389,12 +389,20 @@ pg "select pg_stat_statements_reset()" > /dev/null
       prom="$(curl -s -m 3 "http://localhost:$port/actuator/prometheus" 2>/dev/null)"
       health="$(curl -s -m 3 "http://localhost:$port/actuator/health" 2>/dev/null)"
       if [ -z "$prom" ] && [ -z "$health" ]; then
-        row="$row,NA,NA,NA,NA,NA,NA,NA,NA,no"
+        row="$row,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,no"
         continue
       fi
       pending="$(printf '%s' "$prom" | awk '/^hikaricp_connections_pending/ {print $2; exit}')"
       active="$(printf '%s' "$prom" | awk '/^hikaricp_connections_active/ {print $2; exit}')"
       maxconn="$(printf '%s' "$prom" | awk '/^hikaricp_connections_max/ {print $2; exit}')"
+      # INTAKE, at the sampler's 5s cadence. The 16 September counter-pause run shed 2,085 requests with 503
+      # overloaded and the only trace of it in the retained evidence was a startup log line - these two series
+      # existed in the gateway all along and nothing recorded them. The SHED COUNTER matters more than the depth
+      # gauge: the clean re-run sat at 32-35 in flight against a ceiling of 256 while its shed counter stood
+      # still, so the ceiling is crossed in bursts. A sparsely sampled gauge misses bursts; a monotonic counter
+      # differenced between samples cannot.
+      inflight="$(printf '%s' "$prom" | awk '/^gateway_intake_in_flight / {print $2; exit}')"
+      shedtotal="$(printf '%s' "$prom" | awk '/^gateway_intake_shed_total / {print $2; exit}')"
       # NOT `// "NA"`. jq's alternative operator yields its right side when the left is null OR **false**, so a
       # CLOSED cache guard (writesAdmitted=false) was recorded as "NA" - indistinguishable from telemetry that
       # was never collected. The cache-threshold run of 16 September shows it plainly: documents reach the cap,
@@ -418,7 +426,7 @@ pg "select pg_stat_statements_reset()" > /dev/null
       for mandatory in "$pending" "$active" "$maxconn" "$breaker"; do
         case "$mandatory" in ""|NA|null) seen=no ;; esac
       done
-      row="$row,${pending:-NA},${active:-NA},${maxconn:-NA},${breaker:-NA},${writes:-NA},${documents:-NA},${wreason:-NA},${wmax:-NA},$seen"
+      row="$row,${pending:-NA},${active:-NA},${maxconn:-NA},${breaker:-NA},${writes:-NA},${documents:-NA},${wreason:-NA},${wmax:-NA},${inflight:-NA},${shedtotal:-NA},$seen"
     done
     echo "$row" >> "$EVIDENCE/samples.csv"
     sleep "$SAMPLE_SECONDS"
