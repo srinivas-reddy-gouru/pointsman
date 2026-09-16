@@ -45,20 +45,45 @@ else
   echo "NO .gateway-pids FILE - thread dumps not taken (NOT a claim that threads were healthy)" > "$OUT/threads.missing"
 fi
 
-# ── 2. Hikari gauges, per replica, from the actuator ─────────────────────────────────────────────────────────
+# ── 2. Hikari gauges, per replica, from /actuator/prometheus ─────────────────────────────────────────────────
+# NOT /actuator/metrics/<name>: that endpoint is AUTHENTICATED and answers 401, which the first samples of the
+# 16 September counter-pause run recorded as six UNREADABLE lines per replica - honest, and useless. The
+# prometheus endpoint is unauthenticated and is what SoakScenario already scrapes for these same series.
+#
+# The match is exact up to the '{' label brace. hikaricp_connections_active and hikaricp_connections_acquire_
+# seconds_max share a prefix, so a startsWith match would silently read the acquire summary as the active gauge.
+#
+# usage_seconds_max and acquire_seconds_max are here because they are the two series that speak to RETENTION
+# rather than to depth: how long a connection is HELD, and how long a caller waits for one. A pool can look calm
+# at every instant and still be handing out connections that are held for minutes.
+prom_series() {   # $1 = prometheus text, $2 = exact series name -> the value, or UNREADABLE
+  printf '%s\n' "$1" | awk -v want="$2" '
+    { line = $0
+      brace = index(line, "{"); space = index(line, " ")
+      cut = (brace > 0 && brace < space) ? brace : space
+      if (cut == 0) next
+      name = substr(line, 1, cut - 1)
+      if (name == want) { print $NF; found = 1; exit } }
+    END { if (!found) print "UNREADABLE" }'
+}
 for port in 8080 8081; do
+  prom="$(curl -fsS -m 6 "http://localhost:$port/actuator/prometheus" 2>/dev/null)"
+  if [ -z "$prom" ]; then
+    echo "replica $port: /actuator/prometheus did not answer - pool state NOT measured (not an idle pool)" \
+      >> "$OUT/warnings.txt"
+    printf 'scrape\tUNREADABLE\n' > "$OUT/hikari-$port.tsv"
+    continue
+  fi
   {
-    for m in hikaricp.connections.active hikaricp.connections.idle hikaricp.connections.pending \
-             hikaricp.connections.max hikaricp.connections.timeout hikaricp.connections.acquire; do
-      printf '%s\t' "$m"
-      curl -fsS -m 5 "http://localhost:$port/actuator/metrics/$m" 2>/dev/null \
-        | sed -n 's/.*"value":\([0-9.eE+-]*\).*/\1/p' | head -1 || printf 'UNREADABLE'
-      printf '\n'
+    for s in hikaricp_connections_active hikaricp_connections_idle hikaricp_connections_pending \
+             hikaricp_connections_max hikaricp_connections_min hikaricp_connections_timeout_total \
+             hikaricp_connections_usage_seconds_max hikaricp_connections_acquire_seconds_max \
+             hikaricp_connections_usage_seconds_sum hikaricp_connections_acquire_seconds_count; do
+      printf '%s\t%s\n' "$s" "$(prom_series "$prom" "$s")"
     done
-  } > "$OUT/hikari-$port.tsv" 2>&1
-  # An unreadable gauge is NOT zero. Saying so here keeps a failed scrape from reading as an idle pool.
-  grep -q 'UNREADABLE\|^$' "$OUT/hikari-$port.tsv" && \
-    echo "replica $port: at least one pool gauge was unreadable - not a measurement of zero" >> "$OUT/warnings.txt"
+  } > "$OUT/hikari-$port.tsv"
+  grep -q 'UNREADABLE' "$OUT/hikari-$port.tsv" && \
+    echo "replica $port: at least one pool series was unreadable - not a measurement of zero" >> "$OUT/warnings.txt"
 done
 
 # ── 3. PostgreSQL activity and transaction state ─────────────────────────────────────────────────────────────
