@@ -245,7 +245,11 @@ probe_capture() {   # probe_capture <scenario> <journals required|off>  ->  "<ca
     stamp() { echo 2026-09-16T00:00:00Z; }
     sleep() { :; }
     docker() { return 0; }
-    curl() { [ "$SCEN" = nocurl ] && return 22; printf '{"requests":[{"request":{"url":"/v1/chat/completions"}}],"requestJournalDisabled":false}'; }
+    curl() {
+      [ "$SCEN" = nocurl ] && return 22
+      local total=1; [ "$SCEN" = partial ] && total=2
+      printf '{"requests":[{"request":{"url":"/v1/chat/completions","loggedDate":1}}],"meta":{"total":%s},"requestJournalDisabled":false}' "$total"
+    }
     compose() {
       [ "$1" = exec ] || return 0
       shift 3
@@ -278,6 +282,7 @@ expect_match "capture: BEGIN/SET output fails the export"          "$(probe_capt
 expect_match "capture: no shared snapshot fails the capture"       "$(probe_capture nosnap required)"     "snapshot;"
 expect_match "capture: mandatory receipts that fail are a failure" "$(probe_capture nocurl required)"     "provider-receipts;"
 expect_match "capture: absent mandatory journals are a failure"    "$(probe_capture nojournals required)" "journal-8080-absent;"
+expect_match "capture: receipts cut short by the page limit fail"  "$(probe_capture partial required)"    "provider-receipts-partial;"
 
 probe_verdict() {   # probe_verdict <traffic word> <traffic rc> <capture_problem> <reconcile_problem> -> "<word> <rc>"
   ( verdict_word="$1"; verdict_rc="$2"; verdict_reason="traffic"; capture_problem="$3"; reconcile_problem="$4"

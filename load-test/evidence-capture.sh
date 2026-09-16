@@ -142,7 +142,15 @@ HOLDER
          || ! grep -q '"requests"' "$d/provider-receipts.json"; then
       failed="$failed provider-receipts-journal-disabled;"
     fi
-    echo "  provider receipts: $(grep -o '"url"' "$d/provider-receipts.json" 2>/dev/null | wc -l) entries" >> "$d/manifest.txt"
+    # The admin API pages: a journal holding more entries than the request's limit returns a silently partial list.
+    # A BOUNDED journal's truncation is the reconciler's to judge against its cap; this catches the capture itself
+    # dropping entries the fixture still holds, which no cap can reveal. meta.total closes the response.
+    receipts_total="$(grep -o '"total" *: *[0-9]*' "$d/provider-receipts.json" 2>/dev/null | tail -1 | grep -o '[0-9]*$')"
+    receipts_returned="$(grep -o '"loggedDate" *:' "$d/provider-receipts.json" 2>/dev/null | wc -l)"
+    if [ -z "$receipts_total" ] || [ "$receipts_returned" -lt "$receipts_total" ]; then
+      failed="$failed provider-receipts-partial;"
+    fi
+    echo "  provider receipts: $receipts_returned entries of ${receipts_total:-UNKNOWN} the fixture reports" >> "$d/manifest.txt"
   else
     echo "  provider receipts: NOT CAPTURED BY THIS PROFILE - a declared limit, not a count of zero" >> "$d/manifest.txt"
   fi
