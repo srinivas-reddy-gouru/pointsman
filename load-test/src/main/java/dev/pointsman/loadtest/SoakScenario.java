@@ -291,6 +291,7 @@ public final class SoakScenario {
         // ── measured soak (fresh ticker; exactness asserts DELTAS against the baseline) ──
         synchronized (latencies) { latencies.reset(); }
         statusCounts.clear(); cacheHeaderCounts.clear();
+        OutcomeLog.open();
         Instant soakStart = Instant.now();
         log("soak %d min…".formatted(SOAK_MIN));
         ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-ticker"));
@@ -319,6 +320,7 @@ public final class SoakScenario {
         long endFloorA = settledPostGcHeap(GATEWAY_A);
         long endFloorB = settledPostGcHeap(GATEWAY_B);
 
+        OutcomeLog.close();   // flush and close BEFORE the report reads problem(), so a close failure is counted
         Report r = new Report(soakStart, total2xx, drain, baseline, warmupFloorA, warmupFloorB, endFloorA, endFloorB,
                 new LoadCounts((long) RPS * SOAK_MIN * 60, scheduled.get(), started.get(), completed.get()));
         r.print();
@@ -351,23 +353,36 @@ public final class SoakScenario {
                     "temperature", 0.0,
                     "messages", List.of(Map.of("role", "user", "content", content))));
         } catch (IOException impossible) { throw new RuntimeException(impossible); }
-        String target = (n % 2 == 0 ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";
+        String replica = (n % 2 == 0) ? "A" : "B";
+        String target = ("A".equals(replica) ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";
+        // The cohort rides in the id, so "which requests were cache repeats" is answerable from the retained
+        // evidence rather than from a count that has to be taken on trust.
+        String cohort = repeat ? "rep" : "new";
+        String clientRequestId = clientRequestId(cohort, replica, n);
         HttpRequest req = HttpRequest.newBuilder(URI.create(target))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
+                .header("X-Request-ID", clientRequestId)
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         inFlight.incrementAndGet();
         (record ? started : warmupStarted).incrementAndGet();
         long start = System.nanoTime();
+        long startedAt = System.currentTimeMillis();
+        int status = -1;
+        String code = "(none)";
+        String echoed = "";
+        String xCache = "(absent)";
         try {
             HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
             long micros = (System.nanoTime() - start) / 1_000;
+            status = res.statusCode();
+            echoed = res.headers().firstValue("X-Request-ID").orElse("");
+            xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
             if (record) {
                 synchronized (latencies) { latencies.recordValue(Math.min(micros, latencies.getHighestTrackableValue())); }
                 statusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
-                String xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 cacheHeaderCounts.computeIfAbsent(xCache, k -> new AtomicLong()).incrementAndGet();
             } else {
                 warmupStatusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
@@ -377,6 +392,7 @@ public final class SoakScenario {
             }
             if (res.statusCode() < 200 || res.statusCode() >= 300) {
                 String responseBody = res.body() == null ? "" : res.body().replaceAll("\\s+", " ");
+                code = FaultScenario.errorCode(res.body());
                 sampleFailure("HTTP " + res.statusCode() + ": "
                         + responseBody.substring(0, Math.min(160, responseBody.length())));
             }
@@ -385,9 +401,17 @@ public final class SoakScenario {
             else warmupStatusCounts.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
             Throwable root = e;
             while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            code = e.getClass().getSimpleName();
             sampleFailure(e.getClass().getSimpleName() + (root != e ? " <- " + root.getClass().getSimpleName() : "")
                     + ": " + String.valueOf(root.getMessage()));
         } finally {
+            // Written per request, including the ones that never got a status: a transport failure is an outcome
+            // with accounting consequences, and a row that is simply absent cannot say so. status -1 means the
+            // client never received one - NOT that the gateway never received the request.
+            OutcomeLog.record("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s".formatted(
+                    clientRequestId, cohort, record ? "MEASURED" : "WARMUP", replica, startedAt,
+                    (System.nanoTime() - start) / 1_000_000, status, code.replace(',', ';'),
+                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';')));
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
@@ -818,6 +842,10 @@ public final class SoakScenario {
          *  verdict the same way: a run that measured no connections, threads or descriptors has traffic evidence
          *  and accounting evidence, but no resource evidence, and must not read as though it had all three. */
         final String telemetryProblem;
+        /** Why the client side of the correlation cannot be trusted, or null. Gates the verdict for the same
+         *  reason telemetryProblem does: a run that retained no client outcomes cannot be reconciled against the
+         *  ledger at all, and must not read as though its accounting had been checked. */
+        final String outcomeProblem;
 
         Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
                long wfA, long wfB, long efA, long efB) {
@@ -848,13 +876,16 @@ public final class SoakScenario {
             // and accounting results are unaffected by this; what it bounds is what the RESOURCE evidence proves.
             this.telemetryProblem = telemetryFailure(
                     java.time.Duration.between(soakStart, java.time.Instant.now()).toSeconds());
+            this.outcomeProblem = OutcomeLog.problem();
             this.pass = exact && successfulTraffic && unfinishedRequests == 0
-                    && loadProblem == null && telemetryProblem == null;
+                    && loadProblem == null && telemetryProblem == null && outcomeProblem == null;
         }
 
         void print() {
             Histogram h; synchronized (latencies) { h = latencies.copy(); }
             log("──────────── SOAK RESULT ────────────");
+            log("client outcomes retained: %d rows%s".formatted(OutcomeLog.written(),
+                    outcomeProblem == null ? "" : "  <- " + outcomeProblem));
             log("load: expected=%d scheduled=%d started=%d completed=%d successful(2xx)=%d ledger rows=%d%s".formatted(
                     load.expectedScheduled(), load.scheduled(), load.started(), load.completed(), total2xx, rowsDelta,
                     loadProblem == null ? "" : "  <- " + loadProblem));
@@ -1000,6 +1031,121 @@ public final class SoakScenario {
     }
 
     static String mb(long bytes) { return "%.1fMB".formatted(bytes / 1048576.0); }
+
+    /** Run-unique, so outcomes from two runs sharing an evidence directory can never be confused for each other. */
+    static final String RUN_ID = env("SOAK_RUN_ID", Long.toString(System.currentTimeMillis() / 1000, 36));
+
+    /**
+     * The join key: run, cohort, replica and sequence. RequestCorrelationFilter accepts an inbound X-Request-ID
+     * within [A-Za-z0-9._-]{1,128} and SILENTLY REGENERATES anything outside it, which would replace the key with
+     * a random UUID and leave client_request_id holding an id the harness never recorded.
+     */
+    static String clientRequestId(String cohort, String replica, long n) {
+        return "lts-%s-%s-%s-%d".formatted(RUN_ID, cohort, replica, n);
+    }
+
+    /**
+     * BOUNDED, INCREMENTAL CLIENT-OUTCOME RETENTION.
+     *
+     * <p>A four-hour soak at 200 rps is 2.88 million requests. Holding that many outcome rows in memory to write
+     * at the end has two failure modes and both have already happened in this project's history: the run dies and
+     * takes the only client-side evidence with it, or the rows survive and the heap they occupied is misread as a
+     * leak. So rows are written as they complete and never accumulated.
+     *
+     * <p><b>Flush policy.</b> Buffered, flushed every {@code SOAK_OUTCOME_FLUSH_EVERY} records (default 1000) and
+     * on close, with a shutdown hook so an abnormal exit still leaves everything up to the last flush. At 200 rps
+     * that bounds the loss window to about five seconds of outcomes, and the loss is visible as a row count below
+     * the requests made rather than as silence.
+     *
+     * <p><b>A writer failure is a qualification failure.</b> {@link #problem()} feeds the soak verdict: a run whose
+     * client side was not retained has traffic evidence and no correlation evidence, and must not read as though
+     * it had both.
+     */
+    static final class OutcomeLog {
+        static final String HEADER = "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
+                + "http_status,error_code,id_echoed,cache_header";
+        static final int FLUSH_EVERY = Integer.parseInt(env("SOAK_OUTCOME_FLUSH_EVERY", "1000"));
+        static final boolean ENABLED = !env("SOAK_CLIENT_OUTCOMES", "on").equals("off");
+
+        private static final Object LOCK = new Object();
+        private static java.io.BufferedWriter writer;
+        private static long written;
+        private static String problem;
+
+        static void open() {
+            if (!ENABLED) {
+                log("client outcome retention is OFF (SOAK_CLIENT_OUTCOMES=off): this run cannot be reconciled");
+                return;
+            }
+            openAt(java.nio.file.Path.of(env("EVIDENCE", "out"), "client-outcomes.csv"));
+            Runtime.getRuntime().addShutdownHook(new Thread(OutcomeLog::close));
+        }
+
+        /** The opener itself, taking its target, so a test drives this code rather than a copy of it. */
+        static void openAt(java.nio.file.Path out) {
+            synchronized (LOCK) {
+                if (writer != null) return;
+                try {
+                    if (out.getParent() != null) java.nio.file.Files.createDirectories(out.getParent());
+                    writer = java.nio.file.Files.newBufferedWriter(out);
+                    writer.write(HEADER);
+                    writer.newLine();
+                    writer.flush();
+                    log("client outcomes -> %s (flush every %d)".formatted(out, FLUSH_EVERY));
+                } catch (Exception e) {
+                    problem = "client outcomes could not be opened: " + e;
+                    log("CLIENT OUTCOME RETENTION FAILED: " + e);
+                }
+            }
+        }
+
+        static void record(String line) {
+            if (!ENABLED) return;
+            synchronized (LOCK) {
+                if (writer == null) return;
+                try {
+                    writer.write(line);
+                    writer.newLine();
+                    if (++written % FLUSH_EVERY == 0) writer.flush();
+                } catch (Exception e) {
+                    if (problem == null) {
+                        problem = "client outcome writing failed after " + written + " rows: " + e;
+                        log("CLIENT OUTCOME RETENTION FAILED: " + e);
+                    }
+                }
+            }
+        }
+
+        static void close() {
+            synchronized (LOCK) {
+                if (writer == null) return;
+                try {
+                    writer.flush();
+                    writer.close();
+                } catch (Exception e) {
+                    if (problem == null) problem = "client outcomes could not be closed: " + e;
+                } finally {
+                    writer = null;
+                }
+            }
+        }
+
+        static long written() { synchronized (LOCK) { return written; } }
+
+        /** Why the client side of the correlation cannot be trusted, or null when it can. */
+        static String problem() {
+            synchronized (LOCK) {
+                if (!ENABLED) return "client outcome retention was disabled, so nothing can be reconciled";
+                if (problem != null) return problem;
+                if (writer == null && written == 0) return "client outcomes were never opened";
+                return null;
+            }
+        }
+
+        static void resetForTest() {
+            synchronized (LOCK) { writer = null; written = 0; problem = null; }
+        }
+    }
 
     static void log(String msg) { System.out.println("[soak " + Instant.now() + "] " + msg); }
 
