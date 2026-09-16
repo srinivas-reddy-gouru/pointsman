@@ -22,7 +22,10 @@ if [ ! -s "$CP_FILE" ] || [ ! -d target/classes ]; then
 fi
 [ -s "$CP_FILE" ] || { echo "reconcile: classpath file is empty"; exit 40; }
 
-java -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
+# A deliberate heap ceiling. The reader streams and keeps only the run's own rows, so this is headroom rather
+# than a fix for the 1.1 GB usage_events.csv that once exhausted the default heap - and if it is ever hit again,
+# it fails loudly here instead of somewhere subtler.
+java -Xmx2g -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
 rc=$?
 # 0/30/31 are the reconciler's own verdicts; anything else means it did not run to a verdict.
 case "$rc" in 0|30|31) exit "$rc" ;; *) echo "reconcile: the reconciler exited $rc without a verdict"; exit 40 ;; esac

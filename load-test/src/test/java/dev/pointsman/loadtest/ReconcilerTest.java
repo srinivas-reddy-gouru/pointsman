@@ -472,6 +472,46 @@ class ReconcilerTest {
     }
 
     @Test
+    @DisplayName("a quoted field holding a NEWLINE is one record, not two")
+    void aQuotedNewlineDoesNotSplitTheRecord(@TempDir Path dir) throws IOException {
+        // psql quotes any field containing a comma, a quote OR a newline, so records are not lines. The reader
+        // streams now, and a readLine loop would have split this record down the middle - silently turning one
+        // row into two malformed ones.
+        Path file = dir.resolve("embedded.csv");
+        Files.writeString(file, "a,b,c\n1,\"line one\nline two\",3\n4,\"plain\",6\n");
+
+        List<List<String>> records = new java.util.ArrayList<>();
+        Reconciler.streamCsv(file, records::add);
+
+        assertThat(records).hasSize(3);
+        assertThat(records.get(1)).containsExactly("1", "line one\nline two", "3");
+        assertThat(records.get(2)).containsExactly("4", "plain", "6");
+    }
+
+    @Test
+    @DisplayName("refusing to retain an unbounded ledger is announced, not silently truncated")
+    void refusingToRetainEverythingIsSaidOutLoud(@TempDir Path dir) throws IOException {
+        // The unscoped path over a seeded ledger is the one that died. It must now decline and say why, because
+        // a report that quietly covers a fraction of the rows is worse than one that refuses.
+        int previous = Reconciler.MAX_RETAINED_ROWS;
+        try {
+            Reconciler.MAX_RETAINED_ROWS = 1;
+            evidenceAt(dir, List.of(CLIENT_OK),
+                    List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN,
+                            "E2,R2,ltc-cap-A-2,D2,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
+                    List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+            Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, "");
+
+            assertThat(report.inputProblems())
+                    .anyMatch(p -> p.contains("more rows than this reader will retain")
+                            && p.contains("RECONCILE_SINCE"));
+        } finally {
+            Reconciler.MAX_RETAINED_ROWS = previous;
+        }
+    }
+
+    @Test
     @DisplayName("a quoted field holding a comma does not shift every column after it")
     void quotedFieldsParseAsOneField() {
         List<List<String>> rows = Reconciler.parseCsv("a,b,c\n1,\"two, actually\",3\n4,\"he said \"\"hi\"\"\",6\n");

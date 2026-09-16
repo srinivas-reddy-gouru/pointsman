@@ -176,12 +176,13 @@ public final class Reconciler {
         Path capture = evidence.resolve("capture");
 
         List<Map<String, String>> clients = readTable(evidence.resolve("client-outcomes.csv"), CLIENT_COLUMNS, report);
-        List<Map<String, String>> allLedger = readTable(capture.resolve("usage_events.csv"), LEDGER_COLUMNS, report);
-        List<Map<String, String>> allDispatches = readTable(capture.resolve("provider_dispatches.csv"), DISPATCH_COLUMNS, report);
-        List<Map<String, String>> ledger = scope(allLedger, "created_at", since, "ledger", report);
-        List<Map<String, String>> dispatches = scope(allDispatches, "dispatched_at", since, "attempt", report);
-        report.populations.put("ledger_rows_pre_existing", allLedger.size() - ledger.size());
-        report.populations.put("provider_attempts_pre_existing", allDispatches.size() - dispatches.size());
+        // Scoped DURING the parse, never after it. usage_events for a five-million-row ledger is about a
+        // gigabyte: reading it whole and filtering afterwards killed the first counter-pause reproduction with
+        // an OutOfMemoryError, after the run had already spent fourteen minutes producing the evidence.
+        List<Map<String, String>> ledger = readTable(capture.resolve("usage_events.csv"), LEDGER_COLUMNS,
+                report, since, "created_at", "ledger");
+        List<Map<String, String>> dispatches = readTable(capture.resolve("provider_dispatches.csv"),
+                DISPATCH_COLUMNS, report, since, "dispatched_at", "attempt");
 
         Map<String, List<Map<String, String>>> ledgerByClientId = index(ledger, "client_request_id");
         Map<String, List<Map<String, String>>> ledgerByRequestId = index(ledger, "request_id");
@@ -201,32 +202,10 @@ public final class Reconciler {
         return report;
     }
 
-    /**
-     * Keep only rows at or after the run start. psql renders a timestamptz as "2026-09-16 14:03:46.221189+00",
-     * a fixed-width leading format, so a lexicographic comparison against "2026-09-16 14:03:46" is exact and
-     * avoids a parse that could fail on a value this code has never seen.
-     *
-     * <p>A row whose timestamp is missing or malformed is NOT dropped - dropping it would quietly shrink the
-     * population the whole report is about. It is counted in its own category and kept, because an unreadable
-     * date is an evidence problem, not an absent row.
-     */
-    private static List<Map<String, String>> scope(List<Map<String, String>> rows, String column, String since,
-                                                   String what, Report report) {
-        report.declare(what + "_timestamp_unreadable", UNMATCHED);
-        if (blank(since)) return rows;
-        List<Map<String, String>> kept = new ArrayList<>();
-        for (Map<String, String> row : rows) {
-            String at = val(row, column);
-            if (blank(at) || at.length() < since.length()) {
-                report.add(what + "_timestamp_unreadable", UNMATCHED,
-                        val(row, what.equals("ledger") ? "event_id" : "dispatch_id") + " " + column + "=" + orNone(at));
-                kept.add(row);   // kept, not dropped: an unreadable date must not shrink the population
-                continue;
-            }
-            if (at.compareTo(since) >= 0) kept.add(row);
-        }
-        return kept;
-    }
+    // Scoping used to live here, as a filter over an already-parsed table. It moved into readTable, because
+    // filtering after the parse still materialises every seeded row first - which is precisely how a 1.1 GB
+    // usage_events.csv exhausted the heap at the end of a fourteen-minute run. The comparison rule is unchanged
+    // and documented there: lexicographic against psql's own rendering, unreadable dates kept and named.
 
     private static void populations(Report report, int clients, int ledger, int dispatches) {
         report.populations.put("client_requests", clients);
@@ -744,43 +723,146 @@ public final class Reconciler {
     // ------------------------------------------------------------------ csv + helpers
 
     static List<Map<String, String>> readTable(Path path, List<String> required, Report report) {
+        return readTable(path, required, report, "", null, null);
+    }
+
+    /** Rows retained before the reader refuses to hold more. Scoped runs stay far below it; an unscoped run over
+     *  a seeded ledger hits it, and is told to scope itself rather than dying. Not final: a safety net nothing
+     *  can reach is a safety net nothing has tested. */
+    static int MAX_RETAINED_ROWS = Integer.parseInt(SoakScenario.env("RECONCILE_MAX_ROWS", "1000000"));
+
+    /**
+     * Streams the file and keeps only what this run is about.
+     *
+     * <p>The previous version read the whole file into a String and parsed that into a second full copy. At
+     * twenty thousand rows it was fine. At five million - a 1.1 GB usage_events.csv - it died with an
+     * OutOfMemoryError AFTER a fourteen-minute run had produced the evidence, which is the worst possible moment
+     * to discover a memory bug. Scoping could not save it either: the filter ran after the parse, so every
+     * seeded row was materialised before being discarded.
+     *
+     * <p>Now the record is built, tested against the window, and dropped if it is not ours. Only the run's own
+     * rows are ever held.
+     */
+    static List<Map<String, String>> readTable(Path path, List<String> required, Report report,
+                                               String since, String timeColumn, String what) {
+        if (what != null) report.declare(what + "_timestamp_unreadable", UNMATCHED);
         if (!Files.isRegularFile(path)) {
             report.inputProblems.add(path.getFileName() + " is absent (" + path + ") - not a count of zero rows");
             return List.of();
         }
-        List<List<String>> rows;
+        List<Map<String, String>> table = new ArrayList<>();
+        List<String> header = new ArrayList<>();
+        long[] counters = new long[3];   // 0 = records seen, 1 = pre-existing, 2 = refused for capacity
         try {
-            rows = parseCsv(Files.readString(path, StandardCharsets.UTF_8));
+            streamCsv(path, row -> {
+                counters[0]++;
+                if (counters[0] == 1) {
+                    header.addAll(row);
+                    for (String column : required) {
+                        if (!header.contains(column)) {
+                            report.inputProblems.add(path.getFileName() + " has no column '" + column
+                                    + "'; header=" + header);
+                        }
+                    }
+                    return;
+                }
+                if (row.size() == 1 && row.get(0).isEmpty()) return;
+                if (row.size() != header.size()) {
+                    // A short or long record means the file is not what it claims; pairing it by name would
+                    // quietly attach values to the wrong columns.
+                    report.inputProblems.add(path.getFileName() + " record " + counters[0] + " has " + row.size()
+                            + " fields, header has " + header.size());
+                    return;
+                }
+                Map<String, String> map = new LinkedHashMap<>();
+                for (int c = 0; c < header.size(); c++) map.put(header.get(c), row.get(c));
+
+                if (!blank(since) && timeColumn != null) {
+                    String at = val(map, timeColumn);
+                    if (blank(at) || at.length() < since.length()) {
+                        // Kept, not dropped: an unreadable date is an evidence problem, and discarding it would
+                        // quietly shrink the population the whole report is about.
+                        report.add(what + "_timestamp_unreadable", UNMATCHED,
+                                val(map, "ledger".equals(what) ? "event_id" : "dispatch_id")
+                                        + " " + timeColumn + "=" + orNone(at));
+                    } else if (at.compareTo(since) < 0) {
+                        counters[1]++;
+                        return;
+                    }
+                }
+                if (table.size() >= MAX_RETAINED_ROWS) {
+                    counters[2]++;
+                    return;
+                }
+                table.add(map);
+            });
         } catch (IOException e) {
             report.inputProblems.add(path.getFileName() + " is unreadable: " + e);
             return List.of();
         }
-        if (rows.isEmpty()) {
+        if (counters[0] == 0) {
             report.inputProblems.add(path.getFileName() + " is empty (not even a header)");
             return List.of();
         }
-        List<String> header = rows.get(0);
-        for (String column : required) {
-            if (!header.contains(column)) {
-                report.inputProblems.add(path.getFileName() + " has no column '" + column + "'; header=" + header);
-            }
+        if (what != null) {
+            report.populations.put("ledger".equals(what) ? "ledger_rows_pre_existing" : "provider_attempts_pre_existing",
+                    (int) Math.min(Integer.MAX_VALUE, counters[1]));
         }
-        List<Map<String, String>> table = new ArrayList<>();
-        for (int i = 1; i < rows.size(); i++) {
-            List<String> row = rows.get(i);
-            if (row.size() == 1 && row.get(0).isEmpty()) continue;
-            if (row.size() != header.size()) {
-                // A short or long record means the file is not what it claims; reading it by name would quietly
-                // pair values with the wrong columns.
-                report.inputProblems.add(path.getFileName() + " line " + (i + 1) + " has " + row.size()
-                        + " fields, header has " + header.size());
-                continue;
-            }
-            Map<String, String> map = new LinkedHashMap<>();
-            for (int c = 0; c < header.size(); c++) map.put(header.get(c), row.get(c));
-            table.add(map);
+        if (counters[2] > 0) {
+            report.inputProblems.add(path.getFileName() + " holds more rows than this reader will retain ("
+                    + counters[2] + " beyond " + MAX_RETAINED_ROWS + "): scope the run with RECONCILE_SINCE, or "
+                    + "raise RECONCILE_MAX_ROWS deliberately. The report below covers only the retained rows.");
         }
         return table;
+    }
+
+    /**
+     * RFC4180 over a stream, emitting one record at a time so nothing larger than a single record is ever held.
+     * psql quotes any field containing a comma, a quote or a NEWLINE, so records are not lines and a readLine
+     * loop would split them in the wrong places.
+     */
+    static void streamCsv(Path path, java.util.function.Consumer<List<String>> sink) throws IOException {
+        char[] buf = new char[1 << 16];
+        List<String> row = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        boolean quoted = false;
+        boolean pendingQuote = false;   // a '"' inside a quoted field: an escaped quote, or the closing one
+        try (java.io.Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                for (int i = 0; i < n; i++) {
+                    char ch = buf[i];
+                    if (pendingQuote) {
+                        pendingQuote = false;
+                        if (ch == '"') { field.append('"'); continue; }
+                        quoted = false;
+                        // fall through: this character still needs its normal handling
+                    }
+                    if (quoted) {
+                        if (ch == '"') pendingQuote = true;
+                        else field.append(ch);
+                        continue;
+                    }
+                    if (ch == '"') {
+                        quoted = true;
+                    } else if (ch == ',') {
+                        row.add(field.toString());
+                        field.setLength(0);
+                    } else if (ch == '\n') {
+                        row.add(field.toString());
+                        field.setLength(0);
+                        sink.accept(new ArrayList<>(row));
+                        row.clear();
+                    } else if (ch != '\r') {
+                        field.append(ch);
+                    }
+                }
+            }
+        }
+        if (field.length() > 0 || !row.isEmpty()) {
+            row.add(field.toString());
+            sink.accept(new ArrayList<>(row));
+        }
     }
 
     /** RFC4180: psql quotes any field holding a comma, a quote or a newline - an error_class routinely does. */
