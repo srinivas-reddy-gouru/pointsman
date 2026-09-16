@@ -103,9 +103,15 @@ capture() {   # capture <evidence dir> <why>
   # line mentioned the path - which caught postgres backends and the driver's own shell, and captured ZERO thread
   # dumps on the one occasion diagnostics were needed. A thread dump is the single artefact that distinguishes a
   # wedged gateway from a watchdog misfiring, so it must not depend on a loose string match.
+  # THE PIDS THE RUN ITSELF RECORDED come first: run-gateways.sh writes .gateway-pids, which is authoritative and
+  # cannot drift with how the JVM happens to be launched. Verified against a live soak: the gateways run as
+  # `/usr/bin/java ... ../gateway/target/gateway-0.1.0-SNAPSHOT.jar` with NO main class on the command line, so a
+  # pattern like 'java .*GatewayApplication' matches nothing at all - which is how the previous capture produced
+  # zero thread dumps. jcmd -l sees them (it reports the jar) and is the fallback; a name match is the last resort.
   local jvms
-  jvms="$(pgrep -f 'java .*(GatewayApplication|gateway.*\.jar)' 2>/dev/null | head -4)"
-  [ -z "$jvms" ] && jvms="$(jcmd -l 2>/dev/null | grep -iE 'gateway' | awk '{print $1}' | head -4)"
+  jvms="$(cat "$HARNESS_DIR/.gateway-pids" 2>/dev/null | tr -d ' ' | head -4)"
+  [ -z "$jvms" ] && jvms="$(jcmd -l 2>/dev/null | grep -iE 'gateway.*\.jar|GatewayApplication' | awk '{print $1}' | head -4)"
+  [ -z "$jvms" ] && jvms="$(pgrep -f 'java .*gateway.*\.jar' 2>/dev/null | head -4)"
   echo "gateway JVM pids considered: ${jvms:-none}" >> "$d/why.txt"
   for pid in $jvms; do
     jcmd "$pid" Thread.print > "$d/threads-$pid.txt" 2>&1 || true
