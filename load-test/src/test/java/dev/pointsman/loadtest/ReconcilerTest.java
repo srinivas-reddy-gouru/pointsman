@@ -8,18 +8,24 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * NEGATIVE FIXTURES FOR THE RECONCILIATION.
+ * NEGATIVE FIXTURES FOR THE RECONCILIATION, asserted on the VERDICT.
  *
- * <p>A reconciliation that has only ever been shown to pass is not evidence when it passes - the reasoning that
- * put a deliberate positive control in the spend detector and built gate-selftest.sh. Every fixture below is a
- * shape the report MUST name, and several are shapes it must REFUSE to name: a coalesced delivery is not a
- * duplicate charge, a retry is not a missing row, a leftover journal file beside a committed row is not double
- * billing, and a NOT_SENT attempt is not a missing receipt. False findings discredit a report as fast as blind ones.
+ * <p>Review of 16 September found the first version counted a served request with no settlement anywhere, and a
+ * ledger charge that disagreed with its attempt, and then passed both: its tests asserted that a category had a
+ * member, never that the run failed. The driver acts on the verdict, so every negative fixture here asserts
+ * {@code qualifies()} or {@code verdict()} - a category that is counted and then waved through is not a gate.
+ *
+ * <p>The positive fixtures matter as much: a coalesced delivery, a retry, a shed request, a deferred settlement and
+ * a leftover journal file beside its committed row must all still qualify, or the gate fails runs for evidence
+ * that is correct.
  */
 class ReconcilerTest {
 
@@ -36,75 +42,158 @@ class ReconcilerTest {
     // ---------------------------------------------------------------- green baseline
 
     @Test
-    @DisplayName("consistent evidence produces no violations and nothing unmatched")
+    @DisplayName("consistent evidence reconciles and qualifies")
     void aCleanRunReconciles(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         Reconciler.Report report = Reconciler.reconcile(dir);
 
         assertThat(report.inputProblems()).isEmpty();
-        assertThat(report.total(Reconciler.VIOLATION)).isZero();
-        assertThat(report.total(Reconciler.UNMATCHED)).isZero();
+        assertThat(report.qualifies()).isTrue();
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
         assertThat(report.population("client_requests")).isEqualTo(1);
-        assertThat(report.population("provider_attempts")).isEqualTo(1);
+        assertThat(report.population("settled_pairs_matching")).isEqualTo(1);
         assertThat(report.money("ledger_spend_observed")).isEqualByComparingTo(new BigDecimal("0.000100"));
     }
 
-    // ---------------------------------------------------------------- settlement that never happened
+    // ---------------------------------------------------------------- review reproductions (16 September)
 
     @Test
-    @DisplayName("an attempt whose request has no ledger row is unaccounted, not declared lost money")
-    void missingSettlementIsNamed(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK),
-                List.of(DISPATCH_OK, "D9,R9,1,OBSERVED,200,100,20,0.000500,OBSERVED"));
-        Reconciler.Report report = Reconciler.reconcile(dir);
+    @DisplayName("REVIEW: a served 200 whose charged attempt reached the provider but was never settled FAILS")
+    void aServedRequestWithNoSettlementAnywhereFails(@TempDir Path dir) throws IOException {
+        // Client got 200; the provider has the receipt; the attempt carries a charge; no ledger row and no pending
+        // journal record. The previous version exited 0 with NO RULE VIOLATIONS.
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-9,FAULT,CAPPED,A,1700000000009,40,200,(none),yes"),
+                List.of(LEDGER_OK),
+                List.of(DISPATCH_OK, "D9,R9,1,OBSERVED,200,100,20,0.000100,OBSERVED"));
+        receipts(dir, "D1", "D9");
 
-        assertThat(report.count("attempt_unaccounted_in_captured_evidence")).isEqualTo(1);
-        assertThat(report.keys("attempt_unaccounted_in_captured_evidence").get(0)).contains("D9").contains("0.000500");
+        Reconciler.Report report = Reconciler.reconcile(dir, true, 150000);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.verdict()).isEqualTo("RULES BROKEN");
+        assertThat(report.count("served_request_without_settlement")).isEqualTo(1);
+        assertThat(report.count("attempt_without_settlement")).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("retries and fallback hops share one ledger row and are not missing settlements")
+    @DisplayName("REVIEW: a ledger charge that disagrees with its observed attempt FAILS")
+    void aSettledCostThatDisagreesWithItsAttemptFails(@TempDir Path dir) throws IOException {
+        // The attempt observed 0.000100; the row settling it recorded 0.000001. Previously exit 0.
+        evidence(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000001,120,false"),
+                List.of(DISPATCH_OK));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("settled_cost_differs_from_attempt")).isEqualTo(1);
+        assertThat(report.keys("settled_cost_differs_from_attempt").get(0))
+                .contains("ledger=0.000001").contains("attempt=0.000100");
+    }
+
+    @Test
+    @DisplayName("REVIEW: an unidentified OBSERVED charge with no seed evidence is NOT written off as seed")
+    void anUnidentifiedChargeWithoutSeedEvidenceFails(@TempDir Path dir) throws IOException {
+        // No request id, no status, no attempt - and no seed marker or manifest. Missing metadata is not
+        // provenance: the previous classifier called this seed, excluded its cost and passed.
+        evidenceAt(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN,
+                        "E9,,,,UPSTREAM,OBSERVED,,,0.000035,75,false," + IN_RUN),
+                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+
+        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.verdict()).isEqualTo("UNEXPLAINED GAPS");
+        assertThat(report.count("unidentified_ledger_row")).isEqualTo(1);
+        assertThat(report.count("seeded_ledger_row")).isZero();
+        assertThat(report.money("ledger_spend_unidentified")).isEqualByComparingTo(new BigDecimal("0.000035"));
+        assertThat(report.money("ledger_spend_observed")).isEqualByComparingTo(new BigDecimal("0.000100"));
+    }
+
+    @Test
+    @DisplayName("REVIEW: a CSV whose first record is psql's BEGIN status line is refused, not read as a header")
+    void aCommandStatusLineIsNotAHeader(@TempDir Path dir) throws IOException {
+        // What `psql -At -c "begin; set transaction snapshot ...; copy ..."` produced without -q.
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Files.writeString(dir.resolve("capture").resolve("usage_events.csv"),
+                "BEGIN\nSET\n" + LEDGER_HEADER + "\n" + LEDGER_OK + "\n");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.verdict()).isEqualTo("INCOMPLETE");
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("usage_events.csv has no column"));
+    }
+
+    // ---------------------------------------------------------------- settlement relationships
+
+    @Test
+    @DisplayName("retries and fallback hops share one ledger row and still qualify")
     void retriesAndFallbacksAreNormal(@TempDir Path dir) throws IOException {
-        // Several physical attempts for ONE logical request is the documented shape of the ladder. Demanding a
-        // row per attempt would report two findings for every retried request.
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK),
                 List.of("D0,R1,1,UNKNOWN,,,,,UNKNOWN",
                         "D2,R1,2,ERROR_RESPONSE,503,10,0,0.000000,OBSERVED",
                         DISPATCH_OK));
         Reconciler.Report report = Reconciler.reconcile(dir);
 
-        assertThat(report.count("attempt_unaccounted_in_captured_evidence")).isZero();
         assertThat(report.count("request_with_multiple_attempts")).isEqualTo(1);
-        assertThat(report.total(Reconciler.VIOLATION)).isZero();
+        assertThat(report.count("attempt_without_settlement")).isZero();
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a NOT_SENT attempt owes the ledger nothing")
+    @DisplayName("a NOT_SENT attempt owes the ledger nothing and still qualifies")
     void aProvenUnsentAttemptIsNotAMissingSettlement(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK),
-                List.of(DISPATCH_OK, "D9,R9,1,NOT_SENT,,,,,UNKNOWN"));
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK, "D9,R9,1,NOT_SENT,,,,,UNKNOWN"));
+        assertThat(Reconciler.reconcile(dir).qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a charge for an attempt proven NOT_SENT fails")
+    void aChargeForANotSentAttemptFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D1,R1,1,NOT_SENT,,,,,UNKNOWN"));
         Reconciler.Report report = Reconciler.reconcile(dir);
 
-        assertThat(report.count("attempt_unaccounted_in_captured_evidence")).isZero();
-        assertThat(report.total(Reconciler.VIOLATION)).isZero();
+        assertThat(report.count("charged_for_not_sent_attempt")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
     }
 
-    // ---------------------------------------------------------------- settlement that happened twice
+    @Test
+    @DisplayName("an OBSERVED charge settling an UNKNOWN attempt fails")
+    void anObservedChargeForAnUnobservedAttemptFails(@TempDir Path dir) throws IOException {
+        // Nothing was observed for that attempt; an unsettled stream is recorded ESTIMATED, not OBSERVED.
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D1,R1,1,UNKNOWN,,,,,UNKNOWN"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("observed_charge_for_unobserved_attempt")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
 
     @Test
-    @DisplayName("two UPSTREAM rows settling one attempt is a duplicate settlement")
-    void duplicateSettlementIsNamed(@TempDir Path dir) throws IOException {
+    @DisplayName("an UPSTREAM row naming another request's attempt fails")
+    void aSettlementOfAnotherRequestsAttemptFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D1,R7,1,OBSERVED,200,100,20,0.000100,OBSERVED"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("settlement_names_another_requests_attempt")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("two UPSTREAM rows settling one attempt fails")
+    void duplicateSettlementFails(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-2,FAULT,CAPPED,A,1700000000001,44,200,(none),yes"),
                 List.of(LEDGER_OK, "E2,R1,ltc-cap-A-2,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"),
                 List.of(DISPATCH_OK));
         Reconciler.Report report = Reconciler.reconcile(dir);
 
         assertThat(report.count("duplicate_settlement")).isEqualTo(1);
-        assertThat(report.hasViolations()).isTrue();
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
-    @DisplayName("a COALESCED follower referencing the leader's attempt is NOT a duplicate settlement")
+    @DisplayName("a COALESCED follower referencing the leader's attempt is not a duplicate and qualifies")
     void coalescedFollowersAreNotDuplicateSettlements(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-2,FAULT,CAPPED,A,1700000000001,44,200,(none),yes"),
                 List.of(LEDGER_OK, "E2,R2,ltc-cap-A-2,D1,COALESCED,OBSERVED,200,,0.000000,120,false"),
@@ -113,23 +202,105 @@ class ReconcilerTest {
 
         assertThat(report.count("duplicate_settlement")).isZero();
         assertThat(report.count("attempt_referenced_by_several_rows")).isEqualTo(1);
-        assertThat(report.severityOf("attempt_referenced_by_several_rows")).isEqualTo(Reconciler.NOTE);
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a COALESCED row that charged provider spend breaks the documented rule")
-    void aChargedCoalescedRowIsAViolation(@TempDir Path dir) throws IOException {
+    @DisplayName("a COALESCED row that charged provider spend fails")
+    void aChargedCoalescedRowFails(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-2,FAULT,CAPPED,A,1700000000001,44,200,(none),yes"),
                 List.of(LEDGER_OK, "E2,R2,ltc-cap-A-2,D1,COALESCED,OBSERVED,200,,0.000700,120,false"),
                 List.of(DISPATCH_OK));
-        assertThat(Reconciler.reconcile(dir).count("coalesced_row_charged_provider_spend")).isEqualTo(1);
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("coalesced_row_charged_provider_spend")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("an unsettled row refunded to zero fails")
+    void anUnsettledRowRefundedToZeroFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK),
+                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,ESTIMATED,200,settlement_unavailable,0.000000,0,false"),
+                List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("unsettled_row_refunded_to_zero")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    // ---------------------------------------------------------------- client-side expectations
+
+    @Test
+    @DisplayName("a request shed at intake before admission writes no row, by design, and qualifies")
+    void aRequestShedBeforeAdmissionQualifies(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-3,FAULT,CAPPED,A,1700000000003,2,503,overloaded,yes"),
+                List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("refused_before_admission")).isEqualTo(1);
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a refusal that is NOT a documented pre-admission shed, with no row, fails")
+    void aRefusalThatShouldHaveWrittenARowFails(@TempDir Path dir) throws IOException {
+        // budget_unverifiable refusals write a failure row; a missing one is unexplained.
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-3,FAULT,CAPPED,A,1700000000003,2,503,budget_unverifiable,yes"),
+                List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("client_request_without_settlement")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a served request whose settlement is still durably in a journal is deferred and qualifies")
+    void aServedRequestSettledInTheJournalQualifies(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-9,FAULT,CAPPED,A,1700000000009,40,200,(none),yes"),
+                List.of(LEDGER_OK),
+                List.of(DISPATCH_OK, "D9,R9,1,OBSERVED,200,100,20,0.000100,OBSERVED"));
+        Files.writeString(journal(dir, "8081").resolve("R9.json"),
+                "{\"eventId\":\"R9\",\"requestId\":\"R9\",\"clientRequestId\":\"ltc-cap-A-9\",\"costUsd\":\"0.000100\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("client_settlement_deferred")).isEqualTo(1);
+        assertThat(report.count("attempt_settlement_deferred")).isEqualTo(1);
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a response that did not echo the correlation id fails; no response to echo does not")
+    void aMissingEchoOnAResponseFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of("ltc-cap-A-1,FAULT,CAPPED,A,1700000000000,42,200,(none),no"),
+                List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("client_id_not_echoed")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("an abandoned client whose OBSERVED attempt was charged is recorded and qualifies")
+    void anAbandonedClientWithAChargedAttemptQualifies(@TempDir Path dir) throws IOException {
+        evidence(dir,
+                List.of("ltc-cap-A-5,FAULT,CAPPED,A,1700000000000,30001,-1,HttpTimeoutException,no"),
+                List.of("E5,R5,ltc-cap-A-5,D5,UPSTREAM,ESTIMATED,200,settlement_unavailable,0.000050,100,false"),
+                List.of("D5,R5,1,OBSERVED,200,100,0,0.000050,OBSERVED"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("abandoned_client_with_charged_attempt")).isEqualTo(1);
+        assertThat(report.count("client_id_not_echoed_no_response")).isEqualTo(1);
+        assertThat(report.count("client_id_not_echoed")).isZero();
+        assertThat(report.qualifies()).isTrue();
     }
 
     // ---------------------------------------------------------------- journals: contents, not filenames
 
     @Test
-    @DisplayName("a settled dispatch still in the journal is deferred, not a missing settlement")
-    void aDeferredReplayIsDistinguishedFromALoss(@TempDir Path dir) throws IOException {
+    @DisplayName("a settled dispatch still in the journal is deferred and qualifies")
+    void aDeferredReplayQualifies(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         Path journal = journal(dir, "8080");
         Files.writeString(journal.resolve("R1.D7.dispatch.json"),
@@ -141,30 +312,69 @@ class ReconcilerTest {
         assertThat(report.count("deferred_dispatch_settlement")).isEqualTo(1);
         assertThat(report.money("journal_deferred_cost")).isEqualByComparingTo(new BigDecimal("0.000300"));
         assertThat(report.keys("journal_pending_record")).noneMatch(k -> k.contains("journal.lock"));
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a committed row whose journal file survives is the crash window, not duplicate billing")
-    void aCommittedRowWithALeftoverJournalFileIsNotDoubleBilling(@TempDir Path dir) throws IOException {
-        // The database write committed and the unlink had not happened yet. Reporting this as a duplicate charge
-        // would be a false accusation about money.
+    @DisplayName("a committed row whose journal file survives is the crash window, not double billing")
+    void aCommittedRowWithALeftoverJournalFileQualifies(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         Path journal = journal(dir, "8080");
         Files.writeString(journal.resolve("R1.D1.dispatch.json"),
                 "{\"dispatchId\":\"D1\",\"requestId\":\"R1\",\"outcome\":\"OBSERVED\",\"costUsd\":\"0.000100\"}");
-        Files.writeString(journal.resolve("E1.json"),
-                "{\"eventId\":\"E1\",\"requestId\":\"R1\",\"costUsd\":\"0.000100\"}");
+        Files.writeString(journal.resolve("E1.json"), "{\"eventId\":\"E1\",\"requestId\":\"R1\",\"costUsd\":\"0.000100\"}");
 
         Reconciler.Report report = Reconciler.reconcile(dir);
 
         assertThat(report.count("journal_record_already_committed")).isEqualTo(2);
-        assertThat(report.count("deferred_dispatch_settlement")).isZero();
         assertThat(report.count("duplicate_settlement")).isZero();
-        assertThat(report.hasViolations()).isFalse();
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("an intent record is unresolved, and recovers as UNKNOWN rather than as free usage")
+    @DisplayName("a ledger row naming an attempt whose dispatch record is still in the journal is deferred")
+    void aRowWhoseDispatchIsInTheJournalQualifies(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of());
+        Files.writeString(journal(dir, "8080").resolve("R1.D1.dispatch.json"),
+                "{\"dispatchId\":\"D1\",\"requestId\":\"R1\",\"outcome\":\"OBSERVED\",\"costUsd\":\"0.000100\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("ledger_row_attempt_deferred")).isEqualTo(1);
+        assertThat(report.count("ledger_row_names_unknown_attempt")).isZero();
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a ledger row naming an attempt found nowhere fails")
+    void aRowNamingAnAttemptFoundNowhereFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D2,R2,1,NOT_SENT,,,,,UNKNOWN"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("ledger_row_names_unknown_attempt")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a record written under the request identity still matches its committed row")
+    void requestIdentityAliasingIsHonoured(@TempDir Path dir) throws IOException {
+        // UsageEvent.journalIdentity OVERWRITES eventId with the request id, so event_id == request_id in the
+        // journal file AND in the usage_events column; the committed/deferred split holds.
+        evidence(dir, List.of(CLIENT_OK),
+                List.of("R1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"),
+                List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8080").resolve("R1.json"),
+                "{\"eventId\":\"R1\",\"requestId\":\"R1\",\"costUsd\":\"0.000100\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("journal_record_already_committed")).isEqualTo(1);
+        assertThat(report.count("deferred_request_settlement")).isZero();
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("an intent record is unresolved and recovers as UNKNOWN; it does not fail by itself")
     void anIntentIsUnresolvedNotFree(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         Files.writeString(journal(dir, "8081").resolve("R1.D3.dispatch.intent"),
@@ -174,45 +384,23 @@ class ReconcilerTest {
 
         assertThat(report.count("journal_unsettled_intent")).isEqualTo(1);
         assertThat(report.keys("journal_unsettled_intent").get(0)).contains("UNKNOWN");
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a record written under the request identity still matches its committed row")
-    void requestIdentityAliasingIsHonoured(@TempDir Path dir) throws IOException {
-        // UsageJournal.journalIdentity OVERWRITES eventId with the request id, so a row carrying a request
-        // identity has event_id == request_id in the journal file AND in the usage_events column - the same
-        // field on the same object. The aliasing is symmetric, so the committed/deferred split still holds.
-        // If journalIdentity ever stops aliasing, this fails instead of every committed record being reported
-        // as a deferred settlement.
-        evidence(dir, List.of(CLIENT_OK),
-                List.of("R1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"),
-                List.of(DISPATCH_OK));
-        Path journal = journal(dir, "8080");
-        Files.writeString(journal.resolve("R1.json"),
-                "{\"eventId\":\"R1\",\"requestId\":\"R1\",\"costUsd\":\"0.000100\"}");
-
-        Reconciler.Report report = Reconciler.reconcile(dir);
-
-        assertThat(report.count("journal_record_already_committed")).isEqualTo(1);
-        assertThat(report.count("deferred_request_settlement")).isZero();
-        assertThat(report.count("journal_record_unmatched")).isZero();
-        assertThat(report.hasViolations()).isFalse();
-    }
-
-    @Test
-    @DisplayName("an unreadable journal record is named, not skipped")
-    void anUnreadableJournalRecordIsNamed(@TempDir Path dir) throws IOException {
+    @DisplayName("an unreadable journal record fails")
+    void anUnreadableJournalRecordFails(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         Files.writeString(journal(dir, "8080").resolve("E8.json"), "this is not json{");
+        Reconciler.Report report = Reconciler.reconcile(dir);
 
-        assertThat(Reconciler.reconcile(dir).count("journal_record_unreadable")).isEqualTo(1);
+        assertThat(report.count("journal_record_unreadable")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
-    @DisplayName("a manifest without contents cannot establish settlement state and says so")
+    @DisplayName("a journal kept only as a manifest cannot establish settlement and fails")
     void aManifestAloneCannotEstablishSettlement(@TempDir Path dir) throws IOException {
-        // Filenames cannot carry usage, cost or commitment. Counting them and classifying nothing is the honest
-        // outcome; inferring settlement from an ls listing is not.
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         Files.writeString(dir.resolve("capture").resolve("journal-8080.manifest"),
                 "journal-8080: 1 entries\ntotal 8\ndrwxr-xr-x 2 root root 4096 Sep 16 13:00 .\n"
@@ -221,122 +409,108 @@ class ReconcilerTest {
         Reconciler.Report report = Reconciler.reconcile(dir);
 
         assertThat(report.count("journal_contents_not_captured")).isEqualTo(1);
-        assertThat(report.count("journal_pending_record")).isEqualTo(1);
         assertThat(report.count("deferred_request_settlement")).isZero();
-    }
-
-    @Test
-    @DisplayName("an uncaptured journal is reported as uncaptured, never as an empty one")
-    void anAbsentJournalIsNotZeroPendingRecords(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
-        Reconciler.Report report = Reconciler.reconcile(dir);
-
-        assertThat(report.count("journal_not_captured")).isEqualTo(2);
-        assertThat(report.keys("journal_not_captured").get(0)).contains("NOT a count of zero");
-    }
-
-    // ---------------------------------------------------------------- the abandoned client
-
-    @Test
-    @DisplayName("an abandoned client whose attempt was charged is recorded as legitimate, not as a fault")
-    void anAbandonedClientWithACostIsRecordedNotFlagged(@TempDir Path dir) throws IOException {
-        evidence(dir,
-                List.of("ltc-cap-A-5,FAULT,CAPPED,A,1700000000000,30001,-1,HttpTimeoutException,no"),
-                List.of("E5,R5,ltc-cap-A-5,D5,UPSTREAM,ESTIMATED,200,settlement_unavailable,0.000050,100,false"),
-                List.of("D5,R5,1,OBSERVED,200,100,0,0.000050,OBSERVED"));
-        Reconciler.Report report = Reconciler.reconcile(dir);
-
-        assertThat(report.count("abandoned_client_with_charged_attempt")).isEqualTo(1);
-        assertThat(report.severityOf("abandoned_client_with_charged_attempt")).isEqualTo(Reconciler.NOTE);
-        assertThat(report.hasViolations()).isFalse();
-        assertThat(report.count("client_id_not_echoed")).isEqualTo(1);
-    }
-
-    @Test
-    @DisplayName("an unsettled row refunded to zero breaks the documented charging rule")
-    void anUnsettledRowMustNotBeRefundedToZero(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK),
-                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,ESTIMATED,200,settlement_unavailable,0.000000,0,false"),
-                List.of(DISPATCH_OK));
-        assertThat(Reconciler.reconcile(dir).count("unsettled_row_refunded_to_zero")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
     }
 
     // ---------------------------------------------------------------- the database's own invariants
 
     @Test
-    @DisplayName("an UNKNOWN dispatch carrying usage breaks V52")
+    @DisplayName("an UNKNOWN dispatch carrying usage fails")
     void unknownDispatchesCarryNoUsage(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D1,R1,1,UNKNOWN,,100,20,0.000100,UNKNOWN"));
-        assertThat(Reconciler.reconcile(dir).count("unknown_dispatch_carries_usage")).isEqualTo(1);
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK),
+                List.of("D0,R1,1,UNKNOWN,,100,20,0.000100,UNKNOWN", DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("unknown_dispatch_carries_usage")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
-    @DisplayName("an UNKNOWN attempt is unresolved usage, not zero cost")
+    @DisplayName("an UNKNOWN retry is unresolved usage, not zero cost, and qualifies")
     void unknownAttemptsAreUnresolvedNotFree(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D1,R1,1,UNKNOWN,,,,,UNKNOWN"));
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D0,R1,1,UNKNOWN,,,,,UNKNOWN", DISPATCH_OK));
         Reconciler.Report report = Reconciler.reconcile(dir);
 
         assertThat(report.count("attempt_usage_unresolved")).isEqualTo(1);
         assertThat(report.keys("attempt_usage_unresolved").get(0)).contains("may have been billed");
-        assertThat(report.hasViolations()).isFalse();
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a NOT_SENT dispatch carrying a response status breaks V53")
+    @DisplayName("a NOT_SENT dispatch carrying a response status fails")
     void notSentDispatchesCarryNothing(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D1,R1,1,NOT_SENT,500,,,,UNKNOWN"));
-        assertThat(Reconciler.reconcile(dir).count("not_sent_dispatch_carries_response_or_usage")).isEqualTo(1);
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D0,R1,1,NOT_SENT,500,,,,UNKNOWN", DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("not_sent_dispatch_carries_response_or_usage")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
     }
 
     // ---------------------------------------------------------------- provider receipts
 
     @Test
-    @DisplayName("a NOT_SENT attempt with no provider receipt is not a finding")
+    @DisplayName("a NOT_SENT attempt with no provider receipt qualifies")
     void notSentNeedsNoReceipt(@TempDir Path dir) throws IOException {
-        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK),
-                List.of(DISPATCH_OK, "D2,R1,2,NOT_SENT,,,,,UNKNOWN"));
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK, "D2,R1,2,NOT_SENT,,,,,UNKNOWN"));
         receipts(dir, "D1");
-
-        Reconciler.Report report = Reconciler.reconcile(dir, true, 150000);
-
-        assertThat(report.count("dispatch_rows_never_received_by_provider")).isZero();
-        assertThat(report.hasViolations()).isFalse();
+        assertThat(Reconciler.reconcile(dir, true, 150000).qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a receipt naming a send the gateway never recorded is unmatched")
-    void aReceiptWithNoDispatchRowIsNamed(@TempDir Path dir) throws IOException {
+    @DisplayName("an answered attempt absent from the provider's own journal fails")
+    void anAnsweredAttemptWithoutAReceiptFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK),
+                List.of("D0,R1,1,ERROR_RESPONSE,503,,,,UNKNOWN", DISPATCH_OK));
+        receipts(dir, "D1");
+        Reconciler.Report report = Reconciler.reconcile(dir, true, 150000);
+
+        assertThat(report.count("answered_attempt_missing_receipt")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("an UNKNOWN attempt absent from receipts may never have arrived and qualifies")
+    void anUnknownAttemptWithoutAReceiptQualifies(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of("D0,R1,1,UNKNOWN,,,,,UNKNOWN", DISPATCH_OK));
+        receipts(dir, "D1");
+        Reconciler.Report report = Reconciler.reconcile(dir, true, 150000);
+
+        assertThat(report.count("unknown_attempt_not_received")).isEqualTo(1);
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a receipt naming a send the gateway never recorded fails")
+    void aReceiptWithNoDispatchRowFails(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         receipts(dir, "D1", "DX");
-
         Reconciler.Report report = Reconciler.reconcile(dir, true, 150000);
 
-        assertThat(report.receiptsCaptured()).isTrue();
-        assertThat(report.count("provider_requests_without_dispatch_row")).isEqualTo(1);
         assertThat(report.keys("provider_requests_without_dispatch_row")).containsExactly("DX");
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
-    @DisplayName("one dispatch id arriving twice at the provider is a violation")
-    void duplicateDispatchIdsAtTheProviderAreAViolation(@TempDir Path dir) throws IOException {
+    @DisplayName("one dispatch id arriving twice at the provider fails")
+    void duplicateDispatchIdsAtTheProviderFail(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         receipts(dir, "D1", "D1");
+        Reconciler.Report report = Reconciler.reconcile(dir, true, 150000);
 
-        assertThat(Reconciler.reconcile(dir, true, 150000).count("duplicate_dispatch_ids_at_provider")).isEqualTo(1);
+        assertThat(report.count("duplicate_dispatch_ids_at_provider")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
     @DisplayName("a receipt journal at its cap is truncated evidence and fails the fault profile")
     void truncatedReceiptsFailTheFaultProfile(@TempDir Path dir) throws IOException {
-        // WireMock discards the OLDEST entries, so a full journal is not a record of what arrived.
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         receipts(dir, "D1", "D2");
-
         Reconciler.Report report = Reconciler.reconcile(dir, true, 2);
 
         assertThat(report.count("provider_receipts_truncated")).isEqualTo(1);
-        assertThat(report.severityOf("provider_receipts_truncated")).isEqualTo(Reconciler.VIOLATION);
-        assertThat(report.hasViolations()).isTrue();
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
@@ -345,30 +519,138 @@ class ReconcilerTest {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
 
         Reconciler.Report required = Reconciler.reconcile(dir, true, 150000);
-        assertThat(required.receiptsCaptured()).isFalse();
         assertThat(required.severityOf("provider_receipts_not_captured")).isEqualTo(Reconciler.VIOLATION);
-        assertThat(required.hasViolations()).isTrue();
+        assertThat(required.qualifies()).isFalse();
 
         Reconciler.Report declared = Reconciler.reconcile(dir, false, 150000);
         assertThat(declared.severityOf("provider_receipts_not_captured")).isEqualTo(Reconciler.NOTE);
-        assertThat(declared.hasViolations()).isFalse();
-        assertThat(declared.count("dispatch_rows_never_received_by_provider"))
-                .as("with no receipts, no send may be declared unreceived")
-                .isZero();
+        assertThat(declared.count("answered_attempt_missing_receipt")).isZero();
+        assertThat(declared.qualifies()).isTrue();
     }
 
-    // ---------------------------------------------------------------- run scoping
+    // ---------------------------------------------------------------- seed provenance
 
-    /** psql's own rendering: a space separator, microseconds, and a +00 offset. */
+    @Test
+    @DisplayName("a row carrying the explicit seed marker is excluded as seed and qualifies")
+    void anExplicitlyMarkedSeedRowIsExcluded(@TempDir Path dir) throws IOException {
+        evidenceWithIds(dir, List.of(CLIENT_OK),
+                List.of("1,," + LEDGER_OK,
+                        "2," + Reconciler.SEED_MARKER + ",E9,,,,UPSTREAM,OBSERVED,,,0.000035,75,false"),
+                List.of(DISPATCH_OK));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("seeded_ledger_row")).isEqualTo(1);
+        assertThat(report.money("ledger_spend_observed")).isEqualByComparingTo(new BigDecimal("0.000100"));
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a seed manifest's id boundary separates seed from run exactly and qualifies")
+    void aSeedManifestBoundaryScopesTheRun(@TempDir Path dir) throws IOException {
+        // Seed rows get created_at values up to the moment they were inserted, so a time boundary taken BEFORE
+        // seeding completed cannot exclude them. An id boundary captured AFTER seeding completed can.
+        evidenceWithIds(dir, List.of(CLIENT_OK),
+                List.of("1," + Reconciler.SEED_MARKER + ",S1,,,,UPSTREAM,OBSERVED,,,0.000035,75,false",
+                        "2," + Reconciler.SEED_MARKER + ",S2,,,,UPSTREAM,OBSERVED,,,0.000035,75,false",
+                        "3,," + LEDGER_OK),
+                List.of(DISPATCH_OK));
+        seedManifest(dir, 2, 2);
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.inputProblems()).isEmpty();
+        assertThat(report.population("ledger_rows_pre_existing")).isEqualTo(2);
+        assertThat(report.population("ledger_rows")).isEqualTo(1);
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("an unmarked, unidentified row above the manifest boundary is NOT seed and fails")
+    void anUnmarkedRowAboveTheBoundaryFails(@TempDir Path dir) throws IOException {
+        evidenceWithIds(dir, List.of(CLIENT_OK),
+                List.of("1," + Reconciler.SEED_MARKER + ",S1,,,,UPSTREAM,OBSERVED,,,0.000035,75,false",
+                        "2,," + LEDGER_OK,
+                        "3,,E9,,,,UPSTREAM,OBSERVED,,,0.000035,75,false"),
+                List.of(DISPATCH_OK));
+        seedManifest(dir, 1, 1);
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("unidentified_ledger_row")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a manifest that does not match the marked rows is incomplete evidence")
+    void aManifestThatDisagreesWithTheLedgerIsIncomplete(@TempDir Path dir) throws IOException {
+        evidenceWithIds(dir, List.of(CLIENT_OK),
+                List.of("1," + Reconciler.SEED_MARKER + ",S1,,,,UPSTREAM,OBSERVED,,,0.000035,75,false",
+                        "2,," + LEDGER_OK,
+                        "3," + Reconciler.SEED_MARKER + ",S3,,,,UPSTREAM,OBSERVED,,,0.000035,75,false"),
+                List.of(DISPATCH_OK));
+        seedManifest(dir, 3, 1);   // declares 3 rows, and a boundary that does not cover the marked row at id 3
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.inputProblems())
+                .anyMatch(p -> p.contains("declares 3 rows"))
+                .anyMatch(p -> p.contains("above the manifest's id boundary"));
+        assertThat(report.verdict()).isEqualTo("INCOMPLETE");
+    }
+
+    @Test
+    @DisplayName("one shared id cut keeps pre-seed traffic out of BOTH the ledger and the dispatches")
+    void theSeedManifestCutsLedgerAndDispatchesTogether(@TempDir Path dir) throws IOException {
+        sharedCutEvidence(dir);
+        FaultScenario.writeSeedManifest(dir.resolve("seed-manifest.txt"), 1, 2, 1, "2026-09-16T14:36:18Z");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.inputProblems()).isEmpty();
+        assertThat(report.population("ledger_rows_pre_existing")).isEqualTo(2);
+        assertThat(report.population("provider_attempts_pre_existing")).isEqualTo(1);
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test
+    @DisplayName("without the shared dispatch cut, pre-seed traffic reads as an attempt with no settlement")
+    void mismatchedCutsManufactureFalseGaps(@TempDir Path dir) throws IOException {
+        // The negative control for the test above: the ledger is cut by id, the dispatches are not, so the pre-seed
+        // attempt D0 stays in scope while its row does not. The shared cut exists to prevent exactly this.
+        sharedCutEvidence(dir);
+        FaultScenario.writeSeedManifest(dir.resolve("seed-manifest.txt"), 1, 2, -1, "2026-09-16T14:36:18Z");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.keys("attempt_without_settlement")).anyMatch(k -> k.startsWith("D0"));
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    /** Setup traffic before seeding (ledger id 1, dispatch id 1), the seed (ledger id 2), then the run. */
+    private static void sharedCutEvidence(Path dir) throws IOException {
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        write(dir.resolve("client-outcomes.csv"), CLIENT_HEADER, List.of(CLIENT_OK));
+        write(capture.resolve("usage_events.csv"), "id,trace_id," + LEDGER_HEADER, List.of(
+                "1,,E0,R0,ltc-setup-0,D0,UPSTREAM,OBSERVED,200,,0.000100,120,false",
+                "2," + Reconciler.SEED_MARKER + ",S1,,,,UPSTREAM,OBSERVED,,,0.000035,75,false",
+                "3,," + LEDGER_OK));
+        write(capture.resolve("provider_dispatches.csv"), "id," + DISPATCH_HEADER, List.of(
+                "1,D0,R0,1,OBSERVED,200,100,20,0.000100,OBSERVED",
+                "2," + DISPATCH_OK));
+    }
+
+    // ---------------------------------------------------------------- run scoping by time (no manifest)
+
     private static final String SEEDED = "2026-09-03 02:04:06.221189+00";
     private static final String IN_RUN = "2026-09-16 14:05:11.004411+00";
     private static final String RUN_START = "2026-09-16 14:03:46";
 
     @Test
-    @DisplayName("pre-existing rows are excluded from the run and counted, not silently mixed in")
-    void seededHistoryIsScopedOut(@TempDir Path dir) throws IOException {
-        evidenceAt(dir,
-                List.of(CLIENT_OK),
+    @DisplayName("rows before the run start are counted as pre-existing, not mixed in")
+    void earlierRowsAreScopedOut(@TempDir Path dir) throws IOException {
+        evidenceAt(dir, List.of(CLIENT_OK),
                 List.of("E0,R0,,,UPSTREAM,OBSERVED,200,,0.700000,2000,false," + SEEDED,
                         "E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
                 List.of("D0,R0,1,OBSERVED,200,100,20,0.700000,OBSERVED," + SEEDED,
@@ -378,106 +660,99 @@ class ReconcilerTest {
 
         assertThat(report.population("ledger_rows")).isEqualTo(1);
         assertThat(report.population("ledger_rows_pre_existing")).isEqualTo(1);
-        assertThat(report.population("provider_attempts")).isEqualTo(1);
         assertThat(report.population("provider_attempts_pre_existing")).isEqualTo(1);
-        // The seed's 0.70 must not appear in this run's spend - that subtraction by hand is the mistake.
         assertThat(report.money("ledger_spend_observed")).isEqualByComparingTo(new BigDecimal("0.000100"));
-        assertThat(report.total(Reconciler.VIOLATION)).isZero();
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("an ISO run-start with a T separator scopes away the run's own rows")
+    @DisplayName("an ISO run-start with a T separator scopes away the run's own same-day rows")
     void theSeparatorMismatchIsCaught(@TempDir Path dir) throws IOException {
-        // facts.txt records 2026-09-16T14:03:46Z; psql renders 2026-09-16 14:03:46...; the comparison is
-        // lexicographic. At the separator ' ' (0x20) sorts BEFORE 'T' (0x54), so a row from the start DATE is
-        // judged earlier than the start and thrown out as pre-existing: the run scopes away its own traffic and
-        // reports an empty run against a full ledger. Earlier days are unaffected, which is what makes it easy
-        // to miss - it only misfires on the day the run happens, which is every day it runs.
-        // The fixture therefore uses a SAME-DAY row: a seeded row from another day cannot tell the forms apart.
         evidenceAt(dir, List.of(CLIENT_OK),
                 List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
                 List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
 
         Reconciler.Report wrong = Reconciler.reconcile(dir, false, 150000, "2026-09-16T14:03:46");
-        assertThat(wrong.population("ledger_rows"))
-                .as("the T-separated form discards this run's own rows")
-                .isZero();
-        assertThat(wrong.population("ledger_rows_pre_existing")).isEqualTo(1);
+        assertThat(wrong.population("ledger_rows")).isZero();
+        assertThat(wrong.qualifies()).as("the run's own traffic, scoped away, must not reconcile").isFalse();
 
         Reconciler.Report right = Reconciler.reconcile(dir, false, 150000, RUN_START);
         assertThat(right.population("ledger_rows")).isEqualTo(1);
-        assertThat(right.population("ledger_rows_pre_existing")).isZero();
+        assertThat(right.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("a row with an unreadable timestamp is kept and named, never dropped")
-    void anUnreadableTimestampDoesNotShrinkThePopulation(@TempDir Path dir) throws IOException {
+    @DisplayName("a row with an unreadable timestamp is kept, named, and fails")
+    void anUnreadableTimestampIsKeptAndFails(@TempDir Path dir) throws IOException {
         evidenceAt(dir, List.of(CLIENT_OK),
                 List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false,"),
                 List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
 
         Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
 
-        assertThat(report.count("ledger_timestamp_unreadable")).isEqualTo(1);
+        assertThat(report.count("ledger_scope_unreadable")).isEqualTo(1);
         assertThat(report.population("ledger_rows")).as("kept, not dropped").isEqualTo(1);
-        assertThat(report.count("client_request_with_no_ledger_row")).isZero();
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    // ---------------------------------------------------------------- capture artefacts
+
+    @Test
+    @DisplayName("capture artefacts: complete, snapshotted and checksummed evidence qualifies")
+    void completeCaptureArtefactsQualify(@TempDir Path dir) throws Exception {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        captureArtefacts(dir, "00000003-00000005-1", "COMPLETE", true);
+
+        Reconciler.Report report = Reconciler.reconcile(dir, requiringCapture());
+
+        assertThat(report.inputProblems()).isEmpty();
+        assertThat(report.qualifies()).isTrue();
     }
 
     @Test
-    @DisplayName("with no run start given, every retained row is counted as before")
-    void noScopeKeepsEverything(@TempDir Path dir) throws IOException {
-        evidenceAt(dir, List.of(CLIENT_OK),
-                List.of("E0,R0,,,UPSTREAM,OBSERVED,200,,0.700000,2000,false," + SEEDED,
-                        "E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN),
-                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+    @DisplayName("capture artefacts: no shared snapshot is incomplete evidence")
+    void anUnsnapshottedCaptureIsIncomplete(@TempDir Path dir) throws Exception {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        captureArtefacts(dir, "NOT EXPORTED - the CSVs below are independently timed", "COMPLETE", true);
 
-        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, "");
+        Reconciler.Report report = Reconciler.reconcile(dir, requiringCapture());
 
-        assertThat(report.population("ledger_rows")).isEqualTo(2);
-        assertThat(report.population("ledger_rows_pre_existing")).isZero();
-        assertThat(report.count("ledger_timestamp_unreadable")).isZero();
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("no shared snapshot"));
+        assertThat(report.verdict()).isEqualTo("INCOMPLETE");
     }
 
     @Test
-    @DisplayName("seeded rows inside the window are named as seed, not counted as this run's spend")
-    void seededRowsAreNotRunSpend(@TempDir Path dir) throws IOException {
-        // The seed's created_at is date_trunc('month', now()) + random() * (now() - date_trunc('month', now())),
-        // evaluated per batch while seeding runs for minutes AFTER the run starts - so a fraction of five
-        // million synthetic rows land inside the measured window and NO timestamp boundary excludes them.
-        // 462 of them did exactly that, and I filed it as a gateway accounting defect before measuring.
-        evidenceAt(dir, List.of(CLIENT_OK),
-                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN,
-                        // seeded: no request_id, no status, no attempt_id - never served
-                        "E9,,,,UPSTREAM,OBSERVED,,,0.000035,75,false," + IN_RUN),
-                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+    @DisplayName("capture artefacts: an incomplete capture status is incomplete evidence")
+    void anIncompleteCaptureStatusIsIncomplete(@TempDir Path dir) throws Exception {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        captureArtefacts(dir, "00000003-00000005-1", "INCOMPLETE: pg_dump;", true);
 
-        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+        Reconciler.Report report = Reconciler.reconcile(dir, requiringCapture());
 
-        assertThat(report.count("seeded_ledger_row")).isEqualTo(1);
-        assertThat(report.count("ledger_row_without_client_request_id")).isZero();
-        assertThat(report.money("ledger_spend_observed"))
-                .as("the seed's 0.000035 must not appear in this run's spend")
-                .isEqualByComparingTo(new BigDecimal("0.000100"));
-        assertThat(report.hasViolations()).isFalse();
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("capture status is not COMPLETE"));
+        assertThat(report.qualifies()).isFalse();
     }
 
     @Test
-    @DisplayName("an unidentified row that WAS served is still reported, not written off as seed")
-    void aServedRowWithoutAClientIdIsStillReported(@TempDir Path dir) throws IOException {
-        // The seed test above must not become a blanket amnesty. A row carrying a client STATUS was served by
-        // something, so it stays in the reported category however little identity it has.
-        evidenceAt(dir, List.of(CLIENT_OK),
-                List.of("E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false," + IN_RUN,
-                        "E8,,,,UPSTREAM,OBSERVED,200,,0.000070,75,false," + IN_RUN),
-                List.of("D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED," + IN_RUN));
+    @DisplayName("capture artefacts: a dump that does not match its checksum is incomplete evidence")
+    void aDumpWithTheWrongChecksumIsIncomplete(@TempDir Path dir) throws Exception {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        captureArtefacts(dir, "00000003-00000005-1", "COMPLETE", false);
 
-        Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, RUN_START);
+        Reconciler.Report report = Reconciler.reconcile(dir, requiringCapture());
 
-        assertThat(report.count("ledger_row_without_client_request_id")).isEqualTo(1);
-        assertThat(report.count("seeded_ledger_row")).isZero();
-        assertThat(report.money("ledger_spend_observed"))
-                .as("a served row's spend still counts")
-                .isEqualByComparingTo(new BigDecimal("0.000170"));
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("does not match its recorded sha256"));
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("capture artefacts: a missing manifest is incomplete evidence")
+    void aMissingCaptureManifestIsIncomplete(@TempDir Path dir) throws Exception {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir, requiringCapture());
+
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("manifest.txt is absent"));
+        assertThat(report.qualifies()).isFalse();
     }
 
     // ---------------------------------------------------------------- inputs and parsing
@@ -490,8 +765,8 @@ class ReconcilerTest {
 
         Reconciler.Report report = Reconciler.reconcile(dir);
 
-        assertThat(report.inputProblems()).hasSize(1);
-        assertThat(report.inputProblems().get(0)).contains("provider_dispatches.csv").contains("not a count of zero");
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("provider_dispatches.csv") && p.contains("not a count of zero"));
+        assertThat(report.verdict()).isEqualTo("INCOMPLETE");
     }
 
     @Test
@@ -508,17 +783,25 @@ class ReconcilerTest {
     @DisplayName("a malformed record is rejected rather than paired with the wrong columns")
     void aMalformedRecordIsRejected(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK, "E2,R2,short-row"), List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
 
-        assertThat(Reconciler.reconcile(dir).inputProblems())
-                .anyMatch(p -> p.contains("fields, header has"));
+        assertThat(report.inputProblems()).anyMatch(p -> p.contains("fields, header has"));
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a trailing command tag after the data is a malformed record, not a row")
+    void aTrailingCommandTagIsMalformed(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Files.writeString(dir.resolve("capture").resolve("usage_events.csv"),
+                LEDGER_HEADER + "\n" + LEDGER_OK + "\nCOMMIT\n");
+
+        assertThat(Reconciler.reconcile(dir).verdict()).isEqualTo("INCOMPLETE");
     }
 
     @Test
     @DisplayName("a quoted field holding a NEWLINE is one record, not two")
     void aQuotedNewlineDoesNotSplitTheRecord(@TempDir Path dir) throws IOException {
-        // psql quotes any field containing a comma, a quote OR a newline, so records are not lines. The reader
-        // streams now, and a readLine loop would have split this record down the middle - silently turning one
-        // row into two malformed ones.
         Path file = dir.resolve("embedded.csv");
         Files.writeString(file, "a,b,c\n1,\"line one\nline two\",3\n4,\"plain\",6\n");
 
@@ -533,8 +816,6 @@ class ReconcilerTest {
     @Test
     @DisplayName("refusing to retain an unbounded ledger is announced, not silently truncated")
     void refusingToRetainEverythingIsSaidOutLoud(@TempDir Path dir) throws IOException {
-        // The unscoped path over a seeded ledger is the one that died. It must now decline and say why, because
-        // a report that quietly covers a fraction of the rows is worse than one that refuses.
         int previous = Reconciler.MAX_RETAINED_ROWS;
         try {
             Reconciler.MAX_RETAINED_ROWS = 1;
@@ -545,9 +826,8 @@ class ReconcilerTest {
 
             Reconciler.Report report = Reconciler.reconcile(dir, false, 150000, "");
 
-            assertThat(report.inputProblems())
-                    .anyMatch(p -> p.contains("more rows than this reader will retain")
-                            && p.contains("RECONCILE_SINCE"));
+            assertThat(report.inputProblems()).anyMatch(p -> p.contains("more rows than this reader will retain"));
+            assertThat(report.verdict()).isEqualTo("INCOMPLETE");
         } finally {
             Reconciler.MAX_RETAINED_ROWS = previous;
         }
@@ -564,18 +844,21 @@ class ReconcilerTest {
     }
 
     @Test
-    @DisplayName("the rendered report states what it does not assert and whether receipts were required")
-    void theReportStatesItsOwnLimits(@TempDir Path dir) throws IOException {
+    @DisplayName("the rendered report states its verdict rules and scope")
+    void theReportStatesItsOwnRules(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
         String text = Reconciler.render(dir, Reconciler.reconcile(dir, false, 150000), false);
 
-        assertThat(text).contains("NOT asserted to equal client 2xx");
-        assertThat(text).contains("POPULATIONS").contains("MONEY");
-        assertThat(text).contains("unresolved, not zero cost");
-        assertThat(text).contains("VERDICT NO RULE VIOLATIONS");
+        assertThat(text).contains("VIOLATION and UNEXPLAINED both fail qualification");
+        assertThat(text).contains("POPULATIONS").contains("MONEY").contains("SCOPE");
+        assertThat(text).contains("VERDICT RECONCILED");
     }
 
     // ---------------------------------------------------------------- fixture plumbing
+
+    private static Reconciler.Options requiringCapture() {
+        return new Reconciler.Options(false, 150000, "", true, Set.of("overloaded"));
+    }
 
     private static void evidence(Path dir, List<String> clients, List<String> ledger, List<String> dispatches)
             throws IOException {
@@ -586,7 +869,7 @@ class ReconcilerTest {
         write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, dispatches);
     }
 
-    /** Fixtures carrying the timestamp columns run-scoping filters on. */
+    /** Fixtures carrying the timestamp columns time scoping filters on. */
     private static void evidenceAt(Path dir, List<String> clients, List<String> ledger, List<String> dispatches)
             throws IOException {
         Path capture = dir.resolve("capture");
@@ -594,6 +877,34 @@ class ReconcilerTest {
         write(dir.resolve("client-outcomes.csv"), CLIENT_HEADER, clients);
         write(capture.resolve("usage_events.csv"), LEDGER_HEADER + ",created_at", ledger);
         write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER + ",dispatched_at", dispatches);
+    }
+
+    /** Fixtures carrying id and trace_id, the columns seed provenance is established from. */
+    private static void evidenceWithIds(Path dir, List<String> clients, List<String> ledger, List<String> dispatches)
+            throws IOException {
+        Path capture = dir.resolve("capture");
+        Files.createDirectories(capture);
+        write(dir.resolve("client-outcomes.csv"), CLIENT_HEADER, clients);
+        write(capture.resolve("usage_events.csv"), "id,trace_id," + LEDGER_HEADER, ledger);
+        write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, dispatches);
+    }
+
+    /** Through the SHIPPED writer, so a drift between what the seed writes and what the reconciler reads fails here. */
+    private static void seedManifest(Path dir, long rows, long maxId) throws IOException {
+        FaultScenario.writeSeedManifest(dir.resolve("seed-manifest.txt"), rows, maxId, -1, "fixture");
+    }
+
+    private static void captureArtefacts(Path dir, String snapshot, String status, boolean checksumMatches)
+            throws Exception {
+        Path capture = dir.resolve("capture");
+        Files.writeString(capture.resolve("manifest.txt"),
+                "capture began 2026-09-16T14:00:00Z\n  snapshot: " + snapshot + "\n  usage_events: 1 rows\n"
+                        + "capture status: " + status + "\n");
+        byte[] dump = "PGDMP-fixture".getBytes();
+        Files.write(capture.resolve("pointsman.dump"), dump);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(dump));
+        Files.writeString(capture.resolve("pointsman.dump.sha256"),
+                (checksumMatches ? hash : "0".repeat(64)) + "  pointsman.dump\n");
     }
 
     private static Path journal(Path dir, String replica) throws IOException {

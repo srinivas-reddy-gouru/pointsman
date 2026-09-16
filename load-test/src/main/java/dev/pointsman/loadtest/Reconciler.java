@@ -3,17 +3,22 @@ package dev.pointsman.loadtest;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * RECONCILIATION over a retained evidence directory.
@@ -21,39 +26,50 @@ import java.util.Set;
  * <p><b>What this answers, per logical request.</b> Which physical attempts it made; which of those the provider
  * actually received; what usage was observed, estimated or unknown; whether settlement was committed, deferred,
  * rejected or unresolved; and which ledger entry belongs to each attempt. It runs over the CSVs and journal copies
- * {@code capture_evidence} retains, NOT over a live database, because the questions only become interesting after
- * the estate is gone - which is exactly when the 16 September evidence ran out.
+ * {@code capture_evidence} retains, NOT over a live database.
  *
- * <p><b>The identities are the ones the gateway already mints.</b> No new scheme:
- * {@code X-Request-ID} -> {@code usage_events.client_request_id} -> {@code usage_events.request_id} ->
- * {@code usage_events.attempt_id}, which IS {@code provider_dispatches.dispatch_id}, which IS the value the
- * {@code X-Pointsman-Dispatch-Id} header carries upstream and the provider fixture records.
+ * <p><b>The identities are the ones the gateway already mints.</b> {@code X-Request-ID} ->
+ * {@code usage_events.client_request_id} -> {@code usage_events.request_id} -> {@code usage_events.attempt_id},
+ * which IS {@code provider_dispatches.dispatch_id}, which IS the {@code X-Pointsman-Dispatch-Id} header value the
+ * provider fixture records.
  *
- * <p><b>Four separate populations.</b> Client requests, physical provider attempts, request-ledger rows and
- * journal records are counted apart and never summed. Retries and fallbacks make several attempts for one request;
- * a COALESCED delivery references a leader's attempt without settling it again; UNKNOWN means usage is UNRESOLVED,
- * not zero; NOT_SENT legitimately has no provider receipt. None of the following is asserted: that ledger rows
- * equal client 2xx, that every attempt has its own ledger row, that every non-2xx request cost nothing, or that
- * two rows naming one attempt are necessarily a duplicate settlement.
+ * <p><b>The verdict (review of 16 September).</b> The first version failed only on categories labelled VIOLATION
+ * and printed everything else, including a served 2xx with no settlement anywhere and a ledger charge that
+ * disagreed with its attempt - and exited 0 for both. A reconciliation that counts a gap and then passes is not a
+ * gate. There are now three severities, and two of them fail:
+ * <ul>
+ *   <li>{@link #VIOLATION} - a documented rule is broken. Fails.</li>
+ *   <li>{@link #UNEXPLAINED} - a fact that did not join and has no documented explanation. Fails, because an
+ *       unexplained gap in accounting evidence is exactly what qualification exists to refuse.</li>
+ *   <li>{@link #NOTE} - observed and EXPLAINED by a documented rule: a request shed at intake before any work, a
+ *       settlement still durably in a replica's journal, a retry. Does not fail.</li>
+ * </ul>
+ * A case moves from UNEXPLAINED to NOTE only by naming the rule that explains it. What is still refused: ledger
+ * rows equal to client 2xx, one row per attempt, and aggregate spend equal to aggregate attempt cost across retries
+ * and cancellations. What is enforced instead is the charging relationship of each settled attempt.
  *
- * <p><b>Settlement attempted is not settlement committed - and neither is a leftover file a double charge.</b> A
- * record still in a replica's journal is a durable write not yet delivered: deferred. A record whose row is ALSO
- * in the database is the legitimate crash window between committing and unlinking, not duplicate billing. A fact
- * absent from both is UNACCOUNTED IN THE CAPTURED EVIDENCE - not "lost money" - until dispatch, admission and
- * capture completeness say something stronger.
+ * <p><b>Seed provenance.</b> Seeded rows are identified by EXPLICIT retained evidence - the seed's {@code trace_id}
+ * marker and a seed manifest recording the marked row count and {@code max(id)} captured after seeding completed -
+ * never by missing metadata. A row lacking identity is a row lacking identity; calling it seed because it looks like
+ * one hid an unidentified charge in review. With a manifest, the ledger is scoped by that id boundary; without one,
+ * any unidentified row stays unexplained.
  */
 public final class Reconciler {
 
     static final String VIOLATION = "VIOLATION";
-    static final String UNMATCHED = "UNMATCHED";
+    static final String UNEXPLAINED = "UNEXPLAINED";
     static final String NOTE = "NOTE";
 
     static final String DISPATCH_HEADER = "X-Pointsman-Dispatch-Id";
+    /** Written into usage_events.trace_id by the ledger seed, and nowhere else. */
+    static final String SEED_MARKER = "pointsman-ledger-seed";
 
     static final Set<String> DISPATCH_OUTCOMES =
             Set.of("OBSERVED", "ESTIMATED", "ERROR_RESPONSE", "UNKNOWN", "NOT_SENT");
     /** Left the gateway, or may have. NOT_SENT is the only outcome proven not to have. */
     static final Set<String> REACHED_OR_MAY_HAVE = Set.of("OBSERVED", "ESTIMATED", "ERROR_RESPONSE", "UNKNOWN");
+    /** The provider ANSWERED these, so a captured receipt journal must contain them. */
+    static final Set<String> ANSWERED = Set.of("OBSERVED", "ESTIMATED", "ERROR_RESPONSE");
     static final Set<String> ORIGINS = Set.of("UPSTREAM", "COALESCED", "CACHE");
     static final Set<String> PROVENANCES = Set.of("OBSERVED", "ESTIMATED", "UNKNOWN");
 
@@ -68,24 +84,68 @@ public final class Reconciler {
 
     private Reconciler() { }
 
+    // ------------------------------------------------------------------ options
+
+    /**
+     * @param requireReceipts    the fault profile MUST prove which sends the provider received; a missing or
+     *                           truncated receipt journal fails it. A profile that declares it keeps none passes
+     *                           false, and the limit is stated in the report.
+     * @param receiptCap         the fixture's bounded journal size; a count at or above it is truncated evidence.
+     * @param since              run start in psql's rendering ("2026-09-16 14:03:46", space separator), used when
+     *                           no seed manifest provides an id boundary. "" for no time scoping.
+     * @param requireCapture     demand the capture artefacts themselves: a shared snapshot, a complete capture
+     *                           status, and a dump whose checksum matches.
+     * @param preAdmissionCodes  error codes of 503 refusals issued before admission, which write no ledger row
+     *                           by design (IntakeBackpressureFilter sheds before any work is done).
+     */
+    public record Options(boolean requireReceipts, long receiptCap, String since, boolean requireCapture,
+                          Set<String> preAdmissionCodes) {
+
+        static final Set<String> DEFAULT_PRE_ADMISSION = Set.of("overloaded");
+
+        static Options fromEnv() {
+            return new Options(
+                    !SoakScenario.env("RECONCILE_REQUIRE_RECEIPTS", "1").equals("0"),
+                    number(SoakScenario.env("FIXTURE_JOURNAL_ENTRIES", "150000")),
+                    SoakScenario.env("RECONCILE_SINCE", ""),
+                    !SoakScenario.env("RECONCILE_REQUIRE_CAPTURE", "1").equals("0"),
+                    codes(SoakScenario.env("RECONCILE_PRE_ADMISSION_CODES", "overloaded")));
+        }
+
+        static Set<String> codes(String csv) {
+            Set<String> out = new LinkedHashSet<>();
+            for (String c : csv.split(",")) if (!c.isBlank()) out.add(c.trim());
+            return out;
+        }
+    }
+
     // ------------------------------------------------------------------ the report
 
     public static final class Report {
-        private final Map<String, List<String>> members = new LinkedHashMap<>();
+        /** Keys retained per category. Counts stay exact; only the sample list is bounded, so a pathological
+         *  input cannot turn five million flagged rows into five million retained strings. */
+        static final int SAMPLE_LIMIT = 1000;
+
+        private final Map<String, Long> counts = new LinkedHashMap<>();
+        private final Map<String, List<String>> samples = new LinkedHashMap<>();
         private final Map<String, String> severity = new LinkedHashMap<>();
         private final Map<String, BigDecimal> money = new LinkedHashMap<>();
-        private final Map<String, Integer> populations = new LinkedHashMap<>();
+        private final Map<String, Long> populations = new LinkedHashMap<>();
         final List<String> inputProblems = new ArrayList<>();
         boolean receiptsCaptured;
+        String scope = "every retained row";
 
         void add(String category, String level, String key) {
-            members.computeIfAbsent(category, k -> new ArrayList<>()).add(key);
-            severity.put(category, level);
+            declare(category, level);
+            counts.merge(category, 1L, Long::sum);
+            List<String> list = samples.get(category);
+            if (list.size() < SAMPLE_LIMIT) list.add(key);
         }
 
         /** Declare a category that legitimately has no members, so "absent" never reads as "never looked". */
         void declare(String category, String level) {
-            members.computeIfAbsent(category, k -> new ArrayList<>());
+            counts.putIfAbsent(category, 0L);
+            samples.computeIfAbsent(category, k -> new ArrayList<>());
             severity.put(category, level);
         }
 
@@ -93,38 +153,47 @@ public final class Reconciler {
             money.merge(bucket, amount == null ? BigDecimal.ZERO : amount, BigDecimal::add);
         }
 
-        void countIn(String bucket) { populations.merge(bucket, 1, Integer::sum); }
+        void countIn(String bucket) { populations.merge(bucket, 1L, Long::sum); }
 
-        public int count(String category) { return members.getOrDefault(category, List.of()).size(); }
-        public List<String> keys(String category) { return List.copyOf(members.getOrDefault(category, List.of())); }
-        public Set<String> categories() { return members.keySet(); }
+        public int count(String category) { return (int) Math.min(Integer.MAX_VALUE, counts.getOrDefault(category, 0L)); }
+        public List<String> keys(String category) { return List.copyOf(samples.getOrDefault(category, List.of())); }
+        public Set<String> categories() { return counts.keySet(); }
         public String severityOf(String category) { return severity.get(category); }
         public List<String> inputProblems() { return List.copyOf(inputProblems); }
         public boolean receiptsCaptured() { return receiptsCaptured; }
         public BigDecimal money(String bucket) { return money.getOrDefault(bucket, BigDecimal.ZERO); }
-        public int population(String bucket) { return populations.getOrDefault(bucket, 0); }
+        public long population(String bucket) { return populations.getOrDefault(bucket, 0L); }
 
         public int total(String level) {
-            int n = 0;
+            long n = 0;
             for (Map.Entry<String, String> e : severity.entrySet()) {
-                if (e.getValue().equals(level)) n += count(e.getKey());
+                if (e.getValue().equals(level)) n += counts.getOrDefault(e.getKey(), 0L);
             }
-            return n;
+            return (int) Math.min(Integer.MAX_VALUE, n);
         }
 
         public boolean hasViolations() { return total(VIOLATION) > 0; }
+
+        /** THE verdict: complete inputs, no broken rule, and nothing left unexplained. */
+        public boolean qualifies() {
+            return inputProblems.isEmpty() && total(VIOLATION) == 0 && total(UNEXPLAINED) == 0;
+        }
+
+        public String verdict() {
+            if (!inputProblems.isEmpty()) return "INCOMPLETE";
+            if (total(VIOLATION) > 0) return "RULES BROKEN";
+            if (total(UNEXPLAINED) > 0) return "UNEXPLAINED GAPS";
+            return "RECONCILED";
+        }
     }
 
     // ------------------------------------------------------------------ entry points
 
     public static void main(String[] args) throws IOException {
         Path evidence = Path.of(args.length > 0 ? args[0] : SoakScenario.env("EVIDENCE", "out"));
-        boolean requireReceipts = !SoakScenario.env("RECONCILE_REQUIRE_RECEIPTS", "1").equals("0");
-        Report report = reconcile(evidence, requireReceipts);
-        String text = render(evidence, report, requireReceipts)
-                + "SCOPE " + (blank(SoakScenario.env("RECONCILE_SINCE", ""))
-                        ? "every retained row (RECONCILE_SINCE unset: seeded history is counted too)\n"
-                        : "rows at or after " + SoakScenario.env("RECONCILE_SINCE", "") + "\n");
+        Options options = Options.fromEnv();
+        Report report = reconcile(evidence, options);
+        String text = render(evidence, report, options.requireReceipts());
         try {
             Files.createDirectories(evidence);
             Files.writeString(evidence.resolve("reconciliation.txt"), text, StandardCharsets.UTF_8);
@@ -136,81 +205,215 @@ public final class Reconciler {
             System.out.println("RECONCILIATION INCOMPLETE: required inputs missing or malformed");
             System.exit(31);
         }
-        System.exit(report.hasViolations() ? 30 : 0);
+        // Exit zero ONLY for a reconciled run. An unexplained gap is a failure, not a footnote.
+        System.exit(report.qualifies() ? 0 : 30);
     }
 
     public static Report reconcile(Path evidence) throws IOException {
-        return reconcile(evidence, false);
+        return reconcile(evidence, new Options(false, 150000, "", false, Options.DEFAULT_PRE_ADMISSION));
     }
 
     public static Report reconcile(Path evidence, boolean requireReceipts) throws IOException {
-        return reconcile(evidence, requireReceipts,
+        return reconcile(evidence, new Options(requireReceipts,
                 number(SoakScenario.env("FIXTURE_JOURNAL_ENTRIES", "150000")),
-                SoakScenario.env("RECONCILE_SINCE", ""));
+                SoakScenario.env("RECONCILE_SINCE", ""), false, Options.DEFAULT_PRE_ADMISSION));
     }
 
     public static Report reconcile(Path evidence, boolean requireReceipts, long receiptCap) throws IOException {
-        return reconcile(evidence, requireReceipts, receiptCap, "");
+        return reconcile(evidence, new Options(requireReceipts, receiptCap, "", false, Options.DEFAULT_PRE_ADMISSION));
     }
 
-    /**
-     * @param requireReceipts the fault profile MUST prove which sends the provider received, so a failed capture
-     *                        or a truncated journal fails the gate instead of becoming an accepted limitation.
-     *                        A profile that declares up front that it keeps no receipts passes false, and the
-     *                        resulting qualification limit is stated in the report rather than hidden.
-     * @param receiptCap      the fixture's bounded journal size. A receipt count at or above it is not evidence
-     *                        of what arrived; it is evidence the record is incomplete.
-     * @param since           run start in PSQL's rendering - "2026-09-16 14:03:46", a SPACE separator, not the
-     *                        ISO "T". The comparison is lexicographic, and ' ' sorts before 'T', so an ISO
-     *                        start silently discards every row from the start date: the run scopes away its own
-     *                        traffic. Or "" for no
-     *                        scoping. A ledger seeded with five million historical rows otherwise drowns the
-     *                        run's own traffic: the totals stay arithmetically true and become useless, and the
-     *                        reader is left subtracting the seed by hand, which is where mistakes about money
-     *                        get made. Rows outside the window are counted as pre-existing, never silently
-     *                        dropped.
-     */
     public static Report reconcile(Path evidence, boolean requireReceipts, long receiptCap, String since)
             throws IOException {
+        return reconcile(evidence, new Options(requireReceipts, receiptCap, since, false,
+                Options.DEFAULT_PRE_ADMISSION));
+    }
+
+    public static Report reconcile(Path evidence, Options options) throws IOException {
         Report report = new Report();
         Path capture = evidence.resolve("capture");
 
-        List<Map<String, String>> clients = readTable(evidence.resolve("client-outcomes.csv"), CLIENT_COLUMNS, report);
-        // Scoped DURING the parse, never after it. usage_events for a five-million-row ledger is about a
-        // gigabyte: reading it whole and filtering afterwards killed the first counter-pause reproduction with
-        // an OutOfMemoryError, after the run had already spent fourteen minutes producing the evidence.
-        List<Map<String, String>> ledger = readTable(capture.resolve("usage_events.csv"), LEDGER_COLUMNS,
-                report, since, "created_at", "ledger");
+        if (options.requireCapture()) checkCaptureArtifacts(capture, report);
+        SeedManifest seed = readSeedManifest(evidence, report);
+
+        List<Map<String, String>> clients =
+                readTable(evidence.resolve("client-outcomes.csv"), CLIENT_COLUMNS, report, ALL, null, null);
+
+        // Ledger scope. With a seed manifest the boundary is an id captured AFTER seeding completed and BEFORE any
+        // traffic, which separates seed from run exactly. Without one, time scoping is the fallback - and because
+        // the seed spreads created_at up to the moment it ran, a boundary taken before seeding finished does NOT
+        // separate them; that is why unidentified rows are reported rather than assumed to be seed.
+        String marker = seed != null ? seed.marker() : SEED_MARKER;
+        List<String> ledgerRequired = new ArrayList<>(LEDGER_COLUMNS);
+        RowScope ledgerScope;
+        if (seed != null) {
+            ledgerRequired.add("id");
+            ledgerRequired.add("trace_id");
+            ledgerScope = idScope(seed.maxIdAfterSeed());
+            report.scope = "ledger rows with id > " + seed.maxIdAfterSeed()
+                    + " (seed manifest boundary, captured after seeding completed)";
+        } else if (!blank(options.since())) {
+            ledgerScope = timeScope(options.since(), "created_at");
+            report.scope = "ledger rows created at or after " + options.since()
+                    + " (no seed manifest: unidentified rows are reported, never assumed to be seed)";
+        } else {
+            ledgerScope = ALL;
+            report.scope = "every retained ledger row (no seed manifest, no run start)";
+        }
+        long[] markedTotal = new long[1];
+        List<Map<String, String>> scopedLedger = readTable(capture.resolve("usage_events.csv"), ledgerRequired,
+                report, ledgerScope, "ledger", row -> {
+                    if (marker.equals(val(row, "trace_id"))) markedTotal[0]++;
+                });
+        // Dispatches take the SAME cut as the ledger when the manifest records one, so the two populations agree
+        // about what belongs to the run; a ledger cut by id and dispatches cut by an earlier time would not.
+        RowScope dispatchScope = seed != null && seed.maxDispatchIdAfterSeed() >= 0
+                ? idScope(seed.maxDispatchIdAfterSeed())
+                : blank(options.since()) ? ALL : timeScope(options.since(), "dispatched_at");
+        List<String> dispatchRequired = new ArrayList<>(DISPATCH_COLUMNS);
+        if (seed != null && seed.maxDispatchIdAfterSeed() >= 0) dispatchRequired.add("id");
         List<Map<String, String>> dispatches = readTable(capture.resolve("provider_dispatches.csv"),
-                DISPATCH_COLUMNS, report, since, "dispatched_at", "attempt");
+                dispatchRequired, report, dispatchScope, "attempt", null);
+
+        List<Map<String, String>> ledger = separateSeed(scopedLedger, marker, seed, markedTotal[0], report);
+
+        report.populations.put("client_requests", (long) clients.size());
+        report.populations.put("ledger_rows", (long) ledger.size());
+        report.populations.put("provider_attempts", (long) dispatches.size());
 
         Map<String, List<Map<String, String>>> ledgerByClientId = index(ledger, "client_request_id");
         Map<String, List<Map<String, String>>> ledgerByRequestId = index(ledger, "request_id");
         Map<String, List<Map<String, String>>> dispatchByRequestId = index(dispatches, "request_id");
         Map<String, List<Map<String, String>>> dispatchById = index(dispatches, "dispatch_id");
 
-        // The four populations, counted apart and never summed into one another.
-        populations(report, clients.size(), ledger.size(), dispatches.size());
-
         checkDispatchRules(dispatches, report);
         checkLedgerRules(ledger, report);
-        checkSettlementUniqueness(ledger, dispatchById, report);
-        joinAttemptsToLedger(dispatches, ledger, ledgerByRequestId, dispatchById, report);
-        joinClientsToLedger(clients, ledger, ledgerByClientId, dispatchByRequestId, report);
-        readJournals(capture, ledger, dispatches, report);
-        readReceipts(capture, dispatches, report, requireReceipts, receiptCap);
+        checkSettlementUniqueness(ledger, report);
+        JournalState journal = readJournals(capture, ledger, dispatches, report);
+        checkChargingRelationships(ledger, dispatchById, journal, report);
+        joinAttemptsToLedger(dispatches, ledgerByRequestId, journal, report);
+        joinClientsToLedger(clients, ledger, ledgerByClientId, dispatchByRequestId, journal, options, report);
+        readReceipts(capture, dispatches, journal, report, options);
         return report;
     }
 
-    // Scoping used to live here, as a filter over an already-parsed table. It moved into readTable, because
-    // filtering after the parse still materialises every seeded row first - which is precisely how a 1.1 GB
-    // usage_events.csv exhausted the heap at the end of a fourteen-minute run. The comparison rule is unchanged
-    // and documented there: lexicographic against psql's own rendering, unreadable dates kept and named.
+    // ------------------------------------------------------------------ capture artefacts
 
-    private static void populations(Report report, int clients, int ledger, int dispatches) {
-        report.populations.put("client_requests", clients);
-        report.populations.put("ledger_rows", ledger);
-        report.populations.put("provider_attempts", dispatches);
+    /**
+     * Defence in depth behind the driver's own capture gate. The driver decides whether teardown may happen; this
+     * refuses to reconcile evidence that does not say it was captured completely under one snapshot.
+     */
+    static void checkCaptureArtifacts(Path capture, Report report) {
+        Path manifest = capture.resolve("manifest.txt");
+        if (!Files.isRegularFile(manifest)) {
+            report.inputProblems.add("capture/manifest.txt is absent - capture completeness cannot be established");
+        } else {
+            try {
+                String snapshot = null;
+                String status = null;
+                for (String line : Files.readAllLines(manifest)) {
+                    String t = line.trim();
+                    if (t.startsWith("snapshot:")) snapshot = t.substring("snapshot:".length()).trim();
+                    if (t.startsWith("capture status:")) status = t.substring("capture status:".length()).trim();
+                }
+                if (blank(snapshot) || snapshot.startsWith("NOT EXPORTED")) {
+                    report.inputProblems.add("no shared snapshot was exported: the CSVs were independently timed and "
+                            + "may disagree across the join (" + orNone(snapshot) + ")");
+                }
+                if (status == null || !status.equals("COMPLETE")) {
+                    report.inputProblems.add("capture status is not COMPLETE: " + orNone(status));
+                }
+            } catch (IOException e) {
+                report.inputProblems.add("capture/manifest.txt is unreadable: " + e);
+            }
+        }
+        Path dump = capture.resolve("pointsman.dump");
+        Path sum = capture.resolve("pointsman.dump.sha256");
+        try {
+            if (!Files.isRegularFile(dump) || Files.size(dump) == 0) {
+                report.inputProblems.add("pointsman.dump is absent or empty - the archival snapshot was not retained");
+            } else if (!Files.isRegularFile(sum)) {
+                report.inputProblems.add("pointsman.dump.sha256 is absent - the dump's integrity cannot be checked");
+            } else {
+                String recorded = Files.readString(sum).trim().split("\\s+")[0];
+                String actual = sha256(dump);
+                if (!recorded.equalsIgnoreCase(actual)) {
+                    report.inputProblems.add("pointsman.dump does not match its recorded sha256 (" + recorded
+                            + " recorded, " + actual + " actual)");
+                }
+            }
+        } catch (Exception e) {
+            report.inputProblems.add("the dump could not be verified: " + e);
+        }
+    }
+
+    static String sha256(Path file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) digest.update(buf, 0, n);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    // ------------------------------------------------------------------ seed provenance
+
+    /** {@code maxDispatchIdAfterSeed} is -1 when the manifest predates dispatch boundaries. */
+    record SeedManifest(String marker, long rows, long maxIdAfterSeed, long maxDispatchIdAfterSeed) { }
+
+    /**
+     * {@code seed-manifest.txt}, written by the seed itself after it completes: {@code marker=}, {@code rows=},
+     * {@code max_id_after_seed=}. Absent means the run carries no seed evidence, not that nothing was seeded.
+     */
+    static SeedManifest readSeedManifest(Path evidence, Report report) {
+        Path file = evidence.resolve("seed-manifest.txt");
+        if (!Files.isRegularFile(file)) return null;
+        Map<String, String> kv = new LinkedHashMap<>();
+        try {
+            for (String line : Files.readAllLines(file)) {
+                int eq = line.indexOf('=');
+                if (eq > 0) kv.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+            }
+        } catch (IOException e) {
+            report.inputProblems.add("seed-manifest.txt is unreadable: " + e);
+            return null;
+        }
+        try {
+            return new SeedManifest(kv.getOrDefault("marker", ""), Long.parseLong(kv.get("rows")),
+                    Long.parseLong(kv.get("max_id_after_seed")),
+                    Long.parseLong(kv.getOrDefault("max_dispatch_id_after_seed", "-1")));
+        } catch (Exception e) {
+            report.inputProblems.add("seed-manifest.txt is malformed (need marker, rows, max_id_after_seed): " + kv);
+            return null;
+        }
+    }
+
+    private static List<Map<String, String>> separateSeed(List<Map<String, String>> scoped, String marker,
+                                                          SeedManifest seed, long markedTotal, Report report) {
+        report.declare("seeded_ledger_row", NOTE);
+        List<Map<String, String>> run = new ArrayList<>();
+        long markedInScope = 0;
+        for (Map<String, String> row : scoped) {
+            if (!blank(marker) && marker.equals(val(row, "trace_id"))) {
+                markedInScope++;
+                report.add("seeded_ledger_row", NOTE, val(row, "event_id"));
+                report.countIn("ledger_rows_seeded");
+                continue;
+            }
+            run.add(row);
+        }
+        if (seed != null) {
+            if (markedInScope > 0) {
+                report.inputProblems.add(markedInScope + " seed-marked rows lie above the manifest's id boundary "
+                        + seed.maxIdAfterSeed() + ": the boundary was not taken after seeding completed");
+            }
+            if (markedTotal != seed.rows()) {
+                report.inputProblems.add("the seed manifest declares " + seed.rows() + " rows but the retained ledger "
+                        + "carries " + markedTotal + " rows with the seed marker");
+            }
+        }
+        return run;
     }
 
     // ------------------------------------------------------------------ per-attempt rules (V52 / V53)
@@ -246,7 +449,6 @@ public final class Reconciler {
             else if (outcome.equals("ESTIMATED")) report.addMoney("attempt_cost_estimated", cost);
             else if (outcome.equals("ERROR_RESPONSE")) report.addMoney("attempt_cost_error_response", cost);
         }
-        // Retries and fallback hops are NORMAL, not a finding. Recorded so the attempt population is legible.
         attemptsPerRequest.forEach((requestId, n) -> {
             if (n > 1) report.add("request_with_multiple_attempts", NOTE, requestId + " attempts=" + n);
         });
@@ -290,20 +492,12 @@ public final class Reconciler {
                     report.add("unsettled_row_refunded_to_zero", VIOLATION, key);
                 }
             }
-            // A SEEDED row is not this run's spend. The fault profile inserts millions of synthetic rows
-            // DIRECTLY, and their created_at is
-            //     date_trunc('month', now()) + random() * (now() - date_trunc('month', now()))
-            // so a fraction of them carry timestamps inside the measured window - seeding runs for minutes
-            // after the run starts, and `now()` advances with it. NO timestamp boundary can separate them:
-            // the seed deliberately writes rows at every instant up to and including the present. It took
-            // five wrong explanations to notice that, including one filed as a gateway accounting defect.
-            // The discriminator is structural instead: a seeded row was never served, so it carries no
-            // request identity AND no client status. A row with a status was served and still counts.
-            if (seeded(r)) {
-                report.countIn("ledger_rows_seeded");
+            if (blank(val(r, "client_request_id"))) {
+                // Charged spend nobody can attribute is kept OUT of the attributed totals and reported on its own;
+                // folding it into observed spend is how an unidentified charge becomes invisible.
+                report.addMoney("ledger_spend_unidentified", cost);
                 continue;
             }
-            // Spend is the sum over UPSTREAM rows; delivery counts are the sum over all rows (V48).
             if (origin.equals("UPSTREAM")) {
                 if (provenance.equals("OBSERVED")) report.addMoney("ledger_spend_observed", cost);
                 else if (provenance.equals("ESTIMATED")) report.addMoney("ledger_spend_estimated", cost);
@@ -316,16 +510,9 @@ public final class Reconciler {
         }
     }
 
-    /**
-     * Two settlements of ONE physical attempt, and two ledger rows for one client request.
-     *
-     * <p>Only UPSTREAM rows are grouped by attempt. A COALESCED follower carries its LEADER's attempt id by design
-     * and settles nothing; counting those together would invent a duplicate for every coalesced request. Several
-     * rows referencing one attempt are therefore NOT in themselves duplicate settlement.
-     */
-    private static void checkSettlementUniqueness(List<Map<String, String>> ledger,
-                                                  Map<String, List<Map<String, String>>> dispatchById,
-                                                  Report report) {
+    /** Two settlements of ONE physical attempt (UPSTREAM only - a COALESCED follower names its leader's attempt by
+     *  design), and two ledger rows for one client request. */
+    private static void checkSettlementUniqueness(List<Map<String, String>> ledger, Report report) {
         report.declare("duplicate_settlement", VIOLATION);
         report.declare("duplicate_ledger_row_for_one_client_request", VIOLATION);
         report.declare("attempt_referenced_by_several_rows", NOTE);
@@ -361,47 +548,112 @@ public final class Reconciler {
         });
     }
 
+    // ------------------------------------------------------------------ the charging relationship per attempt
+
+    /**
+     * What a settlement must agree with, attempt by attempt. Aggregate equality is deliberately NOT asserted: retries,
+     * failed hops and cancellations make request totals and attempt totals legitimately differ. But the attempt a row
+     * names is the attempt it settles, and for that pair the documented rules are concrete:
+     * <ul>
+     *   <li>OBSERVED row settling an OBSERVED attempt, or ESTIMATED settling ESTIMATED: the same cost.</li>
+     *   <li>No charge for an attempt proven NOT_SENT - it never left the gateway.</li>
+     *   <li>No OBSERVED charge for an UNKNOWN attempt - nothing was observed; an unsettled stream is ESTIMATED.</li>
+     *   <li>An UPSTREAM row names an attempt of its OWN request.</li>
+     * </ul>
+     */
+    private static void checkChargingRelationships(List<Map<String, String>> ledger,
+                                                   Map<String, List<Map<String, String>>> dispatchById,
+                                                   JournalState journal, Report report) {
+        report.declare("settled_cost_differs_from_attempt", VIOLATION);
+        report.declare("charged_for_not_sent_attempt", VIOLATION);
+        report.declare("observed_charge_for_unobserved_attempt", VIOLATION);
+        report.declare("settlement_names_another_requests_attempt", VIOLATION);
+        report.declare("ledger_row_names_unknown_attempt", UNEXPLAINED);
+        report.declare("ledger_row_attempt_deferred", NOTE);
+
+        for (Map<String, String> r : ledger) {
+            if (!val(r, "origin").equals("UPSTREAM")) continue;
+            String attempt = val(r, "attempt_id");
+            if (blank(attempt)) continue;
+            String key = val(r, "event_id");
+            List<Map<String, String>> found = dispatchById.get(attempt);
+            if (found == null || found.isEmpty()) {
+                if (journal.pendingDispatchIds.contains(attempt)) {
+                    report.add("ledger_row_attempt_deferred", NOTE, key + " attempt=" + attempt + " (dispatch record in journal)");
+                } else {
+                    report.add("ledger_row_names_unknown_attempt", UNEXPLAINED, key + " attempt=" + attempt);
+                }
+                continue;
+            }
+            Map<String, String> d = found.get(0);
+            String rowRequest = val(r, "request_id");
+            if (!blank(rowRequest) && !rowRequest.equals(val(d, "request_id"))) {
+                report.add("settlement_names_another_requests_attempt", VIOLATION,
+                        key + " request=" + rowRequest + " attempt=" + attempt + " belongs to " + val(d, "request_id"));
+            }
+            String outcome = val(d, "outcome");
+            String provenance = val(r, "usage_provenance");
+            BigDecimal rowCost = cost(val(r, "cost_usd"), key, report);
+            BigDecimal attemptCost = cost(val(d, "cost_usd"), attempt, report);
+            if (outcome.equals("NOT_SENT") && charged(rowCost)) {
+                report.add("charged_for_not_sent_attempt", VIOLATION, key + " attempt=" + attempt + " cost=" + rowCost);
+            }
+            if (outcome.equals("UNKNOWN") && provenance.equals("OBSERVED") && charged(rowCost)) {
+                report.add("observed_charge_for_unobserved_attempt", VIOLATION,
+                        key + " attempt=" + attempt + " cost=" + rowCost);
+            }
+            if (provenance.equals(outcome) && (outcome.equals("OBSERVED") || outcome.equals("ESTIMATED"))) {
+                BigDecimal a = rowCost == null ? BigDecimal.ZERO : rowCost;
+                BigDecimal b = attemptCost == null ? BigDecimal.ZERO : attemptCost;
+                if (a.compareTo(b) != 0) {
+                    report.add("settled_cost_differs_from_attempt", VIOLATION,
+                            key + " attempt=" + attempt + " " + outcome + " ledger=" + a.toPlainString()
+                                    + " attempt=" + b.toPlainString());
+                } else {
+                    report.countIn("settled_pairs_matching");
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ the joins
 
     private static void joinAttemptsToLedger(List<Map<String, String>> dispatches,
-                                             List<Map<String, String>> ledger,
                                              Map<String, List<Map<String, String>>> ledgerByRequestId,
-                                             Map<String, List<Map<String, String>>> dispatchById,
-                                             Report report) {
-        report.declare("attempt_unaccounted_in_captured_evidence", UNMATCHED);
-        report.declare("ledger_row_names_unknown_attempt", UNMATCHED);
+                                             JournalState journal, Report report) {
+        report.declare("attempt_without_settlement", VIOLATION);
+        report.declare("attempt_settlement_deferred", NOTE);
 
         for (Map<String, String> d : dispatches) {
             String requestId = val(d, "request_id");
             String outcome = val(d, "outcome");
             if (!REACHED_OR_MAY_HAVE.contains(outcome)) continue;   // NOT_SENT owes the ledger nothing
-            if (!ledgerByRequestId.containsKey(requestId)) {
-                // The REQUEST has no row at all. Not "every attempt needs a row" - retries share one row.
-                report.add("attempt_unaccounted_in_captured_evidence", UNMATCHED,
-                        val(d, "dispatch_id") + " request=" + requestId + " outcome=" + outcome
-                                + " cost=" + orNone(val(d, "cost_usd")));
-            }
-        }
-        if (dispatches.isEmpty()) return;   // nothing captured: do not declare every attempt_id unknown
-        for (Map<String, String> r : ledger) {
-            String attempt = val(r, "attempt_id");
-            if (blank(attempt)) continue;
-            if (!dispatchById.containsKey(attempt)) {
-                report.add("ledger_row_names_unknown_attempt", UNMATCHED, val(r, "event_id") + " attempt=" + attempt);
+            if (ledgerByRequestId.containsKey(requestId)) continue;
+            // The REQUEST has no row. Not "every attempt needs a row" - retries share one - but a request that
+            // dispatched always writes one: a success row, a failure row, or an unsettled-stream row.
+            if (journal.pendingRequestIds.contains(requestId)) {
+                report.add("attempt_settlement_deferred", NOTE, val(d, "dispatch_id") + " request=" + requestId
+                        + " (request settlement durably in a replica journal)");
+            } else {
+                report.add("attempt_without_settlement", VIOLATION, val(d, "dispatch_id") + " request=" + requestId
+                        + " outcome=" + outcome + " cost=" + orNone(val(d, "cost_usd"))
+                        + " (no ledger row and no pending journal record)");
             }
         }
     }
 
-    private static void joinClientsToLedger(List<Map<String, String>> clients,
-                                            List<Map<String, String>> ledger,
+    private static void joinClientsToLedger(List<Map<String, String>> clients, List<Map<String, String>> ledger,
                                             Map<String, List<Map<String, String>>> ledgerByClientId,
                                             Map<String, List<Map<String, String>>> dispatchByRequestId,
-                                            Report report) {
-        report.declare("client_request_with_no_ledger_row", UNMATCHED);
-        report.declare("ledger_row_with_no_client_request", UNMATCHED);
-        report.declare("client_id_not_echoed", UNMATCHED);
-        report.declare("ledger_row_without_client_request_id", NOTE);
-        report.declare("seeded_ledger_row", NOTE);
+                                            JournalState journal, Options options, Report report) {
+        report.declare("served_request_without_settlement", VIOLATION);
+        report.declare("client_request_without_settlement", UNEXPLAINED);
+        report.declare("refused_before_admission", NOTE);
+        report.declare("client_settlement_deferred", NOTE);
+        report.declare("client_id_not_echoed", UNEXPLAINED);
+        report.declare("client_id_not_echoed_no_response", NOTE);
+        report.declare("ledger_row_with_no_client_request", UNEXPLAINED);
+        report.declare("unidentified_ledger_row", UNEXPLAINED);
         report.declare("abandoned_client_with_charged_attempt", NOTE);
 
         Set<String> clientIds = new LinkedHashSet<>();
@@ -410,15 +662,26 @@ public final class Reconciler {
         for (Map<String, String> c : clients) {
             String id = val(c, "client_request_id");
             String status = val(c, "http_status");
+            String code = val(c, "error_code");
             if (!val(c, "id_echoed").equals("yes")) {
-                // No echo means the gateway may never have seen this id - or never received the request at all.
-                // A client that started sending is not evidence the gateway received it.
-                report.add("client_id_not_echoed", UNMATCHED, id + " status=" + status);
+                // A response always carries the echo (the correlation filter runs first, shed responses included),
+                // so a missing echo on a response is a broken join key. With no response there was nothing to echo.
+                if (status.equals("-1")) report.add("client_id_not_echoed_no_response", NOTE, id);
+                else report.add("client_id_not_echoed", UNEXPLAINED, id + " status=" + status);
             }
             List<Map<String, String>> rows = ledgerByClientId.get(id);
             if (rows == null || rows.isEmpty()) {
-                report.add("client_request_with_no_ledger_row", UNMATCHED,
-                        id + " status=" + status + " error=" + orNone(val(c, "error_code")));
+                if (journal.pendingClientIds.contains(id)) {
+                    report.add("client_settlement_deferred", NOTE, id + " status=" + status);
+                } else if (status.startsWith("2")) {
+                    report.add("served_request_without_settlement", VIOLATION,
+                            id + " status=" + status + " (served, with no ledger row and no pending journal record)");
+                } else if (status.equals("503") && options.preAdmissionCodes().contains(code)) {
+                    report.add("refused_before_admission", NOTE, id + " error=" + code);
+                } else {
+                    report.add("client_request_without_settlement", UNEXPLAINED,
+                            id + " status=" + status + " error=" + orNone(code));
+                }
                 continue;
             }
             if (status.equals("-1")) {
@@ -429,8 +692,6 @@ public final class Reconciler {
                         if (charged(cost(val(d, "cost_usd"), val(d, "dispatch_id"), report))) attemptCharged = true;
                     }
                     if (rowCharged || attemptCharged) {
-                        // D-A5: the vendor began inference and bills for it. Legitimate, and recorded so it is
-                        // never mistaken for an unexplained charge.
                         report.add("abandoned_client_with_charged_attempt", NOTE,
                                 id + " event=" + val(row, "event_id") + " provenance=" + val(row, "usage_provenance")
                                         + " error_type=" + orNone(val(row, "error_type")));
@@ -439,32 +700,40 @@ public final class Reconciler {
             }
         }
 
-        if (clients.isEmpty()) return;   // no client side captured: every row would look orphaned, which is false
         for (Map<String, String> r : ledger) {
             String clientId = val(r, "client_request_id");
             if (blank(clientId)) {
-                if (seeded(r)) report.add("seeded_ledger_row", NOTE, val(r, "event_id"));
-                else report.add("ledger_row_without_client_request_id", NOTE, val(r, "event_id"));
-            } else if (!clientIds.contains(clientId)) {
-                report.add("ledger_row_with_no_client_request", UNMATCHED, val(r, "event_id") + " client=" + clientId);
+                // No explicit seed evidence names this row, and nothing else identifies it. It stays unknown.
+                report.add("unidentified_ledger_row", UNEXPLAINED, val(r, "event_id") + " cost=" + orNone(val(r, "cost_usd"))
+                        + " provenance=" + orNone(val(r, "usage_provenance")));
+            } else if (!clients.isEmpty() && !clientIds.contains(clientId)) {
+                report.add("ledger_row_with_no_client_request", UNEXPLAINED, val(r, "event_id") + " client=" + clientId);
             }
         }
     }
 
     // ------------------------------------------------------------------ journals: contents, not filenames
 
-    private static void readJournals(Path capture, List<Map<String, String>> ledger,
-                                     List<Map<String, String>> dispatches, Report report) {
+    /** What the replica journals still held at capture: settlements durably written and not yet delivered. */
+    static final class JournalState {
+        final Set<String> pendingRequestIds = new HashSet<>();
+        final Set<String> pendingClientIds = new HashSet<>();
+        final Set<String> pendingDispatchIds = new HashSet<>();
+    }
+
+    private static JournalState readJournals(Path capture, List<Map<String, String>> ledger,
+                                             List<Map<String, String>> dispatches, Report report) {
         report.declare("journal_pending_record", NOTE);
         report.declare("deferred_dispatch_settlement", NOTE);
         report.declare("deferred_request_settlement", NOTE);
         report.declare("journal_record_already_committed", NOTE);
         report.declare("journal_unsettled_intent", NOTE);
-        report.declare("journal_record_unmatched", UNMATCHED);
-        report.declare("journal_record_unreadable", UNMATCHED);
-        report.declare("journal_contents_not_captured", UNMATCHED);
+        report.declare("journal_record_unmatched", UNEXPLAINED);
+        report.declare("journal_record_unreadable", UNEXPLAINED);
+        report.declare("journal_contents_not_captured", UNEXPLAINED);
         report.declare("journal_not_captured", NOTE);
 
+        JournalState state = new JournalState();
         Set<String> eventIds = values(ledger, "event_id");
         Set<String> requestIds = values(ledger, "request_id");
         requestIds.addAll(values(dispatches, "request_id"));
@@ -473,7 +742,7 @@ public final class Reconciler {
         for (String replica : List.of("8080", "8081")) {
             Path copied = capture.resolve("journal-" + replica);
             if (Files.isDirectory(copied)) {
-                readJournalContents(copied, replica, eventIds, requestIds, dispatchIds, report);
+                readJournalContents(copied, replica, eventIds, requestIds, dispatchIds, state, report);
                 continue;
             }
             List<String> names = manifestNames(capture, replica);
@@ -482,19 +751,18 @@ public final class Reconciler {
                         "journal-" + replica + " (absent or unreadable - NOT a count of zero pending records)");
                 continue;
             }
-            // Names alone cannot establish usage, cost, settlement outcome or commitment. Count them, say so,
-            // and classify nothing.
             for (String name : names) {
                 if (isRecord(name)) report.add("journal_pending_record", NOTE, "journal-" + replica + "/" + name);
             }
-            report.add("journal_contents_not_captured", UNMATCHED,
+            report.add("journal_contents_not_captured", UNEXPLAINED,
                     "journal-" + replica + " kept only a manifest; settlement state cannot be established from"
                             + " filenames alone");
         }
+        return state;
     }
 
     private static void readJournalContents(Path dir, String replica, Set<String> eventIds, Set<String> requestIds,
-                                            Set<String> dispatchIds, Report report) {
+                                            Set<String> dispatchIds, JournalState state, Report report) {
         List<Path> files;
         try (var paths = Files.list(dir)) {
             files = paths.sorted().toList();
@@ -512,7 +780,7 @@ public final class Reconciler {
             try {
                 record = SoakScenario.JSON.readTree(Files.readAllBytes(file));
             } catch (Exception e) {
-                report.add("journal_record_unreadable", UNMATCHED, where + ": " + e.getClass().getSimpleName());
+                report.add("journal_record_unreadable", UNEXPLAINED, where + ": " + e.getClass().getSimpleName());
                 continue;
             }
             boolean dispatchRecord = name.endsWith(".dispatch.json") || name.endsWith(".dispatch.intent");
@@ -522,15 +790,14 @@ public final class Reconciler {
                 String dispatchId = text(record, "dispatchId");
                 if (blank(dispatchId)) dispatchId = segmentAfterFirstDot(name);
                 if (intent) {
-                    // Written and fsynced BEFORE the send, as UNKNOWN: a crash here recovers as a send that may
-                    // have been billed, never as a free one.
+                    state.pendingDispatchIds.add(dispatchId);
                     report.add("journal_unsettled_intent", NOTE, where + " dispatch=" + dispatchId
                             + " (unresolved; recovers as UNKNOWN)");
                 } else if (dispatchIds.contains(dispatchId)) {
-                    // Committed AND still on disk: the crash window between the database write and the unlink.
                     report.add("journal_record_already_committed", NOTE, where + " dispatch=" + dispatchId
                             + " (committed and awaiting unlink - NOT duplicate billing)");
                 } else {
+                    state.pendingDispatchIds.add(dispatchId);
                     report.add("deferred_dispatch_settlement", NOTE, where + " dispatch=" + dispatchId
                             + " cost=" + orNone(text(record, "costUsd")));
                     report.addMoney("journal_deferred_cost", cost(text(record, "costUsd"), where, report));
@@ -538,30 +805,37 @@ public final class Reconciler {
                 continue;
             }
 
-            // REQUEST-IDENTITY ALIASING, and why matching on eventId is still correct here.
-            // UsageEvent.journalIdentity(UUID) assigns eventId, and append()/beginRequest() call it with the
-            // REQUEST id - so for any row carrying a request identity, event_id == request_id, in this file and
-            // in the usage_events column alike, because it is one field on one object. That is why a journaled
-            // record's name can be a request id while write() bases the name on getEventId(). The aliasing is
-            // symmetric, so comparing against usage_events.event_id still separates committed from deferred;
-            // "correcting" this to requestId would report every committed record as a deferred settlement.
+            // REQUEST-IDENTITY ALIASING: UsageEvent.journalIdentity(UUID) assigns eventId from the REQUEST id, so
+            // event_id == request_id for request-carrying rows, in this file and in the usage_events column alike.
+            // Matching eventId against usage_events.event_id therefore separates committed from deferred.
             String eventId = text(record, "eventId");
             String requestId = text(record, "requestId");
+            String clientId = text(record, "clientRequestId");
             if (intent) {
+                pend(state, requestId, clientId, blank(requestId) ? stripSuffix(name) : "");
+                String attempt = text(record, "attemptId");
+                if (!blank(attempt)) state.pendingDispatchIds.add(attempt);
                 report.add("journal_unsettled_intent", NOTE, where
                         + " (request intent; recovers as one 503 accounting_interrupted row)");
             } else if (!blank(eventId) && eventIds.contains(eventId)) {
                 report.add("journal_record_already_committed", NOTE, where + " event=" + eventId
                         + " (committed and awaiting unlink - NOT duplicate billing)");
             } else if (!blank(eventId) || !blank(requestId)) {
+                pend(state, requestId, clientId, eventId);
                 report.add("deferred_request_settlement", NOTE, where + " event=" + orNone(eventId)
                         + " cost=" + orNone(text(record, "costUsd")));
                 report.addMoney("journal_deferred_cost", cost(text(record, "costUsd"), where, report));
             } else if (!requestIds.contains(stripSuffix(name)) && !dispatchIds.contains(stripSuffix(name))) {
-                report.add("journal_record_unmatched", UNMATCHED,
+                report.add("journal_record_unmatched", UNEXPLAINED,
                         where + " (carries no identity matching the retained evidence)");
             }
         }
+    }
+
+    private static void pend(JournalState state, String requestId, String clientId, String alias) {
+        if (!blank(requestId)) state.pendingRequestIds.add(requestId);
+        if (!blank(alias)) state.pendingRequestIds.add(alias);
+        if (!blank(clientId)) state.pendingClientIds.add(clientId);
     }
 
     private static boolean isRecord(String name) { return name.endsWith(".json") || name.endsWith(".intent"); }
@@ -597,11 +871,14 @@ public final class Reconciler {
 
     // ------------------------------------------------------------------ provider receipts
 
-    private static void readReceipts(Path capture, List<Map<String, String>> dispatches, Report report,
-                                     boolean required, long cap) {
+    private static void readReceipts(Path capture, List<Map<String, String>> dispatches, JournalState journal,
+                                     Report report, Options options) {
+        boolean required = options.requireReceipts();
         String level = required ? VIOLATION : NOTE;
-        report.declare("provider_requests_without_dispatch_row", UNMATCHED);
-        report.declare("dispatch_rows_never_received_by_provider", UNMATCHED);
+        report.declare("provider_requests_without_dispatch_row", UNEXPLAINED);
+        report.declare("receipt_dispatch_deferred", NOTE);
+        report.declare("answered_attempt_missing_receipt", VIOLATION);
+        report.declare("unknown_attempt_not_received", NOTE);
         report.declare("duplicate_dispatch_ids_at_provider", VIOLATION);
         report.declare("provider_requests_without_dispatch_header", level);
         report.declare("provider_receipts_truncated", level);
@@ -635,18 +912,17 @@ public final class Reconciler {
             if (blank(id)) headerless++;
             else received.add(id);
         }
-        report.populations.put("provider_receipts", received.size() + headerless);
+        report.populations.put("provider_receipts", (long) received.size() + headerless);
 
         if (headerless > 0) {
             report.add("provider_requests_without_dispatch_header", level,
                     headerless + " receipts carried no " + DISPATCH_HEADER + " and cannot be matched by identity");
         }
-        // A bounded journal silently discards the OLDEST entries, so a receipt count at or above the cap is not
-        // evidence of what arrived - it is evidence the record is incomplete.
         int total = received.size() + headerless;
-        if (cap > 0 && total >= cap) {
+        boolean truncated = options.receiptCap() > 0 && total >= options.receiptCap();
+        if (truncated) {
             report.add("provider_receipts_truncated", level,
-                    "journal held " + total + " entries at its cap of " + cap
+                    "journal held " + total + " entries at its cap of " + options.receiptCap()
                             + "; earlier attempts were discarded and cannot be reconciled");
         }
         Set<String> seen = new LinkedHashSet<>();
@@ -655,14 +931,21 @@ public final class Reconciler {
         }
         Set<String> recorded = values(dispatches, "dispatch_id");
         for (String id : seen) {
-            if (!recorded.contains(id)) report.add("provider_requests_without_dispatch_row", UNMATCHED, id);
+            if (recorded.contains(id)) continue;
+            if (journal.pendingDispatchIds.contains(id)) report.add("receipt_dispatch_deferred", NOTE, id);
+            else report.add("provider_requests_without_dispatch_row", UNEXPLAINED, id);
         }
+        if (truncated) return;   // a truncated journal cannot say what did NOT arrive; its truncation already counts
         for (Map<String, String> d : dispatches) {
-            // NOT_SENT legitimately has no receipt: it is proven never to have left.
-            if (!REACHED_OR_MAY_HAVE.contains(val(d, "outcome"))) continue;
+            String outcome = val(d, "outcome");
+            if (!REACHED_OR_MAY_HAVE.contains(outcome)) continue;   // NOT_SENT legitimately has no receipt
             String id = val(d, "dispatch_id");
-            if (!seen.contains(id)) {
-                report.add("dispatch_rows_never_received_by_provider", UNMATCHED, id + " outcome=" + val(d, "outcome"));
+            if (seen.contains(id)) continue;
+            if (ANSWERED.contains(outcome)) {
+                // The provider answered it, so the provider's own journal must hold it.
+                report.add("answered_attempt_missing_receipt", VIOLATION, id + " outcome=" + outcome);
+            } else {
+                report.add("unknown_attempt_not_received", NOTE, id + " (no answer observed; may never have arrived)");
             }
         }
     }
@@ -687,34 +970,36 @@ public final class Reconciler {
         out.append("RECONCILIATION of ").append(evidence).append('\n');
         out.append("client request -> usage_events.client_request_id -> request_id -> attempt_id"
                 + " == provider_dispatches.dispatch_id == ").append(DISPATCH_HEADER).append('\n');
-        out.append("ledger rows are NOT asserted to equal client 2xx, nor one row per attempt; the documented"
-                + " per-attempt lifecycle and charging rules are.\n");
+        out.append("VIOLATION and UNEXPLAINED both fail qualification; NOTE is explained by a documented rule.\n");
+        out.append("Not asserted: ledger rows == client 2xx, one row per attempt, aggregate spend == aggregate attempt"
+                + " cost. Asserted: each settled attempt's charging relationship.\n");
         out.append("provider receipts are ").append(requireReceipts ? "MANDATORY" : "not required")
-                .append(" for this profile.\n\n");
+                .append(" for this profile.\n");
+        out.append("SCOPE ").append(report.scope).append("\n\n");
 
         out.append("POPULATIONS (counted apart, never summed)\n");
         for (String bucket : List.of("client_requests", "ledger_rows", "ledger_rows_pre_existing",
                 "ledger_rows_seeded", "provider_attempts", "provider_attempts_pre_existing", "provider_receipts",
-                "ledger_upstream_rows", "ledger_coalesced_rows", "ledger_cache_rows")) {
+                "ledger_upstream_rows", "ledger_coalesced_rows", "ledger_cache_rows", "settled_pairs_matching")) {
             out.append(String.format("  %-38s %8d%n", bucket, report.population(bucket)));
         }
         out.append('\n');
 
-        out.append("MONEY (estimates, unknowns and deferred amounts kept separate from observed spend)\n");
-        for (String bucket : List.of("ledger_spend_observed", "ledger_spend_estimated", "attempt_cost_observed",
-                "attempt_cost_estimated", "attempt_cost_error_response", "journal_deferred_cost")) {
+        out.append("MONEY (estimates, unknowns, unidentified and deferred amounts kept apart)\n");
+        for (String bucket : List.of("ledger_spend_observed", "ledger_spend_estimated", "ledger_spend_unidentified",
+                "attempt_cost_observed", "attempt_cost_estimated", "attempt_cost_error_response",
+                "journal_deferred_cost")) {
             out.append(String.format("  %-38s %s%n", bucket, report.money(bucket).toPlainString()));
         }
         out.append("  unresolved attempts (UNKNOWN, may have been billed): ")
-                .append(report.count("attempt_usage_unresolved")).append('\n');
-        out.append("  NOTE: UNKNOWN attempts carry no usage by constraint; that is unresolved, not zero cost.\n\n");
+                .append(report.count("attempt_usage_unresolved")).append("\n\n");
 
         if (!report.inputProblems.isEmpty()) {
             out.append("INPUTS MISSING OR MALFORMED - the categories below are not exhaustive:\n");
             for (String p : report.inputProblems) out.append("  - ").append(p).append('\n');
             out.append('\n');
         }
-        for (String level : List.of(VIOLATION, UNMATCHED, NOTE)) {
+        for (String level : List.of(VIOLATION, UNEXPLAINED, NOTE)) {
             out.append(level).append("S\n");
             List<String> names = new ArrayList<>(report.categories());
             names.sort(Comparator.naturalOrder());
@@ -729,46 +1014,77 @@ public final class Reconciler {
             }
             out.append('\n');
         }
-        out.append(String.format("SUMMARY violations=%d unmatched=%d notes=%d receipts_captured=%s%n",
-                report.total(VIOLATION), report.total(UNMATCHED), report.total(NOTE), report.receiptsCaptured));
-        out.append("VERDICT ").append(!report.inputProblems.isEmpty() ? "INCOMPLETE"
-                : report.hasViolations() ? "RULES BROKEN" : "NO RULE VIOLATIONS").append('\n');
+        out.append(String.format("SUMMARY violations=%d unexplained=%d notes=%d receipts_captured=%s%n",
+                report.total(VIOLATION), report.total(UNEXPLAINED), report.total(NOTE), report.receiptsCaptured));
+        out.append("VERDICT ").append(report.verdict()).append('\n');
         return out.toString();
     }
 
-    // ------------------------------------------------------------------ csv + helpers
+    // ------------------------------------------------------------------ csv + scoping
 
-    static List<Map<String, String>> readTable(Path path, List<String> required, Report report) {
-        return readTable(path, required, report, "", null, null);
+    enum Placement { IN, BEFORE, UNREADABLE }
+
+    /** Decides, per row, whether it belongs to the run. {@code column} must exist in the header. */
+    interface RowScope {
+        String column();
+        Placement place(Map<String, String> row);
     }
 
-    /** Rows retained before the reader refuses to hold more. Scoped runs stay far below it; an unscoped run over
-     *  a seeded ledger hits it, and is told to scope itself rather than dying. Not final: a safety net nothing
-     *  can reach is a safety net nothing has tested. */
+    static final RowScope ALL = new RowScope() {
+        public String column() { return null; }
+        public Placement place(Map<String, String> row) { return Placement.IN; }
+    };
+
+    /** Lexicographic against psql's rendering: "2026-09-16 14:03:46.221189+00" >= "2026-09-16 14:03:46". */
+    static RowScope timeScope(String since, String column) {
+        return new RowScope() {
+            public String column() { return column; }
+            public Placement place(Map<String, String> row) {
+                String at = val(row, column);
+                if (blank(at) || at.length() < since.length()) return Placement.UNREADABLE;
+                return at.compareTo(since) >= 0 ? Placement.IN : Placement.BEFORE;
+            }
+        };
+    }
+
+    /** Rows with id strictly above a boundary captured after seeding completed. */
+    static RowScope idScope(long maxId) {
+        return new RowScope() {
+            public String column() { return "id"; }
+            public Placement place(Map<String, String> row) {
+                try {
+                    return Long.parseLong(val(row, "id")) > maxId ? Placement.IN : Placement.BEFORE;
+                } catch (NumberFormatException e) {
+                    return Placement.UNREADABLE;
+                }
+            }
+        };
+    }
+
+    static List<Map<String, String>> readTable(Path path, List<String> required, Report report) {
+        return readTable(path, required, report, ALL, null, null);
+    }
+
+    /** Rows retained before the reader refuses to hold more. Not final: a safety net nothing can reach is a
+     *  safety net nothing has tested. */
     static int MAX_RETAINED_ROWS = Integer.parseInt(SoakScenario.env("RECONCILE_MAX_ROWS", "1000000"));
 
     /**
-     * Streams the file and keeps only what this run is about.
-     *
-     * <p>The previous version read the whole file into a String and parsed that into a second full copy. At
-     * twenty thousand rows it was fine. At five million - a 1.1 GB usage_events.csv - it died with an
-     * OutOfMemoryError AFTER a fourteen-minute run had produced the evidence, which is the worst possible moment
-     * to discover a memory bug. Scoping could not save it either: the filter ran after the parse, so every
-     * seeded row was materialised before being discarded.
-     *
-     * <p>Now the record is built, tested against the window, and dropped if it is not ours. Only the run's own
-     * rows are ever held.
+     * Streams the file and keeps only what this run is about: each record is built, placed by the scope, and
+     * dropped if it precedes the run. Reading a 1.1 GB usage_events.csv whole once killed a reproduction with an
+     * OutOfMemoryError at its very last step. {@code everyRow} sees every well-formed record, retained or not.
      */
-    static List<Map<String, String>> readTable(Path path, List<String> required, Report report,
-                                               String since, String timeColumn, String what) {
-        if (what != null) report.declare(what + "_timestamp_unreadable", UNMATCHED);
+    static List<Map<String, String>> readTable(Path path, List<String> required, Report report, RowScope scope,
+                                               String what, Consumer<Map<String, String>> everyRow) {
+        if (what != null) report.declare(what + "_scope_unreadable", UNEXPLAINED);
         if (!Files.isRegularFile(path)) {
             report.inputProblems.add(path.getFileName() + " is absent (" + path + ") - not a count of zero rows");
             return List.of();
         }
         List<Map<String, String>> table = new ArrayList<>();
         List<String> header = new ArrayList<>();
-        long[] counters = new long[3];   // 0 = records seen, 1 = pre-existing, 2 = refused for capacity
+        long[] counters = new long[4];   // 0 records, 1 before scope, 2 refused for capacity, 3 malformed
+        boolean[] usable = {true};
         try {
             streamCsv(path, row -> {
                 counters[0]++;
@@ -778,33 +1094,35 @@ public final class Reconciler {
                         if (!header.contains(column)) {
                             report.inputProblems.add(path.getFileName() + " has no column '" + column
                                     + "'; header=" + header);
+                            usable[0] = false;
                         }
+                    }
+                    if (scope.column() != null && !header.contains(scope.column())) {
+                        report.inputProblems.add(path.getFileName() + " cannot be scoped: no column '"
+                                + scope.column() + "'");
+                        usable[0] = false;
                     }
                     return;
                 }
+                if (!usable[0]) return;   // a file without its columns is not read as if it had them
                 if (row.size() == 1 && row.get(0).isEmpty()) return;
                 if (row.size() != header.size()) {
-                    // A short or long record means the file is not what it claims; pairing it by name would
-                    // quietly attach values to the wrong columns.
-                    report.inputProblems.add(path.getFileName() + " record " + counters[0] + " has " + row.size()
-                            + " fields, header has " + header.size());
+                    if (counters[3]++ < 20) {
+                        report.inputProblems.add(path.getFileName() + " record " + counters[0] + " has " + row.size()
+                                + " fields, header has " + header.size());
+                    }
                     return;
                 }
                 Map<String, String> map = new LinkedHashMap<>();
                 for (int c = 0; c < header.size(); c++) map.put(header.get(c), row.get(c));
+                if (everyRow != null) everyRow.accept(map);
 
-                if (!blank(since) && timeColumn != null) {
-                    String at = val(map, timeColumn);
-                    if (blank(at) || at.length() < since.length()) {
-                        // Kept, not dropped: an unreadable date is an evidence problem, and discarding it would
-                        // quietly shrink the population the whole report is about.
-                        report.add(what + "_timestamp_unreadable", UNMATCHED,
-                                val(map, "ledger".equals(what) ? "event_id" : "dispatch_id")
-                                        + " " + timeColumn + "=" + orNone(at));
-                    } else if (at.compareTo(since) < 0) {
-                        counters[1]++;
-                        return;
-                    }
+                switch (scope.place(map)) {
+                    case BEFORE -> { counters[1]++; return; }
+                    case UNREADABLE -> report.add(what + "_scope_unreadable", UNEXPLAINED,
+                            val(map, "ledger".equals(what) ? "event_id" : "dispatch_id") + " "
+                                    + scope.column() + "=" + orNone(val(map, scope.column())));
+                    case IN -> { }
                 }
                 if (table.size() >= MAX_RETAINED_ROWS) {
                     counters[2]++;
@@ -820,24 +1138,26 @@ public final class Reconciler {
             report.inputProblems.add(path.getFileName() + " is empty (not even a header)");
             return List.of();
         }
+        if (counters[3] > 20) {
+            report.inputProblems.add(path.getFileName() + ": " + counters[3] + " malformed records in total");
+        }
         if (what != null) {
             report.populations.put("ledger".equals(what) ? "ledger_rows_pre_existing" : "provider_attempts_pre_existing",
-                    (int) Math.min(Integer.MAX_VALUE, counters[1]));
+                    counters[1]);
         }
         if (counters[2] > 0) {
             report.inputProblems.add(path.getFileName() + " holds more rows than this reader will retain ("
-                    + counters[2] + " beyond " + MAX_RETAINED_ROWS + "): scope the run with RECONCILE_SINCE, or "
-                    + "raise RECONCILE_MAX_ROWS deliberately. The report below covers only the retained rows.");
+                    + counters[2] + " beyond " + MAX_RETAINED_ROWS + "): scope the run, or raise RECONCILE_MAX_ROWS "
+                    + "deliberately. The report below covers only the retained rows.");
         }
         return table;
     }
 
     /**
-     * RFC4180 over a stream, emitting one record at a time so nothing larger than a single record is ever held.
-     * psql quotes any field containing a comma, a quote or a NEWLINE, so records are not lines and a readLine
-     * loop would split them in the wrong places.
+     * RFC4180 over a stream, one record at a time. psql quotes any field containing a comma, a quote or a NEWLINE,
+     * so records are not lines.
      */
-    static void streamCsv(Path path, java.util.function.Consumer<List<String>> sink) throws IOException {
+    static void streamCsv(Path path, Consumer<List<String>> sink) throws IOException {
         char[] buf = new char[1 << 16];
         List<String> row = new ArrayList<>();
         StringBuilder field = new StringBuilder();
@@ -852,7 +1172,6 @@ public final class Reconciler {
                         pendingQuote = false;
                         if (ch == '"') { field.append('"'); continue; }
                         quoted = false;
-                        // fall through: this character still needs its normal handling
                     }
                     if (quoted) {
                         if (ch == '"') pendingQuote = true;
@@ -881,7 +1200,7 @@ public final class Reconciler {
         }
     }
 
-    /** RFC4180: psql quotes any field holding a comma, a quote or a newline - an error_class routinely does. */
+    /** RFC4180 over a whole string. */
     static List<List<String>> parseCsv(String text) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
@@ -930,15 +1249,6 @@ public final class Reconciler {
         return v == null || v.isNull() ? "" : v.asText("");
     }
 
-    /**
-     * A row the harness INSERTED rather than the gateway served: no request identity and no client status.
-     * Deliberately conservative - a row carrying a status was served by something and is never written off as
-     * seed, so this category cannot swallow a real unidentified delivery.
-     */
-    private static boolean seeded(Map<String, String> row) {
-        return blank(val(row, "request_id")) && blank(val(row, "status")) && blank(val(row, "attempt_id"));
-    }
-
     static String val(Map<String, String> row, String column) {
         String v = row.get(column);
         return v == null ? "" : v.trim();
@@ -960,7 +1270,7 @@ public final class Reconciler {
 
     private static boolean charged(BigDecimal cost) { return cost != null && cost.signum() > 0; }
 
-    private static long number(String raw) {
+    static long number(String raw) {
         if (blank(raw)) return 0L;
         try {
             return Long.parseLong(raw.trim());

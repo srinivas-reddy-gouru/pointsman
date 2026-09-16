@@ -160,8 +160,10 @@ check_verdict "acceptance: nonzero exit is never a pass"             3 "TERMINAL
 # prove is the half that decides the run: finish() turning those codes into a verdict. A wrapper with correct
 # exit codes and a driver that ignores them is the same defect as the sequencer that accepted any child exiting
 # zero - the gate exists, and nothing consults it.
-# shellcheck disable=SC1090
-. <(awk '/^reconcile_evidence\(\) \{/,/^\}/' "$SRC")
+# reconcile_evidence and the capture gate live in the shared library both drivers source, so this sources the same
+# text the drivers run rather than a copy of it.
+# shellcheck disable=SC1091
+. ./evidence-capture.sh
 probe_reconcile() {   # $1 = the exit code a stubbed reconcile.sh returns; prints the resulting reconcile_problem
   local d out; d="$(mktemp -d)"
   printf '#!/bin/sh\nexit %s\n' "$1" > "$d/reconcile.sh"; chmod +x "$d/reconcile.sh"
@@ -187,6 +189,109 @@ else
   failures=$((failures + 1))
 fi
 rm -rf "$canary_d"
+
+# ── the samples.csv layout the gates read BY POSITION ─────────────────────────────────────────────────────────
+# The gates above take their columns by number, and their fixtures were written by hand against the same numbers -
+# so when the driver's header gained two columns inside each replica block, gates and fixtures still agreed with
+# each other while the real file had moved: "seen" at column 15 became a gauge value. This reads the header the
+# DRIVER actually writes and checks every position the gates depend on, so the layout cannot drift unnoticed.
+real_hdr="$(grep -m1 'echo "time,marker' "$SRC" | sed 's/^[^"]*"//; s/".*$//')"
+check_col() {   # check_col <position> <name the gates assume>
+  local got; got="$(printf '%s\n' "$real_hdr" | cut -d, -f"$1")"
+  if [ "$got" = "$2" ]; then note "samples layout: column $1 is $2" "ok"
+  else note "samples layout: column $1 is $2" "FAIL - the driver writes '$got' there"; failures=$((failures + 1)); fi
+}
+check_col 6 cache_evicted_keys
+check_col 7 gw8080_pending;  check_col 11 gw8080_writes;  check_col 12 gw8080_documents
+check_col 13 gw8080_reason;  check_col 14 gw8080_maxdocs; check_col 15 gw8080_seen
+check_col 16 gw8081_pending; check_col 20 gw8081_writes;  check_col 21 gw8081_documents
+check_col 22 gw8081_reason;  check_col 23 gw8081_maxdocs; check_col 24 gw8081_seen
+if [ "$(printf '%s\n' "$real_hdr" | cut -d, -f1-24)" = "$HDR" ]; then
+  note "samples layout: the fixtures' header is the driver's first 24 columns" "ok"
+else
+  note "samples layout: the fixtures' header is the driver's first 24 columns" "FAIL - fixtures and driver disagree"
+  failures=$((failures + 1))
+fi
+
+# ── the evidence capture gate (review of 16 September) ───────────────────────────────────────────────────────
+# Four defects, each of which let a run destroy or misread its only evidence and still pass: psql status lines
+# (BEGIN, SET) written ahead of the CSV header; a failed dump overlooked because the CSVs were readable; a
+# snapshot that silently fell back to independently timed exports; journal copy errors sent to /dev/null. These
+# drive the SHIPPED capture_evidence against a stubbed database, so they test the text that runs.
+
+csv_fixture() { local f; f="$(mktemp)"; printf '%b' "$1" > "$f"; printf '%s' "$f"; }
+f="$(csv_fixture 'BEGIN\nSET\nevent_id,request_id\n1,2\n')"
+if csv_header_ok "$f" event_id; then note "capture: BEGIN/SET ahead of the header is refused" "FAIL - accepted"; failures=$((failures + 1))
+else note "capture: BEGIN/SET ahead of the header is refused" "ok (caught)"; fi
+f="$(csv_fixture 'id,event_id,request_id\n1,E1,R1\n')"
+if csv_header_ok "$f" event_id; then note "capture: a real header naming its join column is accepted" "ok"
+else note "capture: a real header naming its join column is accepted" "FAIL - rejected"; failures=$((failures + 1)); fi
+f="$(csv_fixture 'id,request_id\n1,R1\n')"
+if csv_header_ok "$f" event_id; then note "capture: a header missing its join column is refused" "FAIL - accepted"; failures=$((failures + 1))
+else note "capture: a header missing its join column is refused" "ok (caught)"; fi
+f="$(csv_fixture 'COPY 5\n')"
+if csv_looks_like_header "$f"; then note "capture: a bare command tag is not a header" "FAIL - accepted"; failures=$((failures + 1))
+else note "capture: a bare command tag is not a header" "ok (caught)"; fi
+
+probe_capture() {   # probe_capture <scenario> <journals required|off>  ->  "<capture_problem>|<manifest status line>"
+  local tmp; tmp="$(mktemp -d)"
+  (
+    cd "$tmp" || exit 1
+    SCEN="$1"; EVIDENCE="$tmp/ev"; STATUS="$tmp/ev/status"; PROJECT=stub; mkdir -p "$EVIDENCE"
+    CAPTURE_RECEIPTS=required; CAPTURE_JOURNALS="$2"; CAPTURE_COUNTER_KEYS=off
+    if [ "$2" = required ] && [ "$SCEN" != nojournals ]; then
+      mkdir -p out/journal-8080 out/journal-8081; echo '{}' > out/journal-8080/R1.json
+    fi
+    stamp() { echo 2026-09-16T00:00:00Z; }
+    sleep() { :; }
+    docker() { return 0; }
+    curl() { [ "$SCEN" = nocurl ] && return 22; printf '{"requests":[{"request":{"url":"/v1/chat/completions"}}],"requestJournalDisabled":false}'; }
+    compose() {
+      [ "$1" = exec ] || return 0
+      shift 3
+      local cmd="$1" sql=""; shift
+      case "$cmd" in
+        rm) return 0 ;;
+        cat) [ "$SCEN" = nosnap ] && return 1; printf '00000003-00000005-1\n' ;;
+        pg_dump) if [ "$SCEN" = dumpfail ]; then echo "pg_dump: error" >&2; return 1; fi; printf 'PGDMP-stub-dump' ;;
+        psql)
+          while [ $# -gt 0 ]; do [ "$1" = -c ] && sql="$2"; shift; done
+          if [ -z "$sql" ]; then cat > /dev/null; return 0; fi   # the snapshot holder reads its script from stdin
+          case "$sql" in
+            *pg_cancel_backend*) return 0 ;;
+            *usage_events*) [ "$SCEN" = begin ] && printf 'BEGIN\nSET\n'; printf 'id,event_id,request_id\n1,E1,R1\n' ;;
+            *provider_dispatches*) printf 'id,dispatch_id,request_id\n1,D1,R1\n' ;;
+            *) printf 'id,scope_path\n' ;;
+          esac ;;
+      esac
+    }
+    capture_evidence
+    printf '%s|%s' "$capture_problem" "$(grep '^capture status:' "$EVIDENCE/capture/manifest.txt")"
+  )
+  rm -rf "$tmp"
+}
+# CANARY: the clean scenario must reach COMPLETE, which only happens if the stubbed exports really ran and passed
+# their header checks. A probe that never reached the database would read INCOMPLETE here, not silence.
+expect_match "capture: complete evidence is COMPLETE (canary)"      "$(probe_capture ok required)"         "|capture status: COMPLETE"
+expect_match "capture: a failed dump is not overlooked"            "$(probe_capture dumpfail required)"   "pg_dump;"
+expect_match "capture: BEGIN/SET output fails the export"          "$(probe_capture begin required)"      "usage_events-header;"
+expect_match "capture: no shared snapshot fails the capture"       "$(probe_capture nosnap required)"     "snapshot;"
+expect_match "capture: mandatory receipts that fail are a failure" "$(probe_capture nocurl required)"     "provider-receipts;"
+expect_match "capture: absent mandatory journals are a failure"    "$(probe_capture nojournals required)" "journal-8080-absent;"
+
+probe_verdict() {   # probe_verdict <traffic word> <traffic rc> <capture_problem> <reconcile_problem> -> "<word> <rc>"
+  ( verdict_word="$1"; verdict_rc="$2"; verdict_reason="traffic"; capture_problem="$3"; reconcile_problem="$4"
+    apply_evidence_verdict; printf '%s %s' "$verdict_word" "$verdict_rc" )
+}
+expect_match "verdict: clean traffic + lost evidence is ERROR 22"          "$(probe_verdict PASS 0 "lost" "")"     "ERROR 22"
+expect_match "verdict: failed traffic + lost evidence is still ERROR 22"   "$(probe_verdict FAIL 1 "lost" "")"     "ERROR 22"
+expect_match "verdict: clean traffic + unreconciled accounting is FAIL 21" "$(probe_verdict PASS 0 "" "gap")"      "FAIL 21"
+expect_match "verdict: lost evidence outranks a reconciliation failure"    "$(probe_verdict PASS 0 "lost" "gap")"  "ERROR 22"
+expect_match "verdict: complete, reconciled evidence leaves PASS alone"    "$(probe_verdict PASS 0 "" "")"         "PASS 0"
+if ( capture_problem="lost"; teardown_allowed ); then note "teardown: refused while evidence is incomplete" "FAIL - allowed"; failures=$((failures + 1))
+else note "teardown: refused while evidence is incomplete" "ok (caught)"; fi
+if ( capture_problem=""; teardown_allowed ); then note "teardown: allowed once evidence is complete" "ok"
+else note "teardown: allowed once evidence is complete" "FAIL - refused"; failures=$((failures + 1)); fi
 
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"

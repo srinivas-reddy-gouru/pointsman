@@ -224,12 +224,16 @@ public final class FaultScenario {
         Instant start = Instant.now();
         try (Connection pg = SoakScenario.postgresConnection()) {
             pg.setAutoCommit(true);
+            // trace_id carries an explicit seed marker. Review of 16 September: the reconciler had been calling a
+            // row "seed" because it LACKED a request id, a status and an attempt - which is a description of
+            // missing metadata, not provenance, and it quietly excluded a real unidentified charge. Seed rows are
+            // now identified by what they carry, never by what they lack.
             try (PreparedStatement insert = pg.prepareStatement(
                     "insert into usage_events (org_id, api_key_id, model, provider, prompt_tokens, completion_tokens, "
-                    + "total_tokens, cost_usd, cache_hit, created_at, origin, usage_provenance) "
+                    + "total_tokens, cost_usd, cache_hit, created_at, origin, usage_provenance, trace_id) "
                     + "select ?::uuid, ?::uuid, 'gpt-load', 'openai', 25, 50, 75, 0.000035, false, "
                     + "date_trunc('month', now()) + random() * (now() - date_trunc('month', now())), "
-                    + "'UPSTREAM', 'OBSERVED' from generate_series(1, ?)")) {
+                    + "'UPSTREAM', 'OBSERVED', '" + Reconciler.SEED_MARKER + "' from generate_series(1, ?)")) {
                 for (long written = 0; written < LEDGER_ROWS; written += batch) {
                     insert.setString(1, cappedOrgId);
                     insert.setString(2, capped.id().toString());
@@ -242,7 +246,40 @@ public final class FaultScenario {
             }
             log("ledger seeded: %d rows in %ds; usage_events now holds %d rows for the capped key"
                     .formatted(LEDGER_ROWS, Duration.between(start, Instant.now()).toSeconds(), ledgerRows(capped.id())));
+
+            // THE SEED BOUNDARY, captured now: seeding has completed and no traffic has started. Every row the run
+            // writes afterwards gets a larger id, so `id > max_id_after_seed` separates run from seed exactly. A
+            // created_at boundary taken at run START cannot do this - the seed spreads created_at up to the moment
+            // each batch ran, which is after the run started - and that is how 462 seed rows once leaked into scope.
+            try (PreparedStatement q = pg.prepareStatement(
+                    "select count(*) filter (where trace_id = ?), coalesce(max(id), 0), clock_timestamp(), "
+                    + "(select coalesce(max(id), 0) from provider_dispatches) from usage_events")) {
+                q.setString(1, Reconciler.SEED_MARKER);
+                try (ResultSet rs = q.executeQuery()) {
+                    rs.next();
+                    Path manifest = Path.of(SoakScenario.env("EVIDENCE", "out"), "seed-manifest.txt");
+                    // Both populations get the SAME cut. A ledger scoped by id and dispatches scoped by an earlier
+                    // run-start time would disagree about anything written between the two, and every such
+                    // request would read as an attempt with no settlement.
+                    writeSeedManifest(manifest, rs.getLong(1), rs.getLong(2), rs.getLong(4),
+                            String.valueOf(rs.getTimestamp(3).toInstant()));
+                    log("seed manifest: %d marked rows, ledger id boundary %d, dispatch id boundary %d -> %s"
+                            .formatted(rs.getLong(1), rs.getLong(2), rs.getLong(4), manifest));
+                }
+            }
         }
+    }
+
+    /**
+     * The seed's provenance, retained as evidence. A failure to write it fails the run immediately rather than after
+     * eight minutes of load: without it the reconciler cannot attribute the seed, and will rightly refuse the run.
+     */
+    static void writeSeedManifest(Path file, long rows, long maxIdAfterSeed, long maxDispatchIdAfterSeed,
+                                  String completedAt) throws java.io.IOException {
+        if (file.getParent() != null) Files.createDirectories(file.getParent());
+        Files.writeString(file, "marker=" + Reconciler.SEED_MARKER + "\nrows=" + rows + "\nmax_id_after_seed="
+                + maxIdAfterSeed + "\nmax_dispatch_id_after_seed=" + maxDispatchIdAfterSeed
+                + "\ncompleted_at=" + completedAt + "\n");
     }
 
     private long ledgerRows(UUID keyId) throws Exception {

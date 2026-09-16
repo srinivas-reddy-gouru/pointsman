@@ -14,7 +14,9 @@
 #                     waiters, or pool state left unobserved through the fault); 19 = the spend-sum detector could not
 #                     see a deliberately executed spend query, so its zeros would prove nothing; 20 = the harness
 #                     gates failed their own self-test (gate-selftest.sh), so no verdict from them would mean
-#                     anything.
+#                     anything. 21 = the traffic gates passed or failed but the ACCOUNTING did not reconcile
+#                     (a rule broken, a gap unexplained, or its inputs incomplete); 22 = mandatory EVIDENCE was not
+#                     retained - teardown is refused and the stores are preserved for retry-capture.sh.
 #
 # FAULTS (env FAULT)
 #   counter-pause     docker pause on the counter Redis: budgeted requests must refuse 503 budget_unverifiable, bounded,
@@ -66,7 +68,7 @@ compose_files=(-f docker-compose.yml -f "$FIXTURE_OVERRIDE")
 if [ "$STORES_OVERRIDE" != none ]; then compose_files+=(-f "$STORES_OVERRIDE"); fi
 compose() { CACHE_REDIS_MAXMEMORY="$CACHE_REDIS_MAXMEMORY" docker compose -p "$PROJECT" "${compose_files[@]}" "$@"; }
 
-verdict_word=""; verdict_rc=""; verdict_reason=""; reconcile_problem=""
+verdict_word=""; verdict_rc=""; verdict_reason=""
 set_verdict() { if [ -z "$verdict_word" ]; then verdict_word="$1"; verdict_rc="$2"; verdict_reason="$3"; fi; }
 HARNESS_PGID=""; SAMPLER_PID=""; SCHEDULE_PID=""; finished=0; NETEM_PID=""
 group_alive() { [ -n "$1" ] && pgrep -g "$1" > /dev/null 2>&1; }
@@ -110,134 +112,14 @@ stop_run() {
   echo "$left"
 }
 
-# EVERYTHING THE RECONCILIATION NEEDS, CAPTURED WHILE THE STORES ARE STILL UP.
-#
-# PostgreSQL runs on tmpfs here, so `compose down` destroys the ledger, the dispatch records and the budget trust
-# state together. That is exactly how the 16 September evidence was lost: the audit logs survived, the rows they
-# would have been joined against did not, and no amount of later analysis could reconstruct them. This runs BEFORE
-# teardown, and a retention failure is recorded rather than swallowed - a run that lost its own evidence must not
-# read as fully qualified.
-capture_evidence() {
-  local d="$EVIDENCE/capture" failed=""
-  mkdir -p "$d"
-  # A consistent logical snapshot of the whole database, plus flat CSVs for the tables the report joins - all
-  # of them describing ONE instant, dump included.
-  echo "capture began $(stamp)" >> "$d/manifest.txt"
-  # ONE SNAPSHOT ACROSS EVERY EXPORT.
-  #
-  # These four tables are JOINED by the reconciliation. Exporting them in four independently timed transactions
-  # means a request that settles between the usage_events copy and the provider_dispatches copy appears in one
-  # and not the other - a phantom unmatched row that no amount of later analysis can distinguish from a real
-  # one. At 200 rps the window between exports is thousands of requests wide.
-  #
-  # A holder transaction exports a snapshot id; every COPY then runs SET TRANSACTION SNAPSHOT against it, so all
-  # four see the identical instant. Each COPY still streams to stdout on the host rather than writing inside the
-  # container, because usage_events is over a gigabyte and the container must not absorb that.
-  # The id is written to a file INSIDE the container with \g rather than to psql's stdout. Redirected stdout is
-  # block-buffered, so the id would sit unflushed in psql's buffer while this loop timed out waiting for it and
-  # fell back to unsnapshotted exports - a silent downgrade of exactly the guarantee being added.
-  local snap="" holder_pid=""
-  compose exec -T postgres rm -f /tmp/pointsman-snap.txt 2>/dev/null
-  compose exec -T postgres psql -U postgres -d pointsman -At >> "$d/psql.err" 2>&1 <<'HOLDER' &
-begin isolation level repeatable read;
-select pg_export_snapshot() \g /tmp/pointsman-snap.txt
-select pg_sleep(600);
-HOLDER
-  holder_pid=$!
-  for _ in $(seq 1 60); do
-    snap="$(compose exec -T postgres cat /tmp/pointsman-snap.txt 2>/dev/null | tr -d '\r\n ')"
-    [ -n "$snap" ] && break
-    sleep 0.5
-  done
-  if [ -n "$snap" ]; then
-    echo "  snapshot: $snap (one instant shared by pg_dump and every CSV)" >> "$d/manifest.txt"
-  else
-    # Say so rather than letting four independent exports pass as a snapshot.
-    echo "  snapshot: NOT EXPORTED - the CSVs below are independently timed and may disagree across the join" \
-      >> "$d/manifest.txt"
-    failed="$failed snapshot;"
-  fi
-  for t in usage_events provider_dispatches budget_trust budget_counter_init; do
-    if [ -n "$snap" ]; then
-      compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
-        -c "begin isolation level repeatable read; set transaction snapshot '$snap';
-            copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
-        || failed="$failed $t;"
-    else
-      compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
-        -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
-        || failed="$failed $t;"
-    fi
-    echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
-  done
-  # The dump shares the SAME snapshot, so the archival artefact and the reconciliation's inputs describe one
-  # instant rather than two. It MUST run before the holder is killed: the snapshot dies with its transaction.
-  if [ -n "$snap" ]; then
-    compose exec -T postgres pg_dump -U postgres -d pointsman -Fc --snapshot="$snap" \
-      > "$d/pointsman.dump" 2>"$d/pg_dump.err" || failed="$failed pg_dump;"
-  else
-    compose exec -T postgres pg_dump -U postgres -d pointsman -Fc \
-      > "$d/pointsman.dump" 2>"$d/pg_dump.err" || failed="$failed pg_dump;"
-  fi
-  [ -s "$d/pointsman.dump" ] && (cd "$d" && sha256sum pointsman.dump > pointsman.dump.sha256)
-  echo "capture ended $(stamp)" >> "$d/manifest.txt"
-  [ -n "$holder_pid" ] && kill "$holder_pid" 2>/dev/null
-  wait "$holder_pid" 2>/dev/null
-  # Per-replica journal manifests: what each replica still held, by name, before anything was torn down.
-  for port in 8080 8081; do
-    local jd="out/journal-$port"
-    { echo "journal-$port: $( [ -d "$jd" ] && ls -A "$jd" | wc -l || echo "ABSENT") entries"
-      [ -d "$jd" ] && ls -la "$jd"; } > "$d/journal-$port.manifest" 2>&1 || failed="$failed journal-$port;"
-    [ -d "$jd" ] && cp -a "$jd" "$d/journal-$port" 2>/dev/null
-  done
-  # Redis counter state, which the trust rows are about.
-  docker exec "$PROJECT-redis-counter-1" redis-cli --scan --pattern 'pointsman*' > "$d/counter-keys.txt" 2>&1 \
-    || failed="$failed counter-keys;"
-  # PROVIDER RECEIPTS, from the provider's own side: which physical attempts actually arrived. Only fixture v3
-  # keeps this journal; with v2 the endpoint answers with journalling disabled, and that is recorded as a category
-  # NOT CAPTURED rather than as zero receipts - an absent journal is not evidence that nothing was received.
-  if curl -fsS -m 30 "http://localhost:8089/__admin/requests?limit=200000" > "$d/provider-receipts.json" 2>"$d/provider-receipts.err"; then
-    echo "  provider receipts: $(grep -o '"url"' "$d/provider-receipts.json" 2>/dev/null | wc -l) entries" >> "$d/manifest.txt"
-  else
-    echo "  provider receipts: NOT CAPTURED (journal disabled or admin API unreachable - not a count of zero)" >> "$d/manifest.txt"
-  fi
-  chmod -R go-rwx "$d" 2>/dev/null   # diagnostic artefacts stay access-restricted
-  if [ -n "$failed" ]; then
-    echo "EVIDENCE RETENTION INCOMPLETE:$failed" >> "$EVIDENCE/facts.txt"
-    echo "evidence retention incomplete:$failed" | tee -a "$STATUS"
-  else
-    echo "evidence captured before teardown: $(du -sh "$d" 2>/dev/null | cut -f1)" >> "$EVIDENCE/facts.txt"
-  fi
-}
-
-# RECONCILIATION, over the captured evidence, before the verdict is announced. A fault run exists to qualify the
-# ACCOUNTING, so a run whose accounting cannot be reconciled has not qualified however cleanly its HTTP traffic
-# behaved. Receipts are mandatory here: this profile ships fixture v3 precisely so the provider's own side is
-# recorded, and an accidental capture failure must fail the gate rather than become an accepted limitation.
-reconcile_evidence() {
-  local rc=0 since=""
-  # Scope the report to THIS run. The seeded ledger is millions of historical rows; unscoped totals stay
-  # arithmetically true and become useless, leaving the reader to subtract the seed by hand - which is where
-  # mistakes about money get made.
-  # The format matters: facts.txt records 2026-09-16T14:03:46Z, psql renders 2026-09-16 14:03:46.221189+00, and
-  # the comparison is lexicographic. Passing the ISO form unchanged compares ' ' (0x20) against 'T' (0x54) at the
-  # separator, so every row on the START DATE sorts BEFORE the start and is thrown out as pre-existing - the run
-  # would scope away its own traffic and report an empty run against a full ledger. Rows from earlier days are
-  # unaffected, which is what makes it easy to miss: the bug only shows on the day the run happens, which is
-  # every day it actually runs.
-  since="$(sed -n 's/^started=\(.*\)Z$/\1/p' "$EVIDENCE/facts.txt" 2>/dev/null | head -1 | tr 'T' ' ')"
-  RECONCILE_REQUIRE_RECEIPTS=1 FIXTURE_JOURNAL_ENTRIES="${FIXTURE_JOURNAL_ENTRIES:-150000}" \
-    RECONCILE_SINCE="$since" \
-    ./reconcile.sh "$EVIDENCE" > "$EVIDENCE/reconcile.log" 2>&1 || rc=$?
-  echo "reconciliation scope: ${since:-UNSCOPED (no started= line found)}" >> "$EVIDENCE/facts.txt"
-  echo "reconciliation rc=$rc" >> "$EVIDENCE/facts.txt"
-  case "$rc" in
-    0)  ;;
-    30) reconcile_problem="reconciliation found rule violations (see reconciliation.txt);" ;;
-    31) reconcile_problem="reconciliation ran on incomplete inputs (see reconciliation.txt);" ;;
-    *)  reconcile_problem="the reconciler did not reach a verdict, rc=$rc (see reconcile.log);" ;;
-  esac
-}
+# EVIDENCE CAPTURE, RECONCILIATION AND THEIR GATE live in evidence-capture.sh, shared with run-soak.sh. This
+# profile's mandatory evidence: provider receipts (fixture v3 exists to record the provider's own side), the replica
+# journals when JOURNAL=on, and the counter keys when the dedicated counter Redis exists.
+CAPTURE_RECEIPTS="${CAPTURE_RECEIPTS:-required}"
+CAPTURE_JOURNALS="$([ "$JOURNAL" = on ] && echo required || echo off)"
+CAPTURE_COUNTER_KEYS="$([ "$STORES_OVERRIDE" != none ] && echo required || echo off)"
+# shellcheck disable=SC1091
+. ./evidence-capture.sh
 
 finish() {
   [ "$finished" = 1 ] && return
@@ -249,18 +131,23 @@ finish() {
   [ -n "$left" ] && problem="$problem processes still running: $left;"
   cp -a out/gateway-8080.log out/gateway-8081.log "$EVIDENCE/" 2>/dev/null
   compose logs --no-color > "$EVIDENCE/infra.log" 2>&1 || true
-  if ! compose down > "$EVIDENCE/infra-down.log" 2>&1; then problem="$problem compose down failed;"; fi
-  remaining="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | tr '\n' ' ')"
-  [ -n "${remaining// /}" ] && problem="$problem containers remain: $remaining;"
-  echo "cleanup verified: ${problem:-yes}" >> "$EVIDENCE/facts.txt"
-  # Accounting first: a PASS on traffic that cannot be reconciled is the claim this whole profile exists to refuse.
-  if [ -n "$reconcile_problem" ]; then
-    local was_r="$verdict_word rc=$verdict_rc $verdict_reason"
-    verdict_word=FAIL; verdict_rc=21; verdict_reason="$reconcile_problem (traffic verdict was: $was_r)"
+  # Teardown destroys the tmpfs database, so it happens only once the evidence is known to be retained.
+  if teardown_allowed; then
+    if ! compose down > "$EVIDENCE/infra-down.log" 2>&1; then problem="$problem compose down failed;"; fi
+    remaining="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | tr '\n' ' ')"
+    [ -n "${remaining// /}" ] && problem="$problem containers remain: $remaining;"
+    echo "cleanup verified: ${problem:-yes}" >> "$EVIDENCE/facts.txt"
+  else
+    preserve_stores
   fi
+  apply_evidence_verdict
   if [ -n "$problem" ]; then
-    local was="$verdict_word rc=$verdict_rc $verdict_reason"
-    verdict_word=ERROR; verdict_rc=15; verdict_reason="cleanup failed:$problem (run verdict was: $was)"
+    if [ "$verdict_rc" = 22 ]; then
+      verdict_reason="$verdict_reason; also: $problem"
+    else
+      local was="$verdict_word rc=$verdict_rc $verdict_reason"
+      verdict_word=ERROR; verdict_rc=15; verdict_reason="cleanup failed:$problem (run verdict was: $was)"
+    fi
   fi
   echo "TERMINAL $verdict_word rc=$verdict_rc $verdict_reason $(stamp)" | tee -a "$STATUS"
 }
@@ -416,7 +303,7 @@ pg "select pg_stat_statements_reset()" > /dev/null
   # latency run carried no pool metrics at all because the actuator could not answer within the timeout - and the
   # gateway was saturated, which is the opposite of what a zero would have said. Missing telemetry is missing
   # evidence; gate_samples below refuses a run whose pool state went unobserved through the fault.
-  echo "time,marker,spend_sums_running,spend_sums_executed,pg_active_backends,cache_evicted_keys,gw8080_pending,gw8080_active,gw8080_max,gw8080_breaker,gw8080_writes,gw8080_documents,gw8080_reason,gw8080_maxdocs,gw8080_inflight,gw8080_shed,gw8080_seen,gw8081_pending,gw8081_active,gw8081_max,gw8081_breaker,gw8081_writes,gw8081_documents,gw8081_reason,gw8081_maxdocs,gw8081_inflight,gw8081_shed,gw8081_seen" > "$EVIDENCE/samples.csv"
+  echo "time,marker,spend_sums_running,spend_sums_executed,pg_active_backends,cache_evicted_keys,gw8080_pending,gw8080_active,gw8080_max,gw8080_breaker,gw8080_writes,gw8080_documents,gw8080_reason,gw8080_maxdocs,gw8080_seen,gw8081_pending,gw8081_active,gw8081_max,gw8081_breaker,gw8081_writes,gw8081_documents,gw8081_reason,gw8081_maxdocs,gw8081_seen,gw8080_inflight,gw8080_shed,gw8081_inflight,gw8081_shed" > "$EVIDENCE/samples.csv"
   while true; do
     now="$(date -u +%T)"
     # pid <> pg_backend_pid(): this very query contains the pattern, so without the exclusion the count is its own
@@ -437,12 +324,18 @@ pg "select pg_stat_statements_reset()" > /dev/null
     # deletion shrink it too. Only evicted_keys rising says the maxmemory policy did it.
     evicted="$(docker exec "$PROJECT-redis-1" redis-cli info stats 2>/dev/null | awk -F: '/^evicted_keys:/ {gsub(/\r/,"",$2); print $2; exit}')"
     row="$now,$(cat "$MARKER"),${sums:-NA},${executed:-NA},${backends:-NA},${evicted:-NA}"
+    # Intake columns go at the END of the row. gate_samples and gate_cache_lifecycle read this file BY POSITION
+    # (seen at 15 and 24, writes at 11 and 20), and inserting them inside each replica's block - as the first
+    # version did - shifted every later column: "seen" became a gauge value, every row read as unobserved, and any
+    # run with passing traffic would have failed exit 18 for telemetry it had in fact collected.
+    intake=""
     # BOTH replicas: recovery is a property of the estate, and one healthy gateway cannot vouch for the other.
     for port in 8080 8081; do
       prom="$(curl -s -m 3 "http://localhost:$port/actuator/prometheus" 2>/dev/null)"
       health="$(curl -s -m 3 "http://localhost:$port/actuator/health" 2>/dev/null)"
       if [ -z "$prom" ] && [ -z "$health" ]; then
-        row="$row,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,no"
+        row="$row,NA,NA,NA,NA,NA,NA,NA,NA,no"
+        intake="$intake,NA,NA"
         continue
       fi
       pending="$(printf '%s' "$prom" | awk '/^hikaricp_connections_pending/ {print $2; exit}')"
@@ -479,9 +372,10 @@ pg "select pg_stat_statements_reset()" > /dev/null
       for mandatory in "$pending" "$active" "$maxconn" "$breaker"; do
         case "$mandatory" in ""|NA|null) seen=no ;; esac
       done
-      row="$row,${pending:-NA},${active:-NA},${maxconn:-NA},${breaker:-NA},${writes:-NA},${documents:-NA},${wreason:-NA},${wmax:-NA},${inflight:-NA},${shedtotal:-NA},$seen"
+      row="$row,${pending:-NA},${active:-NA},${maxconn:-NA},${breaker:-NA},${writes:-NA},${documents:-NA},${wreason:-NA},${wmax:-NA},$seen"
+      intake="$intake,${inflight:-NA},${shedtotal:-NA}"
     done
-    echo "$row" >> "$EVIDENCE/samples.csv"
+    echo "$row$intake" >> "$EVIDENCE/samples.csv"
     sleep "$SAMPLE_SECONDS"
   done
 ) &

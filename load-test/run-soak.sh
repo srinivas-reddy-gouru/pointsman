@@ -66,7 +66,7 @@ verdict_word=""; verdict_rc=""; verdict_reason=""
 set_verdict() {   # the first verdict stands; cleanup may later override it with ERROR 15
   if [ -z "$verdict_word" ]; then verdict_word="$1"; verdict_rc="$2"; verdict_reason="$3"; fi
 }
-HARNESS_PGID=""; SAMPLER_PID=""; finished=0; reconcile_problem=""; retention_problem=""
+HARNESS_PGID=""; SAMPLER_PID=""; finished=0
 
 alive() { [ -n "$1" ] && [ -d "/proc/$1" ]; }
 group_alive() { [ -n "$1" ] && pgrep -g "$1" > /dev/null 2>&1; }
@@ -111,76 +111,16 @@ summarize_latency() {   # the gateway's own audit latency_ms per replica, as log
   done > "$EVIDENCE/gateway-latency.txt"
 }
 
-# THE DATABASE MUST BE RETAINED BEFORE IT IS DESTROYED.
-#
-# The soak wrote its client side (SoakScenario.OutcomeLog) and then tore the stores down, so the other half of
-# every join went with the tmpfs container - which is exactly why the 16 September +178 and the 252-row
-# difference could never be resolved. Retaining one side of a join is not retaining evidence.
-#
+# EVIDENCE CAPTURE, RECONCILIATION AND THEIR GATE live in evidence-capture.sh, shared with run-fault.sh.
 # This profile keeps NO provider receipts: the soak runs fixture version 2 with --no-request-journal, because
-# journalling millions of requests would become its own memory soak. That is a DECLARED limit, stated here and
-# in facts.txt before the run rather than discovered afterwards, and the reconciliation runs with receipts not
-# required so it reports the category as uncaptured instead of failing the run for it. What that costs: this
-# profile cannot answer "which physical attempts did the provider actually receive" - only the fault profile can.
-capture_evidence() {
-  local d="$EVIDENCE/capture" failed=""
-  mkdir -p "$d"
-  compose exec -T postgres pg_dump -U postgres -d pointsman -Fc > "$d/pointsman.dump" 2>"$d/pg_dump.err" \
-    || failed="$failed pg_dump;"
-  [ -s "$d/pointsman.dump" ] && (cd "$d" && sha256sum pointsman.dump > pointsman.dump.sha256)
-  for t in usage_events provider_dispatches budget_trust budget_counter_init; do
-    compose exec -T postgres psql -U postgres -d pointsman -At -F',' \
-      -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>>"$d/psql.err" \
-      || failed="$failed $t;"
-    echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
-  done
-  # Per-replica journal contents AND manifests. finish() copies out/ wholesale, but that happens after this and
-  # names nothing: the reconciler needs the records under a known path to parse their contents.
-  for port in 8080 8081; do
-    local jd="out/journal-$port"
-    { echo "journal-$port: $( [ -d "$jd" ] && ls -A "$jd" | wc -l || echo "ABSENT") entries"
-      [ -d "$jd" ] && ls -la "$jd"; } > "$d/journal-$port.manifest" 2>&1 || failed="$failed journal-$port;"
-    [ -d "$jd" ] && cp -a "$jd" "$d/journal-$port" 2>/dev/null
-  done
-  # STORES_OVERRIDE=none is the pre-15-September shape: one shared Redis, no counter container at all. Without
-  # this guard every such run would record a retention failure for a container that was never meant to exist -
-  # a phantom failure is as corrosive as a missed one, because it teaches the reader to ignore the line.
-  if [ "$STORES_OVERRIDE" != none ]; then
-    docker exec "$PROJECT-redis-counter-1" redis-cli --scan --pattern 'pointsman*' > "$d/counter-keys.txt" 2>&1 \
-      || failed="$failed counter-keys;"
-  else
-    echo "counter keys: NOT CAPTURED (STORES_OVERRIDE=none, there is no separate counter Redis)" >> "$d/manifest.txt"
-  fi
-  echo "provider receipts: NOT CAPTURED BY THIS PROFILE (fixture v2 runs --no-request-journal) - a declared limit, not a count of zero" \
-    >> "$d/manifest.txt"
-  chmod -R go-rwx "$d" 2>/dev/null
-  if [ -n "$failed" ]; then
-    echo "EVIDENCE RETENTION INCOMPLETE:$failed" >> "$EVIDENCE/facts.txt"
-    echo "evidence retention incomplete:$failed" | tee -a "$STATUS"
-    retention_problem="evidence retention incomplete:$failed"
-  else
-    echo "evidence captured before teardown: $(du -sh "$d" 2>/dev/null | cut -f1)" >> "$EVIDENCE/facts.txt"
-  fi
-}
-
-# Reconciliation, scoped to this run. Receipts are NOT required for this profile (see capture_evidence), so a
-# missing receipt file is reported as an uncaptured category rather than failing the run - but a rule violation
-# or an incomplete input still fails it, because a soak whose accounting cannot be reconciled has not qualified
-# however clean its traffic looked.
-reconcile_evidence() {
-  local rc=0 since=""
-  since="$(sed -n 's/^started=\(.*\)Z$/\1/p' "$EVIDENCE/facts.txt" 2>/dev/null | head -1 | tr 'T' ' ')"
-  RECONCILE_REQUIRE_RECEIPTS=0 RECONCILE_SINCE="$since" \
-    ./reconcile.sh "$EVIDENCE" > "$EVIDENCE/reconcile.log" 2>&1 || rc=$?
-  echo "reconciliation scope: ${since:-UNSCOPED (no started= line found)}" >> "$EVIDENCE/facts.txt"
-  echo "reconciliation rc=$rc" >> "$EVIDENCE/facts.txt"
-  case "$rc" in
-    0)  ;;
-    30) reconcile_problem="reconciliation found rule violations (see reconciliation.txt);" ;;
-    31) reconcile_problem="reconciliation ran on incomplete inputs (see reconciliation.txt);" ;;
-    *)  reconcile_problem="the reconciler did not reach a verdict, rc=$rc (see reconcile.log);" ;;
-  esac
-}
+# journalling millions of requests would become its own memory soak. That is a DECLARED limit - stated here, in the
+# capture manifest and in the reconciliation report - and it means this profile cannot answer which physical
+# attempts the provider actually received. Only the fault profile can.
+CAPTURE_RECEIPTS="${CAPTURE_RECEIPTS:-off}"
+CAPTURE_JOURNALS="$([ "$JOURNAL" = on ] && echo required || echo off)"
+CAPTURE_COUNTER_KEYS="$([ "$STORES_OVERRIDE" != none ] && echo required || echo off)"
+# shellcheck disable=SC1091
+. ./evidence-capture.sh
 
 # Evidence, verified cleanup, then the one terminal line. Runs once, on every path.
 finish() {
@@ -194,21 +134,23 @@ finish() {
   compose logs --no-color > "$EVIDENCE/infra.log" 2>&1 || true
   docker stats --no-stream > "$EVIDENCE/docker-stats-end.txt" 2>&1 || true
   cp -a out "$EVIDENCE/out" 2>/dev/null || true
-  if ! compose down > "$EVIDENCE/infra-down.log" 2>&1; then problem="$problem compose down failed;"; fi
-  remaining="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | tr '\n' ' ')"
-  [ -n "${remaining// /}" ] && problem="$problem containers remain: $remaining;"
+  if teardown_allowed; then
+    if ! compose down > "$EVIDENCE/infra-down.log" 2>&1; then problem="$problem compose down failed;"; fi
+    remaining="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | tr '\n' ' ')"
+    [ -n "${remaining// /}" ] && problem="$problem containers remain: $remaining;"
+  else
+    preserve_stores
+  fi
   summarize_latency
   echo "cleanup verified: ${problem:-yes}" >> "$EVIDENCE/facts.txt"
-  # Accounting and retention first: a PASS on traffic whose evidence was lost, or whose accounting cannot be
-  # reconciled, is the claim this retention work exists to refuse.
-  if [ -n "${retention_problem:-}" ] || [ -n "${reconcile_problem:-}" ]; then
-    local was_r="$verdict_word rc=$verdict_rc $verdict_reason"
-    verdict_word=FAIL; verdict_rc=21
-    verdict_reason="${retention_problem:-}${reconcile_problem:-} (traffic verdict was: $was_r)"
-  fi
+  apply_evidence_verdict
   if [ -n "$problem" ]; then
-    local was="$verdict_word rc=$verdict_rc $verdict_reason"
-    verdict_word=ERROR; verdict_rc=15; verdict_reason="cleanup failed:$problem (run verdict was: $was)"
+    if [ "$verdict_rc" = 22 ]; then
+      verdict_reason="$verdict_reason; also: $problem"
+    else
+      local was="$verdict_word rc=$verdict_rc $verdict_reason"
+      verdict_word=ERROR; verdict_rc=15; verdict_reason="cleanup failed:$problem (run verdict was: $was)"
+    fi
   fi
   echo "TERMINAL $verdict_word rc=$verdict_rc $verdict_reason $(stamp)" | tee -a "$STATUS"
 }
