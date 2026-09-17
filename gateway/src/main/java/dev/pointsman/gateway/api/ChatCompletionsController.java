@@ -98,6 +98,11 @@ public class ChatCompletionsController {
 
     private static final Logger log = LoggerFactory.getLogger(ChatCompletionsController.class);
 
+    /** Stream settlements run on these threads, which no subscription disposal can interrupt (see buildSseEmitter). */
+    private static final java.util.concurrent.ExecutorService STREAM_SETTLEMENT =
+            java.util.concurrent.Executors.newThreadPerTaskExecutor(
+                    Thread.ofVirtual().name("stream-settlement-", 0).factory());
+
     /** Default SSE timeout: 5 minutes; most LLM responses complete well under this. */
     private static final long DEFAULT_SSE_TIMEOUT_MS = dev.pointsman.gateway.streaming.StreamingDefaults.SSE_TIMEOUT_MS;
 
@@ -1264,7 +1269,11 @@ public class ChatCompletionsController {
         Disposable subscription = streamFlux
                 .doOnNext(accumulator::add)
                 .doOnError(streamError::set)
-                .doFinally(signalType -> {
+                // The settlement runs on its own thread and doFinally waits for it: the client's disconnect disposes the
+                // subscription, the dispose INTERRUPTS the worker this callback runs on, and interruptible settlement work
+                // failed there (a journal write closed; budget reconciles refused as "Redis command interrupted" and
+                // swallowed, leaving whole reservations charged). See UninterruptibleSettlement.
+                .doFinally(signalType -> dev.pointsman.gateway.streaming.UninterruptibleSettlement.run(STREAM_SETTLEMENT, () -> {
                     try {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
                     // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates
@@ -1397,7 +1406,7 @@ public class ChatCompletionsController {
                     } finally {
                         if (slot != null) slot.release();
                     }
-                })
+                }))
                 .subscribe(
                         chunk -> {
                             restoreMdc(mdcSnapshot);

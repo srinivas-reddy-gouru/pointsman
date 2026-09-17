@@ -34,7 +34,7 @@ class StreamSettlementResponseGuardTest {
 
     private static final Path CONTROLLER =
             Path.of("src/main/java/dev/pointsman/gateway/api/ChatCompletionsController.java");
-    private static final String ANCHOR = ".doFinally(signalType -> {";
+    private static final String ANCHOR = ".doFinally(signalType -> ";
 
     @Test
     @DisplayName("the stream's doFinally settlement never touches servletResponse, which may already be recycled")
@@ -48,13 +48,28 @@ class StreamSettlementResponseGuardTest {
                 .doesNotContain("servletResponse.");
     }
 
-    /** The lambda body from the anchor to its matching brace, with line comments removed before braces are counted. */
+    @Test
+    @DisplayName("the stream's settlement runs where the cancel that triggered it cannot interrupt it")
+    void settlementRunsOnAnUninterruptibleThread() throws Exception {
+        // Two-hour mixed soaks: the dispose interrupted the worker doFinally settles on; a journal write closed and five
+        // budget reconciles failed as "Redis command interrupted", holding their reservations.
+        String source = Files.readString(CONTROLLER);
+        int anchor = source.indexOf(ANCHOR);
+        assertThat(anchor).isNotNegative();
+        String opening = source.substring(anchor, anchor + ANCHOR.length() + 120);
+        assertThat(opening).as("doFinally hands its whole settlement to UninterruptibleSettlement")
+                .contains("UninterruptibleSettlement.run(STREAM_SETTLEMENT, () -> {");
+    }
+
+    /** The settlement body from its opening brace to the matching one, line comments removed before braces are counted. */
     static String doFinallyBlock(String source) {
         int start = source.indexOf(ANCHOR);
         assertThat(start).as("the streaming settlement anchor").isNotNegative();
         assertThat(source.indexOf(ANCHOR, start + 1)).as("exactly one doFinally settlement").isNegative();
+        // The settlement body opens at the first brace after the anchor (the lambda doFinally hands to its runner).
+        int open = source.indexOf('{', start + ANCHOR.length());
         StringBuilder code = new StringBuilder();
-        for (String line : source.substring(start + ANCHOR.length()).split("\n", -1)) {
+        for (String line : source.substring(open + 1).split("\n", -1)) {
             int comment = line.indexOf("//");
             code.append(comment >= 0 ? line.substring(0, comment) : line).append('\n');
         }
