@@ -45,6 +45,35 @@ class UsageJournalTest {
                 ProviderDispatch.Outcome.OBSERVED, 200, null, 25, 50, new BigDecimal("0.000035"), "OBSERVED");
     }
 
+    /** Two-hour mixed soak, 16-17 September: a client left a stream whose settlement was already running on the Reactor
+     *  worker; the dispose interrupted that thread, the journal's interruptible FileChannel closed
+     *  (ClosedByInterruptException), the settlement was refused as "journal unavailable" and the request's budget
+     *  reservation stayed held. A durable accounting record must not be abandoned because its caller was interrupted -
+     *  and the caller's interrupt must survive for whatever it meant to stop. */
+    @Test void aRecordWrittenByAnInterruptedCallerIsStillDurableAndTheInterruptIsKept() throws Exception {
+        try (var ignored = new AutoClose(open(10))) {
+            Thread.currentThread().interrupt();
+            try {
+                ignored.journal.append(event(UUID.randomUUID()));
+                assertThat(Thread.currentThread().isInterrupted()).as("the caller's interrupt is preserved").isTrue();
+            } finally {
+                Thread.interrupted();   // never leak the interrupt into the rest of the suite
+            }
+            assertThat(ignored.journal.pending()).as("the record is on disk").isEqualTo(1);
+            assertThat(meters.counter("gateway.usage.journal.failures").count()).isZero();
+
+            UUID dispatch = UUID.randomUUID();
+            UUID request = UUID.randomUUID();
+            Thread.currentThread().interrupt();
+            try {
+                ignored.journal.beginDispatch(dispatchIntent(dispatch, request));
+            } finally {
+                Thread.interrupted();
+            }
+            assertThat(meters.counter("gateway.usage.journal.failures").count()).isZero();
+        }
+    }
+
     /** 15 September replay-capacity measurement: one batch per interval capped delivery below what a gateway writes, so
      *  the journal filled. A pass now drains the backlog, the batch size only sizing each round. (Adapted: this test used
      *  to pin one batch per pass.) */

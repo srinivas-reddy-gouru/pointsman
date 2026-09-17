@@ -21,6 +21,11 @@ a budget fence raised while routing - wrote no usage row at all, while the same 
 wrote one. Refused streams were missing from per-key request counts and error rates. They now write the same single,
 uncharged row, with the status the caller received.
 
+And one rarer path to the same held reservation, found by a two-hour mixed-workload soak (one stream in about 75,000
+that the caller left mid-stream): the caller's disconnect interrupted the thread already settling the stream, the
+usage journal's file write was closed by that interrupt, and the settlement was refused as "journal unavailable".
+Journal writes now complete regardless of the calling thread's interrupt, and the interrupt is kept for the caller.
+
 ## Unreleased — Budgeted traffic recovers in seconds after a counter-store outage, not at the next store check
 
 Caller-visible on budgeted requests once the counter Redis starts answering again. The budget fence's store

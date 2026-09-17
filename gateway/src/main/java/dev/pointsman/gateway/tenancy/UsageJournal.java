@@ -251,13 +251,16 @@ public class UsageJournal {
         boolean counted = false;
         try {
             byte[] bytes = mapper.writeValueAsBytes(record);
-            try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                while (buffer.hasRemaining()) file.write(buffer);
-                flushGate.beforeFlush(base);
-                file.force(true);
-            }
+            // The temporary file is truncated on open, so a write an interrupt cut short is simply written again.
+            uninterruptibly(() -> {
+                try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                    while (buffer.hasRemaining()) file.write(buffer);
+                    flushGate.beforeFlush(base);
+                    file.force(true);
+                }
+            });
             boolean fresh = !Files.exists(destination);
             Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             // The file is in place from here on, even if forcing the directory fails. Replacing an existing record
@@ -322,7 +325,44 @@ public class UsageJournal {
     }
 
     private void forceDirectory() throws IOException {
-        try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ)) { dir.force(true); }
+        uninterruptibly(() -> {
+            try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ)) { dir.force(true); }
+        });
+    }
+
+    /** Attempts an interrupted journal operation makes before it is reported unavailable. */
+    private static final int INTERRUPTED_ATTEMPTS = 3;
+
+    @FunctionalInterface
+    private interface JournalIo {
+        void run() throws IOException;
+    }
+
+    /**
+     * JOURNAL I/O IS NOT ABANDONED BECAUSE ITS CALLER WAS INTERRUPTED. FileChannel is interruptible: a thread whose
+     * interrupt status is set, or is set while it waits in a write or force, has its channel closed with
+     * ClosedByInterruptException. The two-hour mixed soak of 16-17 September lost a settlement that way - a client left a
+     * stream, the dispose interrupted the Reactor worker already running the settlement, the write was refused as
+     * "journal unavailable", and the request's budget reservation stayed held. An fsynced accounting record is exactly
+     * the work an interrupt must not cancel. So each IDEMPOTENT unit of journal I/O runs with the interrupt status
+     * cleared and is retried if an interrupt still closes its channel; the caller's interrupt is restored afterwards,
+     * for whatever it meant to stop. Only idempotent units are wrapped: rerunning a rename would miscount the slots.
+     */
+    private static void uninterruptibly(JournalIo io) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    io.run();
+                    return;
+                } catch (java.nio.channels.ClosedByInterruptException closed) {
+                    interrupted |= Thread.interrupted();
+                    if (attempt >= INTERRUPTED_ATTEMPTS) throw closed;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     public long pending() {
