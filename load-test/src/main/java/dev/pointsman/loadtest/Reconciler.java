@@ -1360,9 +1360,11 @@ public final class Reconciler {
     }
 
     /** Rows retained before the reader refuses to hold more. Not final: a safety net nothing can reach is a
-     *  safety net nothing has tested. Sized for a two-hour mixed soak (about 1.5 million client requests) with
-     *  room to spare; memory per row is what {@link CompactRow} bounds, and reconcile.sh's heap is set to match. */
-    static int MAX_RETAINED_ROWS = Integer.parseInt(SoakScenario.env("RECONCILE_MAX_ROWS", "4000000"));
+     *  safety net nothing has tested. A six-hour mixed soak at 200 rps makes about 4.4 million client requests
+     *  (warmup included) - above the earlier cap of 4,000,000, which would have refused the run's own evidence after
+     *  the load ended. Memory per row is what {@link CompactRow} bounds; reconcile.sh's heap is sized to match
+     *  (RECONCILE_HEAP), from the measured two-hour footprint. */
+    static int MAX_RETAINED_ROWS = Integer.parseInt(SoakScenario.env("RECONCILE_MAX_ROWS", "8000000"));
 
     /**
      * THE ONLY COLUMNS A RETAINED ROW KEEPS: every column a check reads, the scope columns, and nothing else. A
@@ -1381,6 +1383,21 @@ public final class Reconciler {
             "total_tokens", "cache_hit", "id", "trace_id", "created_at",
             // provider dispatches
             "dispatch_id", "sequence_no", "outcome", "prompt_tokens", "completion_tokens", "dispatched_at");
+
+    /** Distinct values a table may share before new ones stop being deduplicated. Statuses, provenances, outcomes,
+     *  cohorts, token counts and the stub's fixed cost repeat on every row; identities (UUIDs) never do, and a
+     *  bounded map keeps the identities from growing it without limit. */
+    static final int INTERN_LIMIT = 200_000;
+
+    /** One String per distinct value within a table: a two-hour mixed soak's evidence needed between 3 and 6 GB of
+     *  heap with every repeated value held separately, which put a six-hour run beyond the host. */
+    static String intern(Map<String, String> interned, String value) {
+        if (value == null || value.length() > 64) return value;   // long values are prompts' hashes or text, unshared
+        String seen = interned.get(value);
+        if (seen != null) return seen;
+        if (interned.size() < INTERN_LIMIT) interned.put(value, value);
+        return value;
+    }
 
     /** A retained CSV record: the kept columns' values against one index shared by every row of its table. */
     static final class CompactRow extends java.util.AbstractMap<String, String> {
@@ -1432,6 +1449,7 @@ public final class Reconciler {
         List<String> header = new ArrayList<>();
         Map<String, Integer> keptIndex = new LinkedHashMap<>();
         List<Integer> keptPositions = new ArrayList<>();
+        Map<String, String> interned = new java.util.HashMap<>();
         long[] counters = new long[4];   // 0 records, 1 before scope, 2 refused for capacity, 3 malformed
         boolean[] usable = {true};
         try {
@@ -1471,7 +1489,7 @@ public final class Reconciler {
                     return;
                 }
                 String[] kept = new String[keptPositions.size()];
-                for (int k = 0; k < kept.length; k++) kept[k] = row.get(keptPositions.get(k));
+                for (int k = 0; k < kept.length; k++) kept[k] = intern(interned, row.get(keptPositions.get(k)));
                 Map<String, String> map = new CompactRow(keptIndex, kept);
                 if (everyRow != null) everyRow.accept(map);
 
