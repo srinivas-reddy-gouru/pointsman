@@ -321,6 +321,73 @@ else
 fi
 rm -rf "$rot"
 
+# ── the journal drill's evidence contract (journal-drill-lib.sh) ──────────────────────────────────────────────
+# The drill's first version deleted its volumes in an EXIT trap after a capture failure, suppressed cleanup errors and
+# printed PASS before cleanup. These probe the SHIPPED library with stubbed compose/docker/psql, in a subshell.
+probe_drill() {   # probe_drill <scenario> -> "<capture_problem>|<manifest status>|<STATUS lines joined by ;>|<DOWN called>"
+  local tmp lib; tmp="$(mktemp -d)"; lib="$(pwd)"   # the libraries are sourced by absolute path after the cd
+  (
+    cd "$tmp" || exit 1
+    SCEN="$1"; EVIDENCE="$tmp/ev"; STATUS="$EVIDENCE/status"; PROJECT=stub; HERE="$tmp"
+    mkdir -p "$EVIDENCE" "$tmp/journal"; : > "$STATUS"; echo '{"eventId":"E1"}' > "$tmp/journal/E1.json"
+    JOURNAL="$tmp/journal"; [ "$SCEN" = journalcopyfail ] && JOURNAL="$tmp/no-such-journal"
+    stamp() { echo 2026-09-17T00:00:00Z; }
+    docker() {
+      case "$1 $2" in
+        "ps -aq") [ "$SCEN" = cleanupfail ] && echo abc123; return 0 ;;
+        "volume ls") return 0 ;;
+        *) return 0 ;;
+      esac
+    }
+    compose() {
+      case "$1" in
+        exec) shift 2; [ "$1" = postgres ] && shift
+              if [ "$1" = pg_dump ]; then [ "$SCEN" = dumpfail ] && { echo "pg_dump: error" >&2; return 1; }; printf 'PGDMP-stub'; return 0; fi
+              return 0 ;;
+        down) echo "DOWN" >> "$STATUS"; [ "$SCEN" = downfail ] && return 1; return 0 ;;
+        *) return 0 ;;
+      esac
+    }
+    psql_db() {
+      local sql=""; while [ $# -gt 0 ]; do [ "$1" = -c ] && sql="$2"; shift; done
+      case "$sql" in
+        *usage_events*) [ "$SCEN" = exportfail ] && { echo "ERROR: relation does not exist" >&2; return 1; }; printf 'id,event_id,request_id\n1,E1,R1\n' ;;
+        *provider_dispatches*) printf 'id,dispatch_id,request_id\n1,D1,R1\n' ;;
+        *) printf 'tag,generation\n' ;;
+      esac
+    }
+    # shellcheck disable=SC1091
+    . "$lib/evidence-capture.sh"
+    # shellcheck disable=SC1091
+    . "$lib/journal-drill-lib.sh"
+    mkdir -p "$EVIDENCE/stage"
+    drill_capture_quiescent "$EVIDENCE/stage" "stub" || true
+    status_line="$(grep '^capture status:' "$EVIDENCE/stage/capture/manifest.txt")"
+    case "$SCEN" in
+      premature) drill_set_verdict PASS 0 "all checks held"; printf '%s|%s|%s|' "$capture_problem" "$status_line" "$(grep -c '^TERMINAL' "$STATUS")"; exit 0 ;;
+      *) drill_set_verdict PASS 0 "all checks held" ;;
+    esac
+    drill_finish > /dev/null
+    printf '%s|%s|%s|%s' "$capture_problem" "$status_line" "$(tr '\n' ';' < "$STATUS")" "$(grep -c '^DOWN' "$STATUS")"
+  )
+  rm -rf "$tmp"
+}
+expect_match "drill: a complete capture is COMPLETE (canary)"              "$(probe_drill ok)"             "|capture status: COMPLETE|"
+expect_match "drill: a failed dump is an incomplete capture"                "$(probe_drill dumpfail)"       "pg_dump;"
+expect_match "drill: a failed SQL export is an incomplete capture"          "$(probe_drill exportfail)"     "usage_events-export;"
+expect_match "drill: a failed journal copy is an incomplete capture"        "$(probe_drill journalcopyfail)" "journal-copy;"
+expect_match "drill: an incomplete capture preserves the stores (no down)"  "$(probe_drill dumpfail)"       "stores preserved"
+expect_match "drill: an incomplete capture is ERROR 22, not the drill's PASS" "$(probe_drill dumpfail)"     "TERMINAL ERROR rc=22"
+case "$(probe_drill dumpfail)" in *"|0") note "drill: compose down is NOT run after an incomplete capture" "ok (caught)" ;;
+  *) note "drill: compose down is NOT run after an incomplete capture" "FAIL - down ran"; failures=$((failures + 1)) ;; esac
+expect_match "drill: a cleanup that leaves containers is ERROR 15"          "$(probe_drill cleanupfail)"    "TERMINAL ERROR rc=15"
+expect_match "drill: a failed compose down is ERROR 15, not suppressed"     "$(probe_drill downfail)"       "compose-down-failed"
+expect_match "drill: a clean run publishes PASS after cleanup"              "$(probe_drill ok)"             "DOWN;TERMINAL PASS rc=0"
+case "$(probe_drill premature)" in *"|0|") note "drill: recording a verdict publishes nothing until finish" "ok" ;;
+  *) note "drill: recording a verdict publishes nothing until finish" "FAIL - a TERMINAL line appeared early"; failures=$((failures + 1)) ;; esac
+case "$(probe_drill ok | tr ';' '\n' | grep -c '^TERMINAL')" in 1) note "drill: exactly one terminal line" "ok" ;;
+  *) note "drill: exactly one terminal line" "FAIL"; failures=$((failures + 1)) ;; esac
+
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"
   exit 1

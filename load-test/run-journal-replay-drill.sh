@@ -7,12 +7,17 @@
 # reconciler over captured evidence:
 #
 #   1 BASELINE   N_BASE requests settle normally.
-#   2 DEFER      N_DEFER concurrent requests reach a slow provider; once the provider has received every one, PostgreSQL
-#                is stopped, so every settlement (request row and serving dispatch) can only be journaled.
+#   2 DEFER      N_DEFER concurrent requests are sent to a slow provider; once every send has journaled its dispatch
+#                intent (the gateway's own durable record that the send left; the provider's request count lags on a
+#                synchronous fixture), PostgreSQL is stopped before any response, so every settlement (request row and
+#                serving dispatch) can only be journaled.
 #   3 FAILURE POINT  the gateway is FROZEN (docker pause: no delivery, no replay), PostgreSQL is started, and the
 #                database and the journal are captured together while nothing writes. The reconciler must explain every
 #                served request as deferred - none missing, none duplicated.
-#   4 RESTART    the replica is killed (SIGKILL) and restarted on its OWN journal volume; boot replay delivers.
+#   4 RESTART    THE CRASH BOUNDARY, deterministic: PostgreSQL is stopped again while the gateway is still frozen, the
+#                gateway is thawed and SIGKILLed, its death is verified, the pending records are counted and the database
+#                is checked to still lack them - only then is the replica restarted on its OWN journal volume, and boot
+#                replay delivers.
 #   5 LEFTOVER   copies of already-replayed records are put back beside their committed rows with the gateway frozen and
 #                captured (the reconciler must call them already committed, not deferred and not duplicates), then the
 #                gateway resumes and replays them: no duplicate row, files removed.
@@ -20,7 +25,9 @@
 #                with the same identity, usage and cost; ledger cost == requests x the stub's price.
 #
 # Exit 0 only when every stage's check held. Evidence is retained per stage. The stack is a disposable compose project on
-# loopback ports; it is torn down at the end, after capture.
+# loopback ports, torn down at the end AFTER capture and only when every capture was complete; an incomplete capture
+# preserves the stores (TERMINAL ERROR rc=22) for `--retry-capture <stage dir>`. One terminal line, published last,
+# after verified cleanup (journal-drill-lib.sh). DRILL_BREAK_CAPTURE=<stage> is a test hook that breaks that stage's export.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,7 +50,8 @@ mkdir -p "$EVIDENCE"; chmod 700 "$EVIDENCE"
 STATUS="$EVIDENCE/status"; : > "$STATUS"
 stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
-fail() { echo "TERMINAL FAIL $1 $(stamp)" | tee -a "$STATUS"; exit 1; }
+# A failed check records the drill's verdict and leaves; the EXIT trap publishes it AFTER capture and verified cleanup.
+fail() { echo "check failed: $1 $(stamp)" | tee -a "$STATUS"; drill_set_verdict FAIL 1 "$1"; exit 1; }
 
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
@@ -52,17 +60,14 @@ compose() {
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" "$@"
 }
-finished=0
-cleanup() {
-  compose unpause gateway >/dev/null 2>&1 || true
-  compose logs --no-color gateway postgres > "$EVIDENCE/compose-logs-at-exit.txt" 2>&1 || true
-  compose down --volumes --remove-orphans > "$EVIDENCE/cleanup.log" 2>&1 || true
-  echo "cleanup: remaining containers $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | wc -l)" >> "$EVIDENCE/facts.txt"
-  [ "$finished" = 1 ] || grep -q '^TERMINAL ' "$STATUS" || echo "TERMINAL ERROR driver stopped before a verdict $(stamp)" >> "$STATUS"
-}
-trap cleanup EXIT
+# shellcheck disable=SC1091
+. "$HERE/evidence-capture.sh"
+# shellcheck disable=SC1091
+. "$HERE/journal-drill-lib.sh"
 
 psql_db() { compose exec -T postgres psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 "$@"; }
+trap drill_finish EXIT
+
 wait_ready() {
   for _ in $(seq 1 150); do
     curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/health/readiness" 2>/dev/null | grep -q '"status":"UP"' && return 0
@@ -71,6 +76,27 @@ wait_ready() {
   return 1
 }
 wait_pg() { for _ in $(seq 1 60); do psql_db -c 'select 1' >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+
+# --retry-capture <stage dir>: against PRESERVED stores, capture that stage again (the previous capture is moved
+# aside) with the gateway frozen and PostgreSQL running. Never tears down; exit 0 = complete, 22 = still incomplete.
+if [ "${1:-}" = --retry-capture ]; then
+  STAGE_DIR="${2:?stage directory}"
+  [ "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | wc -l | tr -d ' ')" != 0 ] \
+    || { echo "retry-capture: no containers for project $PROJECT - the evidence source is gone"; trap - EXIT; exit 22; }
+  compose start postgres > /dev/null 2>&1; wait_pg || { echo "retry-capture: postgres did not start"; trap - EXIT; exit 22; }
+  compose pause gateway > /dev/null 2>&1 || true
+  JOURNAL="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -aq gateway)")"
+  [ -d "$STAGE_DIR/capture" ] && mv "$STAGE_DIR/capture" "$STAGE_DIR/capture-failed-$(date -u +%Y%m%dT%H%M%SZ)"
+  { echo "client_request_id,phase,class,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed"
+    cat "$EVIDENCE"/clients/*.outcome; } > "$STAGE_DIR/client-outcomes.csv"   # the client's evidence, retained since the run
+  cp "$EVIDENCE/facts.txt" "$STAGE_DIR/facts.txt"
+  capture_problem=""
+  trap - EXIT
+  if drill_capture_quiescent "$STAGE_DIR" "retry against preserved stores, gateway frozen"; then
+    echo "retry-capture: capture COMPLETE for $STAGE_DIR; reconcile it, then discard the stores deliberately"; exit 0
+  fi
+  echo "retry-capture: STILL INCOMPLETE - $capture_problem"; exit 22
+fi
 post_admin() {
   curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' --data "$2" "http://127.0.0.1:$GATEWAY_PORT$1"
 }
@@ -100,27 +126,6 @@ write_client_outcomes() {   # write_client_outcomes <stage dir>
     cat "$EVIDENCE"/clients/*.outcome; } > "$1/client-outcomes.csv"
 }
 
-# The database and journal captured while nothing can write: the gateway is frozen (or stopped) by the caller.
-capture_quiescent() {   # capture_quiescent <stage dir> <why nothing writes>
-  local d="$1/capture" failed=""
-  mkdir -p "$d"
-  { echo "capture began $(stamp)"; echo "  snapshot: quiescent - $2; database and journal read with no writer"; } > "$d/manifest.txt"
-  for t in usage_events provider_dispatches budget_trust budget_counter_init; do
-    psql_db -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>> "$d/psql.err" \
-      || failed="$failed $t-export;"
-    head -1 "$d/$t.csv" | grep -Eq '^[a-z_][a-z0-9_]*(,[a-z_][a-z0-9_]*)*$' || failed="$failed $t-header;"
-    echo "  $t: $(( $(wc -l < "$d/$t.csv") - 1 )) rows" >> "$d/manifest.txt"
-  done
-  compose exec -T postgres pg_dump -U postgres -d pointsman -Fc > "$d/pointsman.dump" 2> "$d/pg_dump.err" || failed="$failed pg_dump;"
-  [ "$(head -c 5 "$d/pointsman.dump")" = PGDMP ] && (cd "$d" && sha256sum pointsman.dump > pointsman.dump.sha256) || failed="$failed dump;"
-  mkdir -p "$d/journal-8080"
-  cp -a "$JOURNAL"/. "$d/journal-8080/" 2>> "$d/journal-copy.err" || failed="$failed journal-copy;"
-  echo "journal-8080: $(ls -A "$d/journal-8080" | wc -l) entries" > "$d/journal-8080.manifest"
-  echo "  (one replica in this drill: journal-8081 does not exist, and the report says so)" >> "$d/manifest.txt"
-  echo "capture ended $(stamp)" >> "$d/manifest.txt"
-  if [ -n "$failed" ]; then echo "capture status: INCOMPLETE:$failed" >> "$d/manifest.txt"; return 1; fi
-  echo "capture status: COMPLETE" >> "$d/manifest.txt"
-}
 reconcile_stage() {   # reconcile_stage <stage dir> -> sets RECON_RC
   cp "$EVIDENCE/facts.txt" "$1/facts.txt"
   RECON_RC=0
@@ -204,8 +209,9 @@ compose pause gateway > "$EVIDENCE/pause.log" 2>&1 || fail "could not freeze the
 compose start postgres > "$EVIDENCE/postgres-start.log" 2>&1; wait_pg || fail "postgres did not come back"
 S3="$EVIDENCE/3-failure-point"; mkdir -p "$S3"
 cp -a "$JOURNAL" "$S3/journal-snapshot-for-comparison"
-capture_quiescent "$S3" "gateway frozen by docker pause, postgres restarted with no client" || fail "failure-point capture incomplete"
-write_client_outcomes "$S3"; reconcile_stage "$S3"
+write_client_outcomes "$S3"
+drill_capture_quiescent "$S3" "gateway frozen by docker pause, postgres restarted with no client" || fail "failure-point capture incomplete"
+reconcile_stage "$S3"
 deferred=$(count_of "$S3" client_settlement_deferred); pending=$(ls "$S3/capture/journal-8080" | grep -Ec '\.(json|intent)$')
 echo "failure point: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S3/reconciliation.txt"); client_settlement_deferred=$deferred; journal records=$pending" | tee -a "$EVIDENCE/facts.txt"
 [ "$RECON_RC" = 0 ] || fail "failure point did not reconcile (rc=$RECON_RC)"
@@ -218,12 +224,35 @@ for f in $(ls "$JOURNAL" | grep -E '^[0-9a-f-]{36}\.json$' | head -n "$N_LEFTOVE
   base="${f%.json}"; cp -a "$JOURNAL/$f" "$LEFT/"; cp -a "$JOURNAL/$base".*.dispatch.json "$LEFT/" 2>/dev/null || true
 done
 [ "$(ls "$LEFT" | grep -Ec '^[0-9a-f-]{36}\.json$')" = "$N_LEFTOVER" ] || fail "could not set aside $N_LEFTOVER records"
+# THE CRASH BOUNDARY. The old process is frozen with PostgreSQL up (the capture needed it). Thawing it now would let it
+# replay before it dies, and the drill would then prove nothing about boot replay. So PostgreSQL is stopped first, the
+# process is thawed and killed, its death is verified, and the journal and database are checked to be exactly as the
+# failure point left them, before the replacement starts.
+compose stop --timeout 0 postgres > "$EVIDENCE/postgres-stop-for-crash.log" 2>&1
+started_before="$(docker inspect --format '{{.State.StartedAt}}' "$GATEWAY_ID")"
 compose unpause gateway > /dev/null 2>&1
 compose kill -s KILL gateway > "$EVIDENCE/gateway-kill.log" 2>&1
+old_state=""
+for _ in $(seq 1 100); do
+  old_state="$(docker inspect --format '{{.State.Status}}' "$GATEWAY_ID" 2>/dev/null || echo gone)"
+  [ "$old_state" = exited ] || [ "$old_state" = gone ] && break
+  sleep 0.1
+done
+[ "$old_state" = exited ] || [ "$old_state" = gone ] || fail "crash boundary: the old gateway is still $old_state after SIGKILL"
+echo "old gateway process $GATEWAY_ID: $old_state, exit code $(docker inspect --format '{{.State.ExitCode}}' "$GATEWAY_ID" 2>/dev/null || echo n/a), started $started_before $(stamp)" >> "$EVIDENCE/facts.txt"
+pending_at_boundary="$(journal_records)"
+[ "$pending_at_boundary" = "$(( 2 * N_DEFER ))" ] \
+  || fail "crash boundary: expected $(( 2 * N_DEFER )) pending records on the journal volume, found $pending_at_boundary"
+compose start postgres > "$EVIDENCE/postgres-start-for-restart.log" 2>&1; wait_pg || fail "postgres did not come back for the restart"
+missing_before="$(psql_db -c "select count(*) from usage_events where client_request_id like 'lts-$RUN_ID-DEFER-%'")"
+[ "$missing_before" = 0 ] || fail "crash boundary: $missing_before deferred settlements reached the database before the replacement started"
+echo "crash boundary verified: $pending_at_boundary pending records on the volume, 0 deferred settlements in the database $(stamp)" >> "$EVIDENCE/facts.txt"
 compose up --detach gateway > "$EVIDENCE/gateway-restart.log" 2>&1
 wait_ready || fail "gateway did not restart"
 [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -q gateway)")" = "$JOURNAL" ] \
   || fail "restarted replica is not on its own journal"
+[ "$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q gateway)")" != "$started_before" ] \
+  || fail "the replica did not start anew"
 for _ in $(seq 1 240); do [ "$(journal_records)" = 0 ] && break; sleep 0.25; done
 echo "after restart: journal records $(journal_records) $(stamp)" >> "$EVIDENCE/facts.txt"
 [ "$(journal_records)" = 0 ] || fail "journal did not drain after the replica restarted"
@@ -240,8 +269,9 @@ journal_dir_after="$(stat -c '%u:%g %a' "$JOURNAL")"
 echo "journal directory owner/mode before copy-back $journal_dir_before, after $journal_dir_after" >> "$EVIDENCE/facts.txt"
 [ "$journal_dir_before" = "$journal_dir_after" ] || fail "copying the leftovers changed the journal directory's owner or mode"
 S5="$EVIDENCE/5-leftover-beside-commit"; mkdir -p "$S5"
-capture_quiescent "$S5" "gateway frozen by docker pause; replayed records copied back beside their committed rows" || fail "leftover capture incomplete"
-write_client_outcomes "$S5"; reconcile_stage "$S5"
+write_client_outcomes "$S5"
+drill_capture_quiescent "$S5" "gateway frozen by docker pause; replayed records copied back beside their committed rows" || fail "leftover capture incomplete"
+reconcile_stage "$S5"
 committed=$(count_of "$S5" journal_record_already_committed); deferred5=$(count_of "$S5" client_settlement_deferred)
 dups5=$(count_of "$S5" duplicate_ledger_row_for_one_client_request)
 echo "leftover: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S5/reconciliation.txt"); already_committed=$committed deferred=$deferred5 duplicates=$dups5" | tee -a "$EVIDENCE/facts.txt"
@@ -276,8 +306,9 @@ fi
 step FINAL
 compose stop --timeout 30 gateway > "$EVIDENCE/gateway-final-stop.log" 2>&1
 S6="$EVIDENCE/6-final"; mkdir -p "$S6"
-capture_quiescent "$S6" "gateway stopped cleanly after replay" || fail "final capture incomplete"
-write_client_outcomes "$S6"; reconcile_stage "$S6"
+write_client_outcomes "$S6"
+drill_capture_quiescent "$S6" "gateway stopped cleanly after replay" || fail "final capture incomplete"
+reconcile_stage "$S6"
 python3 - "$S3/journal-snapshot-for-comparison" "$S6/capture/usage_events.csv" "$S6/capture/provider_dispatches.csv" \
   "$S6/client-outcomes.csv" "$CALL_COST" > "$S6/replay-comparison.txt" <<'PY' || fail "replay comparison failed: $(tail -3 "$S6/replay-comparison.txt")"
 import csv, json, os, sys
@@ -319,5 +350,6 @@ dups=$(count_of "$S6" duplicate_ledger_row_for_one_client_request); dupset=$(cou
 echo "final: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S6/reconciliation.txt"); duplicates=$dups duplicate_settlements=$dupset; $(grep -E '^client requests' "$S6/replay-comparison.txt")" | tee -a "$EVIDENCE/facts.txt"
 [ "$RECON_RC" = 0 ] || fail "final state did not reconcile (rc=$RECON_RC)"
 [ "${dups:-0}" = 0 ] && [ "${dupset:-0}" = 0 ] || fail "duplicate rows after replay"
-finished=1
-echo "TERMINAL PASS rc=0 deferred settlements replayed by identity with no duplicate and no discard $(stamp)" | tee -a "$STATUS"
+# The verdict is recorded here and PUBLISHED by the EXIT trap, after capture and verified cleanup.
+drill_set_verdict PASS 0 "deferred settlements replayed by identity with no duplicate and no discard"
+exit 0
