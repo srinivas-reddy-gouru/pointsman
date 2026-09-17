@@ -311,11 +311,22 @@ public final class FaultScenario {
     }
 
     static Phase phase(long elapsedSeconds) {
+        return phaseAt(elapsedSeconds, System.currentTimeMillis());
+    }
+
+    /**
+     * The phase at one instant. A request is attributed to the phase in which it STARTED: the recovery gates judge
+     * traffic that arrived after the settle allowance, and a request that arrived during the fault or the allowance is
+     * not settled traffic because it happened to complete later. Attribution used to be taken at completion; over the
+     * retained fault runs of 16 September that mislabelled 48-62 requests per failing run as settled (none of them
+     * failed or ran over 5 s, so no verdict changed), and under a slower recovery it would decide one.
+     */
+    static Phase phaseAt(long elapsedSeconds, long atMillis) {
         String marker = markerNow.get();
         if ("active".equals(marker)) return Phase.FAULT;
         if ("removed".equals(marker)) {
             long removedAt = faultRemovedAtMillis.get();
-            return removedAt != 0 && System.currentTimeMillis() - removedAt > SETTLE_ALLOWANCE_MS
+            return removedAt != 0 && atMillis - removedAt > SETTLE_ALLOWANCE_MS
                     ? Phase.RECOVERY_SETTLED : Phase.RECOVERY_SETTLING;
         }
         return elapsedSeconds < WARMUP_SECONDS ? Phase.WARMUP : Phase.STEADY;
@@ -350,6 +361,7 @@ public final class FaultScenario {
         inFlight.incrementAndGet();
         long start = System.nanoTime();
         long startedAt = System.currentTimeMillis();
+        Phase phase = phase((startedAt - startedAtMillis) / 1000);   // attributed where the request STARTED
         int status = -1;
         String code = "(none)";
         String echoed = "";
@@ -364,7 +376,6 @@ public final class FaultScenario {
             code = e.getClass().getSimpleName();
         } finally {
             long millis = (System.nanoTime() - start) / 1_000_000;
-            Phase phase = phase((System.currentTimeMillis() - startedAtMillis) / 1000);
             record(phase, klass, replica, status, code, millis);
             // The CLIENT's own account of what it asked for and what it observed, written per request rather
             // than aggregated into a counter. Without this there is nothing on the client side to join a ledger
