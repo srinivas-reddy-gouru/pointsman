@@ -292,20 +292,30 @@ public final class Reconciler {
         report.populations.put("ledger_rows", (long) ledger.size());
         report.populations.put("provider_attempts", (long) dispatches.size());
 
-        Map<String, List<Map<String, String>>> ledgerByClientId = index(ledger, "client_request_id");
-        Map<String, List<Map<String, String>>> ledgerByRequestId = index(ledger, "request_id");
-        Map<String, List<Map<String, String>>> dispatchByRequestId = index(dispatches, "request_id");
-        Map<String, List<Map<String, String>>> dispatchById = index(dispatches, "dispatch_id");
-
-        checkDispatchRules(dispatches, report);
-        checkLedgerRules(ledger, report);
-        checkSettlementUniqueness(ledger, report);
+        // JOURNALS FIRST. A settlement still in a replica journal is the settlement the database will hold after replay,
+        // so it is judged by every rule a committed row is judged by. Until 17 September a pending record was only
+        // matched by identity: a served request whose journaled charge was 0 or 99 reconciled. The pending records
+        // become rows shaped like the committed ones (marked, so they never count as committed spend) and join the
+        // rule checks below; intents stay apart, because an intent is an interrupted settlement, not a settlement.
         JournalState journal = readJournals(capture, ledger, dispatches, report);
-        checkChargingRelationships(ledger, dispatchById, journal, report);
-        joinAttemptsToLedger(dispatches, ledgerByRequestId, journal, report);
-        joinClientsToLedger(clients, ledger, ledgerByClientId, dispatchByRequestId, journal, options, report);
+        List<Map<String, String>> ledgerWithPending = new ArrayList<>(ledger);
+        ledgerWithPending.addAll(journal.pendingRows);
+        List<Map<String, String>> dispatchesWithPending = new ArrayList<>(dispatches);
+        dispatchesWithPending.addAll(journal.pendingDispatches);
+
+        Map<String, List<Map<String, String>>> ledgerByClientId = index(ledgerWithPending, "client_request_id");
+        Map<String, List<Map<String, String>>> committedByRequestId = index(ledger, "request_id");
+        Map<String, List<Map<String, String>>> dispatchByRequestId = index(dispatchesWithPending, "request_id");
+        Map<String, List<Map<String, String>>> dispatchById = index(dispatchesWithPending, "dispatch_id");
+
+        checkDispatchRules(dispatchesWithPending, report);
+        checkLedgerRules(ledgerWithPending, report);
+        checkSettlementUniqueness(ledgerWithPending, report);
+        checkChargingRelationships(ledgerWithPending, dispatchById, journal, report);
+        joinAttemptsToLedger(dispatchesWithPending, committedByRequestId, journal, report);
+        joinClientsToLedger(clients, ledger, index(ledger, "client_request_id"), dispatchByRequestId, journal, options, report);
         checkCohortSettlements(clients, ledgerByClientId, options, report);
-        readReceipts(capture, dispatches, journal, report, options);
+        readReceipts(capture, dispatchesWithPending, journal, report, options);
         return report;
     }
 
@@ -430,6 +440,10 @@ public final class Reconciler {
 
     // ------------------------------------------------------------------ per-attempt rules (V52 / V53)
 
+    /** Marks a row built from a pending journal record: judged by every rule, counted in no committed total. */
+    static final String PENDING = "_pending";
+    static boolean pending(Map<String, String> row) { return "yes".equals(row.get(PENDING)); }
+
     private static void checkDispatchRules(List<Map<String, String>> dispatches, Report report) {
         report.declare("unknown_dispatch_carries_usage", VIOLATION);
         report.declare("not_sent_dispatch_carries_response_or_usage", VIOLATION);
@@ -457,6 +471,7 @@ public final class Reconciler {
                 report.add("not_sent_dispatch_carries_response_or_usage", VIOLATION, id);
             }
             BigDecimal cost = cost(val(d, "cost_usd"), id, report);
+            if (pending(d)) continue;   // its cost is journal_deferred_cost, kept apart from committed attempt cost
             if (outcome.equals("OBSERVED")) report.addMoney("attempt_cost_observed", cost);
             else if (outcome.equals("ESTIMATED")) report.addMoney("attempt_cost_estimated", cost);
             else if (outcome.equals("ERROR_RESPONSE")) report.addMoney("attempt_cost_error_response", cost);
@@ -504,6 +519,7 @@ public final class Reconciler {
                     report.add("unsettled_row_refunded_to_zero", VIOLATION, key);
                 }
             }
+            if (pending(r)) continue;   // judged above; its cost is journal_deferred_cost, not committed spend
             if (blank(val(r, "client_request_id"))) {
                 // Charged spend nobody can attribute is kept OUT of the attributed totals and reported on its own;
                 // folding it into observed spend is how an unidentified charge becomes invisible.
@@ -582,6 +598,7 @@ public final class Reconciler {
         report.declare("settlement_names_another_requests_attempt", VIOLATION);
         report.declare("ledger_row_names_unknown_attempt", UNEXPLAINED);
         report.declare("ledger_row_attempt_deferred", NOTE);
+        report.declare("ledger_row_attempt_interrupted", NOTE);
 
         for (Map<String, String> r : ledger) {
             if (!val(r, "origin").equals("UPSTREAM")) continue;
@@ -590,14 +607,19 @@ public final class Reconciler {
             String key = val(r, "event_id");
             List<Map<String, String>> found = dispatchById.get(attempt);
             if (found == null || found.isEmpty()) {
-                if (journal.pendingDispatchIds.contains(attempt)) {
-                    report.add("ledger_row_attempt_deferred", NOTE, key + " attempt=" + attempt + " (dispatch record in journal)");
+                if (journal.intentDispatchIds.contains(attempt)) {
+                    report.add("ledger_row_attempt_interrupted", NOTE, key + " attempt=" + attempt
+                            + " (only a dispatch intent in a journal; the send recovers as UNKNOWN)");
                 } else {
                     report.add("ledger_row_names_unknown_attempt", UNEXPLAINED, key + " attempt=" + attempt);
                 }
                 continue;
             }
             Map<String, String> d = found.get(0);
+            if (pending(d)) {
+                // Deferred, and STILL compared below: the record is what the dispatch row will say after replay.
+                report.add("ledger_row_attempt_deferred", NOTE, key + " attempt=" + attempt + " (dispatch record in journal)");
+            }
             String rowRequest = val(r, "request_id");
             if (!blank(rowRequest) && !rowRequest.equals(val(d, "request_id"))) {
                 report.add("settlement_names_another_requests_attempt", VIOLATION,
@@ -635,6 +657,7 @@ public final class Reconciler {
                                              JournalState journal, Report report) {
         report.declare("attempt_without_settlement", VIOLATION);
         report.declare("attempt_settlement_deferred", NOTE);
+        report.declare("attempt_settlement_interrupted", NOTE);
 
         for (Map<String, String> d : dispatches) {
             String requestId = val(d, "request_id");
@@ -646,6 +669,9 @@ public final class Reconciler {
             if (journal.pendingRequestIds.contains(requestId)) {
                 report.add("attempt_settlement_deferred", NOTE, val(d, "dispatch_id") + " request=" + requestId
                         + " (request settlement durably in a replica journal)");
+            } else if (journal.intentRequestIds.contains(requestId)) {
+                report.add("attempt_settlement_interrupted", NOTE, val(d, "dispatch_id") + " request=" + requestId
+                        + " (only a request intent in a journal; recovers as one 503 accounting_interrupted row)");
             } else {
                 report.add("attempt_without_settlement", VIOLATION, val(d, "dispatch_id") + " request=" + requestId
                         + " outcome=" + outcome + " cost=" + orNone(val(d, "cost_usd"))
@@ -662,6 +688,7 @@ public final class Reconciler {
         report.declare("client_request_without_settlement", UNEXPLAINED);
         report.declare("refused_before_admission", NOTE);
         report.declare("client_settlement_deferred", NOTE);
+        report.declare("client_settlement_interrupted", NOTE);
         report.declare("client_id_not_echoed", UNEXPLAINED);
         report.declare("client_id_not_echoed_no_response", NOTE);
         report.declare("ledger_row_with_no_client_request", UNEXPLAINED);
@@ -686,6 +713,9 @@ public final class Reconciler {
             if (rows == null || rows.isEmpty()) {
                 if (journal.pendingClientIds.contains(id)) {
                     report.add("client_settlement_deferred", NOTE, id + " status=" + status);
+                } else if (journal.intentClientIds.contains(id)) {
+                    report.add("client_settlement_interrupted", NOTE, id + " status=" + status
+                            + " (only a request intent survives; recovers as one 503 accounting_interrupted row)");
                 } else if (status.startsWith("2")) {
                     report.add("served_request_without_settlement", VIOLATION,
                             id + " status=" + status + " (served, with no ledger row and no pending journal record)");
@@ -861,14 +891,36 @@ public final class Reconciler {
 
     // ------------------------------------------------------------------ journals: contents, not filenames
 
-    /** What the replica journals still held at capture: settlements durably written and not yet delivered. */
+    /** What the replica journals still held at capture: settlements durably written and not yet delivered, and
+     *  intents - sends and requests whose settlement never became durable - kept apart from them. */
     static final class JournalState {
+        /** Identities of pending SETTLEMENTS (request rows and dispatch rows the database will hold after replay). */
         final Set<String> pendingRequestIds = new HashSet<>();
         final Set<String> pendingClientIds = new HashSet<>();
         final Set<String> pendingDispatchIds = new HashSet<>();
+        /** Identities of INTENTS: recover as one 503 accounting_interrupted row and an UNKNOWN send, never a charge. */
+        final Set<String> intentRequestIds = new HashSet<>();
+        final Set<String> intentClientIds = new HashSet<>();
+        final Set<String> intentDispatchIds = new HashSet<>();
+        /** The pending settlements as rows shaped like their committed counterparts, one per identity, marked PENDING. */
+        final List<Map<String, String>> pendingRows = new ArrayList<>();
+        final List<Map<String, String>> pendingDispatches = new ArrayList<>();
         /** Replica journals whose CONTENTS were read. Only with both is "no row and no pending record" evidence. */
         int replicasRead;
     }
+
+    /** Journal field -> the column its committed counterpart carries. The fields compared are the immutable ones:
+     *  identity, provenance, usage and charge. cacheHit is not compared (psql renders booleans differently). */
+    static final String[][] REQUEST_FIELDS = {
+            {"eventId", "event_id"}, {"requestId", "request_id"}, {"clientRequestId", "client_request_id"},
+            {"attemptId", "attempt_id"}, {"origin", "origin"}, {"usageProvenance", "usage_provenance"},
+            {"status", "status"}, {"errorType", "error_type"}, {"costUsd", "cost_usd"}, {"totalTokens", "total_tokens"},
+            {"cacheHit", "cache_hit"}};
+    static final String[][] DISPATCH_FIELDS = {
+            {"dispatchId", "dispatch_id"}, {"requestId", "request_id"}, {"sequenceNo", "sequence_no"},
+            {"outcome", "outcome"}, {"httpStatus", "http_status"}, {"promptTokens", "prompt_tokens"},
+            {"completionTokens", "completion_tokens"}, {"costUsd", "cost_usd"}, {"usageProvenance", "usage_provenance"}};
+    static final Set<String> NOT_COMPARED = Set.of("cache_hit");
 
     private static JournalState readJournals(Path capture, List<Map<String, String>> ledger,
                                              List<Map<String, String>> dispatches, Report report) {
@@ -876,6 +928,9 @@ public final class Reconciler {
         report.declare("deferred_dispatch_settlement", NOTE);
         report.declare("deferred_request_settlement", NOTE);
         report.declare("journal_record_already_committed", NOTE);
+        report.declare("journal_record_conflicts_with_committed_row", VIOLATION);
+        report.declare("journal_record_repeated", NOTE);
+        report.declare("journal_records_conflict", VIOLATION);
         report.declare("journal_unsettled_intent", NOTE);
         report.declare("journal_record_unmatched", UNEXPLAINED);
         report.declare("journal_record_unreadable", UNEXPLAINED);
@@ -883,15 +938,18 @@ public final class Reconciler {
         report.declare("journal_not_captured", NOTE);
 
         JournalState state = new JournalState();
-        Set<String> eventIds = values(ledger, "event_id");
+        Map<String, List<Map<String, String>>> committedByEvent = index(ledger, "event_id");
+        Map<String, List<Map<String, String>>> committedByDispatch = index(dispatches, "dispatch_id");
         Set<String> requestIds = values(ledger, "request_id");
         requestIds.addAll(values(dispatches, "request_id"));
-        Set<String> dispatchIds = values(dispatches, "dispatch_id");
+        Map<String, Map<String, String>> pendingByEvent = new LinkedHashMap<>();
+        Map<String, Map<String, String>> pendingByDispatch = new LinkedHashMap<>();
 
         for (String replica : List.of("8080", "8081")) {
             Path copied = capture.resolve("journal-" + replica);
             if (Files.isDirectory(copied)) {
-                if (readJournalContents(copied, replica, eventIds, requestIds, dispatchIds, state, report)) {
+                if (readJournalContents(copied, replica, committedByEvent, committedByDispatch, requestIds,
+                        pendingByEvent, pendingByDispatch, state, report)) {
                     state.replicasRead++;
                 }
                 continue;
@@ -909,11 +967,19 @@ public final class Reconciler {
                     "journal-" + replica + " kept only a manifest; settlement state cannot be established from"
                             + " filenames alone");
         }
+        report.populations.put("journal_pending_settlements", (long) state.pendingRows.size());
+        report.populations.put("journal_pending_dispatches", (long) state.pendingDispatches.size());
+        report.populations.put("journal_intents", (long) (state.intentRequestIds.size() + state.intentDispatchIds.size()));
         return state;
     }
 
-    private static boolean readJournalContents(Path dir, String replica, Set<String> eventIds, Set<String> requestIds,
-                                               Set<String> dispatchIds, JournalState state, Report report) {
+    private static boolean readJournalContents(Path dir, String replica,
+                                               Map<String, List<Map<String, String>>> committedByEvent,
+                                               Map<String, List<Map<String, String>>> committedByDispatch,
+                                               Set<String> requestIds,
+                                               Map<String, Map<String, String>> pendingByEvent,
+                                               Map<String, Map<String, String>> pendingByDispatch,
+                                               JournalState state, Report report) {
         List<Path> files;
         try (var paths = Files.list(dir)) {
             files = paths.sorted().toList();
@@ -938,20 +1004,42 @@ public final class Reconciler {
             boolean intent = name.endsWith(".intent");
 
             if (dispatchRecord) {
-                String dispatchId = text(record, "dispatchId");
+                Map<String, String> row = rowOf(record, DISPATCH_FIELDS);
+                String dispatchId = val(row, "dispatch_id");
                 if (blank(dispatchId)) dispatchId = segmentAfterFirstDot(name);
+                row.put("dispatch_id", dispatchId);
                 if (intent) {
-                    state.pendingDispatchIds.add(dispatchId);
+                    state.intentDispatchIds.add(dispatchId);
                     report.add("journal_unsettled_intent", NOTE, where + " dispatch=" + dispatchId
                             + " (unresolved; recovers as UNKNOWN)");
-                } else if (dispatchIds.contains(dispatchId)) {
-                    report.add("journal_record_already_committed", NOTE, where + " dispatch=" + dispatchId
-                            + " (committed and awaiting unlink - NOT duplicate billing)");
+                } else if (committedByDispatch.containsKey(dispatchId)) {
+                    // Committed and awaiting unlink is the crash window, NOT duplicate billing - provided the record
+                    // and the row agree. A matching id with disagreeing content is a settlement that changed in flight.
+                    List<String> differences = differences(row, committedByDispatch.get(dispatchId).get(0), DISPATCH_FIELDS, report);
+                    if (differences.isEmpty()) {
+                        report.add("journal_record_already_committed", NOTE, where + " dispatch=" + dispatchId
+                                + " (committed and awaiting unlink - NOT duplicate billing)");
+                    } else {
+                        report.add("journal_record_conflicts_with_committed_row", VIOLATION, where + " dispatch="
+                                + dispatchId + " differs from the committed dispatch on " + differences);
+                    }
+                } else if (pendingByDispatch.containsKey(dispatchId)) {
+                    List<String> differences = differences(row, pendingByDispatch.get(dispatchId), DISPATCH_FIELDS, report);
+                    if (differences.isEmpty()) {
+                        report.add("journal_record_repeated", NOTE, where + " dispatch=" + dispatchId
+                                + " (an identical copy is already pending in another journal; replay is idempotent)");
+                    } else {
+                        report.add("journal_records_conflict", VIOLATION, where + " dispatch=" + dispatchId
+                                + " disagrees with the copy pending in another journal on " + differences);
+                    }
                 } else {
+                    row.put(PENDING, "yes");
+                    pendingByDispatch.put(dispatchId, row);
+                    state.pendingDispatches.add(row);
                     state.pendingDispatchIds.add(dispatchId);
                     report.add("deferred_dispatch_settlement", NOTE, where + " dispatch=" + dispatchId
-                            + " cost=" + orNone(text(record, "costUsd")));
-                    report.addMoney("journal_deferred_cost", cost(text(record, "costUsd"), where, report));
+                            + " cost=" + orNone(val(row, "cost_usd")));
+                    report.addMoney("journal_deferred_cost", cost(val(row, "cost_usd"), where, report));
                 }
                 continue;
             }
@@ -959,24 +1047,49 @@ public final class Reconciler {
             // REQUEST-IDENTITY ALIASING: UsageEvent.journalIdentity(UUID) assigns eventId from the REQUEST id, so
             // event_id == request_id for request-carrying rows, in this file and in the usage_events column alike.
             // Matching eventId against usage_events.event_id therefore separates committed from deferred.
-            String eventId = text(record, "eventId");
-            String requestId = text(record, "requestId");
-            String clientId = text(record, "clientRequestId");
+            Map<String, String> row = rowOf(record, REQUEST_FIELDS);
+            String eventId = val(row, "event_id");
+            String requestId = val(row, "request_id");
+            String clientId = val(row, "client_request_id");
             if (intent) {
-                pend(state, requestId, clientId, blank(requestId) ? stripSuffix(name) : "");
-                String attempt = text(record, "attemptId");
-                if (!blank(attempt)) state.pendingDispatchIds.add(attempt);
+                String alias = blank(requestId) ? stripSuffix(name) : "";
+                if (!blank(requestId)) state.intentRequestIds.add(requestId);
+                if (!blank(alias)) state.intentRequestIds.add(alias);
+                if (!blank(clientId)) state.intentClientIds.add(clientId);
+                String attempt = val(row, "attempt_id");
+                if (!blank(attempt)) state.intentDispatchIds.add(attempt);
                 report.add("journal_unsettled_intent", NOTE, where
                         + " (request intent; recovers as one 503 accounting_interrupted row)");
-            } else if (!blank(eventId) && eventIds.contains(eventId)) {
-                report.add("journal_record_already_committed", NOTE, where + " event=" + eventId
-                        + " (committed and awaiting unlink - NOT duplicate billing)");
+            } else if (!blank(eventId) && committedByEvent.containsKey(eventId)) {
+                List<String> differences = differences(row, committedByEvent.get(eventId).get(0), REQUEST_FIELDS, report);
+                if (differences.isEmpty()) {
+                    report.add("journal_record_already_committed", NOTE, where + " event=" + eventId
+                            + " (committed and awaiting unlink - NOT duplicate billing)");
+                } else {
+                    report.add("journal_record_conflicts_with_committed_row", VIOLATION, where + " event=" + eventId
+                            + " differs from the committed row on " + differences);
+                }
+            } else if (!blank(eventId) && pendingByEvent.containsKey(eventId)) {
+                List<String> differences = differences(row, pendingByEvent.get(eventId), REQUEST_FIELDS, report);
+                if (differences.isEmpty()) {
+                    report.add("journal_record_repeated", NOTE, where + " event=" + eventId
+                            + " (an identical copy is already pending in another journal; replay is idempotent)");
+                } else {
+                    report.add("journal_records_conflict", VIOLATION, where + " event=" + eventId
+                            + " disagrees with the copy pending in another journal on " + differences);
+                }
             } else if (!blank(eventId) || !blank(requestId)) {
-                pend(state, requestId, clientId, eventId);
+                if (blank(eventId)) row.put("event_id", requestId);   // the aliasing above, for a record without the field
+                row.put(PENDING, "yes");
+                pendingByEvent.put(val(row, "event_id"), row);
+                state.pendingRows.add(row);
+                if (!blank(requestId)) state.pendingRequestIds.add(requestId);
+                if (!blank(eventId)) state.pendingRequestIds.add(eventId);
+                if (!blank(clientId)) state.pendingClientIds.add(clientId);
                 report.add("deferred_request_settlement", NOTE, where + " event=" + orNone(eventId)
-                        + " cost=" + orNone(text(record, "costUsd")));
-                report.addMoney("journal_deferred_cost", cost(text(record, "costUsd"), where, report));
-            } else if (!requestIds.contains(stripSuffix(name)) && !dispatchIds.contains(stripSuffix(name))) {
+                        + " cost=" + orNone(val(row, "cost_usd")));
+                report.addMoney("journal_deferred_cost", cost(val(row, "cost_usd"), where, report));
+            } else if (!requestIds.contains(stripSuffix(name)) && !committedByDispatch.containsKey(stripSuffix(name))) {
                 report.add("journal_record_unmatched", UNEXPLAINED,
                         where + " (carries no identity matching the retained evidence)");
             }
@@ -984,10 +1097,35 @@ public final class Reconciler {
         return true;
     }
 
-    private static void pend(JournalState state, String requestId, String clientId, String alias) {
-        if (!blank(requestId)) state.pendingRequestIds.add(requestId);
-        if (!blank(alias)) state.pendingRequestIds.add(alias);
-        if (!blank(clientId)) state.pendingClientIds.add(clientId);
+    /** A journal record as a row: every mapped field, blank where the record has none or null. */
+    private static Map<String, String> rowOf(JsonNode record, String[][] fields) {
+        Map<String, String> row = new LinkedHashMap<>();
+        for (String[] f : fields) row.put(f[1], text(record, f[0]));
+        return row;
+    }
+
+    /** The columns on which a record and its counterpart disagree. Only fields the record carries are compared; the
+     *  charge is compared as a number, everything else as text. */
+    private static List<String> differences(Map<String, String> record, Map<String, String> other, String[][] fields,
+                                            Report report) {
+        List<String> differing = new ArrayList<>();
+        for (String[] f : fields) {
+            String column = f[1];
+            if (NOT_COMPARED.contains(column)) continue;
+            String mine = val(record, column);
+            if (blank(mine)) continue;
+            String theirs = val(other, column);
+            boolean same;
+            if (column.equals("cost_usd")) {
+                BigDecimal a = cost(mine, column, report);
+                BigDecimal b = cost(theirs, column, report);
+                same = a != null && b != null && a.compareTo(b) == 0;
+            } else {
+                same = mine.equals(theirs);
+            }
+            if (!same) differing.add(column + " record=" + mine + " committed=" + orNone(theirs));
+        }
+        return differing;
     }
 
     private static boolean isRecord(String name) { return name.endsWith(".json") || name.endsWith(".intent"); }
@@ -1029,6 +1167,7 @@ public final class Reconciler {
         String level = required ? VIOLATION : NOTE;
         report.declare("provider_requests_without_dispatch_row", UNEXPLAINED);
         report.declare("receipt_dispatch_deferred", NOTE);
+        report.declare("receipt_dispatch_interrupted", NOTE);
         report.declare("answered_attempt_missing_receipt", VIOLATION);
         report.declare("unknown_attempt_not_received", NOTE);
         report.declare("duplicate_dispatch_ids_at_provider", VIOLATION);
@@ -1085,6 +1224,8 @@ public final class Reconciler {
         for (String id : seen) {
             if (recorded.contains(id)) continue;
             if (journal.pendingDispatchIds.contains(id)) report.add("receipt_dispatch_deferred", NOTE, id);
+            else if (journal.intentDispatchIds.contains(id)) report.add("receipt_dispatch_interrupted", NOTE, id
+                    + " (dispatch intent only; recovers as UNKNOWN)");
             else report.add("provider_requests_without_dispatch_row", UNEXPLAINED, id);
         }
         if (truncated) return;   // a truncated journal cannot say what did NOT arrive; its truncation already counts
@@ -1132,7 +1273,8 @@ public final class Reconciler {
         out.append("POPULATIONS (counted apart, never summed)\n");
         for (String bucket : List.of("client_requests", "ledger_rows", "ledger_rows_pre_existing",
                 "ledger_rows_seeded", "provider_attempts", "provider_attempts_pre_existing", "provider_receipts",
-                "ledger_upstream_rows", "ledger_coalesced_rows", "ledger_cache_rows", "settled_pairs_matching")) {
+                "ledger_upstream_rows", "ledger_coalesced_rows", "ledger_cache_rows", "settled_pairs_matching",
+                "journal_pending_settlements", "journal_pending_dispatches", "journal_intents")) {
             out.append(String.format("  %-38s %8d%n", bucket, report.population(bucket)));
         }
         out.append('\n');

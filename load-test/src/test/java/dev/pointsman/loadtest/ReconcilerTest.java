@@ -504,14 +504,203 @@ class ReconcilerTest {
         evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-9,FAULT,CAPPED,A,1700000000009,40,200,(none),yes"),
                 List.of(LEDGER_OK),
                 List.of(DISPATCH_OK, "D9,R9,1,OBSERVED,200,100,20,0.000100,OBSERVED"));
-        Files.writeString(journal(dir, "8081").resolve("R9.json"),
-                "{\"eventId\":\"R9\",\"requestId\":\"R9\",\"clientRequestId\":\"ltc-cap-A-9\",\"costUsd\":\"0.000100\"}");
+        Files.writeString(journal(dir, "8081").resolve("R9.json"), pendingSettlement("R9", "ltc-cap-A-9", "D9", "0.000100"));
 
         Reconciler.Report report = Reconciler.reconcile(dir);
 
         assertThat(report.count("client_settlement_deferred")).isEqualTo(1);
         assertThat(report.count("attempt_settlement_deferred")).isEqualTo(1);
+        assertThat(report.population("settled_pairs_matching")).as("the pending settlement is judged against its attempt").isEqualTo(2);
         assertThat(report.qualifies()).isTrue();
+    }
+
+    /** A request settlement record as UsageJournal writes it: every column a committed row carries. */
+    static String pendingSettlement(String request, String client, String attempt, String cost) {
+        return "{\"eventId\":\"" + request + "\",\"requestId\":\"" + request + "\",\"clientRequestId\":\"" + client
+                + "\",\"attemptId\":\"" + attempt + "\",\"origin\":\"UPSTREAM\",\"usageProvenance\":\"OBSERVED\","
+                + "\"status\":200,\"errorType\":null,\"costUsd\":" + cost + ",\"totalTokens\":120,\"cacheHit\":false}";
+    }
+
+    // ---------------------------------------------------------------- pending records are judged, not just counted
+
+    @Test
+    @DisplayName("PENDING: a journaled settlement charging ZERO for an OBSERVED attempt fails, exactly as a committed row would")
+    void aPendingSettlementChargingZeroFails(@TempDir Path dir) throws IOException {
+        // Client got 200; the attempt is OBSERVED at 0.000100; the only settlement is a journal record charging 0.
+        // The previous reader saw a matching identity, called it deferred and passed.
+        evidence(dir, List.of(CLIENT_OK), List.of(), List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8080").resolve("R1.json"), pendingSettlement("R1", "ltc-cap-A-1", "D1", "0"));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.verdict()).isEqualTo("RULES BROKEN");
+        assertThat(report.count("settled_cost_differs_from_attempt")).isEqualTo(1);
+        assertThat(report.keys("settled_cost_differs_from_attempt").get(0)).contains("ledger=0").contains("attempt=0.000100");
+    }
+
+    @Test
+    @DisplayName("PENDING: a journaled settlement charging 99 for an OBSERVED attempt costing 0.000100 fails")
+    void aPendingSettlementChargingNinetyNineFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(), List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8080").resolve("R1.json"), pendingSettlement("R1", "ltc-cap-A-1", "D1", "99"));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("settled_cost_differs_from_attempt")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("PENDING: the same record with the correct charge is deferred and qualifies")
+    void aPendingSettlementWithTheCorrectChargeQualifies(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(), List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8080").resolve("R1.json"), pendingSettlement("R1", "ltc-cap-A-1", "D1", "0.000100"));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.count("client_settlement_deferred")).isEqualTo(1);
+        assertThat(report.count("deferred_request_settlement")).isEqualTo(1);
+        assertThat(report.population("settled_pairs_matching")).isEqualTo(1);
+        assertThat(report.population("journal_pending_settlements")).isEqualTo(1);
+        assertThat(report.money("journal_deferred_cost")).isEqualByComparingTo(new BigDecimal("0.000100"));
+        assertThat(report.money("ledger_spend_observed")).as("deferred spend is not committed spend").isZero();
+    }
+
+    @Test
+    @DisplayName("PENDING: a journaled row breaking a row rule fails (UNKNOWN provenance charged)")
+    void aPendingRowBreakingARowRuleFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(), List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8080").resolve("R1.json"),
+                pendingSettlement("R1", "ltc-cap-A-1", "D1", "0.000100").replace("\"usageProvenance\":\"OBSERVED\"", "\"usageProvenance\":\"UNKNOWN\""));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("unknown_provenance_row_charged")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("PENDING: a journaled dispatch settlement is judged by the dispatch rules and the charging rules")
+    void aPendingDispatchIsJudgedLikeACommittedOne(@TempDir Path dir) throws IOException {
+        // The serving send's settlement is still in the journal; the row is committed and charges 0.000100. The record
+        // says the send was OBSERVED at 0.000300: the same cost disagreement a committed dispatch would fail on.
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of());
+        Files.writeString(journal(dir, "8080").resolve("R1.D1.dispatch.json"),
+                "{\"dispatchId\":\"D1\",\"requestId\":\"R1\",\"sequenceNo\":1,\"outcome\":\"OBSERVED\",\"httpStatus\":200,"
+                        + "\"promptTokens\":100,\"completionTokens\":20,\"costUsd\":0.000300,\"usageProvenance\":\"OBSERVED\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("ledger_row_attempt_deferred")).as("still reported as deferred").isEqualTo(1);
+        assertThat(report.count("settled_cost_differs_from_attempt")).isEqualTo(1);
+
+        // And an UNKNOWN dispatch record carrying usage breaks a dispatch rule.
+        Files.writeString(journal(dir, "8080").resolve("R1.D1.dispatch.json"),
+                "{\"dispatchId\":\"D1\",\"requestId\":\"R1\",\"outcome\":\"UNKNOWN\",\"promptTokens\":100,\"costUsd\":0.000100}");
+        assertThat(Reconciler.reconcile(dir).count("unknown_dispatch_carries_usage")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("PENDING: pending dispatches count as attempts - one with no settlement anywhere fails")
+    void aPendingDispatchWithoutAnySettlementFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8081").resolve("R7.D7.dispatch.json"),
+                "{\"dispatchId\":\"D7\",\"requestId\":\"R7\",\"outcome\":\"OBSERVED\",\"costUsd\":0.000100,\"usageProvenance\":\"OBSERVED\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("attempt_without_settlement")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("COMMITTED: a journal record whose content disagrees with its committed row fails - a matching id is not enough")
+    void aCommittedRecordWhoseContentDisagreesFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Files.writeString(journal(dir, "8080").resolve("E1.json"),
+                "{\"eventId\":\"E1\",\"requestId\":\"R1\",\"attemptId\":\"D1\",\"usageProvenance\":\"OBSERVED\",\"costUsd\":0.000001}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("journal_record_conflicts_with_committed_row")).isEqualTo(1);
+        assertThat(report.keys("journal_record_conflicts_with_committed_row").get(0)).contains("cost_usd");
+        assertThat(report.count("journal_record_already_committed")).isZero();
+
+        // The dispatch side too: the committed dispatch is OBSERVED; its leftover record says ESTIMATED.
+        Files.delete(dir.resolve("capture").resolve("journal-8080").resolve("E1.json"));
+        Files.writeString(journal(dir, "8080").resolve("R1.D1.dispatch.json"),
+                "{\"dispatchId\":\"D1\",\"requestId\":\"R1\",\"outcome\":\"ESTIMATED\",\"costUsd\":0.000100}");
+        Reconciler.Report again = Reconciler.reconcile(dir);
+        assertThat(again.qualifies()).isFalse();
+        assertThat(again.keys("journal_record_conflicts_with_committed_row").get(0)).contains("outcome");
+    }
+
+    @Test
+    @DisplayName("REPLICAS: conflicting copies of one settlement in two journals fail; identical copies are a note")
+    void conflictingCopiesAcrossReplicasFail(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-9,FAULT,CAPPED,A,1700000000009,40,200,(none),yes"),
+                List.of(LEDGER_OK), List.of(DISPATCH_OK, "D9,R9,1,OBSERVED,200,100,20,0.000100,OBSERVED"));
+        Files.writeString(journal(dir, "8080").resolve("R9.json"), pendingSettlement("R9", "ltc-cap-A-9", "D9", "0.000100"));
+        Files.writeString(journal(dir, "8081").resolve("R9.json"), pendingSettlement("R9", "ltc-cap-A-9", "D9", "0.000200"));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("journal_records_conflict")).isEqualTo(1);
+        assertThat(report.keys("journal_records_conflict").get(0)).contains("journal-8081").contains("cost_usd");
+
+        Files.writeString(journal(dir, "8081").resolve("R9.json"), pendingSettlement("R9", "ltc-cap-A-9", "D9", "0.000100"));
+        Reconciler.Report identical = Reconciler.reconcile(dir);
+        assertThat(identical.verdict()).isEqualTo("RECONCILED");
+        assertThat(identical.count("journal_record_repeated")).isEqualTo(1);
+        assertThat(identical.count("duplicate_settlement")).as("one settlement, not two").isZero();
+        assertThat(identical.population("journal_pending_settlements")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("INTENTS: an intent is an interrupted settlement, reported apart from a deferred one, and never a charge")
+    void intentsAreKeptApartFromSettlements(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-9,FAULT,CAPPED,A,1700000000009,40,200,(none),yes"),
+                List.of(LEDGER_OK), List.of(DISPATCH_OK, "D9,R9,1,OBSERVED,200,100,20,0.000100,OBSERVED"));
+        Files.writeString(journal(dir, "8080").resolve("R9.intent"),
+                "{\"eventId\":\"R9\",\"requestId\":\"R9\",\"clientRequestId\":\"ltc-cap-A-9\",\"origin\":\"UPSTREAM\",\"usageProvenance\":\"UNKNOWN\",\"costUsd\":0}");
+        Files.writeString(journal(dir, "8080").resolve("R9.D9.dispatch.intent"),
+                "{\"dispatchId\":\"D9\",\"requestId\":\"R9\",\"outcome\":\"UNKNOWN\"}");
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.count("client_settlement_interrupted")).isEqualTo(1);
+        assertThat(report.count("client_settlement_deferred")).isZero();
+        assertThat(report.count("attempt_settlement_interrupted")).isEqualTo(1);
+        assertThat(report.count("attempt_settlement_deferred")).isZero();
+        assertThat(report.count("journal_unsettled_intent")).isEqualTo(2);
+        assertThat(report.population("journal_pending_settlements")).as("an intent is not a settlement").isZero();
+        assertThat(report.money("journal_deferred_cost")).isZero();
+        assertThat(report.qualifies()).as("documented crash recovery: a 503 accounting_interrupted row and an UNKNOWN send").isTrue();
+    }
+
+    @Test
+    @DisplayName("PENDING: retries, coalesced followers and estimates stay legitimate in the journal")
+    void legitimateShapesStayLegitimateWhenPending(@TempDir Path dir) throws IOException {
+        // A retried request: attempt D2 failed with an error response, D1 served; the settlement names D1 and waits in the
+        // journal. A coalesced follower's settlement is pending too, uncharged, naming the leader's attempt.
+        evidence(dir, List.of(CLIENT_OK, "ltc-cap-A-3,FAULT,CAPPED,A,1700000000003,44,200,(none),yes"),
+                List.of(),
+                List.of(DISPATCH_OK, "D2,R1,2,ERROR_RESPONSE,503,10,0,0.000000,OBSERVED"));
+        Files.writeString(journal(dir, "8080").resolve("R1.json"), pendingSettlement("R1", "ltc-cap-A-1", "D1", "0.000100"));
+        Files.writeString(journal(dir, "8080").resolve("R3.json"),
+                pendingSettlement("R3", "ltc-cap-A-3", "D1", "0").replace("\"origin\":\"UPSTREAM\"", "\"origin\":\"COALESCED\""));
+
+        Reconciler.Report report = Reconciler.reconcile(dir);
+
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.count("request_with_multiple_attempts")).isEqualTo(1);
+        assertThat(report.count("duplicate_settlement")).isZero();
+        assertThat(report.count("client_settlement_deferred")).isEqualTo(2);
     }
 
     @Test
