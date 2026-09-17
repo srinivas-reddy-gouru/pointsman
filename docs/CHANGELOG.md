@@ -4,6 +4,23 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
+
+Operator-visible. Two failures that could only be seen as a counter now log one attributable line a minute, with the
+count of what was suppressed: a usage-journal replay that keeps failing names the record file and the exception (a
+permanently failing replay previously needed a diagnostic build to explain), and a budget reconcile that fails names
+the cost rules, the reservation kept and the actual charge. The three counters
+(`gateway_usage_journal_replay_failures_total`, `gateway_stream_settlement_failures_total`,
+`pointsman_limits_engine_errors_total{stage="reconcile"}`) are exported at zero from start-up rather than from their
+first increment, so an absent series is no longer indistinguishable from a clean run. Nothing about charging or replay
+changed: a failed budget reconcile still leaves the estimate reserved until the window ends or the balance is attested,
+and is deliberately not retried, because an adjustment whose acknowledgement was lost may already be applied.
+
+The server now shuts down gracefully (`server.shutdown=graceful`, `spring.lifecycle.timeout-per-shutdown-phase=30s`):
+in-flight requests finish, and the last lifecycle phase waits - bounded by
+`pointsman.streaming.settlement-shutdown-wait-ms` (30 s) - for stream settlements still running before the context
+closes. A settlement cut off past the bound is reported; its intent stays on disk and boot recovery settles it.
+
 ## Unreleased — Every completed stream settles; none keeps its budget reservation
 
 Caller-visible on budgeted streaming requests. About one stream in two hundred that the caller read to `[DONE]` was

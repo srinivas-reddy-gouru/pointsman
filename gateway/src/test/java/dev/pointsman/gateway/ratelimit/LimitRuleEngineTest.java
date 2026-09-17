@@ -24,7 +24,11 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -1147,5 +1151,56 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         System.out.println("[limits-engine cost] full cycle (atomic attempt-reserve + reconcile, "
                 + "2 counters): ~" + perOpMicros + " us per request");
         assertThat(perOpMicros).as("sanity ceiling only - not a benchmark").isLessThan(50_000);
+    }
+
+    // ── reconcile failures that are not interrupts (17 September): what they leave behind, and that nothing retries ──
+
+    @Test
+    @DisplayName("A RECONCILE THAT FAILS OUTRIGHT keeps the reservation charged, counts once, logs, and is never retried")
+    void aFailedReconcileKeepsTheReservationAndIsNotRetried() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        executor = spy(executor);   // reservations go through the real executor; the failure is injected afterwards
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.wouldRefuse()).isNull();
+        assertThat(plainValue(costRuleKey(monthly))).as("the estimate is charged up front").isEqualTo(900_000);
+
+        doThrow(new org.springframework.data.redis.RedisSystemException("store refused the adjustment", new RuntimeException()))
+                .when(executor).evalLong(any(), any(), any(String[].class));
+        count.reconcile(0, new BigDecimal("0.1"));   // the truth was a tenth of the estimate
+
+        assertThat(plainValue(costRuleKey(monthly)))
+                .as("the reservation stays at the ESTIMATE: nothing corrected it, nothing refunded it").isEqualTo(900_000);
+        assertThat(meters.counter(LimitRuleEngine.ERRORS, "stage", "reconcile").count()).isEqualTo(1.0);
+
+        count.reconcile(0, new BigDecimal("0.1"));   // a second exit through the same request
+        assertThat(meters.counter(LimitRuleEngine.ERRORS, "stage", "reconcile").count())
+                .as("the once-guard held: no retry, no second failure").isEqualTo(1.0);
+        assertThat(plainValue(costRuleKey(monthly))).isEqualTo(900_000);
+    }
+
+    @Test
+    @DisplayName("AN UNCERTAIN ACKNOWLEDGEMENT (the adjustment ran, the reply was lost) is applied exactly once - a retry would double it")
+    void anUncertainAcknowledgementIsAppliedOnceAndNotRetried() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        executor = spy(executor);
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(plainValue(costRuleKey(monthly))).isEqualTo(900_000);
+
+        doAnswer(invocation -> {
+            invocation.callRealMethod();   // the Lua ran and the counter moved
+            throw new org.springframework.data.redis.RedisSystemException("reply lost", new RuntimeException());
+        }).when(executor).evalLong(any(), any(), any(String[].class));
+        count.reconcile(0, new BigDecimal("0.1"));
+
+        assertThat(plainValue(costRuleKey(monthly)))
+                .as("the store holds the TRUTH although the engine counted a failure").isEqualTo(100_000);
+        assertThat(meters.counter(LimitRuleEngine.ERRORS, "stage", "reconcile").count()).isEqualTo(1.0);
+        count.reconcile(0, new BigDecimal("0.1"));
+        assertThat(plainValue(costRuleKey(monthly)))
+                .as("no blind retry: a retry here would subtract the delta a second time").isEqualTo(100_000);
     }
 }

@@ -54,6 +54,15 @@ public class UsageJournal {
     private final int maxEntries;
     private final int replayBatchSize;
     private final long replayIntervalMs;
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(UsageJournal.class);
+    /** One attributable line a minute while replay keeps failing; the count of suppressed failures rides the line. */
+    private static final dev.pointsman.gateway.observability.RateLimitedLog REPLAY_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
+    /** Registered at construction: exported at zero before any failure, so "never failed" is distinguishable from
+     *  "never exported" (the soak's stability gate refuses an absent counter). */
+    private final io.micrometer.core.instrument.Counter delivered;
+    private final io.micrometer.core.instrument.Counter failures;
+    private final io.micrometer.core.instrument.Counter replayFailures;
     /** The journal's own replay thread (see {@link #startReplay}); null until Spring starts it. */
     private volatile java.util.concurrent.ScheduledExecutorService replayExecutor;
     private final ObjectMapper mapper = JsonMapper.builder().addModule(new JavaTimeModule()).build()
@@ -101,6 +110,9 @@ public class UsageJournal {
         this.replayIntervalMs = replayIntervalMs;
         this.repository = repository;
         this.meters = meters;
+        this.delivered = meters.counter("gateway.usage.journal.delivered");
+        this.failures = meters.counter("gateway.usage.journal.failures");
+        this.replayFailures = meters.counter("gateway.usage.journal.replay_failures");
         if (maxEntries < 1) throw new IllegalArgumentException("journal max entries must be positive");
         this.maxEntries = maxEntries;
         this.directory = directory.isBlank() ? null : Path.of(directory).toAbsolutePath();
@@ -320,7 +332,7 @@ public class UsageJournal {
     }
 
     private RuntimeException unavailable(Exception failure) {
-        meters.counter("gateway.usage.journal.failures").increment();
+        failures.increment();
         return new JournalUnavailableException(failure);
     }
 
@@ -401,9 +413,11 @@ public class UsageJournal {
 
     /** @return the records delivered, or -1 when a delivery failed and the pass must stop */
     private int replayBatch() {
-        int delivered = 0;
+        int deliveredNow = 0;
+        Path current = null;
         try (var paths = Files.list(directory)) {
             for (Path path : paths.filter(p -> p.toString().endsWith(".json")).limit(replayBatchSize).toList()) {
+                current = path;
                 if (path.getFileName().toString().endsWith(DISPATCH_SETTLED)) {
                     // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
                     ProviderDispatchRepository dispatches = dispatchRepository;
@@ -416,13 +430,22 @@ public class UsageJournal {
                 }
                 deleteRecord(path);
                 forceDirectory();
-                meters.counter("gateway.usage.journal.delivered").increment();
-                delivered++;
+                delivered.increment();
+                deliveredNow++;
             }
-            return delivered;
+            return deliveredNow;
         } catch (Exception failure) {
             // Keep the file, including on an uncertain database acknowledgement. event_id makes replay idempotent.
-            meters.counter("gateway.usage.journal.replay_failures").increment();
+            // The counter alone could not say WHY a replay kept failing (the journal drill of 17 September needed a
+            // diagnostic build to see AccessDeniedException). The record is named by its file - identities only,
+            // never contents - and the line is rate-limited so a permanent failure stays one line a minute.
+            replayFailures.increment();
+            String suffix = REPLAY_LOG.allow("replay");
+            if (suffix != null) {
+                log.warn("usage journal replay failed on {} ({} delivered in this batch): {}: {}{}",
+                        current == null ? "(listing the journal)" : current.getFileName(), deliveredNow,
+                        failure.getClass().getName(), failure.getMessage(), suffix, failure);
+            }
             return -1;
         }
     }
@@ -448,7 +471,7 @@ public class UsageJournal {
             try {
                 replay();
             } catch (RuntimeException unexpected) {
-                meters.counter("gateway.usage.journal.replay_failures").increment();
+                replayFailures.increment();
             }
         }, replayIntervalMs, replayIntervalMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         replayExecutor = executor;

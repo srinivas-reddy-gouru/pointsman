@@ -24,6 +24,8 @@
 #    or in neither.
 # ---------------------------------------------------------------------------
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   application:
     name: pointsman
   threads:
@@ -123,6 +125,11 @@ spring:
       base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
 
 server:
+  # Graceful: stop accepting, let in-flight requests finish (bounded by spring.lifecycle.timeout-per-shutdown-phase),
+  # then close the context - whose last lifecycle phase waits for stream settlements still running
+  # (StreamSettlementExecutor). An accepted request's accounting either completes or, past the bound, stays on
+  # disk as an intent that boot recovery settles.
+  shutdown: graceful
   port: 8080
   tomcat:
     # TCP connection backlog, separate from the admitted /v1 request limit. Tomcat closes

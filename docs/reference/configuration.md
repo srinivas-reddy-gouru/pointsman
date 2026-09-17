@@ -522,6 +522,10 @@ The overall SSE connection lifetime, and the idle gap after which a stalled stre
 
 - `POINTSMAN_STREAMING_SSE_TIMEOUT_MS` - defaults to `300000`.
 
+How long a graceful shutdown waits for stream settlements still running (budget reconcile, journal write) before closing the context; past it the request's intent stays on disk and boot recovery settles it as interrupted.
+
+- `POINTSMAN_STREAMING_SETTLEMENT_SHUTDOWN_WAIT_MS` - defaults to `30000`.
+
 The cache replayer's emitter reads the same value since 2026-09-02; before that its five minutes were a separate literal this setting could not reach. Outbound timeouts for every dynamically-built provider client. A provider row's own timeout_ms always wins; default-timeout-ms is the read timeout for a row that declares none (the sync client's socket read, and the streaming client's total). connect-timeout-ms is the sync client's TCP connect budget; the streaming client's first-byte budget is POINTSMAN_INTAKE_FIRST_CHUNK_TIMEOUT_MS, a different thing. Both were literals inside the client builder until 2026-09-02.
 
 - `POINTSMAN_PROVIDERS_DEFAULT_TIMEOUT_MS` - defaults to `60000`.

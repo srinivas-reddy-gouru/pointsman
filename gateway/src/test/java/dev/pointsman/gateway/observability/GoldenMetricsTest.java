@@ -243,6 +243,16 @@ class GoldenMetricsTest {
      * limit reservation and the ledger handoff, the last two of which had no seam at all and were
      * time inside the dispatch bucket that no number accounted for.
      */
+    /** The soak's stability gate reads these three names from /actuator/prometheus and refuses a run in which one is
+     *  absent from every scrape - which is what a clean run produced while they were created on first increment. */
+    @Test
+    void theAccountingFailureCountersAreExportedAtZeroBeforeAnyFailure() {
+        String scrape = prometheus().scrape();
+        assertThat(scrape).containsPattern("(?m)^gateway_stream_settlement_failures_total(\\{[^}]*\\})? 0\\.0$");
+        assertThat(scrape).containsPattern("(?m)^gateway_usage_journal_replay_failures_total(\\{[^}]*\\})? 0\\.0$");
+        assertThat(scrape).containsPattern("(?m)^pointsman_limits_engine_errors_total\\{[^}]*stage=\"reconcile\"[^}]*\\} 0\\.0$");
+    }
+
     @Test
     void aServedRequestPricesEveryStageItPassesThrough() {
         chat("gpt-4o-mini", "golden stage " + UUID.randomUUID(), false);

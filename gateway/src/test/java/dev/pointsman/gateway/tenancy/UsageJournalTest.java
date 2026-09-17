@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -141,6 +142,18 @@ class UsageJournalTest {
             assertThat(saved.getValue().getCreatedAt()).isEqualTo(expected.getCreatedAt());
             assertThat(saved.getValue().getEventId()).isEqualTo(expected.getAttemptId());
             assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    /** A counter that is only created on its first increment is absent from every scrape of a clean run, and an
+     *  absent counter cannot be told from one that stayed at zero. The three journal counters exist from construction. */
+    @Test void journalCountersAreExportedFromConstructionNotFromTheFirstFailure() throws Exception {
+        try (var ignored = new AutoClose(open(10))) {
+            for (String name : List.of("gateway.usage.journal.delivered", "gateway.usage.journal.failures",
+                    "gateway.usage.journal.replay_failures")) {
+                assertThat(meters.find(name).counter()).as(name + " registered at construction").isNotNull();
+                assertThat(meters.find(name).counter().count()).isZero();
+            }
         }
     }
 

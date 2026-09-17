@@ -146,7 +146,16 @@ public class LimitRuleEngine {
         this.platformCeiling = platformCeiling;
         this.defaultKeyCeiling = defaultKeyCeiling;
         this.refusalMemory = new ModelRuleRefusalMemory(clock);
+        // Every stage's error counter registered at construction, exported at zero: a soak that saw no
+        // pointsman_limits_engine_errors_total{stage="reconcile"} could not tell "no failure" from "not exported".
+        for (String stage : List.of("reconcile", "attempt", "attempt_model", "hold", "release-ceiling", "halt-check", "halt-set")) {
+            meters.counter(ERRORS, "stage", stage);
+        }
     }
+
+    /** One attributable line a minute while reconciles keep failing (see {@link Count#reconcile}). */
+    private static final dev.pointsman.gateway.observability.RateLimitedLog RECONCILE_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
 
     /** The model-rule refusal memory this engine WRITES at moment-two refusals; the
      *  pre-strategy narrowing ({@code BudgetGate.filterRuleBlocked}) only READS it. */
@@ -304,8 +313,19 @@ public class LimitRuleEngine {
             return wouldRefuse != null ? RuleCostVerdict.REFUSE : RuleCostVerdict.ADMIT;
         }
 
-        /** Adjust tokens and cost to the truth. Idempotent: several exits may pass the same
-         *  request out; the first one counts. NEVER throws. */
+        /**
+         * Adjust tokens and cost to the truth. Idempotent: several exits may pass the same request out; the first one
+         * counts. NEVER throws.
+         *
+         * <p>WHAT A FAILURE HERE MEANS (characterised 17 September, after two-hour mixed soaks held five reservations).
+         * A reserve charges the estimate up front; this applies {@code actual - reserved}. If that adjustment fails,
+         * the counter keeps the ESTIMATE - prompt plus the default output estimate - until the window ends or an
+         * operator attests the balance; the token bucket is adjusted before the cost counter, so the two dimensions
+         * can disagree; and NOTHING RETRIES, deliberately: an adjustment whose acknowledgement was lost may already be
+         * applied, and applying it again would double it. Detection is the counter and one attributable line a
+         * minute. Recovery of the reservation itself needs a durable, idempotent record of the delta (recorded as a
+         * design in the readiness document), which this does not yet have.
+         */
         public void reconcile(long actualTokens, BigDecimal actualCost) {
             if (!done.compareAndSet(false, true)) {
                 return;
@@ -330,6 +350,21 @@ public class LimitRuleEngine {
                 }
             } catch (Throwable t) {
                 meters.counter(ERRORS, "stage", "reconcile").increment();
+                String suffix = RECONCILE_LOG.allow("reconcile");
+                if (suffix != null) {
+                    long reservedMicros = 0;
+                    StringBuilder rules = new StringBuilder();
+                    for (TrackedCost c : costs) {
+                        if (!c.reserved) continue;
+                        reservedMicros += c.reservedMicros;
+                        rules.append(rules.isEmpty() ? "" : ",").append(c.ruleKey);
+                    }
+                    log.warn("limit reconcile failed: {} cost rule(s) [{}] keep their reservation of {} micros against an "
+                                    + "actual {} micros ({} tokens) until the window ends or the balance is attested; not "
+                                    + "retried (the adjustment may already be applied): {}: {}{}",
+                            costs.size(), rules, reservedMicros, actualCost == null ? 0 : toMicros(actualCost),
+                            actualTokens, t.getClass().getName(), t.getMessage(), suffix);
+                }
             }
         }
     }

@@ -98,10 +98,6 @@ public class ChatCompletionsController {
 
     private static final Logger log = LoggerFactory.getLogger(ChatCompletionsController.class);
 
-    /** Stream settlements run on these threads, which no subscription disposal can interrupt (see buildSseEmitter). */
-    private static final java.util.concurrent.ExecutorService STREAM_SETTLEMENT =
-            java.util.concurrent.Executors.newThreadPerTaskExecutor(
-                    Thread.ofVirtual().name("stream-settlement-", 0).factory());
 
     /** Default SSE timeout: 5 minutes; most LLM responses complete well under this. */
     private static final long DEFAULT_SSE_TIMEOUT_MS = dev.pointsman.gateway.streaming.StreamingDefaults.SSE_TIMEOUT_MS;
@@ -144,6 +140,8 @@ public class ChatCompletionsController {
     private final dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver;
     private final dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor;
     private final io.micrometer.core.instrument.MeterRegistry meters;
+    /** Stream settlements run on threads no disposal can interrupt and a shutdown waits for (see buildSseEmitter). */
+    private final dev.pointsman.gateway.streaming.StreamSettlementExecutor streamSettlement;
     private final ResolutionPolicy.UnknownModel globalUnknownModel;
     private final ResolutionPolicy.OnDenied globalOnDenied;
     // Slice ③ (S4): the per-attempt budget seam. AffordabilityFilter is always present; the budget
@@ -197,7 +195,8 @@ public class ChatCompletionsController {
                                      @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
                                      @Value("${pointsman.guardrails.expose-results-in-body:false}") boolean exposeGuardrailResultsInBody,
                                      @Value("${pointsman.streaming.assembly-max-chars:524288}") int streamAssemblyMaxChars,
-                                     @Value("${pointsman.streaming.assembly-max-tool-calls:128}") int streamAssemblyMaxToolCalls) {
+                                     @Value("${pointsman.streaming.assembly-max-tool-calls:128}") int streamAssemblyMaxToolCalls,
+                                     dev.pointsman.gateway.streaming.StreamSettlementExecutor streamSettlement) {
         if (streamAssemblyMaxChars < 1 || streamAssemblyMaxToolCalls < 1)
             throw new IllegalArgumentException("pointsman.streaming.assembly-max-chars and assembly-max-tool-calls must be positive");
         this.streamAssemblyMaxChars = streamAssemblyMaxChars;
@@ -228,6 +227,10 @@ public class ChatCompletionsController {
         this.cachePricingObserver  = cachePricingObserver;
         this.requirementsExtractor = requirementsExtractor;
         this.meters                = meters;
+        this.streamSettlement = streamSettlement;
+        // Registered at construction so the counter is exported (at zero) before any failure: a soak that saw no series
+        // could not tell "never failed" from "never exported". The soak's stability gate refuses an absent counter.
+        meters.counter("gateway.stream.settlement.failures");
         this.affordabilityFilter   = affordabilityFilter;
         this.budgetOracle          = budgetOracle;
         this.redisExecutor         = redisExecutor;
@@ -1273,7 +1276,7 @@ public class ChatCompletionsController {
                 // subscription, the dispose INTERRUPTS the worker this callback runs on, and interruptible settlement work
                 // failed there (a journal write closed; budget reconciles refused as "Redis command interrupted" and
                 // swallowed, leaving whole reservations charged). See UninterruptibleSettlement.
-                .doFinally(signalType -> dev.pointsman.gateway.streaming.UninterruptibleSettlement.run(STREAM_SETTLEMENT, () -> {
+                .doFinally(signalType -> streamSettlement.settle(() -> {
                     try {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
                     // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates
@@ -1445,7 +1448,7 @@ public class ChatCompletionsController {
                             } catch (IOException e) {
                                 log.debug("SSE write failed (client likely disconnected): {}",
                                         e.getMessage());
-                                emitter.completeWithError(e);
+                                completeAfterClientLeft(emitter, e);
                             } finally {
                                 MDC.clear();
                             }
@@ -1525,7 +1528,7 @@ public class ChatCompletionsController {
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());
-                                emitter.completeWithError(e);
+                                completeAfterClientLeft(emitter, e);
                             } finally {
                                 MDC.clear();
                             }
@@ -1554,6 +1557,22 @@ public class ChatCompletionsController {
      * <p>{@code completeWithError} remains only as the fallback when the error write itself throws
      * (client already gone — the disconnect handler absorbs it).
      */
+    /**
+     * Completing an emitter whose client has already gone. When the write failed because the client disconnected,
+     * Tomcat has usually already run AsyncListener.onError for the request, and {@code completeWithError} then throws
+     * IllegalStateException ("attempted to use the AsyncContext after an error") from a non-container thread; thrown
+     * out of a Reactor consumer it became onErrorDropped - 27,534 ERROR lines with no request id on one replica of the
+     * two-hour mixed soak of 17 September, all from this path (traced by stack; the disconnect cohorts produce them).
+     * Only that state is tolerated here; the settlement runs elsewhere and is unaffected either way.
+     */
+    private void completeAfterClientLeft(SseEmitter emitter, Throwable cause) {
+        try {
+            emitter.completeWithError(cause);
+        } catch (IllegalStateException alreadyErrored) {
+            log.debug("emitter already ended by the container (client gone): {}", alreadyErrored.getMessage());
+        }
+    }
+
     private void sendInBandErrorAndComplete(SseEmitter emitter, ChatCompletionRequest request,
                                             Throwable ex) {
         dev.pointsman.gateway.exception.GatewayException typed =
@@ -1567,7 +1586,7 @@ public class ChatCompletionsController {
         } catch (Exception writeFailed) {
             log.debug("Could not write the in-band SSE error event (client likely gone): {}",
                     writeFailed.getMessage());
-            emitter.completeWithError(ex);
+            completeAfterClientLeft(emitter, ex);
         }
     }
 

@@ -57,8 +57,8 @@ class StreamSettlementResponseGuardTest {
         int anchor = source.indexOf(ANCHOR);
         assertThat(anchor).isNotNegative();
         String opening = source.substring(anchor, anchor + ANCHOR.length() + 120);
-        assertThat(opening).as("doFinally hands its whole settlement to UninterruptibleSettlement")
-                .contains("UninterruptibleSettlement.run(STREAM_SETTLEMENT, () -> {");
+        assertThat(opening).as("doFinally hands its whole settlement to the lifecycle-owned settlement executor")
+                .contains("streamSettlement.settle(() -> {");
     }
 
     /** The settlement body from its opening brace to the matching one, line comments removed before braces are counted. */
