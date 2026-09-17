@@ -429,3 +429,28 @@ distinguishes it.
 
 **Also not covered.** Sentinel- and cluster-managed failover are not validated against the fence. That includes a
 failover back to a node whose `run_id` was recorded earlier. The shipped topology is a single Redis.
+
+## KI-8 🟡 OPEN (cause established, not changed) - an aborted request's error dispatch is denied by security and logged at ERROR
+
+**Found** 17 September 2026 in the two-hour mixed-workload soaks: about 27,500 pairs of `ERROR` lines per replica in two
+hours - `Servlet.service() for servlet [dispatcherServlet] threw exception` and `Exception Processing
+[ErrorPage[errorCode=..., location=/error]]`, both `jakarta.servlet.ServletException` around
+`AuthorizationDeniedException: Access Denied` - none carrying a request id (the container's error dispatch runs without
+the request's MDC).
+
+**Cause, by stack.** When a client disconnects from a stream or aborts a request mid-response, Tomcat dispatches the
+request to `/error` with `DispatcherType.ERROR`. The data-plane security chain (`SecurityConfig`, chain 2) ends in
+`.anyRequest().authenticated()`, and the error dispatch of a `/v1/**` request reaches it without the API-key
+authentication the filter established for the original dispatch, so Spring Security denies `/error` and Tomcat logs the
+denial at ERROR. It is a consequence of a client that has gone; the request's accounting runs elsewhere and the soaks'
+accounting-failure counters stayed at zero, so this is log noise about disconnects, not an accounting or lifecycle
+failure. The counts do not match the deliberate-disconnect cohorts one to one (a disconnect is detected on several
+paths), which is why the attribution is by stack and not by count.
+
+**Standard remedy, not applied here.** Spring Security's own answer is to permit the error dispatch explicitly:
+`.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()` ahead of `anyRequest()`. It is a security-configuration
+change; it is not made without a test that exercises an error dispatch of an aborted request and asserts both the
+absence of the denial and that no other dispatch type widened. Until then the lines are expected under client
+disconnects and should not be read as failures. The companion noise on the same path - `completeWithError` after the
+container had already errored the async context, thrown into a Reactor consumer and dropped - WAS fixed in `21456da6`
+(a debug line in exactly that state).
