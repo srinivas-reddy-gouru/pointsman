@@ -71,6 +71,31 @@ public final class SoakScenario {
     static final Map<MixedWorkload.Cohort, AtomicLong[]> cohortCounts = new ConcurrentHashMap<>();
     /** Measured-phase responses outside 2xx from cohorts that are NOT meant to be cut short. */
     static final AtomicLong nonCancelFailures = new AtomicLong();
+
+    // ── THE QUALIFICATION PROFILE'S PERFORMANCE AND RESOURCE CRITERIA. Until 17 September the verdict never looked at
+    //    latency or heap: an isolated report with p99 29 s and floors 100 -> 490 MiB on both replicas passed. Every
+    //    bound is a knob (defaults are the profile), logged at start and copied into the run's PROFILE.txt by the driver,
+    //    and never changed after a run to make it pass. ──
+    /** p99 of successful requests in the measured window, per cohort, for cohorts the client reads promptly. */
+    static final long   P99_MAX_MS = Long.parseLong(env("SOAK_P99_MAX_MS", "5000"));
+    /** The slow-reader cohort paces its own reads (SOAK_SLOW_PAUSE_MS per line), so its latency is judged on its own
+     *  bound: it may neither hide behind the fast cohorts nor be blamed on the gateway. */
+    static final long   SLOW_READER_P99_MAX_MS = Long.parseLong(env("SOAK_SLOW_READER_P99_MAX_MS", "10000"));
+    /** Growth of the post-GC heap floor from the end of warmup to the end of the soak, per replica. */
+    static final long   HEAP_FLOOR_GROWTH_MAX_MB = Long.parseLong(env("SOAK_HEAP_FLOOR_GROWTH_MAX_MB", "64"));
+    /** The end floor must leave at least this share of the heap ceiling (jvm_memory_max_bytes) free, per replica. */
+    static final double HEAP_HEADROOM_MIN_PERCENT = Double.parseDouble(env("SOAK_HEAP_HEADROOM_MIN_PERCENT", "25"));
+    /** A clean soak injects no faults, so no accounting-failure counter may rise on either replica in the window. */
+    static final long   MAX_UNEXPECTED_FAILURES = Long.parseLong(env("SOAK_MAX_UNEXPECTED_FAILURES", "0"));
+    /** Per-cohort latency histograms for the mixed workload (successful, not deliberately cut short). */
+    static final Map<MixedWorkload.Cohort, Histogram> cohortLatencies = new ConcurrentHashMap<>();
+
+    static String thresholdsSummary() {
+        return ("p99_max_ms=%d slow_reader_p99_max_ms=%d heap_floor_growth_max_mb=%d heap_headroom_min_percent=%.0f "
+                + "max_unexpected_failures=%d telemetry_min_coverage_percent=%.0f telemetry_max_missing_percent=%.1f")
+                .formatted(P99_MAX_MS, SLOW_READER_P99_MAX_MS, HEAP_FLOOR_GROWTH_MAX_MB, HEAP_HEADROOM_MIN_PERCENT,
+                        MAX_UNEXPECTED_FAILURES, MIN_SAMPLE_COVERAGE_PERCENT, MAX_MISSING_PERCENT);
+    }
     static final int    COUNTER_SCAN_COUNT = Integer.parseInt(env("COUNTER_SCAN_COUNT", "500"));
     static final String PG_URL      = env("PG_URL", "jdbc:postgresql://localhost:5434/pointsman"
             + "?connectTimeout=10&socketTimeout=30&loginTimeout=10");   // a strangled PG must not hang main
@@ -252,6 +277,7 @@ public final class SoakScenario {
     }
 
     static boolean run(List<ExecutorService> executors) throws Exception {
+        log("soak thresholds: " + thresholdsSummary());
         log("soak config: RPS=%d warmup=%dmin soak=%dmin repeat=%d%% stall=%ds deadline+%dmin mix=%s"
                 .formatted(RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT, PROGRESS_STALL_SECONDS, DEADLINE_MARGIN_MIN,
                         MIX == null ? "(single cohort)" : MIX + " slow_pause=" + SLOW_PAUSE_MS + "ms sync_abort="
@@ -306,6 +332,7 @@ public final class SoakScenario {
         // ── measured soak (fresh ticker; exactness asserts DELTAS against the baseline) ──
         synchronized (latencies) { latencies.reset(); }
         statusCounts.clear(); cacheHeaderCounts.clear(); cohortCounts.clear(); nonCancelFailures.set(0);
+        cohortLatencies.clear();
         Instant soakStart = Instant.now();
         log("soak %d min…".formatted(SOAK_MIN));
         ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-ticker"));
@@ -525,6 +552,9 @@ public final class SoakScenario {
                 if (!cutShort && (status < 200 || status >= 300)) nonCancelFailures.incrementAndGet();
                 if (status >= 200 && status < 300 && !cutShort) {
                     synchronized (latencies) { latencies.recordValue(Math.min(micros, latencies.getHighestTrackableValue())); }
+                    Histogram own = cohortLatencies.computeIfAbsent(cohort,
+                            k -> new Histogram(TimeUnit.MINUTES.toMicros(2), 3));
+                    synchronized (own) { own.recordValue(Math.min(micros, own.getHighestTrackableValue())); }
                 }
             } else {
                 warmupStatusCounts.computeIfAbsent(status, k -> new AtomicLong()).incrementAndGet();
@@ -689,7 +719,7 @@ public final class SoakScenario {
                     }
                     // An explicit failed observation, so the gap is visible in the series rather than inferred
                     // from a missing row.
-                    promSeries.add("%d,%s,SCRAPE_FAILED,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA".formatted(
+                    promSeries.add("%d,%s,SCRAPE_FAILED,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA".formatted(
                             System.currentTimeMillis(), base));
                 }
                 log("prometheus poll failed for " + base + ": " + e);
@@ -699,7 +729,8 @@ public final class SoakScenario {
 
     static final String PROM_HEADER = "epoch_ms,endpoint,heap_bytes,gc_pause_count,gc_pause_max_s,"
             + "hikari_pending,hikari_active,hikari_max,threads_live,open_fds,registry_version,"
-            + "journal_pending,journal_delivered,journal_failures,journal_replay_failures";
+            + "journal_pending,journal_delivered,journal_failures,journal_replay_failures,"
+            + "process_uptime_s,heap_max_bytes,limits_reconcile_errors,stream_settlement_failures";
 
     private static void pollOne(String base) throws Exception {
                 String prom = get(base + "/actuator/prometheus");
@@ -710,6 +741,7 @@ public final class SoakScenario {
                 // metric and a missing one is written NA, so an unread gauge can never read as healthy.
                 java.util.Map<String, Double> seen = new java.util.HashMap<>();
                 long heap = 0; boolean heapSeen = false;
+                long heapMax = 0; boolean heapMaxSeen = false;
                 for (String line : prom.split("\n")) {
                     // NON-FINITE IS NOT A READING. Prometheus emits NaN for an uninitialised summary and +Inf for
                     // an unbounded one; parseDouble takes both happily, and they were then stored, formatted and
@@ -720,6 +752,14 @@ public final class SoakScenario {
                     }
                     if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) {
                         heap += (long) v.doubleValue(); heapSeen = true;
+                    } else if (line.startsWith("jvm_memory_max_bytes") && line.contains("area=\"heap\"")) {
+                        if (v > 0) { heapMax += (long) v.doubleValue(); heapMaxSeen = true; }   // -1 = no ceiling for the pool
+                    } else if (line.startsWith("process_uptime_seconds")) {
+                        seen.put("uptime", v);
+                    } else if (line.startsWith("pointsman_limits_engine_errors_total") && line.contains("stage=\"reconcile\"")) {
+                        seen.merge("reconcileErrors", v, Double::sum);
+                    } else if (line.startsWith("gateway_stream_settlement_failures")) {
+                        seen.merge("settlementFailures", v, Math::max);
                     } else if (line.startsWith("jvm_gc_pause_seconds_count")) {
                         seen.merge("gcCount", v, Double::sum);
                     } else if (line.startsWith("jvm_gc_pause_seconds_max")) {
@@ -753,7 +793,7 @@ public final class SoakScenario {
                     if (promSeries.isEmpty()) {
                         promSeries.add(PROM_HEADER);
                     }
-                    promSeries.add("%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s".formatted(
+                    promSeries.add("%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s".formatted(
                             System.currentTimeMillis(), base,
                             heapSeen ? String.valueOf(heap) : "NA",
                             promValue(seen, "gcCount", "%.0f"), promValue(seen, "gcMax", "%.3f"),
@@ -762,7 +802,9 @@ public final class SoakScenario {
                             promValue(seen, "openFds", "%.0f"), promValue(seen, "registryVersion", "%.0f"),
                             promValue(seen, "journalPending", "%.0f"), promValue(seen, "journalDelivered", "%.0f"),
                             promValue(seen, "journalFailures", "%.0f"),
-                            promValue(seen, "journalReplayFailures", "%.0f")));
+                            promValue(seen, "journalReplayFailures", "%.0f"),
+                            promValue(seen, "uptime", "%.0f"), heapMaxSeen ? String.valueOf(heapMax) : "NA",
+                            promValue(seen, "reconcileErrors", "%.0f"), promValue(seen, "settlementFailures", "%.0f")));
                 }
                 for (String required : REQUIRED_METRICS) {
                     if (!seen.containsKey(required)) {
@@ -869,6 +911,167 @@ public final class SoakScenario {
     static final double MIN_SAMPLE_COVERAGE_PERCENT =
             Double.parseDouble(env("SOAK_MIN_TELEMETRY_COVERAGE_PERCENT", "90.0"));
 
+    // ── the performance and resource gates (17 September): each judged on its own, each reported on its own ──
+
+    /** p99 per cohort key ("all" for the single-cohort soak) against that key's bound. Null = passes. */
+    static String latencyFailure(Map<String, Long> p99MsByCohort) {
+        if (p99MsByCohort.isEmpty()) return "no successful request latency was measured";
+        List<String> problems = new ArrayList<>();
+        p99MsByCohort.forEach((cohort, p99) -> {
+            long limit = latencyLimitMs(cohort);
+            if (p99 > limit) problems.add("%s p99 %d ms above %d ms".formatted(cohort, p99, limit));
+        });
+        return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
+    static long latencyLimitMs(String cohort) {
+        return cohort.equals(MixedWorkload.Cohort.SSE_SLOW.name().toLowerCase(java.util.Locale.ROOT))
+                ? SLOW_READER_P99_MAX_MS : P99_MAX_MS;
+    }
+
+    /** The measured p99s: one per cohort under a mix, or "all" for the single-cohort soak; empty when nothing was measured. */
+    static Map<String, Long> measuredP99s() {
+        Map<String, Long> out = new java.util.LinkedHashMap<>();
+        if (MIX == null) {
+            synchronized (latencies) {
+                if (latencies.getTotalCount() > 0) out.put("all", latencies.getValueAtPercentile(99) / 1000);
+            }
+            return out;
+        }
+        for (MixedWorkload.Cohort c : MixedWorkload.Cohort.values()) {
+            if (MIX.share(c) == 0) continue;
+            Histogram h = cohortLatencies.get(c);
+            if (h == null) continue;
+            synchronized (h) {
+                if (h.getTotalCount() > 0) out.put(c.name().toLowerCase(java.util.Locale.ROOT), h.getValueAtPercentile(99) / 1000);
+            }
+        }
+        return out;
+    }
+
+    /** One replica's heap: floor growth within the bound, and the end floor leaving the required headroom under a
+     *  ceiling that was actually observed. Null = passes. */
+    static String heapFailure(String replica, long warmupFloor, long endFloor, Long heapCeiling) {
+        List<String> problems = new ArrayList<>();
+        long growth = endFloor - warmupFloor;
+        if (growth > HEAP_FLOOR_GROWTH_MAX_MB * 1024L * 1024L) {
+            problems.add("%s post-GC floor grew %s (%s -> %s), above %d MB".formatted(
+                    replica, mb(growth), mb(warmupFloor), mb(endFloor), HEAP_FLOOR_GROWTH_MAX_MB));
+        }
+        if (heapCeiling == null || heapCeiling <= 0) {
+            problems.add("%s heap ceiling was not observed (jvm_memory_max_bytes), so headroom cannot be judged".formatted(replica));
+        } else {
+            double freePercent = 100.0 * (heapCeiling - endFloor) / heapCeiling;
+            if (freePercent < HEAP_HEADROOM_MIN_PERCENT) {
+                problems.add("%s end floor %s leaves %.0f%% of the %s ceiling free, below %.0f%%".formatted(
+                        replica, mb(endFloor), freePercent, mb(heapCeiling), HEAP_HEADROOM_MIN_PERCENT));
+            }
+        }
+        return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
+    /** The counters a clean soak must observe on every replica and must not see rise. Column name -> what it is. */
+    static final Map<String, String> FAILURE_COUNTERS = new java.util.LinkedHashMap<>(Map.of(
+            "limits_reconcile_errors", "pointsman_limits_engine_errors_total{stage=\"reconcile\"}",
+            "journal_replay_failures", "gateway_usage_journal_replay_failures_total",
+            "stream_settlement_failures", "gateway_stream_settlement_failures_total"));
+
+    /**
+     * Per replica over the measured window, from the retained series: the process did not restart (uptime never
+     * fell), no counter reset (GC count and journal deliveries never fell), and each accounting-failure counter was
+     * OBSERVED and did not rise beyond MAX_UNEXPECTED_FAILURES. A counter absent from every scrape is not a zero: a
+     * counter Micrometer never exported cannot be said to have stayed at zero. Null = passes.
+     */
+    static String stabilityFailure(List<String> series, long windowStartMs) {
+        if (series.isEmpty()) return "no resource series was retained";
+        String[] header = series.get(0).split(",", -1);
+        Map<String, Integer> col = new java.util.HashMap<>();
+        for (int i = 0; i < header.length; i++) col.put(header[i], i);
+        for (String needed : List.of("epoch_ms", "endpoint", "heap_bytes", "gc_pause_count", "journal_delivered", "process_uptime_s")) {
+            if (!col.containsKey(needed)) return "resource series lacks the column '" + needed + "'";
+        }
+        List<String> problems = new ArrayList<>();
+        for (String endpoint : List.of(GATEWAY_A, GATEWAY_B)) {
+            List<String[]> rows = new ArrayList<>();
+            for (String line : series.subList(1, series.size())) {
+                String[] r = line.split(",", -1);
+                if (r.length != header.length || !r[col.get("endpoint")].equals(endpoint)) continue;
+                if (r[col.get("heap_bytes")].equals("SCRAPE_FAILED")) continue;
+                try {
+                    if (Long.parseLong(r[col.get("epoch_ms")]) < windowStartMs) continue;
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                rows.add(r);
+            }
+            if (rows.size() < 2) {
+                problems.add(endpoint + ": fewer than two usable samples in the measured window");
+                continue;
+            }
+            Double previousUptime = null, previousGc = null, previousDelivered = null;
+            for (String[] r : rows) {
+                Double uptime = finite(r[col.get("process_uptime_s")]);
+                Double gc = finite(r[col.get("gc_pause_count")]);
+                Double delivered = finite(r[col.get("journal_delivered")]);
+                if (uptime != null && previousUptime != null && uptime < previousUptime) {
+                    problems.add("%s: the process restarted inside the window (uptime fell %.0f s -> %.0f s)".formatted(endpoint, previousUptime, uptime));
+                    break;
+                }
+                if ((gc != null && previousGc != null && gc < previousGc) || (delivered != null && previousDelivered != null && delivered < previousDelivered)) {
+                    problems.add(endpoint + ": a counter reset inside the window (GC count or journal deliveries fell)");
+                    break;
+                }
+                if (uptime != null) previousUptime = uptime;
+                if (gc != null) previousGc = gc;
+                if (delivered != null) previousDelivered = delivered;
+            }
+            for (Map.Entry<String, String> counter : FAILURE_COUNTERS.entrySet()) {
+                Integer index = col.get(counter.getKey());
+                Double first = null, last = null;
+                if (index != null) {
+                    for (String[] r : rows) {
+                        Double v = finite(r[index]);
+                        if (v == null) continue;
+                        if (first == null) first = v;
+                        last = v;
+                    }
+                }
+                if (first == null) {
+                    problems.add("%s: %s never observed in the window (absent from every scrape; not a zero)".formatted(endpoint, counter.getValue()));
+                } else if (last - first > MAX_UNEXPECTED_FAILURES) {
+                    problems.add("%s: %s rose by %.0f in the window (allowed %d)".formatted(endpoint, counter.getValue(), last - first, MAX_UNEXPECTED_FAILURES));
+                }
+            }
+        }
+        return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
+    /** The last observed heap ceiling for one replica, or null when no scrape carried it. */
+    static Long heapCeiling(List<String> series, String endpoint) {
+        if (series.isEmpty()) return null;
+        String[] header = series.get(0).split(",", -1);
+        int e = -1, h = -1;
+        for (int i = 0; i < header.length; i++) {
+            if (header[i].equals("endpoint")) e = i;
+            if (header[i].equals("heap_max_bytes")) h = i;
+        }
+        if (e < 0 || h < 0) return null;
+        Long ceiling = null;
+        for (String line : series.subList(1, series.size())) {
+            String[] r = line.split(",", -1);
+            if (r.length != header.length || !r[e].equals(endpoint)) continue;
+            Double v = finite(r[h]);
+            if (v != null && v > 0) ceiling = (long) v.doubleValue();
+        }
+        return ceiling;
+    }
+
+    static String joinProblems(String... problems) {
+        List<String> present = new ArrayList<>();
+        for (String p : problems) if (p != null) present.add(p);
+        return present.isEmpty() ? null : String.join("; ", present);
+    }
+
     // ── drain-then-assert (tightening #2) ──
     record LedgerSnapshot(long rows, BigDecimal costSum, long budgetKeyMicros) { }
     record DrainResult(boolean converged, long seconds, LedgerSnapshot end) { }
@@ -971,6 +1174,12 @@ public final class SoakScenario {
         final String outcomeProblem;
         /** Mixed workload only: a configured cohort whose defining behaviour was not observed often enough. */
         final String cohortProblem;
+        /** The profile's performance and resource criteria, each on its own: p99 per cohort; post-GC floor growth and
+         *  headroom per replica; no restart, counter reset or accounting-failure increase per replica. */
+        final String latencyProblem;
+        final String heapProblem;
+        final String stabilityProblem;
+        final Map<String, Long> p99ByCohort;
 
         Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
                long wfA, long wfB, long efA, long efB) {
@@ -1018,8 +1227,16 @@ public final class SoakScenario {
             this.telemetryProblem = telemetryFailure(
                     java.time.Duration.between(soakStart, java.time.Instant.now()).toSeconds());
             this.outcomeProblem = OutcomeLog.problem();
+            this.p99ByCohort = measuredP99s();
+            this.latencyProblem = latencyFailure(p99ByCohort);
+            List<String> series;
+            synchronized (promSeries) { series = new ArrayList<>(promSeries); }
+            this.heapProblem = joinProblems(heapFailure("A", wfA, efA, heapCeiling(series, GATEWAY_A)),
+                    heapFailure("B", wfB, efB, heapCeiling(series, GATEWAY_B)));
+            this.stabilityProblem = stabilityFailure(series, soakStart.toEpochMilli());
             this.pass = exact && successfulTraffic && unfinishedRequests == 0
-                    && loadProblem == null && telemetryProblem == null && outcomeProblem == null && cohortProblem == null;
+                    && loadProblem == null && telemetryProblem == null && outcomeProblem == null && cohortProblem == null
+                    && latencyProblem == null && heapProblem == null && stabilityProblem == null;
         }
 
         void print() {
@@ -1037,8 +1254,15 @@ public final class SoakScenario {
             log("latency  p50=%.1fms  p99=%.1fms  p99.9=%.1fms  max=%.1fms".formatted(
                     h.getValueAtPercentile(50) / 1000.0, h.getValueAtPercentile(99) / 1000.0,
                     h.getValueAtPercentile(99.9) / 1000.0, h.getMaxValue() / 1000.0));
-            log("post-GC floor A: %s → %s (Δ %s)   B: %s → %s (Δ %s)".formatted(
-                    mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB)));
+            log("latency by cohort (p99 ms / bound): " + (p99ByCohort.isEmpty() ? "none measured" : p99ByCohort.entrySet().stream()
+                    .map(e -> e.getKey() + "=" + e.getValue() + "/" + latencyLimitMs(e.getKey()))
+                    .collect(java.util.stream.Collectors.joining(" ")))
+                    + (latencyProblem == null ? "" : "  <- " + latencyProblem));
+            log("post-GC floor A: %s → %s (Δ %s)   B: %s → %s (Δ %s)%s".formatted(
+                    mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB),
+                    heapProblem == null ? "" : "  <- " + heapProblem));
+            log("stability (restarts, counter resets, accounting-failure counters per replica): "
+                    + (stabilityProblem == null ? "clean" : "<- " + stabilityProblem));
             log("drain: converged=%s in %ds".formatted(drain.converged, drain.seconds));
             log("telemetry: %d scrape attempts, %d failed%s".formatted(
                     promScrapeAttempts.values().stream().mapToLong(AtomicLong::get).sum(),

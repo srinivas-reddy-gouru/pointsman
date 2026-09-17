@@ -28,6 +28,13 @@
 #              CACHE_MAX_DOCUMENTS (200000) CACHE_REDIS_MAXMEMORY (2gb)
 #              SOAK_MIX (unset = the single-cohort soak; e.g. "sync=45,hit=15,sse=20,sse_slow=5,sse_cancel=5,sync_cancel=5,large=5")
 #              SOAK_SLOW_PAUSE_MS (100) SOAK_SYNC_ABORT_MS (100) SOAK_LARGE_PROMPT_WORDS (1200)
+#              QUALIFICATION THRESHOLDS (defaults are the profile; the effective values are logged by the harness and
+#              copied into PROFILE.txt and facts.txt; never lowered after a run to make it pass):
+#                SOAK_P99_MAX_MS (5000: p99 per promptly-read cohort) SOAK_SLOW_READER_P99_MAX_MS (10000: sse_slow only)
+#                SOAK_HEAP_FLOOR_GROWTH_MAX_MB (64: post-GC floor growth per replica, warmup end -> soak end)
+#                SOAK_HEAP_HEADROOM_MIN_PERCENT (25: of jvm_memory_max_bytes still free at the end floor, per replica)
+#                SOAK_MAX_UNEXPECTED_FAILURES (0: rise of each accounting-failure counter per replica in the window)
+#                SOAK_MIN_TELEMETRY_COVERAGE_PERCENT (90) SOAK_MAX_MISSING_TELEMETRY_PERCENT (1.0)
 #              RECONCILE_EXPECTED_CALL_COST (0.000035: the stub's 25 in / 50 out at the prices the harness registers)
 #
 # STORES (15 September four-hour soak: the semantic cache and the budget counters shared one Redis, the cache index grew
@@ -285,6 +292,15 @@ RPS="$RPS" WARMUP_MIN="$WARMUP_MIN" SOAK_MIN="$SOAK_MIN" REPEAT_PCT=0 REDIS_URI=
   mvn --no-transfer-progress -q exec:java > "$EVIDENCE/soak.log" 2>&1 &
 HARNESS_PGID=$!
 echo "harness process group: $HARNESS_PGID" >> "$EVIDENCE/facts.txt"
+# The harness logs its effective qualification thresholds first; they are recorded where the run is described, from
+# the harness's own line rather than a second copy of the defaults that could drift from it.
+thresholds=""
+for _ in $(seq 1 90); do
+  thresholds="$(grep -m1 'soak thresholds:' "$EVIDENCE/soak.log" 2>/dev/null | sed -e 's/^.*soak thresholds: //')"
+  [ -n "$thresholds" ] && break
+  sleep 2
+done
+echo "thresholds (effective): ${thresholds:-NOT LOGGED BY THE HARNESS WITHIN 180 s}" | tee -a "$EVIDENCE/facts.txt" >> "$EVIDENCE/PROFILE.txt"
 wait "$HARNESS_PGID"
 rc=$?
 # The reason lines are read into plain variables first: command substitutions with quoted patterns inside case arms

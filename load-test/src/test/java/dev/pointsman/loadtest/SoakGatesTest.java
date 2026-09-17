@@ -54,12 +54,62 @@ class SoakGatesTest {
         SoakScenario.promMissing.clear();
         SoakScenario.OutcomeLog.close();
         SoakScenario.OutcomeLog.resetForTest();
+        synchronized (SoakScenario.latencies) { SoakScenario.latencies.reset(); }
+        SoakScenario.cohortLatencies.clear();
+        synchronized (SoakScenario.promSeries) { SoakScenario.promSeries.clear(); }
     }
 
-    /** Full scrape coverage on both replicas and a retained client side: the evidence a passing run must have. */
+    static final long MIB = 1024L * 1024L;
+    static final long CEILING = 512 * MIB;
+
+    /** One retained resource sample in the series' own layout, looked up by column name like the gate does. */
+    static String sample(String endpoint, long epochMs, long heap, long gcCount, long delivered, long uptime,
+                         String heapMax, String reconcileErrors, String replayFailures, String settlementFailures) {
+        String[] header = SoakScenario.PROM_HEADER.split(",", -1);
+        String[] row = new String[header.length];
+        java.util.Arrays.fill(row, "0");
+        for (int i = 0; i < header.length; i++) {
+            switch (header[i]) {
+                case "epoch_ms" -> row[i] = Long.toString(epochMs);
+                case "endpoint" -> row[i] = endpoint;
+                case "heap_bytes" -> row[i] = Long.toString(heap);
+                case "gc_pause_count" -> row[i] = Long.toString(gcCount);
+                case "journal_delivered" -> row[i] = Long.toString(delivered);
+                case "process_uptime_s" -> row[i] = Long.toString(uptime);
+                case "heap_max_bytes" -> row[i] = heapMax;
+                case "limits_reconcile_errors" -> row[i] = reconcileErrors;
+                case "journal_replay_failures" -> row[i] = replayFailures;
+                case "stream_settlement_failures" -> row[i] = settlementFailures;
+                default -> { }
+            }
+        }
+        return String.join(",", row);
+    }
+
+    /** A healthy series: both replicas sampled through the window, uptime rising, counters observed and flat. */
+    static java.util.List<String> healthySeries(long windowStartMs) {
+        java.util.List<String> s = new java.util.ArrayList<>();
+        s.add(SoakScenario.PROM_HEADER);
+        for (int i = 0; i < 4; i++) {
+            long t = windowStartMs + i * 15_000L;
+            s.add(sample(A, t, 200 * MIB, 100 + i, 1000 + i * 10, 600 + i * 15, Long.toString(CEILING), "0", "0", "0"));
+            s.add(sample(B, t, 190 * MIB, 90 + i, 900 + i * 10, 600 + i * 15, Long.toString(CEILING), "0", "0", "0"));
+        }
+        return s;
+    }
+
+    /** Full scrape coverage on both replicas, a healthy resource series, measured latencies and a retained client
+     *  side: the evidence a passing run must have. */
     private void completeRunEvidence() {
         SoakScenario.promScrapeAttempts.put(A, new AtomicLong(EXPECTED));
         SoakScenario.promScrapeAttempts.put(B, new AtomicLong(EXPECTED));
+        synchronized (SoakScenario.promSeries) {
+            SoakScenario.promSeries.clear();
+            SoakScenario.promSeries.addAll(healthySeries(Instant.now().minusSeconds(WINDOW).toEpochMilli()));
+        }
+        synchronized (SoakScenario.latencies) {
+            for (int i = 0; i < 100; i++) SoakScenario.latencies.recordValue(300_000);   // 300 ms
+        }
         try {
             SoakScenario.OutcomeLog.openAt(Files.createTempFile("soak-gates-outcomes", ".csv"));
             SoakScenario.OutcomeLog.record("lts-t-new-A-1,new,MEASURED,A,1,1,200,(none),yes,MISS,0,no,no,60");
@@ -76,8 +126,139 @@ class SoakGatesTest {
         var end = new SoakScenario.LedgerSnapshot(successes, BigDecimal.valueOf(micros, 6), micros);
         // A real window, not EPOCH: the telemetry gate divides it by the poll interval to get expected samples,
         // and against EPOCH that expectation is about 120 million.
+        return report(successes, end, 100 * MIB, 100 * MIB, 110 * MIB, 110 * MIB);
+    }
+
+    private SoakScenario.Report report(long successes, SoakScenario.LedgerSnapshot end,
+                                       long warmA, long warmB, long endA, long endB) {
+        var baseline = new SoakScenario.LedgerSnapshot(0, BigDecimal.ZERO, 0);
         return new SoakScenario.Report(Instant.now().minusSeconds(WINDOW), successes,
-                new SoakScenario.DrainResult(true, 10, end), baseline, 0, 0, 0, 0);
+                new SoakScenario.DrainResult(true, 10, end), baseline, warmA, warmB, endA, endB);
+    }
+
+    private static void assertOnlyThisGateFailed(SoakScenario.Report report, String gate) {
+        assertThat(report.pass).isFalse();
+        if (!gate.equals("latency")) assertThat(report.latencyProblem).as("latency stayed silent").isNull();
+        if (!gate.equals("heap")) assertThat(report.heapProblem).as("heap stayed silent").isNull();
+        if (!gate.equals("stability")) assertThat(report.stabilityProblem).as("stability stayed silent").isNull();
+        assertThat(report.telemetryProblem).isNull();
+        assertThat(report.outcomeProblem).isNull();
+        assertThat(report.loadProblem).isNull();
+        assertThat(report.successfulTraffic).isTrue();
+    }
+
+    // ── the performance and resource gates (17 September): the reproduced false pass, then one negative per gate ──
+
+    @Test
+    void theReproducedLatencyAndHeapFalsePassNowFails() {
+        // An isolated report with p99 29 s and post-GC floors 100 -> 490 MiB on BOTH replicas passed before these gates.
+        SoakScenario.statusCounts.put(200, new AtomicLong(100));
+        completeRunEvidence();
+        synchronized (SoakScenario.latencies) {
+            SoakScenario.latencies.reset();
+            for (int i = 0; i < 100; i++) SoakScenario.latencies.recordValue(29_000_000);   // 29 s
+        }
+        var end = new SoakScenario.LedgerSnapshot(100, BigDecimal.valueOf(3_500, 6), 3_500);
+        SoakScenario.Report report = report(100, end, 100 * MIB, 100 * MIB, 490 * MIB, 490 * MIB);
+
+        assertThat(report.pass).isFalse();
+        assertThat(report.latencyProblem).as("HdrHistogram keeps 3 significant digits").matches("all p99 290\\d\\d ms above 5000 ms");
+        assertThat(report.heapProblem).contains("A post-GC floor grew 390.0MB").contains("B post-GC floor grew 390.0MB")
+                .contains("leaves 4% of the 512.0MB ceiling free");
+        assertThat(report.stabilityProblem).isNull();
+        assertThat(report.telemetryProblem).isNull();
+        assertThat(report.outcomeProblem).isNull();
+        assertThat(report.successfulTraffic).isTrue();
+    }
+
+    @Test
+    void latencyAboveTheBoundFailsOnItsOwn() {
+        SoakScenario.statusCounts.put(200, new AtomicLong(100));
+        completeRunEvidence();
+        synchronized (SoakScenario.latencies) {
+            SoakScenario.latencies.reset();
+            for (int i = 0; i < 100; i++) SoakScenario.latencies.recordValue(6_000_000);
+        }
+        var end = new SoakScenario.LedgerSnapshot(100, BigDecimal.valueOf(3_500, 6), 3_500);
+        SoakScenario.Report report = report(100, end, 100 * MIB, 100 * MIB, 110 * MIB, 110 * MIB);
+        assertOnlyThisGateFailed(report, "latency");
+        assertThat(report.latencyProblem).matches("all p99 600\\d ms above 5000 ms");
+    }
+
+    @Test
+    void slowReadersHaveTheirOwnBoundAndDoNotHideNormalCalls() {
+        assertThat(SoakScenario.latencyFailure(java.util.Map.of("sync", 300L, "sse_slow", 8_000L)))
+                .as("a paced reader at 8 s is within its own bound").isNull();
+        assertThat(SoakScenario.latencyFailure(java.util.Map.of("sync", 8_000L, "sse_slow", 800L)))
+                .as("a normal call at 8 s is not").contains("sync p99 8000 ms above 5000 ms").doesNotContain("sse_slow");
+        assertThat(SoakScenario.latencyFailure(java.util.Map.of("sse_slow", 12_000L)))
+                .contains("sse_slow p99 12000 ms above 10000 ms");
+        assertThat(SoakScenario.latencyFailure(java.util.Map.of())).contains("no successful request latency");
+    }
+
+    @Test
+    void heapGrowthAndHeadroomAreJudgedPerReplica() {
+        var end = new SoakScenario.LedgerSnapshot(100, BigDecimal.valueOf(3_500, 6), 3_500);
+        SoakScenario.statusCounts.put(200, new AtomicLong(100));
+        completeRunEvidence();
+        SoakScenario.Report grewOnB = report(100, end, 100 * MIB, 100 * MIB, 110 * MIB, 200 * MIB);
+        assertOnlyThisGateFailed(grewOnB, "heap");
+        assertThat(grewOnB.heapProblem).contains("B post-GC floor grew 100.0MB").doesNotContain("A post-GC");
+
+        assertThat(SoakScenario.heapFailure("A", 100 * MIB, 120 * MIB, CEILING)).isNull();
+        assertThat(SoakScenario.heapFailure("A", 380 * MIB, 400 * MIB, CEILING))
+                .as("no growth, but 22% headroom").contains("leaves 22% of the 512.0MB ceiling free, below 25%");
+        assertThat(SoakScenario.heapFailure("A", 100 * MIB, 120 * MIB, null))
+                .as("an unobserved ceiling is not a healthy one").contains("ceiling was not observed");
+    }
+
+    @Test
+    void aRestartOrCounterResetInsideTheWindowFails() {
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        java.util.List<String> restarted = healthySeries(t0);
+        restarted.add(sample(B, t0 + 60_000, 190 * MIB, 2, 5, 12, Long.toString(CEILING), "0", "0", "0"));   // uptime 12 s
+        assertThat(SoakScenario.stabilityFailure(restarted, t0)).contains(B + ": the process restarted");
+
+        java.util.List<String> reset = healthySeries(t0);
+        reset.add(sample(A, t0 + 60_000, 200 * MIB, 3, 1030, 660, Long.toString(CEILING), "0", "0", "0"));   // GC count fell
+        assertThat(SoakScenario.stabilityFailure(reset, t0)).contains(A + ": a counter reset");
+
+        assertThat(SoakScenario.stabilityFailure(healthySeries(t0), t0)).isNull();
+    }
+
+    @Test
+    void anAccountingFailureCounterMayNotRiseAndMustBeObserved() {
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        java.util.List<String> rose = healthySeries(t0);
+        rose.add(sample(B, t0 + 60_000, 190 * MIB, 94, 940, 660, Long.toString(CEILING), "0", "0", "1"));
+        assertThat(SoakScenario.stabilityFailure(rose, t0))
+                .contains(B + ": gateway_stream_settlement_failures_total rose by 1").doesNotContain(A + ":");
+
+        java.util.List<String> unobserved = new java.util.ArrayList<>();
+        unobserved.add(SoakScenario.PROM_HEADER);
+        for (int i = 0; i < 4; i++) {
+            unobserved.add(sample(A, t0 + i * 15_000L, 200 * MIB, 100 + i, 1000 + i, 600 + i, Long.toString(CEILING), "NA", "0", "0"));
+            unobserved.add(sample(B, t0 + i * 15_000L, 190 * MIB, 90 + i, 900 + i, 600 + i, Long.toString(CEILING), "0", "0", "0"));
+        }
+        assertThat(SoakScenario.stabilityFailure(unobserved, t0))
+                .as("a counter absent from every scrape is not a zero")
+                .contains(A + ": pointsman_limits_engine_errors_total{stage=\"reconcile\"} never observed");
+
+        // Through the report: only the stability gate speaks.
+        SoakScenario.statusCounts.put(200, new AtomicLong(100));
+        completeRunEvidence();
+        synchronized (SoakScenario.promSeries) { SoakScenario.promSeries.clear(); SoakScenario.promSeries.addAll(rose); }
+        var end = new SoakScenario.LedgerSnapshot(100, BigDecimal.valueOf(3_500, 6), 3_500);
+        assertOnlyThisGateFailed(report(100, end, 100 * MIB, 100 * MIB, 110 * MIB, 110 * MIB), "stability");
+    }
+
+    @Test
+    void samplesBeforeTheMeasuredWindowDoNotCountAgainstIt() {
+        // Warmup activates budgets and may legitimately count failures; the window starts at soakStart.
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        java.util.List<String> s = healthySeries(t0);
+        s.add(1, sample(A, t0 - 60_000, 200 * MIB, 50, 500, 500, Long.toString(CEILING), "0", "5", "0"));   // before the window
+        assertThat(SoakScenario.stabilityFailure(s, t0)).isNull();
     }
 
     /** 15 September journal smoke: the watchdog aborted a run whose warmup had finished and whose ledger was draining. */
