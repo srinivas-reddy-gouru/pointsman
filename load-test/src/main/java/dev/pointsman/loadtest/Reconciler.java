@@ -667,6 +667,7 @@ public final class Reconciler {
         report.declare("ledger_row_with_no_client_request", UNEXPLAINED);
         report.declare("unidentified_ledger_row", UNEXPLAINED);
         report.declare("abandoned_client_with_charged_attempt", NOTE);
+        report.declare("sync_cancel_aborted_before_gateway_work", NOTE);
 
         Set<String> clientIds = new LinkedHashSet<>();
         for (Map<String, String> c : clients) clientIds.add(val(c, "client_request_id"));
@@ -690,6 +691,11 @@ public final class Reconciler {
                             id + " status=" + status + " (served, with no ledger row and no pending journal record)");
                 } else if (status.equals("503") && options.preAdmissionCodes().contains(code)) {
                     report.add("refused_before_admission", NOTE, id + " error=" + code);
+                } else if (status.equals("-1") && val(c, "cohort").equals(MixedWorkload.Cohort.SYNC_CANCEL.code)
+                        && val(c, "cancelled").equals("yes") && journal.replicasRead == 2) {
+                    // The client aborted before any response, and neither the ledger nor either journal holds anything
+                    // for it. An admitted request leaves one or the other, so the gateway did no work for this one.
+                    report.add("sync_cancel_aborted_before_gateway_work", NOTE, id);
                 } else {
                     report.add("client_request_without_settlement", UNEXPLAINED,
                             id + " status=" + status + " error=" + orNone(code));
@@ -860,6 +866,8 @@ public final class Reconciler {
         final Set<String> pendingRequestIds = new HashSet<>();
         final Set<String> pendingClientIds = new HashSet<>();
         final Set<String> pendingDispatchIds = new HashSet<>();
+        /** Replica journals whose CONTENTS were read. Only with both is "no row and no pending record" evidence. */
+        int replicasRead;
     }
 
     private static JournalState readJournals(Path capture, List<Map<String, String>> ledger,
@@ -883,7 +891,9 @@ public final class Reconciler {
         for (String replica : List.of("8080", "8081")) {
             Path copied = capture.resolve("journal-" + replica);
             if (Files.isDirectory(copied)) {
-                readJournalContents(copied, replica, eventIds, requestIds, dispatchIds, state, report);
+                if (readJournalContents(copied, replica, eventIds, requestIds, dispatchIds, state, report)) {
+                    state.replicasRead++;
+                }
                 continue;
             }
             List<String> names = manifestNames(capture, replica);
@@ -902,14 +912,14 @@ public final class Reconciler {
         return state;
     }
 
-    private static void readJournalContents(Path dir, String replica, Set<String> eventIds, Set<String> requestIds,
-                                            Set<String> dispatchIds, JournalState state, Report report) {
+    private static boolean readJournalContents(Path dir, String replica, Set<String> eventIds, Set<String> requestIds,
+                                               Set<String> dispatchIds, JournalState state, Report report) {
         List<Path> files;
         try (var paths = Files.list(dir)) {
             files = paths.sorted().toList();
         } catch (IOException e) {
             report.add("journal_not_captured", NOTE, "journal-" + replica + " unreadable: " + e);
-            return;
+            return false;
         }
         for (Path file : files) {
             String name = file.getFileName().toString();
@@ -971,6 +981,7 @@ public final class Reconciler {
                         where + " (carries no identity matching the retained evidence)");
             }
         }
+        return true;
     }
 
     private static void pend(JournalState state, String requestId, String clientId, String alias) {

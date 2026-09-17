@@ -239,6 +239,34 @@ class ReconcilerTest {
     }
 
     @Test
+    @DisplayName("MIXED: a sync call aborted before the gateway did any work, with journals captured, is documented")
+    void aSyncAbortThatLeftNoGatewayRecordIsDocumentedWhenJournalsWereRead(@TempDir Path dir) throws IOException {
+        // Two-hour mixed soak: one call aborted at 100 ms, three seconds into warmup, has no row - and the gateway logs
+        // hold no line for its id at all: it never reached the controller. With both journals read, an admitted request
+        // leaves a row or a pending record, so neither means nothing was admitted.
+        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+                List.of(), List.of());
+        Files.createDirectories(dir.resolve("capture").resolve("journal-8080"));
+        Files.createDirectories(dir.resolve("capture").resolve("journal-8081"));
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.count("sync_cancel_aborted_before_gateway_work")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("MIXED: the same abort WITHOUT journal contents cannot be told from a lost settlement, so stays UNEXPLAINED")
+    void aSyncAbortWithoutJournalEvidenceStaysUnexplained(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+                List.of(), List.of());
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("client_request_without_settlement")).isEqualTo(1);
+        assertThat(report.count("sync_cancel_aborted_before_gateway_work")).isZero();
+    }
+
+    @Test
     @DisplayName("MIXED: a completed call charged other than the stub's fixed price FAILS when the price is known")
     void anUnexpectedCallCostFails(@TempDir Path dir) throws IOException {
         // Ledger and attempt agree with each other, so only the cohort's price expectation can catch it.
