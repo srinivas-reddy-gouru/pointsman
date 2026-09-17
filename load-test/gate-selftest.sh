@@ -263,7 +263,10 @@ probe_capture() {   # probe_capture <scenario> <journals required|off>  ->  "<ca
           if [ -z "$sql" ]; then cat > /dev/null; return 0; fi   # the snapshot holder reads its script from stdin
           case "$sql" in
             *pg_cancel_backend*) return 0 ;;
-            *usage_events*) [ "$SCEN" = begin ] && printf 'BEGIN\nSET\n'; printf 'id,event_id,request_id\n1,E1,R1\n' ;;
+            *usage_events*) [ "$SCEN" = begin ] && printf 'BEGIN\nSET\n'; printf 'id,event_id,request_id\n1,E1,R1\n'
+                            # A statement that fails after COPY has already written a valid-looking header and a row:
+                            # only the exit status (ON_ERROR_STOP) can say the export is incomplete.
+                            if [ "$SCEN" = exportfail ]; then echo "ERROR:  canceling statement due to conflict" >&2; return 3; fi ;;
             *provider_dispatches*) printf 'id,dispatch_id,request_id\n1,D1,R1\n' ;;
             *) printf 'id,scope_path\n' ;;
           esac ;;
@@ -283,6 +286,7 @@ expect_match "capture: no shared snapshot fails the capture"       "$(probe_capt
 expect_match "capture: mandatory receipts that fail are a failure" "$(probe_capture nocurl required)"     "provider-receipts;"
 expect_match "capture: absent mandatory journals are a failure"    "$(probe_capture nojournals required)" "journal-8080-absent;"
 expect_match "capture: receipts cut short by the page limit fail"  "$(probe_capture partial required)"    "provider-receipts-partial;"
+expect_match "capture: a failed SQL export after a valid header fails" "$(probe_capture exportfail required)" "usage_events-export;"
 
 probe_verdict() {   # probe_verdict <traffic word> <traffic rc> <capture_problem> <reconcile_problem> -> "<word> <rc>"
   ( verdict_word="$1"; verdict_rc="$2"; verdict_reason="traffic"; capture_problem="$3"; reconcile_problem="$4"

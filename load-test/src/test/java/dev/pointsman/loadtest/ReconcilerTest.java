@@ -365,6 +365,9 @@ class ReconcilerTest {
         assertThat(report.qualifies()).isFalse();
         assertThat(report.verdict()).isEqualTo("INCOMPLETE");
         assertThat(report.inputProblems()).anyMatch(p -> p.contains("usage_events.csv has no column"));
+        // Refused means NOT READ: parsed against the "BEGIN" header, the SET line would become a ledger row and feed
+        // every category below the verdict with rows that do not exist (a mutation keeping only the message survived).
+        assertThat(report.population("ledger_rows")).as("a refused file contributes no rows").isZero();
     }
 
     // ---------------------------------------------------------------- settlement relationships
