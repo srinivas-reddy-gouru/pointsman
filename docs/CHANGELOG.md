@@ -6,6 +6,27 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
+### Reservation manifest (behind `pointsman.budget.manifest.enabled`, default off) - slice S3, the durable settlement protocol (18 September, night)
+
+- The journal's settled record now carries the reservation it settles and is written BEFORE the one delivery
+  transaction: the ledger row (JPA), the charges and the SETTLED state (JDBC) commit or roll back together under the
+  application's transaction manager, idempotent on the request id, a live delivery and a replay of the same record
+  serialized by row locks, disagreements refused rather than overwritten. A failed delivery leaves the record and is
+  counted; the journal's replay re-runs it.
+- The rows' apply state is `LEGACY_<outcome>` - what the Redis adjustment, which still runs first, actually did - and
+  never an OWED operation a replay may re-apply; S4 must reject and migrate those rows.
+- A reservation whose ADMITTED record cannot be written is refused before any dispatch (`503 accounting_unavailable`),
+  under both failure modes, returned to the counter, its rows kept for recovery.
+- Turning the flag off with records pending carries each reservation obligation over as its own durable record;
+  turning it on completes them. The manifest refuses to boot without the usage journal.
+- A stream that reached no provider releases its reservation (RELEASED) instead of settling it at zero.
+- Retention for the manifest tables: 35 days past `period_end`, terminal and unreferenced rows only, bounded
+  lock-skipping batches, unresolved work counted and never aged out (`pointsman.budget.manifest.row-retention-days`,
+  `retention-batch-size`, `retention-cron`).
+- The in-line coverage checker validates amounts, counters, generations, ownership, orphans, conflicts and the stable
+  event identity, with nine more negative fixtures; the S2 rerun's claim is narrowed accordingly (its charges carry
+  minted event ids).
+
 ### Reservation manifest (behind `pointsman.budget.manifest.enabled`, default off) - lifecycle, settlement, gate (18 September)
 
 - The manifest records what admission actually did on every path: REFUSED, UNKNOWN (never settled), RELEASED for
