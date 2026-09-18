@@ -477,21 +477,31 @@ public class UsageJournal {
                 current = path;
                 String name = path.getFileName().toString();
                 SettlementDelivery deliver = delivery;
+                byte[] bytes;
+                try {
+                    bytes = Files.readAllBytes(path);
+                } catch (java.nio.file.NoSuchFileException deliveredMeanwhile) {
+                    // Slice S3: the request thread removes a settled record the instant its delivery transaction
+                    // commits (S2), and this pass listed the record before that. Nothing that removes a record
+                    // leaves work behind, so a record gone between the listing and the read is delivered, not
+                    // failed (the first in-line run on the S3 code counted 777 of these as replay failures).
+                    continue;
+                }
                 if (name.endsWith(RESERVATION)) {
                     // A carried-over obligation: completed only by a replay with the manifest on; otherwise it stays,
                     // visible in the pending gauge, and is never deleted.
                     if (deliver == null || !deliver.enabled()) continue;
-                    ReservationRecord carried = mapper.readValue(Files.readAllBytes(path), ReservationRecord.class);
+                    ReservationRecord carried = mapper.readValue(bytes, ReservationRecord.class);
                     if (deliver.deliverReservation(carried.eventId, carried.micros, carried.settlement)
                             == SettlementDelivery.Result.ROWS_MISSING) settlementRowsMissing.increment();
                 } else if (name.endsWith(DISPATCH_SETTLED)) {
                     // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
                     ProviderDispatchRepository dispatches = dispatchRepository;
                     if (dispatches == null) throw new IllegalStateException("dispatch record found with no dispatch repository");
-                    ProviderDispatch dispatch = mapper.readValue(Files.readAllBytes(path), ProviderDispatch.class);
+                    ProviderDispatch dispatch = mapper.readValue(bytes, ProviderDispatch.class);
                     if (!dispatches.existsByDispatchId(dispatch.getDispatchId())) dispatches.saveAndFlush(dispatch);
                 } else {
-                    UsageEvent event = mapper.readValue(Files.readAllBytes(path), UsageEvent.class);
+                    UsageEvent event = mapper.readValue(bytes, UsageEvent.class);
                     if (event.getSettlement() != null && deliver != null && deliver.enabled()) {
                         // Slice S3's S1 from the journal: the row, the charges and SETTLED in one transaction,
                         // idempotent on the event id - a rolled-back or unacknowledged delivery lands here once.

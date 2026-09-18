@@ -675,4 +675,30 @@ class UsageJournalTest {
         journal.replay();
         assertThat(delivery.delivered).containsExactly(request);
     }
+
+    /** The first in-line run on the S3 code: the request thread removed records the instant their delivery committed,
+     *  and a replay pass that had listed them read a missing file and counted 777 replay failures in ten minutes.
+     *  A record gone between the listing and the read was delivered by the request path; it is not a failure. */
+    @Test
+    void aRecordRemovedByTheRequestPathBetweenTheListingAndTheReadIsNotAReplayFailure() throws Exception {
+        UsageJournal journal = open(10);
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        journal.append(settling(first));
+        journal.append(settling(second));
+        FakeDelivery delivery = new FakeDelivery() {
+            @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) {
+                // While this record is delivered by replay, the request path finishes the OTHER one and removes it (S2).
+                UUID other = event.getEventId().equals(first) ? second : first;
+                journal.delivered(other);
+                return super.deliver(event, ledger);
+            }
+        };
+        journal.setSettlementDelivery(delivery);
+        journal.replay();
+        assertThat(delivery.delivered).as("the record the request path finished is never replayed").hasSize(1);
+        assertThat(meters.counter("gateway.usage.journal.replay_failures").count()).isZero();
+        assertThat(journal.pending()).isZero();
+        assertThat(journal.pendingIdentities()).as("the slot index agrees with the directory").isEmpty();
+    }
 }
