@@ -154,6 +154,14 @@ public class UsageEvent {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** Slice S3: the reservation this row's settlement settles - journaled with the row, never a column. Null for a
+     *  row that settles no manifest reservation (the flag off, a refused or released reservation, a failure row). */
+    @jakarta.persistence.Transient
+    private SettlementReservation settlement;
+
+    public SettlementReservation getSettlement() { return settlement; }
+    void settlement(SettlementReservation value) { settlement = value; }
+
     /** JPA-only no-arg constructor. */
     /** The regime this build computes under: uncached / cache-read / cache-write priced separately. */
     public static final short PRICING_MODEL_VERSION = 1;

@@ -1365,10 +1365,16 @@ public class ChatCompletionsController {
                         usageRecorder.recordUnsettled(bundle, attemptedModel, (int) unsettledPrompt,
                                 estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
                                 routing.servedProviderCredential(), routing.physicalAttemptId(),
-                                routing.requestIdentity(), clientStatus);
+                                routing.requestIdentity(), clientStatus, ruleCount.settlementReservation());
                         log.warn("[stream] settlement unavailable for a served request ({}): the "
                                 + "provider was generating and no usage arrived, so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
+                    } else if (result == null && !routing.possiblyDelivered()) {
+                        // Nothing reached a provider (every send proven NOT_SENT, or refused before any stream began):
+                        // a RELEASE of the reservation - the same counter arithmetic as reconcile(0, 0), and with the
+                        // manifest on the rows say RELEASED rather than settled at zero (slice S3; the failure row
+                        // below settles nothing).
+                        ruleCount.release();
                     } else {
                         // real or estimated usage on complete; partial on abort/error; zero when nothing streamed
                         ruleCount.reconcile(result == null ? 0L : result.totalTokens(),
@@ -1388,7 +1394,7 @@ public class ChatCompletionsController {
                     }
                     if (result != null) {
                         usageRecorder.record(bundle, routing.requestIdentity(), result, 200, null, streamTraceId,
-                                System.currentTimeMillis() - receiptMs);   // durable ledger write (async)
+                                System.currentTimeMillis() - receiptMs, ruleCount.settlementReservation());   // durable ledger write
                     } else if (routing.didStartProviderStream() && !routing.possiblyDelivered()) {
                         // Every send was proven not to have left: no exposure and refunded above, but still one
                         // request row, so the request intent written at the first dispatch settles now and not at

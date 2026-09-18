@@ -531,4 +531,148 @@ class UsageJournalTest {
     private record AutoClose(UsageJournal journal) implements AutoCloseable {
         @Override public void close() throws Exception { journal.close(); }
     }
+
+    // ── Slice S3: the settled record carries the reservation; replay runs the delivery transaction ────────────────
+
+    /** A delivery double: whether it is on, what it was asked to deliver, and whether it fails. */
+    static class FakeDelivery implements SettlementDelivery {
+        boolean on = true;
+        RuntimeException failure;
+        final List<UUID> delivered = new java.util.ArrayList<>();
+        final List<UUID> carriedCompleted = new java.util.ArrayList<>();
+        @Override public boolean enabled() { return on; }
+        @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) {
+            if (failure != null) throw failure;
+            delivered.add(event.getEventId());
+            return Result.SETTLED;
+        }
+        @Override public Result deliverReservation(UUID eventId, long micros, SettlementReservation settlement) {
+            if (failure != null) throw failure;
+            assertThat(micros).isEqualTo(123_456);
+            assertThat(settlement.counters).hasSize(1);
+            carriedCompleted.add(eventId);
+            return Result.SETTLED;
+        }
+    }
+
+    private UsageEvent settling(UUID request) {
+        UsageEvent event = event(UUID.randomUUID());
+        event.requestIdentity(request, "client-1");
+        SettlementReservation s = SettlementTestEvents.reservation("t1", 3,
+                SettlementTestEvents.counter(UUID.randomUUID(), "{t1}:limitrule:k:2026-09", "2026-09", 1_000_000, 3, "APPLIED"));
+        event.settlement(s);
+        return event;
+    }
+
+    @Test
+    void aSettledRecordWithAReservationReplaysThroughTheDeliveryTransactionNotTheBareInsert() throws Exception {
+        UsageJournal journal = open(10);
+        FakeDelivery delivery = new FakeDelivery();
+        journal.setSettlementDelivery(delivery);
+        UUID request = UUID.randomUUID();
+        journal.append(settling(request));
+        journal.replay();
+        assertThat(delivery.delivered).containsExactly(request);
+        verify(repo, never()).saveAndFlush(any());
+        assertThat(journal.pending()).isZero();
+    }
+
+    @Test
+    void aFailedDeliveryKeepsTheRecordAndTheNextPassDeliversIt() throws Exception {
+        UsageJournal journal = open(10);
+        FakeDelivery delivery = new FakeDelivery();
+        delivery.failure = new IllegalStateException("connection reset before the commit acknowledgement");
+        journal.setSettlementDelivery(delivery);
+        UUID request = UUID.randomUUID();
+        journal.append(settling(request));
+        journal.replay();
+        assertThat(journal.pending()).as("the record survives the failed transaction").isEqualTo(1);
+        assertThat(meters.counter("gateway.usage.journal.replay_failures").count()).isEqualTo(1);
+        delivery.failure = null;
+        journal.replay();
+        assertThat(delivery.delivered).containsExactly(request);
+        assertThat(journal.pending()).isZero();
+    }
+
+    @Test
+    void deliveredRemovesTheRecordAfterTheTransactionCommittedOnTheRequestPath() throws Exception {
+        UsageJournal journal = open(10);
+        UUID request = UUID.randomUUID();
+        journal.append(settling(request));
+        assertThat(Files.exists(directory.resolve(request + ".json"))).isTrue();
+        journal.delivered(request);
+        assertThat(Files.exists(directory.resolve(request + ".json"))).isFalse();
+        assertThat(journal.pending()).isZero();
+        journal.delivered(request);   // idempotent: a second call finds nothing and fails nothing
+        assertThat(meters.counter("gateway.usage.journal.failures").count()).isZero();
+    }
+
+    /** The reviewer's sequence: append -> transaction fails -> restart with the manifest OFF -> the ledger row is
+     *  delivered and the reservation block is carried over, never dropped -> restart with the manifest ON -> the
+     *  reservation completes. No obligation disappears at either restart. */
+    @Test
+    void theFlagOffThenOnSequencePreservesTheReservationObligation() throws Exception {
+        UUID request = UUID.randomUUID();
+        UsageJournal first = open(10);
+        FakeDelivery failing = new FakeDelivery();
+        failing.failure = new IllegalStateException("database unreachable");
+        first.setSettlementDelivery(failing);
+        first.append(settling(request));
+        first.replay();
+        assertThat(first.pending()).isEqualTo(1);
+        first.close();
+
+        UsageJournal off = open(10);   // restarted with the manifest off: no delivery at all
+        off.replay();
+        verify(repo).saveAndFlush(any());   // the ledger row landed the ordinary way
+        assertThat(Files.exists(directory.resolve(request + ".json"))).as("the settled record is done").isFalse();
+        assertThat(Files.exists(directory.resolve(request + ".reservation"))).as("the obligation is carried over durably").isTrue();
+        assertThat(off.pending()).as("still pending work, still counted").isEqualTo(1);
+        assertThat(meters.counter("gateway.usage.journal.reservations_carried").count()).isEqualTo(1);
+        off.replay();
+        assertThat(Files.exists(directory.resolve(request + ".reservation"))).as("a pass with the manifest off never deletes it").isTrue();
+        off.close();
+
+        UsageJournal on = open(10);   // restarted with the manifest on
+        FakeDelivery working = new FakeDelivery();
+        on.setSettlementDelivery(working);
+        on.replay();
+        assertThat(working.carriedCompleted).containsExactly(request);
+        assertThat(working.delivered).as("the row was delivered earlier; only the reservation completes").isEmpty();
+        assertThat(on.pending()).isZero();
+        on.close();
+    }
+
+    @Test
+    void aRecordWithoutAReservationReplaysAsItAlwaysDidEvenWithTheManifestOn() throws Exception {
+        UsageJournal journal = open(10);
+        FakeDelivery delivery = new FakeDelivery();
+        journal.setSettlementDelivery(delivery);
+        journal.append(event(UUID.randomUUID()));
+        journal.replay();
+        verify(repo).saveAndFlush(any());
+        assertThat(delivery.delivered).isEmpty();
+        assertThat(journal.pending()).isZero();
+    }
+
+    @Test
+    void theReservationBlockSurvivesTheRoundTripThroughTheRecordFile() throws Exception {
+        UsageJournal journal = open(10);
+        UUID request = UUID.randomUUID();
+        UsageEvent written = settling(request);
+        journal.append(written);
+        FakeDelivery delivery = new FakeDelivery() {
+            @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) {
+                assertThat(event.getSettlement()).isNotNull();
+                assertThat(event.getSettlement().tag).isEqualTo("t1");
+                assertThat(event.getSettlement().counters.get(0).counterReservationId)
+                        .isEqualTo(written.getSettlement().counters.get(0).counterReservationId);
+                assertThat(event.getSettlement().counters.get(0).legacyAdjustment).isEqualTo("APPLIED");
+                return super.deliver(event, ledger);
+            }
+        };
+        journal.setSettlementDelivery(delivery);
+        journal.replay();
+        assertThat(delivery.delivered).containsExactly(request);
+    }
 }

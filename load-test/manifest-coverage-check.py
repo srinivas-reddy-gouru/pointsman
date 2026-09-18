@@ -12,19 +12,37 @@ window exercised it. This check joins identities instead:
 
 and requires, for every measured request the gateway SERVED (ledger status 200): exactly CAPS reservation rows, every
 one SETTLED, exactly one charge each, all charges under one settlement event; for every measured request it did NOT
-serve: no charge, and no row left PREPARED/ADMITTED/UNKNOWN. Across the whole table after the drain: no row of any
-phase left undrained, no reservation charged twice, both replicas present among the measured rows, and a POSITIVE
-delta of the settle timer's count over the measured window on every replica. Exit 0 and the line COVERAGE PASS
-only when every requirement holds; otherwise COVERAGE FAIL with the reasons, exit 1. Inputs: <stage dir> holding
-client-outcomes.csv, capture/{usage_events,counter_reservation,usage_charges}.csv and harness/inline-samples.txt.
-Self-tested by gate-selftest.sh with fixtures that must each FAIL (warmup-only rows, zero timer delta, one inactive
-replica, missing counter rows, duplicate charges, incomplete drain) and one that must pass.
+serve: no row left PREPARED/ADMITTED/UNKNOWN. Across the whole table after the drain: no row of any phase left
+undrained, no reservation charged twice, both replicas present among the measured rows, and a POSITIVE delta of the
+settle timer's count over the measured window on every replica.
+
+ACCOUNTING AGREEMENT (review of the first identity-level version, which established presence and multiplicity only):
+every charge's micros equal its ledger row's cost in micros (cost_usd x 10^6, half-up), and a settled row's
+settled_micros equal them too; a request's reservation rows name DISTINCT counter keys, and every served request names
+the SAME set of counter keys (the profile's caps); a charge's counter key, rule id, bucket id and generation equal its
+reservation row's, and its event id equals the ledger row's event id, which is the request id (the stable settlement
+identity); every reservation row belongs to a ledger request (ownership) and every charge to a reservation row (no
+orphans); two charges of one reservation with different micros are a payload conflict, not merely a duplicate.
+
+Exit 0 and the line COVERAGE PASS only when every requirement holds; otherwise COVERAGE FAIL with the reasons, exit 1.
+Inputs: <stage dir> holding client-outcomes.csv, capture/{usage_events,counter_reservation,usage_charges}.csv and
+harness/inline-samples.txt. Self-tested by gate-selftest.sh with fixtures that must each FAIL (warmup-only rows, zero
+timer delta, one inactive replica, missing counter rows, duplicate charges, incomplete drain, a wrong charge amount, a
+charge on the wrong counter, a wrong generation, two rows naming one counter, an orphan charge, an event id that is not
+the request's, a reservation row owned by no ledger request, a differing counter set, conflicting duplicate charges)
+and one that must pass.
 """
 import argparse, csv, os, re, sys
 from collections import Counter, defaultdict
 
 UNDRAINED = {"PREPARED", "ADMITTED", "UNKNOWN"}
 DONE = {"SETTLED", "REFUSED", "RELEASED"}
+
+
+def micros(cost_usd):
+    """cost_usd (a decimal string) -> micros, half-up: the engine's toMicros."""
+    from decimal import Decimal, ROUND_HALF_UP
+    return int((Decimal(cost_usd or "0") * 1_000_000).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def read_csv(path):
@@ -80,21 +98,28 @@ def main():
         reasons.append("no MEASURED client requests - warmup rows cannot establish coverage")
 
     ledger = {}
+    ledger_by_request = {}
     for e in events:
         cid = e.get("client_request_id") or ""
         if cid:
             ledger[cid] = e
+        if e.get("request_id"):
+            ledger_by_request[e["request_id"]] = e
     by_req = defaultdict(list)
+    rsv_by_id = {}
     for r in rsv:
         if r.get("instance_id") == "seed":
             continue
         by_req[r["request_id"]].append(r)
+        rsv_by_id[r["counter_reservation_id"]] = r
     charges_by_rsv = defaultdict(list)
     for c in charges:
         charges_by_rsv[c["counter_reservation_id"]].append(c)
 
     missing_ledger = missing_rows = extra_rows = not_settled = uncharged = dup_charge = split_event = 0
-    unserved_charged = unserved_undrained = 0
+    unserved_undrained = 0
+    wrong_amount = wrong_settled = wrong_counter = wrong_generation = wrong_event = same_counter = 0
+    counter_sets = Counter()
     served = 0
     multiplicity = Counter()
     replicas_served = Counter()
@@ -104,9 +129,27 @@ def main():
             missing_ledger += 1
             continue
         rows = by_req.get(e["request_id"], [])
+        expected_micros = micros(e.get("cost_usd"))
+        # Every charge of every measured request - served or not - equals its ledger row's cost, in micros.
+        for r in rows:
+            for c in charges_by_rsv.get(r["counter_reservation_id"], []):
+                if int(c["micros"]) != expected_micros:
+                    wrong_amount += 1
+                if c["event_id"] != e.get("event_id") or c["event_id"] != e["request_id"]:
+                    wrong_event += 1
+                if (c["counter_key"] != r["counter_key"] or c["rule_id"] != r["rule_id"] or c["bucket_id"] != r["bucket_id"]):
+                    wrong_counter += 1
+                if c["generation"] != r["generation"]:
+                    wrong_generation += 1
+            if r["state"] == "SETTLED" and r.get("settled_micros") not in ("", None) and int(r["settled_micros"]) != expected_micros:
+                wrong_settled += 1
+        keys = [r["counter_key"] for r in rows]
+        if len(set(keys)) != len(keys):
+            same_counter += 1
         if e.get("status") == "200":
             served += 1
             multiplicity[len(rows)] += 1
+            counter_sets[tuple(sorted(set(keys)))] += 1
             if len(rows) < a.caps:
                 missing_rows += 1
             elif len(rows) > a.caps:
@@ -129,8 +172,6 @@ def main():
             for r in rows:
                 if r["state"] in UNDRAINED:
                     unserved_undrained += 1
-                if charges_by_rsv.get(r["counter_reservation_id"]):
-                    unserved_charged += 1
 
     out.append(f"measured served requests: {served}; reservation rows per served request: "
                + ", ".join(f"{n}x{k}" for k, n in sorted(multiplicity.items())) + f" (expected {a.caps} per request)")
@@ -149,8 +190,23 @@ def main():
         reasons.append(f"{dup_charge} reservation row(s) of served measured requests are charged more than once")
     if split_event:
         reasons.append(f"{split_event} served measured request(s) were settled under more than one event id")
-    if unserved_charged:
-        reasons.append(f"{unserved_charged} reservation row(s) of UNSERVED measured requests carry a charge")
+    if wrong_amount:
+        reasons.append(f"{wrong_amount} charge(s) of measured requests differ from their ledger row's cost in micros")
+    if wrong_settled:
+        reasons.append(f"{wrong_settled} SETTLED row(s) of measured requests carry settled_micros that differ from the ledger cost")
+    if wrong_event:
+        reasons.append(f"{wrong_event} charge(s) of measured requests carry an event id that is not the request's stable settlement identity")
+    if wrong_counter:
+        reasons.append(f"{wrong_counter} charge(s) of measured requests name a counter, rule or bucket other than their reservation row's")
+    if wrong_generation:
+        reasons.append(f"{wrong_generation} charge(s) of measured requests carry a generation other than their reservation row's")
+    if same_counter:
+        reasons.append(f"{same_counter} measured request(s) have two reservation rows naming the same counter")
+    if len(counter_sets) > 1:
+        reasons.append("served measured requests name more than one set of counters: "
+                       + "; ".join(f"{n}x{list(k)}" for k, n in counter_sets.most_common()))
+    elif counter_sets and len(next(iter(counter_sets))) != a.caps:
+        reasons.append(f"served measured requests name {len(next(iter(counter_sets)))} distinct counter(s); {a.caps} expected")
     if unserved_undrained:
         reasons.append(f"{unserved_undrained} reservation row(s) of unserved measured requests are still PREPARED/ADMITTED/UNKNOWN")
     active = [k for k, v in replicas_served.items() if v > 0]
@@ -164,9 +220,19 @@ def main():
     if undrained_all:
         reasons.append("rows left undrained across all phases: " + ", ".join(f"{k}={v}" for k, v in sorted(undrained_all.items())))
     dup_all = sum(1 for k, v in charges_by_rsv.items() if len(v) > 1)
-    out.append(f"charges: {len(charges)} rows over {len(charges_by_rsv)} reservations; charged more than once: {dup_all}")
+    conflicting = sum(1 for k, v in charges_by_rsv.items() if len({c["micros"] for c in v}) > 1)
+    orphan_charges = sum(1 for k in charges_by_rsv if k not in rsv_by_id)
+    orphan_rows = sum(1 for r in rsv if r.get("instance_id") != "seed" and r["request_id"] not in ledger_by_request)
+    out.append(f"charges: {len(charges)} rows over {len(charges_by_rsv)} reservations; charged more than once: {dup_all};"
+               f" conflicting: {conflicting}; orphan charges: {orphan_charges}; reservation rows owned by no ledger request: {orphan_rows}")
     if dup_all:
         reasons.append(f"{dup_all} reservation(s) charged more than once in the whole table")
+    if conflicting:
+        reasons.append(f"{conflicting} reservation(s) carry conflicting duplicate charges (different micros)")
+    if orphan_charges:
+        reasons.append(f"{orphan_charges} charge(s) reference no reservation row (orphans)")
+    if orphan_rows:
+        reasons.append(f"{orphan_rows} reservation row(s) belong to no ledger request (ownership)")
     unknown_states = {r["state"] for r in rsv} - UNDRAINED - DONE
     if unknown_states:
         reasons.append(f"unknown reservation states: {sorted(unknown_states)}")

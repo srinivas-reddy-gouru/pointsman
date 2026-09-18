@@ -164,6 +164,9 @@ public class LimitRuleEngine {
     /** One attributable line a minute while reconciles keep failing (see {@link Count#reconcile}). */
     private static final dev.pointsman.gateway.observability.RateLimitedLog RECONCILE_LOG =
             new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
+    /** Slice S3: one attributable line a minute when a reservation cannot be recorded ADMITTED. */
+    private static final dev.pointsman.gateway.observability.RateLimitedLog MANIFEST_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
 
     /** The model-rule refusal memory this engine WRITES at moment-two refusals; the
      *  pre-strategy narrowing ({@code BudgetGate.filterRuleBlocked}) only READS it. */
@@ -189,7 +192,9 @@ public class LimitRuleEngine {
         String manifestTag;
         ReservationManifest.Transition manifestState;
         long manifestGeneration;
-        java.util.UUID manifestEventId;
+        /** Slice S3: the reservation was made and its durable ADMITTED record could not be written (the failure's
+         *  class); the verdict is then UNRECORDED and nothing dispatches. */
+        private String unrecorded;
         private boolean releasing;
 
         /**
@@ -234,7 +239,43 @@ public class LimitRuleEngine {
          */
         private boolean decided() {
             return wouldRefuse != null || fenced != null || pendingDegradeTo != null
-                    || pendingHoldMillis > 0 || storeErrored;
+                    || pendingHoldMillis > 0 || storeErrored || unrecorded != null;
+        }
+
+        /** Slice S3: why the admission could not be recorded durably, or null. */
+        public String unrecorded() {
+            return unrecorded;
+        }
+
+        /**
+         * Slice S3: the reservation this request's settlement record settles - the ADMITTED rows with what the
+         * pre-S4 Redis adjustment ({@link #reconcile}) actually did to each counter - or null when there is nothing a
+         * settlement could settle (flag off, refused, unknown, released). Read AFTER reconcile, by the recorder, which
+         * journals it inside the settled record (design section 6b: the record precedes the transaction it replays).
+         */
+        public dev.pointsman.gateway.tenancy.SettlementReservation settlementReservation() {
+            if (manifestState != ReservationManifest.Transition.ADMITTED || manifestEntries == null) {
+                return null;
+            }
+            dev.pointsman.gateway.tenancy.SettlementReservation s = new dev.pointsman.gateway.tenancy.SettlementReservation();
+            s.tag = manifestTag;
+            s.generation = manifestGeneration;
+            for (int i = 0; i < manifestEntries.size(); i++) {
+                ReservationManifest.Entry e = manifestEntries.get(i);
+                dev.pointsman.gateway.tenancy.SettlementReservation.Counter c = new dev.pointsman.gateway.tenancy.SettlementReservation.Counter();
+                c.counterReservationId = e.counterReservationId();
+                c.counterKey = e.counterKey();
+                c.ruleId = e.ruleId();
+                c.bucketId = e.bucketId();
+                c.periodStartMs = e.periodStart().toEpochMilli();
+                c.periodEndMs = e.periodEnd().toEpochMilli();
+                c.reservedMicros = e.reservedMicros();
+                c.upperBoundMicros = e.upperBoundMicros();
+                c.generation = manifestGeneration;
+                c.legacyAdjustment = i < costs.size() ? costs.get(i).legacyAdjustment : "NONE";
+                s.counters.add(c);
+            }
+            return s;
         }
 
         /** Why a gating cost counter could not be trusted, or null. A fenced request refuses
@@ -333,6 +374,9 @@ public class LimitRuleEngine {
             if (fenced != null) {
                 return RuleCostVerdict.FENCED;
             }
+            if (unrecorded != null) {
+                return RuleCostVerdict.UNRECORDED;   // reserved, not durably ADMITTED: refuse before any dispatch
+            }
             if (costs.isEmpty() || storeErrored) {
                 return RuleCostVerdict.UNSPOKEN;
             }
@@ -358,29 +402,24 @@ public class LimitRuleEngine {
             if (!done.compareAndSet(false, true)) {
                 return;
             }
-            // Slice S2 (flag): S1 SETTLE before any counter is touched (design section 6a) - but ONLY for a reservation
-            // that was ADMITTED: a refused, unknown or already-released reservation gets no charge and no OWED
-            // operation (a refund manufactured against a reservation that never happened would subtract money the
-            // counter never held). A release is RELEASED, not a zero-charge settlement. Its failure is counted on its own
-            // stage and does NOT skip the counter adjustment below: the prototype's rows are a measurement, not yet the
-            // truth the adjustment depends on (that ordering is slice S3's, design section 6a).
+            // Slice S3 (flag): a RELEASE is recorded on the rows here (RELEASED, never a zero-charge settlement; a
+            // refused, unknown or already-released reservation is left alone). A SETTLEMENT is NOT recorded here any
+            // more: the recorder journals the settled record - with this count's reservation block, see
+            // settlementReservation() - and then runs the one delivery transaction (design section 6b: the durable
+            // record precedes the transaction it replays). The Redis adjustment below still runs first, as it always
+            // has; what it did to each counter is recorded per counter (legacyAdjustment) and lands on the rows as
+            // apply_state LEGACY_<outcome>, which no replay may ever re-apply.
             ReservationManifest m = manifest;
-            if (m != null && manifestIds != null && manifestState == ReservationManifest.Transition.ADMITTED) {
+            if (m != null && manifestIds != null && manifestState == ReservationManifest.Transition.ADMITTED && releasing) {
                 try {
-                    if (releasing) {
-                        m.transition(manifestIds, ReservationManifest.Transition.RELEASED, manifestGeneration);
-                        manifestState = ReservationManifest.Transition.RELEASED;
-                    } else {
-                        long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
-                        // The settlement's event id: minted here for the prototype; in slice S3 it is the id the
-                        // journal's settled record carries, which is what makes a replay land the same rows once.
-                        if (manifestEventId == null) manifestEventId = java.util.UUID.randomUUID();
-                        m.settle(manifestIds, manifestTag, actualMicros, manifestGeneration, manifestEntries, manifestEventId);
-                        manifestState = ReservationManifest.Transition.SETTLED;
-                    }
+                    m.transition(manifestIds, ReservationManifest.Transition.RELEASED, manifestGeneration);
+                    manifestState = ReservationManifest.Transition.RELEASED;
                 } catch (RuntimeException e) {
                     meters.counter(ERRORS, "stage", "manifest_settle").increment();
                 }
+            }
+            for (TrackedCost c : costs) {
+                c.legacyAdjustment = c.reserved ? "NOT_APPLIED" : "NONE";
             }
             try {
                 RateLimitStrategy tokenBucket = tokenBucket();
@@ -395,8 +434,12 @@ public class LimitRuleEngine {
                 if (executor != null) {
                     long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
                     for (TrackedCost c : costs) {
-                        if (c.reserved && actualMicros != c.reservedMicros) {
-                            touchCost(executor, c, actualMicros - c.reservedMicros);
+                        if (!c.reserved) continue;
+                        if (actualMicros != c.reservedMicros) {
+                            c.legacyAdjustment = "UNKNOWN";   // a throw from the call leaves exactly this
+                            c.legacyAdjustment = touchCost(executor, c, actualMicros - c.reservedMicros) ? "APPLIED" : "FENCED";
+                        } else {
+                            c.legacyAdjustment = "APPLIED";   // nothing to adjust: the estimate was the actual
                         }
                     }
                 }
@@ -471,6 +514,8 @@ public class LimitRuleEngine {
         boolean sessionScoped;
         long reservedMicros;
         boolean reserved;
+        /** Slice S3: what reconcile's Redis adjustment did to this counter (SettlementReservation's vocabulary). */
+        String legacyAdjustment = "NONE";
         /** The Tracked pair's mirror - see there. */
         boolean supraTenant;
         /** The hash tag this counter lives on: its trust epoch and counter set share the slot. */
@@ -579,11 +624,13 @@ public class LimitRuleEngine {
             count.resolutionComplete = true;   // every applicable counter is known before the store is touched
             // Slice S2 (flag): R1 PREPARE before the reserve script; R3 the outcome after it, before any dispatch.
             ReservationManifest m = manifest;
-            if (m != null && m.enabled() && !count.costs.isEmpty()) {
+            java.util.UUID requestId = dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId();
+            // Slice S3: a request without an identity has no stable event id for its settlement record to replay
+            // under, so it writes no manifest - stated as unsupported (design 9b), never rows nothing can settle.
+            if (m != null && m.enabled() && !count.costs.isEmpty() && requestId != null) {
                 count.manifestTag = count.costs.get(0).tag;
                 count.manifestEntries = manifestEntries(count, estimatedCost);
-                count.manifestIds = m.prepare(dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId(),
-                        count.manifestTag, count.manifestEntries);
+                count.manifestIds = m.prepare(requestId, count.manifestTag, count.manifestEntries);
                 count.manifestState = ReservationManifest.Transition.PREPARED;
             }
             reserveOnce(executor, count);
@@ -626,6 +673,18 @@ public class LimitRuleEngine {
         } catch (RuntimeException e) {
             meters.counter(ERRORS, "stage", "manifest_transition").increment();
             count.manifestState = ReservationManifest.Transition.UNKNOWN;
+            if (to == ReservationManifest.Transition.ADMITTED) {
+                // Slice S3: reserved, and not durably ADMITTED. The verdict becomes UNRECORDED: the budget gate refuses
+                // before any dispatch (503 accounting_unavailable), the refund seam gives the reservation back to the
+                // counter, and the rows stay PREPARED - evidence recovery resolves, never a manufactured RELEASED.
+                count.unrecorded = e.getClass().getSimpleName();
+                String suffix = MANIFEST_LOG.allow("admitted");
+                if (suffix != null) {
+                    log.warn("budget reservation made but not durably ADMITTED on tag {} generation {}: refusing before"
+                            + " dispatch and returning the reservation; {} PREPARED row(s) kept for recovery: {}: {}{}",
+                            count.manifestTag, generation, count.manifestIds.size(), e.getClass().getName(), e.getMessage(), suffix);
+                }
+            }
         }
     }
 
@@ -1502,7 +1561,8 @@ public class LimitRuleEngine {
 
     /** INCRBY the delta on the bucket's key and (re)set its expiry: the period's remaining time
      *  plus grace, recomputed every touch. */
-    private void touchCost(RedisScriptExecutor executor, TrackedCost cost, long deltaMicros) {
+    /** @return false when the settlement was fenced (deliberately not applied), true when it was applied */
+    private boolean touchCost(RedisScriptExecutor executor, TrackedCost cost, long deltaMicros) {
         if (costScript == null) {
             costScript = executor.longScript("lua/limit_rule_cost.lua");
         }
@@ -1517,7 +1577,9 @@ public class LimitRuleEngine {
             meters.counter("pointsman.budget.fenced_settlements").increment();
             log.warn("budget settlement fenced on tag {} generation {}: {} micros not applied to {}",
                     cost.tag, cost.generation, deltaMicros, cost.ruleKey);
+            return false;
         }
+        return true;
     }
 
     /** The rule counters' OWN strategy, explicitly token-bucket: the atomic reserve writes

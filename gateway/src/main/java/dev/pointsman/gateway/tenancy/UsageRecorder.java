@@ -32,6 +32,12 @@ public class UsageRecorder {
     private final ModelRegistry registry;
     private UsageJournal journal;
     private UsageAsyncWriter asyncWriter;
+    /** Slice S3: the settlement's delivery transaction (the reservation manifest) and its failure counters. */
+    private volatile SettlementDelivery delivery;
+    private io.micrometer.core.instrument.Counter deliveryFailures;
+    private io.micrometer.core.instrument.Counter deliveryRowsMissing;
+    private static final dev.pointsman.gateway.observability.RateLimitedLog DELIVERY_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
 
     @org.springframework.beans.factory.annotation.Autowired
     public void configureDelivery(UsageJournal journal, UsageAsyncWriter asyncWriter) {
@@ -39,15 +45,63 @@ public class UsageRecorder {
         this.asyncWriter = asyncWriter;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void configureSettlement(SettlementDelivery delivery, io.micrometer.core.instrument.MeterRegistry meters) {
+        this.delivery = delivery;
+        this.deliveryFailures = meters.counter("gateway.usage.settlement.delivery_failures");
+        this.deliveryRowsMissing = meters.counter("gateway.usage.settlement.rows_missing");
+    }
+
     /** V52: a settled provider send. Durable only with the journal: without it dispatch records are not kept. */
     public void settleDispatch(ProviderDispatch settled) {
         if (settled != null && journal != null && journal.enabled()) journal.settleDispatch(settled);
     }
 
+    /**
+     * Slice S3's order for a row that settles a manifest reservation (design section 6b): S0 the journal's settled
+     * record, fsynced, WITH the reservation block; S1 the one delivery transaction - the row, the charges, SETTLED -
+     * idempotent on the event id; S2 the record removed. A failed S1 leaves the record, counted here, and the
+     * journal's replay re-runs S1. A row that settles nothing takes the path it always took.
+     */
     private void persist(UsageEvent event) {
-        if (journal != null && journal.enabled()) journal.append(event);
+        if (journal != null && journal.enabled()) {
+            journal.append(event);                                                       // S0
+            SettlementDelivery deliver = delivery;
+            if (event.getSettlement() != null && deliver != null && deliver.enabled()) {
+                try {
+                    if (deliver.deliver(event, usageEvents) == SettlementDelivery.Result.ROWS_MISSING) {   // S1
+                        deliveryRowsMissing.increment();
+                    }
+                    journal.delivered(event.getEventId());                               // S2
+                } catch (RuntimeException failure) {
+                    deliveryFailures.increment();
+                    String suffix = DELIVERY_LOG.allow("deliver");
+                    if (suffix != null) {
+                        log.warn("settlement delivery failed for event {} (the journal record stays; replay re-runs it):"
+                                + " {}: {}{}", event.getEventId(), failure.getClass().getName(), failure.getMessage(), suffix);
+                    }
+                }
+            }
+        }
         else if (asyncWriter != null) asyncWriter.save(event);
         else usageEvents.save(event); // direct unit callers
+    }
+
+    /** Slice S3: a row that settles a manifest reservation carries it into the journal (never into a column). A block
+     *  on a row without a request identity would have no stable event id to replay under, so it is refused loudly. */
+    private static UsageEvent settling(UsageEvent event, SettlementReservation reservation) {
+        if (reservation != null) {
+            if (event.getRequestId() == null) {
+                // Unreachable by construction (the engine prepares no manifest without a request identity); if it ever
+                // happens the ROW still lands and the block is refused loudly rather than journaled under an id that
+                // no replay could match.
+                log.error("a settlement reservation arrived on a row without a request identity; the row is written,"
+                        + " the reservation block is NOT journaled (tag {}, {} counter(s))", reservation.tag, reservation.counters.size());
+                return event;
+            }
+            event.settlement(reservation);
+        }
+        return event;
     }
 
     /** V52: every row a client request writes carries that request's identity. */
@@ -138,11 +192,17 @@ public class UsageRecorder {
     /** The same write, carrying the client request's identity (V52). */
     public void record(IdentityBundle bundle, RequestIdentity identity, ExecutionResult result, int status,
                        String errorType, String traceId, Long latencyMs) {
+        record(bundle, identity, result, status, errorType, traceId, latencyMs, null);
+    }
+
+    /** Slice S3: the same write, settling {@code reservation} (the count's ADMITTED manifest rows, or null). */
+    public void record(IdentityBundle bundle, RequestIdentity identity, ExecutionResult result, int status,
+                       String errorType, String traceId, Long latencyMs, SettlementReservation reservation) {
         if (bundle == null || result == null) {
             return;
         }
         try {
-            persist(stamped(new UsageEvent(
+            persist(settling(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     result.servedModel(),
                     result.servedModel() == null ? null : providerName(result.servedModel()),
@@ -150,7 +210,7 @@ public class UsageRecorder {
                     result.upstream() ? result.cost() : BigDecimal.ZERO,
                     result.origin() == ExecutionResult.Origin.CACHE, traceId,
                     status, errorType, latencyMs, result.providerCredentialId(),
-                    result.origin().name(), result.attemptId(), result.provenance().name()), identity));
+                    result.origin().name(), result.attemptId(), result.provenance().name()), identity), reservation));
         } catch (UsageJournal.JournalUnavailableException e) {
             throw e;
         } catch (Exception e) {
@@ -223,16 +283,25 @@ public class UsageRecorder {
                                 BigDecimal cost, Long latencyMs, String traceId,
                                 java.util.UUID providerCredentialId, java.util.UUID attemptId,
                                 RequestIdentity identity, int clientStatus) {
+        recordUnsettled(bundle, model, promptTokens, cost, latencyMs, traceId, providerCredentialId, attemptId, identity,
+                clientStatus, null);
+    }
+
+    /** Slice S3: the same write, settling {@code reservation} at the estimate the row carries. */
+    public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
+                                BigDecimal cost, Long latencyMs, String traceId,
+                                java.util.UUID providerCredentialId, java.util.UUID attemptId,
+                                RequestIdentity identity, int clientStatus, SettlementReservation reservation) {
         if (bundle == null) {
             return;
         }
         try {
-            persist(stamped(new UsageEvent(
+            persist(settling(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     promptTokens, 0, promptTokens, cost, false, traceId,
                     clientStatus, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
-                    "UPSTREAM", attemptId, "ESTIMATED"), identity));   // V48: an estimate, and labelled as one
+                    "UPSTREAM", attemptId, "ESTIMATED"), identity), reservation));   // V48: an estimate, and labelled as one
         } catch (UsageJournal.JournalUnavailableException e) {
             throw e;
         } catch (Exception e) {

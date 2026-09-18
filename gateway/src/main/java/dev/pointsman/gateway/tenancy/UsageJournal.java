@@ -63,6 +63,10 @@ public class UsageJournal {
     private final io.micrometer.core.instrument.Counter delivered;
     private final io.micrometer.core.instrument.Counter failures;
     private final io.micrometer.core.instrument.Counter replayFailures;
+    /** Slice S3: reservation blocks carried over because a replay ran with the manifest off (never dropped). */
+    private final io.micrometer.core.instrument.Counter reservationsCarried;
+    /** Slice S3: settlements whose reservation rows no longer existed (retired, or lost with a restored database). */
+    private final io.micrometer.core.instrument.Counter settlementRowsMissing;
     /** The journal's own replay thread (see {@link #startReplay}); null until Spring starts it. */
     private volatile java.util.concurrent.ScheduledExecutorService replayExecutor;
     private final ObjectMapper mapper = JsonMapper.builder().addModule(new JavaTimeModule()).build()
@@ -84,6 +88,22 @@ public class UsageJournal {
 
     static final String DISPATCH_INTENT = ".dispatch.intent";
     static final String DISPATCH_SETTLED = ".dispatch.json";
+    /** Slice S3: a settlement's reservation obligation carried over by a replay that ran with the manifest off. */
+    static final String RESERVATION = ".reservation";
+
+    /** Slice S3: the delivery transaction (the reservation manifest), when the manifest is on. Setter-injected: the
+     *  manifest bean always exists; whether it delivers is its own flag. */
+    private volatile SettlementDelivery delivery;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSettlementDelivery(SettlementDelivery delivery) {
+        this.delivery = delivery;
+    }
+
+    /** The delivery this journal replays through, or null (tests and the flag off). */
+    SettlementDelivery settlementDelivery() {
+        return delivery;
+    }
 
     /** V52 dispatch records replay here. Setter-injected so existing constructor callers keep working;
      *  a dispatch file found while this is absent stays on disk and counts as a replay failure. */
@@ -113,6 +133,8 @@ public class UsageJournal {
         this.delivered = meters.counter("gateway.usage.journal.delivered");
         this.failures = meters.counter("gateway.usage.journal.failures");
         this.replayFailures = meters.counter("gateway.usage.journal.replay_failures");
+        this.reservationsCarried = meters.counter("gateway.usage.journal.reservations_carried");
+        this.settlementRowsMissing = meters.counter("gateway.usage.journal.settlement_rows_missing");
         if (maxEntries < 1) throw new IllegalArgumentException("journal max entries must be positive");
         this.maxEntries = maxEntries;
         this.directory = directory.isBlank() ? null : Path.of(directory).toAbsolutePath();
@@ -323,7 +345,41 @@ public class UsageJournal {
     }
 
     private static boolean isRecord(String name) {
-        return name.endsWith(".json") || name.endsWith(".intent");
+        return name.endsWith(".json") || name.endsWith(".intent") || name.endsWith(RESERVATION);
+    }
+
+    /**
+     * Slice S3's S2: the settled record's delivery transaction committed on the request path, so the record has done
+     * its work. A failure to remove it is not a failure of accounting - the record replays later and lands
+     * ALREADY_SETTLED - so it is counted and logged, never thrown at the request.
+     */
+    public void delivered(UUID eventId) {
+        if (!enabled()) return;
+        try {
+            deleteRecord(directory.resolve(eventId + ".json"));
+            forceDirectory();
+            delivered.increment();
+        } catch (IOException failure) {
+            failures.increment();
+            String suffix = REPLAY_LOG.allow("delivered");
+            if (suffix != null) log.warn("delivered settlement record {} could not be removed (replay will find it settled): {}{}",
+                    eventId, failure.getMessage(), suffix);
+        }
+    }
+
+    /**
+     * Slice S3: the ledger row was delivered with the manifest OFF, and the record carried a reservation block. The
+     * block is written as its own durable record BEFORE the settled record is removed, so the obligation survives the
+     * configuration change until a replay with the manifest on completes it. Turning a feature off must not erase work
+     * created while it was on.
+     */
+    private void carryOver(UsageEvent event) {
+        ReservationRecord carried = new ReservationRecord();
+        carried.eventId = event.getEventId();
+        carried.micros = SettlementReservation.micros(event.getCostUsd());
+        carried.settlement = event.getSettlement();
+        writeRecord(carried.eventId.toString(), carried.eventId.toString(), RESERVATION, carried);
+        reservationsCarried.increment();
     }
 
     private static String identityOf(String name) {
@@ -416,9 +472,19 @@ public class UsageJournal {
         int deliveredNow = 0;
         Path current = null;
         try (var paths = Files.list(directory)) {
-            for (Path path : paths.filter(p -> p.toString().endsWith(".json")).limit(replayBatchSize).toList()) {
+            for (Path path : paths.filter(p -> p.toString().endsWith(".json") || p.toString().endsWith(RESERVATION))
+                    .limit(replayBatchSize).toList()) {
                 current = path;
-                if (path.getFileName().toString().endsWith(DISPATCH_SETTLED)) {
+                String name = path.getFileName().toString();
+                SettlementDelivery deliver = delivery;
+                if (name.endsWith(RESERVATION)) {
+                    // A carried-over obligation: completed only by a replay with the manifest on; otherwise it stays,
+                    // visible in the pending gauge, and is never deleted.
+                    if (deliver == null || !deliver.enabled()) continue;
+                    ReservationRecord carried = mapper.readValue(Files.readAllBytes(path), ReservationRecord.class);
+                    if (deliver.deliverReservation(carried.eventId, carried.micros, carried.settlement)
+                            == SettlementDelivery.Result.ROWS_MISSING) settlementRowsMissing.increment();
+                } else if (name.endsWith(DISPATCH_SETTLED)) {
                     // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
                     ProviderDispatchRepository dispatches = dispatchRepository;
                     if (dispatches == null) throw new IllegalStateException("dispatch record found with no dispatch repository");
@@ -426,7 +492,14 @@ public class UsageJournal {
                     if (!dispatches.existsByDispatchId(dispatch.getDispatchId())) dispatches.saveAndFlush(dispatch);
                 } else {
                     UsageEvent event = mapper.readValue(Files.readAllBytes(path), UsageEvent.class);
-                    if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
+                    if (event.getSettlement() != null && deliver != null && deliver.enabled()) {
+                        // Slice S3's S1 from the journal: the row, the charges and SETTLED in one transaction,
+                        // idempotent on the event id - a rolled-back or unacknowledged delivery lands here once.
+                        if (deliver.deliver(event, repository) == SettlementDelivery.Result.ROWS_MISSING) settlementRowsMissing.increment();
+                    } else {
+                        if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
+                        if (event.getSettlement() != null) carryOver(event);
+                    }
                 }
                 deleteRecord(path);
                 forceDirectory();

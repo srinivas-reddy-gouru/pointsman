@@ -55,7 +55,35 @@ class ReservationManifestTest {
         when(j.getIfAvailable()).thenReturn(jdbc);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
         when(t.getIfAvailable()).thenReturn(txm);
-        return new ReservationManifest(enabled, j, t, new SimpleMeterRegistry());
+        return new ReservationManifest(enabled, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal");
+    }
+
+    /** The ledger as the delivery sees it, over THIS test's DataSourceTransactionManager: a repository double whose
+     *  reads and writes go through the transaction's own connection, so a rollback takes the row with it. */
+    private dev.pointsman.gateway.tenancy.UsageEventRepository ledger() {
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = mock(dev.pointsman.gateway.tenancy.UsageEventRepository.class);
+        when(ledger.existsByEventId(org.mockito.ArgumentMatchers.any())).thenAnswer(inv ->
+                jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, (UUID) inv.getArgument(0)) > 0);
+        when(ledger.saveAndFlush(org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> {
+            dev.pointsman.gateway.tenancy.UsageEvent e = inv.getArgument(0);
+            jdbc.update("insert into usage_events (org_id, api_key_id, model, provider, prompt_tokens, completion_tokens, total_tokens,"
+                    + " cost_usd, cache_hit, status, origin, usage_provenance, event_id, request_id, created_at)"
+                    + " values (?, ?, 'model', 'provider', 0, 0, ?, ?, false, 200, 'UPSTREAM', 'OBSERVED', ?, ?, now())",
+                    UUID.randomUUID(), UUID.randomUUID(), e.getTotalTokens(), e.getCostUsd(), e.getEventId(), e.getRequestId());
+            return e;
+        });
+        return ledger;
+    }
+
+    private static dev.pointsman.gateway.tenancy.UsageEvent record(UUID request, List<UUID> ids, List<ReservationManifest.Entry> entries,
+                                                                  String cost, long generation, String... legacy) {
+        dev.pointsman.gateway.tenancy.SettlementReservation.Counter[] counters = new dev.pointsman.gateway.tenancy.SettlementReservation.Counter[ids.size()];
+        for (int i = 0; i < ids.size(); i++) {
+            counters[i] = dev.pointsman.gateway.tenancy.SettlementTestEvents.counter(ids.get(i), entries.get(i).counterKey(),
+                    entries.get(i).bucketId(), entries.get(i).reservedMicros(), generation, i < legacy.length ? legacy[i] : "APPLIED");
+        }
+        return dev.pointsman.gateway.tenancy.SettlementTestEvents.settling(request, new java.math.BigDecimal(cost), 75,
+                dev.pointsman.gateway.tenancy.SettlementTestEvents.reservation("t1", generation, counters));
     }
 
     private static ReservationManifest.Entry entry(String counter, long micros, long generation) {
@@ -84,36 +112,140 @@ class ReservationManifestTest {
         assertThat(states(ids)).containsOnly("ADMITTED");
         assertThat(jdbc.queryForList("select distinct generation from counter_reservation where request_id = ?", Long.class, request))
                 .as("the transition records the generation the reserve was really made in").containsExactly(4L);
-        UUID event = UUID.randomUUID();
-        on.settle(ids, "t1", 35, 4, entries, event);
+        // S3: the delivery transaction from the journaled record - the row, the charges and SETTLED, one transaction,
+        // the event id being the request id, the apply state naming what the legacy adjustment did (never OWED).
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = ledger();
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 4, "APPLIED", "FENCED"), ledger))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
         assertThat(states(ids)).containsOnly("SETTLED");
-        List<Map<String, Object>> rows = jdbc.queryForList("select settled_micros, evidence_seq, apply_state from counter_reservation where request_id = ?", request);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
+        List<Map<String, Object>> rows = jdbc.queryForList("select settled_micros, evidence_seq, apply_state from counter_reservation where request_id = ? order by apply_state", request);
         assertThat(rows).hasSize(2).allSatisfy(r -> {
             assertThat(((Number) r.get("settled_micros")).longValue()).isEqualTo(35);
             assertThat(r.get("evidence_seq")).isNotNull();
-            assertThat(r.get("apply_state")).isEqualTo("OWED");
         });
-        assertThat(jdbc.queryForObject("select count(*) from usage_charges where counter_reservation_id in (?, ?)", Long.class, ids.get(0), ids.get(1))).isEqualTo(2);
+        assertThat(rows.stream().map(r -> r.get("apply_state")).toList()).containsExactly("LEGACY_APPLIED", "LEGACY_FENCED");
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ? and micros = 35 and generation = 4", Long.class, request)).isEqualTo(2);
         assertThat(jdbc.queryForObject("select count(distinct event_id) from usage_charges where counter_reservation_id in (?, ?)", Long.class, ids.get(0), ids.get(1)))
-                .as("one settlement event for both charges").isEqualTo(1);
-        // S3's replay: the same settlement re-run after a lost commit acknowledgement lands nothing twice.
-        on.settle(ids, "t1", 35, 4, entries, event);
+                .as("one settlement event for both charges, and it is the request id").isEqualTo(1);
+        // The replay after a lost commit acknowledgement: the same record, read back fresh, lands nothing twice.
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 4, "APPLIED", "FENCED"), ledger))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.ALREADY_SETTLED);
         assertThat(jdbc.queryForObject("select count(*) from usage_charges where counter_reservation_id in (?, ?)", Long.class, ids.get(0), ids.get(1))).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
         assertThat(jdbc.queryForList("select evidence_seq from counter_reservation where request_id = ? order by evidence_seq", Long.class, request))
                 .as("the SETTLED rows keep their first evidence sequence").hasSize(2);
     }
 
     @Test
-    void aRolledBackSettleLeavesNoChargeAndNoOwedOperation() {
-        // What survives a failed S1 is not these rows (the design's S3: the journal's settled record is what replays).
+    void aRecordThatDisagreesWithWhatIsCommittedIsRefusedWithoutOverwritingAnything() {
         ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
         List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
-        List<UUID> ids = on.prepare(UUID.randomUUID(), "t1", entries);
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = ledger();
+        on.deliver(record(request, ids, entries, "0.000035", 3), ledger);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> on.deliver(record(request, ids, entries, "0.000099", 3), ledger))
+                .isInstanceOf(dev.pointsman.gateway.tenancy.SettlementDelivery.SettlementConflictException.class);
+        assertThat(jdbc.queryForObject("select micros from usage_charges where event_id = ? and counter_reservation_id = ?", Long.class, request, ids.get(0))).isEqualTo(35);
+        assertThat(jdbc.queryForObject("select settled_micros from counter_reservation where counter_reservation_id = ?", Long.class, ids.get(0))).isEqualTo(35);
+        assertThat(jdbc.queryForObject("select cost_usd from usage_events where event_id = ?", java.math.BigDecimal.class, request)).isEqualByComparingTo("0.000035");
+    }
+
+    @Test
+    void aReservationThatIsNotAdmittedCannotBeSettledByARecord() {
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.REFUSED, 3);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> on.deliver(record(request, ids, entries, "0.000035", 3), ledger()))
+                .isInstanceOf(dev.pointsman.gateway.tenancy.SettlementDelivery.SettlementConflictException.class)
+                .hasMessageContaining("REFUSED");
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).as("the row rolled back with the refusal").isZero();
+        assertThat(states(ids)).containsOnly("REFUSED");
+    }
+
+    @Test
+    void aRecordWhoseReservationRowsAreGoneStillLandsTheRowAndSaysSo() {
+        // Retention retired the rows, or the database was restored to before PREPARE: the ledger row is still owed to
+        // the ledger; the charges cannot be written and the caller counts it.
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        jdbc.update("delete from counter_reservation where counter_reservation_id = ?", ids.get(0));
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3), ledger()))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.ROWS_MISSING);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ?", Long.class, request)).isZero();
+    }
+
+    @Test
+    void aCarriedOverReservationCompletesWithoutTheRow() {
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        dev.pointsman.gateway.tenancy.UsageEvent carried = record(request, ids, entries, "0.000035", 3);
+        assertThat(on.deliverReservation(request, 35, carried.getSettlement()))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
+        assertThat(states(ids)).containsOnly("SETTLED");
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ? and micros = 35", Long.class, request)).isEqualTo(1);
+    }
+
+    @Test
+    void aLiveDeliveryAndAReplayOfTheSameRecordSerializeAndLandOnce() throws Exception {
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3), entry("{t1}:limitrule:org:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        java.util.concurrent.CyclicBarrier go = new java.util.concurrent.CyclicBarrier(2);
+        java.util.List<dev.pointsman.gateway.tenancy.SettlementDelivery.Result> results = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        java.util.List<Throwable> failures = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        Runnable one = () -> {
+            try {
+                go.await();
+                results.add(on.deliver(record(request, ids, entries, "0.000035", 3), ledger()));
+            } catch (Throwable t) {
+                failures.add(t);
+            }
+        };
+        Thread a = new Thread(one, "live"); Thread b = new Thread(one, "replay");
+        a.start(); b.start(); a.join(30_000); b.join(30_000);
+        assertThat(failures).isEmpty();
+        assertThat(results).containsExactlyInAnyOrder(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED,
+                dev.pointsman.gateway.tenancy.SettlementDelivery.Result.ALREADY_SETTLED);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ?", Long.class, request)).isEqualTo(2);
+    }
+
+    @Test
+    void theManifestRefusesToBootWithoutTheJournal() {
+        ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
+        ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReservationManifest(true, j, t, new SimpleMeterRegistry(), ""))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("journal-directory");
+        assertThat(new ReservationManifest(false, j, t, new SimpleMeterRegistry(), "").enabled()).as("off needs nothing").isFalse();
+    }
+
+    @Test
+    void aRolledBackDeliveryLeavesNoRowNoChargeAndNoApplyState() {
+        // What survives a failed S1 is not these rows (design 6b: the journal's settled record is what replays).
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
         on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
         jdbc.execute("alter table counter_reservation add constraint bench_no_settle check (state <> 'SETTLED') not valid");
         try {
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> on.settle(ids, "t1", 35, 3, entries, UUID.randomUUID()))
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> on.deliver(record(request, ids, entries, "0.000035", 3), ledger()))
                     .isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request))
+                    .as("the row inserted earlier in the same transaction rolled back with it").isZero();
             assertThat(jdbc.queryForObject("select count(*) from usage_charges where counter_reservation_id = ?", Long.class, ids.get(0)))
                     .as("the charge inserted earlier in the same transaction rolled back with it").isZero();
             assertThat(jdbc.queryForObject("select apply_state from counter_reservation where counter_reservation_id = ?", String.class, ids.get(0))).isNull();

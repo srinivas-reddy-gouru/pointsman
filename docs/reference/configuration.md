@@ -526,9 +526,15 @@ How long a shutdown waits, AFTER the web server has drained and stopped, for the
 
 - `POINTSMAN_STREAMING_SETTLEMENT_SHUTDOWN_WAIT_MS` - defaults to `30000`.
 
-QUALIFICATION ONLY (slice S2 of the reconcile recovery design): when true, every cost reservation writes counter_reservation rows in line with admission (PREPARED before the reserve, ADMITTED or REFUSED after it) and usage_charges rows at settlement, so the request-path cost of the durable manifest is measured on the real path. The tables are created by the gateway on start-up. Nothing is recovered from them yet; keep this false outside a measurement.
+QUALIFICATION ONLY (slice S2 of the reconcile recovery design): when true, every cost reservation writes counter_reservation rows in line with admission (PREPARED before the reserve, ADMITTED or REFUSED after it) and usage_charges rows at settlement, so the request-path cost of the durable manifest is measured on the real path. The tables are created by the gateway on start-up. Nothing is recovered from them yet; keep this false outside a measurement. Requires the durable usage journal (POINTSMAN_USAGE_JOURNAL_DIRECTORY): with the manifest on, the journal's settled record is what replays a settlement whose transaction failed; the gateway refuses to boot with the manifest on and the journal off (slice S3).
 
 - `POINTSMAN_BUDGET_MANIFEST_ENABLED` - defaults to `false`.
+
+Retention for the manifest tables (slice S3, design section 8): terminal, unreferenced rows (REFUSED, RELEASED, and SETTLED rows whose adjustment demonstrably happened) leave once their period ended this many days ago; unresolved work never ages out. Bounded batches, one instance nightly.
+
+- `POINTSMAN_BUDGET_MANIFEST_ROW_RETENTION_DAYS` - defaults to `35`.
+- `POINTSMAN_BUDGET_MANIFEST_RETENTION_BATCH_SIZE` - defaults to `5000`.
+- `POINTSMAN_BUDGET_MANIFEST_RETENTION_CRON` - defaults to `0 50 3 * * *`.
 
 The cache replayer's emitter reads the same value since 2026-09-02; before that its five minutes were a separate literal this setting could not reach. Outbound timeouts for every dynamically-built provider client. A provider row's own timeout_ms always wins; default-timeout-ms is the read timeout for a row that declares none (the sync client's socket read, and the streaming client's total). connect-timeout-ms is the sync client's TCP connect budget; the streaming client's first-byte budget is POINTSMAN_INTAKE_FIRST_CHUNK_TIMEOUT_MS, a different thing. Both were literals inside the client builder until 2026-09-02.
 

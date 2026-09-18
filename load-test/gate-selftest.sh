@@ -498,6 +498,7 @@ expect_match "benchmark in-line: coverage exit 0 without a PASS line is FAIL 44"
 probe_coverage() {   # probe_coverage <scenario> -> "rc=<n>|<verdict line>"
   local d rc; d="$(mktemp -d)"; mkdir -p "$d/capture" "$d/harness"
   local phase=MEASURED r2rows=2 b2state=SETTLED dup="" inst2=gwB t8080b=20 t8081b=20 charge_b2=1
+  local a1micros=35 a1key=k1 a1gen=1 a1ev=R1 b2key=k2 b2settled=35 dupmicros=35 orphan="" ownerless="" r2keys="k1 k2"
   case "$1" in
     warmup-only)          phase=WARMUP ;;
     zero-timers)          t8080b=10; t8081b=10 ;;
@@ -505,20 +506,31 @@ probe_coverage() {   # probe_coverage <scenario> -> "rc=<n>|<verdict line>"
     missing-counter-rows) r2rows=1 ;;
     duplicate-charges)    dup=yes ;;
     incomplete-drain)     b2state=ADMITTED; charge_b2=0 ;;
+    wrong-amount)         a1micros=99000000 ;;          # ledger says 35 micros, the charge says 99,000,000
+    wrong-counter)        a1key=k9 ;;                   # the charge names a counter its reservation row does not
+    wrong-generation)     a1gen=7 ;;
+    same-counter-twice)   b2key=k1 ;;                   # two reservation rows of one request naming one counter
+    orphan-charge)        orphan=yes ;;                 # a charge whose reservation row does not exist
+    wrong-event-id)       a1ev=E9 ;;                    # not the request's stable settlement identity
+    ownerless-row)        ownerless=yes ;;              # a reservation row owned by no ledger request
+    different-counters)   r2keys="k1 k3" ;;             # served requests do not all name the same counter set
+    conflicting-duplicate) dup=yes; dupmicros=36 ;;      # duplicate charges that also disagree
   esac
   { echo "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars"
     echo "c1,syc,$phase,A,1,5,200,(none),yes,(absent),0,no,no,10"; echo "c2,syc,$phase,B,1,5,200,(none),yes,(absent),0,no,no,10"
     echo "w1,syc,WARMUP,A,1,5,200,(none),yes,(absent),0,no,no,10"; } > "$d/client-outcomes.csv"
-  { echo "id,status,error_type,origin,event_id,request_id,client_request_id"
-    echo "1,200,,UPSTREAM,E1,R1,c1"; echo "2,200,,UPSTREAM,E2,R2,c2"; echo "3,200,,UPSTREAM,EW,RW,w1"; } > "$d/capture/usage_events.csv"
-  { echo "counter_reservation_id,request_id,instance_id,generation,counter_key,state"
-    echo "a1,R1,gwA,1,k1,SETTLED"; echo "a2,R1,gwA,1,k2,SETTLED"
-    echo "b1,R2,$inst2,1,k1,SETTLED"; [ "$r2rows" = 2 ] && echo "b2,R2,$inst2,1,k2,$b2state"
-    echo "w1a,RW,gwA,1,k1,SETTLED"; echo "w1b,RW,gwA,1,k2,SETTLED"; } > "$d/capture/counter_reservation.csv"
-  { echo "event_id,counter_reservation_id,micros"
-    echo "E1,a1,35"; [ -n "$dup" ] && echo "E1,a1,35"; echo "E1,a2,35"
-    echo "E2,b1,35"; [ "$r2rows" = 2 ] && [ "$charge_b2" = 1 ] && echo "E2,b2,35"
-    echo "EW,w1a,35"; echo "EW,w1b,35"; } > "$d/capture/usage_charges.csv"
+  { echo "id,status,error_type,origin,event_id,request_id,client_request_id,cost_usd"
+    echo "1,200,,UPSTREAM,R1,R1,c1,0.000035"; echo "2,200,,UPSTREAM,R2,R2,c2,0.000035"; echo "3,200,,UPSTREAM,RW,RW,w1,0.000035"; } > "$d/capture/usage_events.csv"
+  { echo "counter_reservation_id,request_id,instance_id,generation,counter_key,rule_id,bucket_id,state,settled_micros"
+    echo "a1,R1,gwA,1,k1,rule1,p,SETTLED,35"; echo "a2,R1,gwA,1,k2,rule2,p,SETTLED,35"
+    echo "b1,R2,$inst2,1,${r2keys%% *},rule1,p,SETTLED,35"; [ "$r2rows" = 2 ] && echo "b2,R2,$inst2,1,$([ "$b2key" = k1 ] && echo k1 || echo ${r2keys##* }),rule2,p,$b2state,$([ "$b2state" = SETTLED ] && echo 35)"
+    echo "w1a,RW,gwA,1,k1,rule1,p,SETTLED,35"; echo "w1b,RW,gwA,1,k2,rule2,p,SETTLED,35"
+    [ -n "$ownerless" ] && echo "x1,RX,gwA,1,k1,rule1,p,SETTLED,35"; } > "$d/capture/counter_reservation.csv"
+  { echo "event_id,counter_reservation_id,counter_key,rule_id,bucket_id,micros,generation"
+    echo "$a1ev,a1,$a1key,rule1,p,$a1micros,$a1gen"; [ -n "$dup" ] && echo "R1,a1,k1,rule1,p,$dupmicros,1"; echo "R1,a2,k2,rule2,p,35,1"
+    echo "R2,b1,${r2keys%% *},rule1,p,35,1"; [ "$r2rows" = 2 ] && [ "$charge_b2" = 1 ] && echo "R2,b2,$([ "$b2key" = k1 ] && echo k1 || echo ${r2keys##* }),rule2,p,35,1"
+    echo "RW,w1a,k1,rule1,p,35,1"; echo "RW,w1b,k2,rule2,p,35,1"
+    [ -n "$orphan" ] && echo "R1,zz,k1,rule1,p,35,1"; } > "$d/capture/usage_charges.csv"
   { echo "== t0"; echo '8080 pointsman_budget_manifest_seconds_count{tx="settle"} 10'; echo '8081 pointsman_budget_manifest_seconds_count{tx="settle"} 10'
     echo "== t1"; echo "8080 pointsman_budget_manifest_seconds_count{tx=\"settle\"} $t8080b"; echo "8081 pointsman_budget_manifest_seconds_count{tx=\"settle\"} $t8081b"; } > "$d/harness/inline-samples.txt"
   python3 ./manifest-coverage-check.py "$d" --caps 2 --replicas 2 > "$d/out" 2>&1; rc=$?
@@ -532,7 +544,19 @@ expect_match "coverage: one inactive replica cannot pass"                 "$(pro
 expect_match "coverage: missing counter rows cannot pass"                 "$(probe_coverage missing-counter-rows)" "fewer than 2 reservation rows"
 expect_match "coverage: a duplicate charge cannot pass"                   "$(probe_coverage duplicate-charges)"    "charged more than once"
 expect_match "coverage: an incomplete drain cannot pass"                  "$(probe_coverage incomplete-drain)"     "not SETTLED after the drain"
-for sc in warmup-only zero-timers one-inactive-replica missing-counter-rows duplicate-charges incomplete-drain; do
+# Accounting agreement (review of the identity-level version, which a wrong amount, a wrong counter and a doubled
+# counter all passed): each of these shapes must fail on its own reason.
+expect_match "coverage: a charge amount other than the ledger cost cannot pass"   "$(probe_coverage wrong-amount)"          "differ from their ledger row's cost"
+expect_match "coverage: a charge on the wrong counter cannot pass"                "$(probe_coverage wrong-counter)"         "name a counter, rule or bucket other than"
+expect_match "coverage: a charge in the wrong generation cannot pass"             "$(probe_coverage wrong-generation)"      "generation other than their reservation row's"
+expect_match "coverage: two rows naming one counter cannot pass"                  "$(probe_coverage same-counter-twice)"    "naming the same counter"
+expect_match "coverage: an orphan charge cannot pass"                             "$(probe_coverage orphan-charge)"         "reference no reservation row"
+expect_match "coverage: an event id that is not the request's cannot pass"        "$(probe_coverage wrong-event-id)"        "not the request's stable settlement identity"
+expect_match "coverage: a reservation row owned by no ledger request cannot pass" "$(probe_coverage ownerless-row)"         "belong to no ledger request"
+expect_match "coverage: served requests with differing counter sets cannot pass"  "$(probe_coverage different-counters)"    "more than one set of counters"
+expect_match "coverage: conflicting duplicate charges cannot pass"                "$(probe_coverage conflicting-duplicate)" "conflicting duplicate charges"
+for sc in warmup-only zero-timers one-inactive-replica missing-counter-rows duplicate-charges incomplete-drain \
+          wrong-amount wrong-counter wrong-generation same-counter-twice orphan-charge wrong-event-id ownerless-row different-counters conflicting-duplicate; do
   case "$(probe_coverage "$sc")" in rc=1\|COVERAGE\ FAIL*) note "coverage: $sc exits 1 with COVERAGE FAIL" "ok" ;;
     *) note "coverage: $sc exits 1 with COVERAGE FAIL" "FAIL - $(probe_coverage "$sc")"; failures=$((failures + 1)) ;; esac
 done

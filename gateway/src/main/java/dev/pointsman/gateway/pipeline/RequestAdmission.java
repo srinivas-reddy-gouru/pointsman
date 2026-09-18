@@ -902,7 +902,8 @@ public class RequestAdmission {
             // path. A near-zero here is the correct answer, and a non-zero one means the executor's
             // queue is backing up, which is worth its own alarm.
             tracing.in("ledger.write", span -> {
-                usageRecorder.record(bundle, requestIdentity, result, status, errorType, traceId, latencyMs);
+                usageRecorder.record(bundle, requestIdentity, result, status, errorType, traceId, latencyMs,
+                        ruleCount.settlementReservation());   // slice S3: the record settles the ADMITTED rows
                 return null;
             });
         }

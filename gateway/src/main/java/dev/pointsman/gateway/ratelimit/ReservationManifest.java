@@ -34,7 +34,7 @@ import java.util.UUID;
  * the design is approved. {@code pointsman.budget.manifest.enabled=true} is a QUALIFICATION setting.
  */
 @Component
-public class ReservationManifest {
+public class ReservationManifest implements dev.pointsman.gateway.tenancy.SettlementDelivery {
 
     private static final Logger log = LoggerFactory.getLogger(ReservationManifest.class);
 
@@ -55,7 +55,16 @@ public class ReservationManifest {
     public ReservationManifest(@Value("${pointsman.budget.manifest.enabled:false}") boolean enabled,
                                ObjectProvider<JdbcTemplate> jdbc,
                                ObjectProvider<org.springframework.transaction.PlatformTransactionManager> txManager,
-                               MeterRegistry meters) {
+                               MeterRegistry meters,
+                               @Value("${pointsman.usage.journal-directory:}") String journalDirectory) {
+        if (enabled && (journalDirectory == null || journalDirectory.isBlank())) {
+            // Slice S3: the journal's settled record is what replays a settlement whose transaction rolled back or
+            // whose acknowledgement was lost. Without it a failed delivery would leave an ADMITTED reservation with
+            // no durable settlement anywhere - refused at boot rather than discovered at the first outage.
+            throw new IllegalStateException("pointsman.budget.manifest.enabled=true requires the durable usage journal"
+                    + " (pointsman.usage.journal-directory): the settled record is the durable settlement intent that"
+                    + " replays a failed delivery; refusing to boot with the manifest on and the journal off");
+        }
         this.enabled = enabled && jdbc.getIfAvailable() != null && txManager.getIfAvailable() != null;
         this.jdbc = enabled ? jdbc.getIfAvailable() : null;
         this.tx = this.enabled ? new TransactionTemplate(txManager.getIfAvailable()) : null;
@@ -102,6 +111,7 @@ public class ReservationManifest {
         jdbc.execute("create index if not exists idx_cr_request on counter_reservation(request_id)");
         jdbc.execute("create index if not exists idx_cr_counter_state on counter_reservation(counter_key, bucket_id, state)");
         jdbc.execute("create index if not exists idx_cr_evidence_seq on counter_reservation(evidence_seq)");
+        jdbc.execute("create index if not exists idx_cr_period_end on counter_reservation(period_end)");   // retention's horizon
         jdbc.execute("create sequence if not exists evidence_seq_seq");
         jdbc.execute("create table if not exists usage_charges (event_id uuid not null, counter_reservation_id uuid not null,"
                 + " counter_key text not null, rule_id uuid not null, bucket_id text not null, micros bigint not null,"
@@ -142,29 +152,102 @@ public class ReservationManifest {
         transition.record(System.nanoTime() - t, java.util.concurrent.TimeUnit.NANOSECONDS);
     }
 
+    // ── Slice S3: the delivery transaction (SettlementDelivery) ───────────────────────────────────────────────────
+
     /**
-     * S1: the charges and the SETTLED transition, one transaction, under the tag's shared trust lock - IDEMPOTENT on
-     * the settlement's event id, which the caller supplies (the design's S3: the id the journal's settled record
-     * carries, so a replay after a rolled-back transaction or a lost commit acknowledgement re-runs the same S1 and
-     * lands the same rows exactly once). A rolled-back S1 leaves nothing of this behind - no charge, no OWED; what
-     * survives it is the journal record that names the event, never these rows.
+     * S1, from a journaled settled record: the ledger row when absent, the charges and the SETTLED transition, ONE
+     * transaction, idempotent on the row's event id (the request id for every identified request). The reservation
+     * rows are locked first, so a live delivery and a replay of the same record serialize instead of racing; the
+     * trust row is shared-locked so a recovery cannot change generation underneath. Anything that disagrees with
+     * what is already there - a row with other amounts, a charge with other micros, a reservation that is REFUSED or
+     * RELEASED - is a {@link SettlementConflictException}: nothing is overwritten, the transaction rolls back, the
+     * record stays for a person. The rows' {@code apply_state} becomes {@code LEGACY_<outcome>} from the reservation
+     * block: what the pre-S4 Redis adjustment actually did, and NEVER an OWED operation a replay may re-apply.
      */
-    public void settle(List<UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries, UUID eventId) {
-        if (!enabled || ids.isEmpty()) return;
+    @Override
+    public Result deliver(dev.pointsman.gateway.tenancy.UsageEvent event, dev.pointsman.gateway.tenancy.UsageEventRepository ledger) {
+        if (!enabled) throw new IllegalStateException("the manifest is not enabled");
+        if (event.getSettlement() == null) throw new IllegalArgumentException("the record carries no reservation block");
+        return settleOnce(event, event.getEventId(), dev.pointsman.gateway.tenancy.SettlementReservation.micros(event.getCostUsd()),
+                event.getSettlement(), ledger);
+    }
+
+    /** The charges and SETTLED for a row that was delivered earlier (a reservation carried over from a replay that ran
+     *  with the manifest off). */
+    @Override
+    public Result deliverReservation(UUID eventId, long micros, dev.pointsman.gateway.tenancy.SettlementReservation settlement) {
+        if (!enabled) throw new IllegalStateException("the manifest is not enabled");
+        return settleOnce(null, eventId, micros, settlement, null);
+    }
+
+    private Result settleOnce(dev.pointsman.gateway.tenancy.UsageEvent event, UUID eventId, long micros,
+                              dev.pointsman.gateway.tenancy.SettlementReservation settlement,
+                              dev.pointsman.gateway.tenancy.UsageEventRepository ledger) {
         long t = System.nanoTime();
-        tx.executeWithoutResult(status -> {
-            jdbc.queryForList("select generation from budget_trust where tag = ? for share", Long.class, tag);
-            List<Object[]> charges = new ArrayList<>(entries.size());
-            List<Object[]> updates = new ArrayList<>(entries.size());
-            for (Entry e : entries) {
-                charges.add(new Object[] {eventId, e.counterReservationId(), e.counterKey(), e.ruleId(), e.bucketId(), actualMicros, generation});
-                updates.add(new Object[] {actualMicros, e.counterReservationId()});
+        Result result = tx.execute(status -> {
+            List<UUID> ids = settlement.ids();
+            java.util.Map<UUID, java.util.Map<String, Object>> rows = new java.util.HashMap<>();
+            if (!ids.isEmpty()) {
+                String in = String.join(", ", java.util.Collections.nCopies(ids.size(), "?"));
+                for (java.util.Map<String, Object> r : jdbc.queryForList("select counter_reservation_id, state, settled_micros"
+                        + " from counter_reservation where counter_reservation_id in (" + in + ") for update", ids.toArray())) {
+                    rows.put((UUID) r.get("counter_reservation_id"), r);
+                }
             }
-            jdbc.batchUpdate("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id, bucket_id, micros,"
-                    + " generation, evidence_seq) values (?, ?, ?, ?, ?, ?, ?, nextval('evidence_seq_seq')) on conflict do nothing", charges);
-            jdbc.batchUpdate("update counter_reservation set state = 'SETTLED', settled_micros = ?, evidence_seq = currval('evidence_seq_seq'),"
-                    + " apply_state = 'OWED', updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'", updates);
+            jdbc.queryForList("select generation from budget_trust where tag = ? for share", Long.class, settlement.tag);
+            if (event != null) {
+                if (!ledger.existsByEventId(eventId)) {
+                    ledger.saveAndFlush(event);
+                } else {
+                    java.util.Map<String, Object> existing = jdbc.queryForMap(
+                            "select cost_usd, total_tokens from usage_events where event_id = ?", eventId);
+                    java.math.BigDecimal cost = (java.math.BigDecimal) existing.get("cost_usd");
+                    Number tokens = (Number) existing.get("total_tokens");
+                    if (cost == null || event.getCostUsd() == null || cost.compareTo(event.getCostUsd()) != 0
+                            || tokens.intValue() != event.getTotalTokens()) {
+                        throw new SettlementConflictException("event " + eventId + " already exists with cost " + cost
+                                + " and " + tokens + " tokens; the record says " + event.getCostUsd() + " and "
+                                + event.getTotalTokens() + " - not overwritten");
+                    }
+                }
+            }
+            if (rows.isEmpty()) return Result.ROWS_MISSING;
+            boolean changed = false;
+            for (dev.pointsman.gateway.tenancy.SettlementReservation.Counter c : settlement.counters) {
+                java.util.Map<String, Object> r = rows.get(c.counterReservationId);
+                if (r == null) {
+                    throw new SettlementConflictException("reservation " + c.counterReservationId + " of event " + eventId
+                            + " is missing while its siblings exist - never settled by halves");
+                }
+                String state = (String) r.get("state");
+                if ("SETTLED".equals(state)) {
+                    Number settled = (Number) r.get("settled_micros");
+                    if (settled == null || settled.longValue() != micros) {
+                        throw new SettlementConflictException("reservation " + c.counterReservationId + " is SETTLED at "
+                                + settled + " micros; the record says " + micros);
+                    }
+                } else if (!"ADMITTED".equals(state)) {
+                    throw new SettlementConflictException("reservation " + c.counterReservationId + " is " + state
+                            + ", not ADMITTED: a settlement record cannot settle it");
+                }
+                jdbc.update("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id, bucket_id, micros,"
+                        + " generation, evidence_seq) values (?, ?, ?, ?, ?, ?, ?, nextval('evidence_seq_seq')) on conflict do nothing",
+                        eventId, c.counterReservationId, c.counterKey, c.ruleId, c.bucketId, micros, c.generation);
+                Long charged = jdbc.queryForObject("select micros from usage_charges where event_id = ? and counter_reservation_id = ?",
+                        Long.class, eventId, c.counterReservationId);
+                if (charged == null || charged != micros) {
+                    throw new SettlementConflictException("charge for reservation " + c.counterReservationId + " of event "
+                            + eventId + " exists at " + charged + " micros; the record says " + micros);
+                }
+                String applyState = "LEGACY_" + (c.legacyAdjustment == null ? "NONE" : c.legacyAdjustment);
+                changed |= jdbc.update("update counter_reservation set state = 'SETTLED', settled_micros = ?,"
+                        + " evidence_seq = (select evidence_seq from usage_charges where event_id = ? and counter_reservation_id = ?),"
+                        + " apply_state = ?, updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'",
+                        micros, eventId, c.counterReservationId, applyState, c.counterReservationId) > 0;
+            }
+            return changed ? Result.SETTLED : Result.ALREADY_SETTLED;
         });
         settle.record(System.nanoTime() - t, java.util.concurrent.TimeUnit.NANOSECONDS);
+        return result;
     }
 }

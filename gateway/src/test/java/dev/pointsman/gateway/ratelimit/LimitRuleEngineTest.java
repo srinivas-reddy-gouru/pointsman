@@ -1217,13 +1217,32 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
             calls.add("prepare:" + entries.size() + ":" + entries.get(0).reservedMicros());
             return entries.stream().map(Entry::counterReservationId).toList();
         }
-        @Override public void transition(List<java.util.UUID> ids, Transition to, long generation) { calls.add("transition:" + to + ":g" + generation); }
-        @Override public void settle(List<java.util.UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries, java.util.UUID eventId) {
-            calls.add("settle:" + actualMicros + ":g" + generation);
+        @Override public void transition(List<java.util.UUID> ids, Transition to, long generation) {
+            calls.add("transition:" + to + ":g" + generation);
+            if (failAdmitted && to == Transition.ADMITTED) throw new org.springframework.dao.DataAccessResourceFailureException("connection refused");
         }
+        /** Slice S3: the durable ADMITTED write fails after the Redis reservation succeeded. */
+        boolean failAdmitted;
+    }
+
+    /** Slice S3: the manifest needs the request's identity (its settlement's event id); bound here as the servlet
+     *  filter binds it, on the calling thread, for the manifest tests. */
+    private static java.util.UUID bindRequestIdentity() {
+        java.util.UUID requestId = java.util.UUID.randomUUID();
+        org.springframework.mock.web.MockHttpServletRequest request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.setAttribute(dev.pointsman.gateway.observability.RequestCorrelationFilter.GATEWAY_REQUEST_ID, requestId);
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(request));
+        return requestId;
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void unbindRequestIdentity() {
+        org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
     }
 
     private LimitRuleEngine engineWith(RecordingManifest manifest) {
+        bindRequestIdentity();
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         engine.setReservationManifest(manifest);
         return engine;
@@ -1244,15 +1263,43 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
     }
 
     @Test
-    void aServedRequestIsPreparedAdmittedBeforeAnyDispatchAndSettledWithTheActualBeforeAnyAdjustment() {
+    void aServedRequestIsPreparedAdmittedBeforeAnyDispatchAndItsSettlementRecordCarriesTheReservation() {
         monthlyBudgetOfOne();
         RecordingManifest on = new RecordingManifest(true);
         LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
         assertThat(count.wouldRefuse()).isNull();
         assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1");
+        assertThat(count.settlementReservation()).as("nothing to settle before the adjustment ran").isNotNull();
         count.reconcile(0, new BigDecimal("0.000035"));
-        assertThat(on.calls).hasSize(3);
-        assertThat(on.calls.get(2)).as("the actual, in the generation the reserve was made in").isEqualTo("settle:35:g1");
+        assertThat(on.calls).as("slice S3: the engine no longer settles; the recorder's journaled record does").hasSize(2);
+        dev.pointsman.gateway.tenancy.SettlementReservation s = count.settlementReservation();
+        assertThat(s.generation).as("the generation the reserve was made in").isEqualTo(1);
+        assertThat(s.counters).hasSize(1);
+        assertThat(s.counters.get(0).reservedMicros).isEqualTo(900_000);
+        assertThat(s.counters.get(0).generation).isEqualTo(1);
+        assertThat(s.counters.get(0).legacyAdjustment).as("the Redis adjustment ran before the record and says so").isEqualTo("APPLIED");
+    }
+
+    @Test
+    void aReservationWhoseAdmittedRecordFailsIsRefusedBeforeDispatchAndReturnedWithoutAManufacturedRelease() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        on.failAdmitted = true;
+        LimitRuleEngine engine = engineWith(on);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.wouldRefuse()).as("Redis admitted it").isNull();
+        assertThat(count.unrecorded()).isEqualTo("DataAccessResourceFailureException");
+        assertThat(count.costVerdict()).as("the gate refuses on this before any dispatch (UnrecordedAdmissionGateTest)")
+                .isEqualTo(RuleCostVerdict.UNRECORDED);
+        assertThat(count.settlementReservation()).as("nothing a settlement could settle").isNull();
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1");
+        // The refund seam returns the reservation to the counter (a REAL refund: the next 0.9 fits the 1.0 budget
+        // again) and manufactures no RELEASED row: the rows stay PREPARED for recovery.
+        count.release();
+        assertThat(on.calls).hasSize(2);
+        on.failAdmitted = false;
+        assertThat(engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9")).wouldRefuse())
+                .as("the counter holds nothing of the refused reservation").isNull();
     }
 
     @Test
@@ -1264,6 +1311,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(on.calls).containsExactly("prepare:1:1500000", "transition:REFUSED:g1");
         count.release();   // RequestAdmission.refund on the refusal path
         assertThat(on.calls).as("a refused reservation gets no charge, no RELEASED, no OWED refund").hasSize(2);
+        assertThat(count.settlementReservation()).isNull();
     }
 
     @Test
@@ -1275,6 +1323,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1", "transition:RELEASED:g1");
         count.reconcile(0, new BigDecimal("0.000035"));
         assertThat(on.calls).as("the once-flag: a later exit does nothing").hasSize(3);
+        assertThat(count.settlementReservation()).as("a released reservation is not settled by any record").isNull();
     }
 
     @Test
@@ -1283,7 +1332,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         RecordingManifest on = new RecordingManifest(true);
         LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
         count.reconcile(0, BigDecimal.ZERO);   // Admission.settle(ExecutionResult.cache(...)): served, cost 0
-        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1", "settle:0:g1");
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1");
+        assertThat(count.settlementReservation()).as("the hit's zero-cost row settles the ADMITTED rows at zero").isNotNull();
+        assertThat(count.settlementReservation().counters.get(0).legacyAdjustment).isEqualTo("APPLIED");
     }
 
     @Test
@@ -1295,6 +1346,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         RecordingManifest on = new RecordingManifest(true);
         LimitRuleEngine engine = engineWithHold(steppingClock(now), h -> now[0] += h);
         engine.setReservationManifest(on);
+        bindRequestIdentity();
         IdentityBundle bundle = budgetBundle();
         assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
         assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
@@ -1305,7 +1357,8 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(third.wouldRefuse()).isNull();
         assertThat(on.calls).as("the fresh reserve is ADMITTED, recorded before the caller can dispatch").endsWith("transition:ADMITTED:g1");
         third.reconcile(0, new BigDecimal("0.000035"));
-        assertThat(on.calls).endsWith("settle:35:g1");
+        assertThat(on.calls).endsWith("transition:ADMITTED:g1");
+        assertThat(third.settlementReservation()).isNotNull();
     }
 
     @Test
@@ -1340,12 +1393,14 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
                 meters, java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC), new PlatformCeilingRules(props), noDefaultKey(), trust);
         engine.setReservationManifest(on);
+        bindRequestIdentity();
         LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
         assertThat(count.storeErrored()).isTrue();
         assertThat(on.calls).containsExactly("prepare:1:900000", "transition:UNKNOWN:g1");
         count.reconcile(0, new BigDecimal("0.000035"));
         count.release();
         assertThat(on.calls).as("an UNKNOWN reservation is neither settled nor released by the engine: recovery resolves it").hasSize(2);
+        assertThat(count.settlementReservation()).isNull();
     }
 
     @Test

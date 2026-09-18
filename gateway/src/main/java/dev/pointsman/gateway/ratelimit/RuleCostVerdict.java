@@ -13,5 +13,9 @@ package dev.pointsman.gateway.ratelimit;
  * its answer is that the balance it holds cannot be believed.
  */
 public enum RuleCostVerdict {
-    UNSPOKEN, ADMIT, REFUSE, FENCED
+    UNSPOKEN, ADMIT, REFUSE, FENCED,
+    /** Slice S3: the reservation was made and its durable ADMITTED record could not be written. Refuses
+     *  {@code 503 accounting_unavailable} before any dispatch, whatever the failure mode; the reservation is refunded
+     *  through the ordinary seam and its PREPARED rows are kept for recovery. */
+    UNRECORDED
 }

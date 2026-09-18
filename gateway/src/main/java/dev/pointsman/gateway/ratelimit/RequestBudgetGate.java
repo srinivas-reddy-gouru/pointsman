@@ -234,6 +234,13 @@ public final class RequestBudgetGate implements BudgetGate {
                 throw new dev.pointsman.gateway.exception.BudgetRecoveringException(
                         "the counter's trust epoch is missing, stale, or from another generation");
             }
+            // UNRECORDED (slice S3): reserved in Redis, and the manifest could not record ADMITTED. Thrown here, in
+            // reserve(), which the ladder calls before every provider dispatch (ModelRouter), so no dispatch follows.
+            case UNRECORDED -> {
+                meters.counter("pointsman.budget.unrecorded_refusals").increment();
+                throw new dev.pointsman.gateway.exception.AdmissionUnrecordedException(
+                        "the manifest's ADMITTED transition failed after the reservation");
+            }
         };
         if (!allowed) {
             return DENIED;
