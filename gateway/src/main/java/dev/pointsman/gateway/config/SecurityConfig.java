@@ -245,8 +245,15 @@ public class SecurityConfig {
                                            // G09: the clock key expiry is judged against on every
                                            // authentication; ObjectProvider for the same reason as tracing
                                            org.springframework.beans.factory.ObjectProvider<java.time.Clock> clock,
-                                           @Value("${pointsman.auth.require-virtual-key:true}") boolean requireVirtualKey)
+                                           @Value("${pointsman.auth.require-virtual-key:true}") boolean requireVirtualKey,
+                                           // Boot's own error page location (server.error.path), read from Boot's
+                                           // binding rather than declared as a gateway setting; absent in a slice
+                                           // without the server auto-configuration, hence the fallback.
+                                           org.springframework.beans.factory.ObjectProvider<
+                                                   org.springframework.boot.autoconfigure.web.ServerProperties> serverProperties)
             throws Exception {
+        String errorPath = java.util.Optional.ofNullable(serverProperties.getIfAvailable())
+                .map(properties -> properties.getError().getPath()).orElse("/error");
 
         // Data-plane auth (/v1/**): ApiKeyAuthFilter, unconditionally. Constructed here, not as a
         // @Component, so it lives only inside the Spring Security chain (the SecurityContext it sets
@@ -281,6 +288,14 @@ public class SecurityConfig {
                     UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(dataPlaneAuthFilter, UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
+                // THE CONTAINER'S ERROR DISPATCH (KI-8). When a client aborts a request or leaves a stream, Tomcat
+                // dispatches the request to the error page (server.error.path) without the identity the API-key
+                // filter established for the original dispatch - as an ERROR dispatch when nothing was sent yet, as
+                // an INCLUDE carrying the error attributes when the response was already committed; anyRequest()
+                // below denied both, and Tomcat logged the denial at ERROR twice per aborted request (54,143 and
+                // 78,132 pairs per replica in the six-hour soak, no accounting effect). A client can forge neither
+                // shape, so exactly those two are permitted, and only to the error path (errorPageDispatch).
+                .requestMatchers(errorPageDispatch(errorPath)).permitAll()
                 // Actuator health/info/prometheus — open (Prometheus scrapes these)
                 // health + its probe sub-paths (/liveness, /readiness): an orchestrator or LB probes
                 // unauthenticated, and a 401 probe reads as a dead instance - the overstatement
@@ -301,6 +316,30 @@ public class SecurityConfig {
             );
 
         return http.build();
+    }
+
+    /**
+     * The container's own dispatch to the error page, in the two shapes Tomcat produces, and nothing else. A response
+     * NOT yet committed is re-dispatched with {@code DispatcherType.ERROR} and the error path as its URI. A response
+     * ALREADY committed - a stream whose client left mid-body, the KI-8 case - is served by an INCLUDE: the dispatcher
+     * type is INCLUDE, the URI stays the original request's, the target rides {@code jakarta.servlet.include.request_uri}
+     * and the container's {@code jakarta.servlet.error.*} attributes are set. Both are container-initiated; a client can
+     * set neither a dispatcher type nor those attributes. Not matched: a client's request to the error path
+     * (REQUEST), an include or error dispatch aimed anywhere else, and an include that carries no error attributes.
+     * Pinned by ErrorDispatchSecurityTest (the chain) and ErrorDispatchInTomcatTest (what Tomcat actually hands it).
+     */
+    public static org.springframework.security.web.util.matcher.RequestMatcher errorPageDispatch(String errorPath) {
+        return request -> {
+            jakarta.servlet.DispatcherType type = request.getDispatcherType();
+            if (type == jakarta.servlet.DispatcherType.ERROR) {
+                return errorPath.equals(request.getRequestURI());
+            }
+            if (type == jakarta.servlet.DispatcherType.INCLUDE
+                    && request.getAttribute(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE) != null) {
+                return errorPath.equals(request.getAttribute(jakarta.servlet.RequestDispatcher.INCLUDE_REQUEST_URI));
+            }
+            return false;
+        };
     }
 
     /**

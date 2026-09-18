@@ -72,21 +72,28 @@ drill_teardown() {
   printf '%s' "$problem"
 }
 
-# Preservation: the only complete evidence sources are the stores, so they are kept and the retry is written down.
+# Preservation: the only complete evidence sources are the stores, so they are kept AS THEY ARE and the retry is
+# written down. The gateway is NOT thawed: a paused replica holds records that boot replay or the delivery loop would
+# settle the moment it ran, and the retry must capture the state the failure left, not a later one. (The first version
+# unpaused here, so a retry could find the journal drained and the database changed.)
 drill_preserve() {
-  compose unpause gateway > /dev/null 2>&1 || true
+  local state
+  state="$(docker inspect --format '{{.State.Status}}{{if .State.Paused}} (paused){{end}}' "$(compose ps -aq gateway 2>/dev/null | head -1)" 2>/dev/null || echo unknown)"
   compose logs --no-color gateway postgres > "$EVIDENCE/compose-logs-at-exit.txt" 2>&1 || true
   {
     echo "STORES PRESERVED: evidence retention was incomplete ($capture_problem); compose down was NOT run."
+    echo "  The gateway container is left $state - not thawed - so the journal and database stay as the failure left them."
     echo "  The database and journal volumes of project $PROJECT are the only complete evidence source. Retry the capture with:"
     echo "    EVIDENCE=$EVIDENCE DRILL_PROJECT=$PROJECT $HERE/run-journal-replay-drill.sh --retry-capture <stage dir>"
     echo "  and only then discard the stores deliberately with:  docker compose -p $PROJECT down --volumes --remove-orphans"
   } >> "$EVIDENCE/facts.txt"
-  echo "stores preserved for evidence recovery (project $PROJECT) $(stamp)" >> "$STATUS"
+  echo "stores preserved for evidence recovery (project $PROJECT; gateway left $state) $(stamp)" >> "$STATUS"
 }
 
 # THE ONE TERMINAL LINE, published last. Evidence outranks the drill's own verdict: an incomplete capture is ERROR 22
 # with the stores preserved; a cleanup that could not be verified is ERROR 15; otherwise the drill's verdict stands.
+# The PROCESS EXIT must agree with it: install this as  trap 'drill_finish; exit "$verdict_rc"' EXIT  - an EXIT trap
+# that only prints leaves the shell's own status (0 from the script's final `exit 0`) contradicting an ERROR line.
 drill_finish() {
   [ "$drill_finished" = 1 ] && return
   drill_finished=1

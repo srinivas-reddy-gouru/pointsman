@@ -13,13 +13,27 @@ the cost rules, the reservation kept and the actual charge. The three counters
 (`gateway_usage_journal_replay_failures_total`, `gateway_stream_settlement_failures_total`,
 `pointsman_limits_engine_errors_total{stage="reconcile"}`) are exported at zero from start-up rather than from their
 first increment, so an absent series is no longer indistinguishable from a clean run. Nothing about charging or replay
-changed: a failed budget reconcile still leaves the estimate reserved until the window ends or the balance is attested,
-and is deliberately not retried, because an adjustment whose acknowledgement was lost may already be applied.
+changed: a failed budget reconcile is deliberately not retried, because an adjustment whose acknowledgement was lost
+may already be applied. What the counter is left holding is NOT one thing (corrected 18 September): the delta may be
+unapplied, applied without acknowledgement, or applied to the token dimension and not the cost dimension, and a
+process death leaves no durable record of it; the log line now says the state is unknown and that the balance is
+re-derived from the ledger, not from the counter. Recovery is a design (`docs/project/design/budget-reconcile-recovery.md`).
 
 The server now shuts down gracefully (`server.shutdown=graceful`, `spring.lifecycle.timeout-per-shutdown-phase=30s`):
-in-flight requests finish, and the last lifecycle phase waits - bounded by
-`pointsman.streaming.settlement-shutdown-wait-ms` (30 s) - for stream settlements still running before the context
-closes. A settlement cut off past the bound is reported; its intent stays on disk and boot recovery settles it.
+in-flight requests finish, and the stream-settlement executor stops AFTER the web server's drain and stop phases
+(corrected 18 September: its first version returned the highest phase and so stopped first, before the drain, and a
+settlement of a request that finished during the drain would have been rejected; proven against Boot's live
+lifecycle beans and by a SIGTERM drill with open streams). It waits - bounded by
+`pointsman.streaming.settlement-shutdown-wait-ms` (30 s) - for settlements still running; one submitted while it
+closes still runs, on its own thread. A settlement cut off past the bound is reported with what recovery can do: the
+request's dispatch intent lets boot recovery settle it as INTERRUPTED at its ESTIMATE, and a final charge the stream had
+already observed is not carried by that path.
+
+The container's error dispatch of an aborted request is no longer denied by the data-plane security chain (KI-8): a
+client that disconnected produced two `ERROR` log lines per request with no security value. Only the two shapes the
+container produces are permitted - an ERROR dispatch to the error path, and the INCLUDE of the error path that Tomcat
+uses once a response is committed, recognisable by its error attributes; a client's own request to `/error`, every
+other dispatcher type, and a dispatch aimed at a protected route are denied as before.
 
 ## Unreleased — Every completed stream settles; none keeps its budget reservation
 

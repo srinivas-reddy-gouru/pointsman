@@ -66,7 +66,9 @@ compose() {
 . "$HERE/journal-drill-lib.sh"
 
 psql_db() { compose exec -T postgres psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 "$@"; }
-trap drill_finish EXIT
+# The process exit agrees with the terminal line; a TERM/INT becomes an exit so the trap still publishes and preserves.
+trap 'drill_finish; exit "$verdict_rc"' EXIT
+trap 'exit 130' INT TERM
 
 wait_ready() {
   for _ in $(seq 1 150); do
@@ -78,24 +80,43 @@ wait_ready() {
 wait_pg() { for _ in $(seq 1 60); do psql_db -c 'select 1' >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
 # --retry-capture <stage dir>: against PRESERVED stores, capture that stage again (the previous capture is moved
-# aside) with the gateway frozen and PostgreSQL running. Never tears down; exit 0 = complete, 22 = still incomplete.
-if [ "${1:-}" = --retry-capture ]; then
-  STAGE_DIR="${2:?stage directory}"
+# aside) with the gateway QUIESCENT - paused, or not running - and PostgreSQL running. A gateway that is running and
+# could not be paused is not quiescent, and a capture of a moving state is not the failure point: refused, exit 22.
+# Never tears down; exit 0 = complete, 22 = still incomplete or not quiescent.
+gateway_quiescent() {   # prints the gateway's state; returns 0 when nothing in it can write
+  local id state paused
+  id="$(compose ps -aq gateway 2>/dev/null | head -1)"; [ -n "$id" ] || { echo "no-container"; return 1; }
+  state="$(docker inspect --format '{{.State.Status}}' "$id" 2>/dev/null || echo unknown)"
+  paused="$(docker inspect --format '{{.State.Paused}}' "$id" 2>/dev/null || echo unknown)"
+  echo "$state paused=$paused"
+  [ "$paused" = true ] && return 0
+  [ "$state" = exited ] || [ "$state" = created ] || [ "$state" = dead ]
+}
+retry_capture_mode() {   # retry_capture_mode <stage dir>
+  local STAGE_DIR="$1" state
   [ "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | wc -l | tr -d ' ')" != 0 ] \
-    || { echo "retry-capture: no containers for project $PROJECT - the evidence source is gone"; trap - EXIT; exit 22; }
-  compose start postgres > /dev/null 2>&1; wait_pg || { echo "retry-capture: postgres did not start"; trap - EXIT; exit 22; }
-  compose pause gateway > /dev/null 2>&1 || true
-  JOURNAL="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -aq gateway)")"
+    || { echo "retry-capture: no containers for project $PROJECT - the evidence source is gone"; return 22; }
+  compose start postgres > /dev/null 2>&1; wait_pg || { echo "retry-capture: postgres did not start"; return 22; }
+  compose pause gateway > /dev/null 2>&1 || true   # harmless when already paused or stopped; verified next, never assumed
+  if ! state="$(gateway_quiescent)"; then
+    echo "retry-capture: the gateway is NOT quiescent ($state) - a capture now would not be the failure point; refused"
+    return 22
+  fi
+  echo "retry-capture: gateway $state; postgres running"
+  JOURNAL="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -aq gateway | head -1)")"
   [ -d "$STAGE_DIR/capture" ] && mv "$STAGE_DIR/capture" "$STAGE_DIR/capture-failed-$(date -u +%Y%m%dT%H%M%SZ)"
   { echo "client_request_id,phase,class,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed"
     cat "$EVIDENCE"/clients/*.outcome; } > "$STAGE_DIR/client-outcomes.csv"   # the client's evidence, retained since the run
   cp "$EVIDENCE/facts.txt" "$STAGE_DIR/facts.txt"
   capture_problem=""
-  trap - EXIT
-  if drill_capture_quiescent "$STAGE_DIR" "retry against preserved stores, gateway frozen"; then
-    echo "retry-capture: capture COMPLETE for $STAGE_DIR; reconcile it, then discard the stores deliberately"; exit 0
+  if drill_capture_quiescent "$STAGE_DIR" "retry against preserved stores, gateway $state"; then
+    echo "retry-capture: capture COMPLETE for $STAGE_DIR; reconcile it, then discard the stores deliberately"; return 0
   fi
-  echo "retry-capture: STILL INCOMPLETE - $capture_problem"; exit 22
+  echo "retry-capture: STILL INCOMPLETE - $capture_problem"; return 22
+}
+if [ "${1:-}" = --retry-capture ]; then
+  trap - EXIT
+  retry_capture_mode "${2:?stage directory}"; exit $?
 fi
 post_admin() {
   curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' --data "$2" "http://127.0.0.1:$GATEWAY_PORT$1"
@@ -133,6 +154,16 @@ reconcile_stage() {   # reconcile_stage <stage dir> -> sets RECON_RC
     "$HERE/reconcile.sh" "$1" > "$1/reconcile.log" 2>&1 || RECON_RC=$?
 }
 count_of() { awk -v c="$2" '$1==c && $2 ~ /^[0-9]+$/ {print $2; exit}' "$1/reconciliation.txt"; }
+
+# SELF-TEST HOOK (gate-selftest.sh): with DRILL_SELFTEST_SCENARIO set, docker/compose/psql are stubs and a short
+# scripted scenario runs through THIS process's traps, so the exit code, the terminal line and preservation are the
+# wrapper's own, not a helper's variables. Never set in a real run.
+if [ -n "${DRILL_SELFTEST_SCENARIO:-}" ]; then
+  # shellcheck disable=SC1091
+  . "$HERE/journal-drill-selftest-stubs.sh"
+  drill_selftest_scenario "$DRILL_SELFTEST_SCENARIO"
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------------------------------------- setup
 step SETUP

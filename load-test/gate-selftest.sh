@@ -324,69 +324,118 @@ rm -rf "$rot"
 # ── the journal drill's evidence contract (journal-drill-lib.sh) ──────────────────────────────────────────────
 # The drill's first version deleted its volumes in an EXIT trap after a capture failure, suppressed cleanup errors and
 # printed PASS before cleanup. These probe the SHIPPED library with stubbed compose/docker/psql, in a subshell.
-probe_drill() {   # probe_drill <scenario> -> "<capture_problem>|<manifest status>|<STATUS lines joined by ;>|<DOWN called>"
-  local tmp lib; tmp="$(mktemp -d)"; lib="$(pwd)"   # the libraries are sourced by absolute path after the cd
-  (
-    cd "$tmp" || exit 1
-    SCEN="$1"; EVIDENCE="$tmp/ev"; STATUS="$EVIDENCE/status"; PROJECT=stub; HERE="$tmp"
-    mkdir -p "$EVIDENCE" "$tmp/journal"; : > "$STATUS"; echo '{"eventId":"E1"}' > "$tmp/journal/E1.json"
-    JOURNAL="$tmp/journal"; [ "$SCEN" = journalcopyfail ] && JOURNAL="$tmp/no-such-journal"
-    stamp() { echo 2026-09-17T00:00:00Z; }
-    docker() {
-      case "$1 $2" in
-        "ps -aq") [ "$SCEN" = cleanupfail ] && echo abc123; return 0 ;;
-        "volume ls") return 0 ;;
-        *) return 0 ;;
-      esac
-    }
-    compose() {
-      case "$1" in
-        exec) shift 2; [ "$1" = postgres ] && shift
-              if [ "$1" = pg_dump ]; then [ "$SCEN" = dumpfail ] && { echo "pg_dump: error" >&2; return 1; }; printf 'PGDMP-stub'; return 0; fi
-              return 0 ;;
-        down) echo "DOWN" >> "$STATUS"; [ "$SCEN" = downfail ] && return 1; return 0 ;;
-        *) return 0 ;;
-      esac
-    }
-    psql_db() {
-      local sql=""; while [ $# -gt 0 ]; do [ "$1" = -c ] && sql="$2"; shift; done
-      case "$sql" in
-        *usage_events*) [ "$SCEN" = exportfail ] && { echo "ERROR: relation does not exist" >&2; return 1; }; printf 'id,event_id,request_id\n1,E1,R1\n' ;;
-        *provider_dispatches*) printf 'id,dispatch_id,request_id\n1,D1,R1\n' ;;
-        *) printf 'tag,generation\n' ;;
-      esac
-    }
-    # shellcheck disable=SC1091
-    . "$lib/evidence-capture.sh"
-    # shellcheck disable=SC1091
-    . "$lib/journal-drill-lib.sh"
-    mkdir -p "$EVIDENCE/stage"
-    drill_capture_quiescent "$EVIDENCE/stage" "stub" || true
-    status_line="$(grep '^capture status:' "$EVIDENCE/stage/capture/manifest.txt")"
-    case "$SCEN" in
-      premature) drill_set_verdict PASS 0 "all checks held"; printf '%s|%s|%s|' "$capture_problem" "$status_line" "$(grep -c '^TERMINAL' "$STATUS")"; exit 0 ;;
-      *) drill_set_verdict PASS 0 "all checks held" ;;
-    esac
-    drill_finish > /dev/null
-    printf '%s|%s|%s|%s' "$capture_problem" "$status_line" "$(tr '\n' ';' < "$STATUS")" "$(grep -c '^DOWN' "$STATUS")"
-  )
-  rm -rf "$tmp"
+# THE DRILL AS A PROCESS. Earlier cases sourced the library with stubs and read its variables; they could not see
+# that the EXIT trap printed "ERROR rc=15" while the process exited 0, nor that preservation thawed the gateway. These
+# run the real wrapper (run-journal-replay-drill.sh) with DRILL_SELFTEST_SCENARIO, and assert the process exit code,
+# the status file and the recorded stub calls.
+run_drill() {   # run_drill <scenario> [gateway state] -> "rc=<n>|<STATUS lines joined by ;>|unpause=<n>|down=<n>"
+  local tmp rc; tmp="$(mktemp -d)"
+  ( cd "$tmp" && EVIDENCE="$tmp/ev" DRILL_SELFTEST_SCENARIO="$1" STUB_GATEWAY_STATE="${2:-paused}" \
+      "$OLDPWD/run-journal-replay-drill.sh" > "$tmp/out" 2>&1 ); rc=$?
+  printf 'rc=%s|%s|unpause=%s|down=%s|%s' "$rc" "$(tr '\n' ';' < "$tmp/ev/status" 2>/dev/null)" \
+    "$(grep -c '^UNPAUSE' "$tmp/ev/status" 2>/dev/null || true)" "$(grep -c '^DOWN' "$tmp/ev/status" 2>/dev/null || true)" \
+    "$(tr '\n' ';' < "$tmp/out")"
 }
-expect_match "drill: a complete capture is COMPLETE (canary)"              "$(probe_drill ok)"             "|capture status: COMPLETE|"
-expect_match "drill: a failed dump is an incomplete capture"                "$(probe_drill dumpfail)"       "pg_dump;"
-expect_match "drill: a failed SQL export is an incomplete capture"          "$(probe_drill exportfail)"     "usage_events-export;"
-expect_match "drill: a failed journal copy is an incomplete capture"        "$(probe_drill journalcopyfail)" "journal-copy;"
-expect_match "drill: an incomplete capture preserves the stores (no down)"  "$(probe_drill dumpfail)"       "stores preserved"
-expect_match "drill: an incomplete capture is ERROR 22, not the drill's PASS" "$(probe_drill dumpfail)"     "TERMINAL ERROR rc=22"
-case "$(probe_drill dumpfail)" in *"|0") note "drill: compose down is NOT run after an incomplete capture" "ok (caught)" ;;
-  *) note "drill: compose down is NOT run after an incomplete capture" "FAIL - down ran"; failures=$((failures + 1)) ;; esac
-expect_match "drill: a cleanup that leaves containers is ERROR 15"          "$(probe_drill cleanupfail)"    "TERMINAL ERROR rc=15"
-expect_match "drill: a failed compose down is ERROR 15, not suppressed"     "$(probe_drill downfail)"       "compose-down-failed"
-expect_match "drill: a clean run publishes PASS after cleanup"              "$(probe_drill ok)"             "DOWN;TERMINAL PASS rc=0"
-case "$(probe_drill premature)" in *"|0|") note "drill: recording a verdict publishes nothing until finish" "ok" ;;
-  *) note "drill: recording a verdict publishes nothing until finish" "FAIL - a TERMINAL line appeared early"; failures=$((failures + 1)) ;; esac
-case "$(probe_drill ok | tr ';' '\n' | grep -c '^TERMINAL')" in 1) note "drill: exactly one terminal line" "ok" ;;
-  *) note "drill: exactly one terminal line" "FAIL"; failures=$((failures + 1)) ;; esac
+terminal_lines() { printf '%s' "$1" | tr ';' '\n' | grep -c '^TERMINAL'; }
+r_ok="$(run_drill ok)"; r_cap="$(run_drill capture-fail)"; r_clean="$(run_drill cleanup-fail)"; r_down="$(run_drill down-fail)"
+r_crash="$(run_drill crash)"; r_term="$(run_drill terminated)"
+expect_match "drill process: a clean run exits 0 with TERMINAL PASS after DOWN"     "$r_ok"    "rc=0|"
+expect_match "drill process: a clean run publishes PASS after cleanup"             "$r_ok"    "DOWN;TERMINAL PASS rc=0"
+expect_match "drill process: an incomplete capture exits 22"                       "$r_cap"   "rc=22|"
+expect_match "drill process: an incomplete capture is TERMINAL ERROR rc=22"        "$r_cap"   "TERMINAL ERROR rc=22"
+expect_match "drill process: an incomplete capture preserves the stores"           "$r_cap"   "stores preserved"
+expect_match "drill process: preservation leaves the gateway frozen (not thawed)"  "$r_cap"   "unpause=0|"
+expect_match "drill process: preservation runs no compose down"                    "$r_cap"   "down=0|"
+expect_match "drill process: a cleanup that leaves containers exits 15"            "$r_clean" "rc=15|"
+expect_match "drill process: a cleanup that leaves containers is ERROR rc=15"      "$r_clean" "TERMINAL ERROR rc=15"
+expect_match "drill process: a failed compose down exits 15, not 0"                "$r_down"  "rc=15|"
+expect_match "drill process: a crash before a verdict exits nonzero"               "$r_crash" "rc=1|"
+expect_match "drill process: a crash before a verdict says so"                     "$r_crash" "driver stopped before a verdict"
+expect_match "drill process: a crash with complete capture still cleans up"        "$r_crash" "down=1|"
+expect_match "drill process: SIGTERM still publishes a verdict"                    "$r_term"  "TERMINAL ERROR rc=1 driver stopped before a verdict"
+expect_match "drill process: SIGTERM exits with the verdict's code"                "$r_term"  "rc=1|"
+for pair in "ok:$r_ok" "capture-fail:$r_cap" "cleanup-fail:$r_clean" "crash:$r_crash" "terminated:$r_term"; do
+  case "$(terminal_lines "${pair#*:}")" in 1) note "drill process: exactly one terminal line (${pair%%:*})" "ok" ;;
+    *) note "drill process: exactly one terminal line (${pair%%:*})" "FAIL - $(terminal_lines "${pair#*:}") lines"; failures=$((failures + 1)) ;; esac
+done
+r_rq="$(run_drill retry-quiescent paused)"; r_rnq="$(run_drill retry-not-quiescent running)"
+expect_match "drill process: retry-capture against a paused gateway completes (exit 0)" "$r_rq"  "rc=0|"
+expect_match "drill process: retry-capture refuses a running gateway (exit 22)"         "$r_rnq" "rc=22|"
+expect_match "drill process: retry-capture names the non-quiescent state"               "$r_rnq" "NOT quiescent"
+
+# THE ENDURANCE RUNNER AS A PROCESS: its watchdog must stop a stalled stage's WHOLE session (the first version
+# signalled a process group that did not exist), refuse a launch it cannot own, treat a missing terminal line as DEAD,
+# and treat a PASS line beside a nonzero exit as a disagreement, not a pass. Each case runs the real run-endurance.sh
+# with STAGE_CMD pointing at a scripted stage. Needs an idle host (no running containers, lock free), like a real run.
+probe_endurance() {   # probe_endurance <scenario> -> "rc=<n>|<sequence-status joined by ;>|leftover=<n>|lock=<free|held>"
+  local tmp rc stage; tmp="$(mktemp -d)"; stage="$tmp/stage.sh"
+  case "$1" in
+    pass)         cat > "$stage" <<'S'
+#!/usr/bin/env bash
+echo "INFRA t" >> "$EVIDENCE/status"; echo "SOAK t" >> "$EVIDENCE/status"
+for i in 1 2 3; do echo "row$i" >> "$EVIDENCE/client-outcomes.csv"; sleep 1; done
+echo "SOAK RESULT" >> "$EVIDENCE/soak.log"; echo "TERMINAL PASS rc=0 all gates passed (self-test)" >> "$EVIDENCE/status"; exit 0
+S
+    ;;
+    pass-nonzero) cat > "$stage" <<'S'
+#!/usr/bin/env bash
+echo "SOAK t" >> "$EVIDENCE/status"; echo row >> "$EVIDENCE/client-outcomes.csv"; sleep 1
+echo "TERMINAL PASS rc=0 all gates passed (self-test)" >> "$EVIDENCE/status"; exit 3
+S
+    ;;
+    no-terminal)  cat > "$stage" <<'S'
+#!/usr/bin/env bash
+echo "SOAK t" >> "$EVIDENCE/status"; echo row >> "$EVIDENCE/client-outcomes.csv"; sleep 1; exit 0
+S
+    ;;
+    stall)        cat > "$stage" <<'S'
+#!/usr/bin/env bash
+echo "SOAK t" >> "$EVIDENCE/status"; echo row >> "$EVIDENCE/client-outcomes.csv"
+bash -c 'trap "" TERM; sleep 600' &    # a descendant that ignores TERM: only a KILL of the group removes it
+sleep 600; wait
+S
+    ;;
+    launch-fail)  cat > "$stage" <<'S'
+#!/usr/bin/env bash
+echo "TERMINAL PASS rc=0 (must never run)" >> "$EVIDENCE/status"; exit 0
+S
+    ;;
+  esac
+  chmod +x "$stage"
+  local holder=""
+  if [ "$1" = launch-fail ]; then ( flock /var/lock/pointsman-fault.lock sleep 30 ) & holder=$!; sleep 0.5; fi
+  STAGE_CMD="$stage" WATCH_SECONDS=2 WARMUP_MIN=0 VALIDATION_MIN=1 SOAK_MIN=1 GRACE_MIN=0 STOP_WAIT_S=3 BETWEEN_S=0 \
+    CURRENT_RUN_FILE="$tmp/current" ./run-endurance.sh "$tmp/root" > "$tmp/out" 2>&1; rc=$?
+  [ -n "$holder" ] && { kill "$holder" 2>/dev/null; pkill -P "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; }
+  local leftover; leftover="$(pgrep -f "$tmp/stage.sh|sleep 600" | wc -l | tr -d ' ')"
+  pkill -KILL -f "sleep 600" 2>/dev/null   # never leave a self-test process behind, whatever the runner did
+  printf 'rc=%s|%s|leftover=%s|lock=%s' "$rc" "$(tr '\n' ';' < "$tmp/root/sequence-status" 2>/dev/null)" "$leftover" \
+    "$(flock -n /var/lock/pointsman-fault.lock true && echo free || echo held)"
+}
+if [ "$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')" = 0 ] && flock -n /var/lock/pointsman-fault.lock true; then
+  e_pass="$(probe_endurance pass)"; e_nz="$(probe_endurance pass-nonzero)"; e_nt="$(probe_endurance no-terminal)"
+  e_stall="$(probe_endurance stall)"; e_lf="$(probe_endurance launch-fail)"
+  expect_match "endurance: two passing stages are SEQUENCE PASS, exit 0"            "$e_pass"  "SEQUENCE PASS"
+  expect_match "endurance: two passing stages exit 0"                               "$e_pass"  "rc=0|"
+  expect_match "endurance: the stage's session/group is verified"                   "$e_pass"  "verified"
+  expect_match "endurance: a PASS line beside a nonzero exit is not a pass"          "$e_nz"    "the two disagree"
+  expect_match "endurance: a PASS line beside a nonzero exit is SEQUENCE FAIL"       "$e_nz"    "SEQUENCE FAIL validation-1h"
+  expect_match "endurance: a PASS line beside a nonzero exit exits 1"               "$e_nz"    "rc=1|"
+  expect_match "endurance: a driver without a terminal line is DEAD"               "$e_nt"    "SEQUENCE DEAD validation-1h"
+  expect_match "endurance: a driver without a terminal line exits 2"               "$e_nt"    "rc=2|"
+  expect_match "endurance: a stalled stage is stopped and DEAD"                    "$e_stall" "STALLED"
+  expect_match "endurance: a stalled stage's session is gone afterwards"           "$e_stall" "leftover=0|"
+  expect_match "endurance: a stalled stage's descendants did not survive the KILL" "$e_stall" "|lock=free"
+  case "$e_stall" in *"STILL PRESENT"*|*"STILL HELD"*) note "endurance: nothing left behind after a stall" "FAIL - $e_stall"; failures=$((failures + 1)) ;;
+    *) note "endurance: nothing left behind after a stall" "ok" ;; esac
+  expect_match "endurance: a held host lock is DEAD at launch"                     "$e_lf"    "SEQUENCE DEAD launch: the host lock is held"
+  expect_match "endurance: a held host lock exits 2"                               "$e_lf"    "rc=2|"
+  case "$e_lf" in *"must never run"*) note "endurance: a refused launch runs no stage" "FAIL"; failures=$((failures + 1)) ;;
+    *) note "endurance: a refused launch runs no stage" "ok" ;; esac
+else
+  note "endurance: runner cases" "NOT RUN - host busy (containers running or lock held); rerun on an idle host"
+  failures=$((failures + 1))
+fi
 
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"

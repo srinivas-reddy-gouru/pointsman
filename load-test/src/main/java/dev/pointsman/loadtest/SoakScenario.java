@@ -87,14 +87,23 @@ public final class SoakScenario {
     static final double HEAP_HEADROOM_MIN_PERCENT = Double.parseDouble(env("SOAK_HEAP_HEADROOM_MIN_PERCENT", "25"));
     /** A clean soak injects no faults, so no accounting-failure counter may rise on either replica in the window. */
     static final long   MAX_UNEXPECTED_FAILURES = Long.parseLong(env("SOAK_MAX_UNEXPECTED_FAILURES", "0"));
+    /** Share of a replica's usable samples in the window that must carry EACH stability reading - uptime, GC count,
+     *  journal deliveries, every accounting-failure counter. A reading that is missing is not a healthy one, and a
+     *  replica whose uptime was never read cannot be said not to have restarted. Below this share the gate fails. */
+    static final double STABILITY_MIN_OBSERVATION_PERCENT = Double.parseDouble(env("SOAK_STABILITY_MIN_OBSERVATION_PERCENT", "90"));
+    /** A failure counter's first reading must fall within this many samples of the window start: its verdict is a
+     *  delta against that baseline, and a baseline taken late is blind to what rose before it. */
+    static final int    STABILITY_BASELINE_WITHIN_SAMPLES = Integer.parseInt(env("SOAK_STABILITY_BASELINE_WITHIN_SAMPLES", "3"));
     /** Per-cohort latency histograms for the mixed workload (successful, not deliberately cut short). */
     static final Map<MixedWorkload.Cohort, Histogram> cohortLatencies = new ConcurrentHashMap<>();
 
     static String thresholdsSummary() {
         return ("p99_max_ms=%d slow_reader_p99_max_ms=%d heap_floor_growth_max_mb=%d heap_headroom_min_percent=%.0f "
-                + "max_unexpected_failures=%d telemetry_min_coverage_percent=%.0f telemetry_max_missing_percent=%.1f")
+                + "max_unexpected_failures=%d telemetry_min_coverage_percent=%.0f telemetry_max_missing_percent=%.1f "
+                + "stability_min_observation_percent=%.0f stability_baseline_within_samples=%d")
                 .formatted(P99_MAX_MS, SLOW_READER_P99_MAX_MS, HEAP_FLOOR_GROWTH_MAX_MB, HEAP_HEADROOM_MIN_PERCENT,
-                        MAX_UNEXPECTED_FAILURES, MIN_SAMPLE_COVERAGE_PERCENT, MAX_MISSING_PERCENT);
+                        MAX_UNEXPECTED_FAILURES, MIN_SAMPLE_COVERAGE_PERCENT, MAX_MISSING_PERCENT,
+                        STABILITY_MIN_OBSERVATION_PERCENT, STABILITY_BASELINE_WITHIN_SAMPLES);
     }
     static final int    COUNTER_SCAN_COUNT = Integer.parseInt(env("COUNTER_SCAN_COUNT", "500"));
     static final String PG_URL      = env("PG_URL", "jdbc:postgresql://localhost:5434/pointsman"
@@ -978,9 +987,12 @@ public final class SoakScenario {
 
     /**
      * Per replica over the measured window, from the retained series: the process did not restart (uptime never
-     * fell), no counter reset (GC count and journal deliveries never fell), and each accounting-failure counter was
-     * OBSERVED and did not rise beyond MAX_UNEXPECTED_FAILURES. A counter absent from every scrape is not a zero: a
-     * counter Micrometer never exported cannot be said to have stayed at zero. Null = passes.
+     * fell), no counter reset (GC count, journal deliveries and the failure counters never fell), and each
+     * accounting-failure counter was OBSERVED, from a baseline at the start of the window, and did not rise beyond
+     * MAX_UNEXPECTED_FAILURES. Every reading must be PRESENT in at least STABILITY_MIN_OBSERVATION_PERCENT of the
+     * replica's samples: until 18 September uptime, GC count and journal deliveries could all be NA in every sample
+     * and the gate passed, because a null reading was skipped rather than counted as missing. A counter absent from
+     * every scrape is not a zero; a counter first seen late has no baseline. Null = passes.
      */
     static String stabilityFailure(List<String> series, long windowStartMs) {
         if (series.isEmpty()) return "no resource series was retained";
@@ -990,6 +1002,10 @@ public final class SoakScenario {
         for (String needed : List.of("epoch_ms", "endpoint", "heap_bytes", "gc_pause_count", "journal_delivered", "process_uptime_s")) {
             if (!col.containsKey(needed)) return "resource series lacks the column '" + needed + "'";
         }
+        Map<String, String> monotonic = new java.util.LinkedHashMap<>();
+        monotonic.put("process_uptime_s", "uptime");
+        monotonic.put("gc_pause_count", "GC count");
+        monotonic.put("journal_delivered", "journal deliveries");
         List<String> problems = new ArrayList<>();
         for (String endpoint : List.of(GATEWAY_A, GATEWAY_B)) {
             List<String[]> rows = new ArrayList<>();
@@ -1008,36 +1024,53 @@ public final class SoakScenario {
                 problems.add(endpoint + ": fewer than two usable samples in the measured window");
                 continue;
             }
-            Double previousUptime = null, previousGc = null, previousDelivered = null;
-            for (String[] r : rows) {
-                Double uptime = finite(r[col.get("process_uptime_s")]);
-                Double gc = finite(r[col.get("gc_pause_count")]);
-                Double delivered = finite(r[col.get("journal_delivered")]);
-                if (uptime != null && previousUptime != null && uptime < previousUptime) {
-                    problems.add("%s: the process restarted inside the window (uptime fell %.0f s -> %.0f s)".formatted(endpoint, previousUptime, uptime));
-                    break;
+            // Presence first: a reading skipped is a reading missing, and the share missing is judged per series.
+            Map<String, String> readings = new java.util.LinkedHashMap<>(monotonic);
+            for (Map.Entry<String, String> counter : FAILURE_COUNTERS.entrySet()) readings.put(counter.getKey(), counter.getValue());
+            for (Map.Entry<String, String> reading : readings.entrySet()) {
+                Integer index = col.get(reading.getKey());
+                int observed = 0;
+                if (index != null) for (String[] r : rows) if (finite(r[index]) != null) observed++;
+                if (observed == 0) {
+                    problems.add("%s: %s never observed in the window (absent from every scrape; not a zero)".formatted(endpoint, reading.getValue()));
+                } else if (observed < 2 || observed * 100.0 < rows.size() * STABILITY_MIN_OBSERVATION_PERCENT) {
+                    problems.add("%s: %s observed in %d of %d samples, below %.0f%% (a missing reading is not a healthy one)"
+                            .formatted(endpoint, reading.getValue(), observed, rows.size(), STABILITY_MIN_OBSERVATION_PERCENT));
                 }
-                if ((gc != null && previousGc != null && gc < previousGc) || (delivered != null && previousDelivered != null && delivered < previousDelivered)) {
-                    problems.add(endpoint + ": a counter reset inside the window (GC count or journal deliveries fell)");
-                    break;
-                }
-                if (uptime != null) previousUptime = uptime;
-                if (gc != null) previousGc = gc;
-                if (delivered != null) previousDelivered = delivered;
             }
+            // Then the values: nothing that only ever grows may fall inside the window.
+            for (Map.Entry<String, String> reading : readings.entrySet()) {
+                Integer index = col.get(reading.getKey());
+                if (index == null) continue;
+                Double previous = null;
+                for (String[] r : rows) {
+                    Double v = finite(r[index]);
+                    if (v == null) continue;
+                    if (previous != null && v < previous) {
+                        problems.add(reading.getKey().equals("process_uptime_s")
+                                ? "%s: the process restarted inside the window (uptime fell %.0f s -> %.0f s)".formatted(endpoint, previous, v)
+                                : "%s: a counter reset inside the window (%s fell %.0f -> %.0f)".formatted(endpoint, reading.getValue(), previous, v));
+                        break;
+                    }
+                    previous = v;
+                }
+            }
+            // Then the deltas: each failure counter against a baseline taken at the start of the window.
             for (Map.Entry<String, String> counter : FAILURE_COUNTERS.entrySet()) {
                 Integer index = col.get(counter.getKey());
+                if (index == null) continue;
                 Double first = null, last = null;
-                if (index != null) {
-                    for (String[] r : rows) {
-                        Double v = finite(r[index]);
-                        if (v == null) continue;
-                        if (first == null) first = v;
-                        last = v;
-                    }
+                int firstAt = -1;
+                for (int i = 0; i < rows.size(); i++) {
+                    Double v = finite(rows.get(i)[index]);
+                    if (v == null) continue;
+                    if (first == null) { first = v; firstAt = i; }
+                    last = v;
                 }
-                if (first == null) {
-                    problems.add("%s: %s never observed in the window (absent from every scrape; not a zero)".formatted(endpoint, counter.getValue()));
+                if (first == null) continue;   // already reported as never observed
+                if (firstAt >= STABILITY_BASELINE_WITHIN_SAMPLES) {
+                    problems.add("%s: %s has no baseline in the first %d samples of the window (first observed at sample %d); a delta without a baseline is not a delta"
+                            .formatted(endpoint, counter.getValue(), STABILITY_BASELINE_WITHIN_SAMPLES, firstAt + 1));
                 } else if (last - first > MAX_UNEXPECTED_FAILURES) {
                     problems.add("%s: %s rose by %.0f in the window (allowed %d)".formatted(endpoint, counter.getValue(), last - first, MAX_UNEXPECTED_FAILURES));
                 }

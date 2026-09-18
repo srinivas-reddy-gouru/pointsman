@@ -34,6 +34,9 @@
 #                SOAK_HEAP_FLOOR_GROWTH_MAX_MB (64: post-GC floor growth per replica, warmup end -> soak end)
 #                SOAK_HEAP_HEADROOM_MIN_PERCENT (25: of jvm_memory_max_bytes still free at the end floor, per replica)
 #                SOAK_MAX_UNEXPECTED_FAILURES (0: rise of each accounting-failure counter per replica in the window)
+#                SOAK_STABILITY_MIN_OBSERVATION_PERCENT (90: share of a replica's samples that must carry each stability
+#                  reading - uptime, GC count, journal deliveries, each failure counter; a missing reading is not a healthy one)
+#                SOAK_STABILITY_BASELINE_WITHIN_SAMPLES (3: a failure counter's first reading must fall this early in the window)
 #                SOAK_MIN_TELEMETRY_COVERAGE_PERCENT (90) SOAK_MAX_MISSING_TELEMETRY_PERCENT (1.0)
 #              RECONCILE_EXPECTED_CALL_COST (0.000035: the stub's 25 in / 50 out at the prices the harness registers)
 #

@@ -522,7 +522,7 @@ The overall SSE connection lifetime, and the idle gap after which a stalled stre
 
 - `POINTSMAN_STREAMING_SSE_TIMEOUT_MS` - defaults to `300000`.
 
-How long a graceful shutdown waits for stream settlements still running (budget reconcile, journal write) before closing the context; past it the request's intent stays on disk and boot recovery settles it as interrupted.
+How long a shutdown waits, AFTER the web server has drained and stopped, for the requests it had accepted to finish settling - synchronous calls still running and streams still open or settling (budget reconcile, journal write) - before the context closes the stores under them. Past it the open work is reported and counted; each request's dispatch intent on disk lets boot recovery settle it as INTERRUPTED at its ESTIMATE, and a final charge the stream had already observed is not carried by that path.
 
 - `POINTSMAN_STREAMING_SETTLEMENT_SHUTDOWN_WAIT_MS` - defaults to `30000`.
 

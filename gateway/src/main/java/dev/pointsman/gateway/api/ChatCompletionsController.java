@@ -44,6 +44,7 @@ import dev.pointsman.gateway.registry.ModelRegistry;
 import dev.pointsman.gateway.tenancy.UsageRecorder;
 import dev.pointsman.gateway.streaming.StreamAccumulator;
 import dev.pointsman.gateway.streaming.StreamIdleTimeout;
+import dev.pointsman.gateway.streaming.StreamSettlementExecutor;
 import dev.pointsman.gateway.streaming.StreamingCacheReplayer;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -141,7 +142,7 @@ public class ChatCompletionsController {
     private final dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor;
     private final io.micrometer.core.instrument.MeterRegistry meters;
     /** Stream settlements run on threads no disposal can interrupt and a shutdown waits for (see buildSseEmitter). */
-    private final dev.pointsman.gateway.streaming.StreamSettlementExecutor streamSettlement;
+    private final StreamSettlementExecutor streamSettlement;
     private final ResolutionPolicy.UnknownModel globalUnknownModel;
     private final ResolutionPolicy.OnDenied globalOnDenied;
     // Slice ③ (S4): the per-attempt budget seam. AffordabilityFilter is always present; the budget
@@ -196,7 +197,7 @@ public class ChatCompletionsController {
                                      @Value("${pointsman.guardrails.expose-results-in-body:false}") boolean exposeGuardrailResultsInBody,
                                      @Value("${pointsman.streaming.assembly-max-chars:524288}") int streamAssemblyMaxChars,
                                      @Value("${pointsman.streaming.assembly-max-tool-calls:128}") int streamAssemblyMaxToolCalls,
-                                     dev.pointsman.gateway.streaming.StreamSettlementExecutor streamSettlement) {
+                                     StreamSettlementExecutor streamSettlement) {
         if (streamAssemblyMaxChars < 1 || streamAssemblyMaxToolCalls < 1)
             throw new IllegalArgumentException("pointsman.streaming.assembly-max-chars and assembly-max-tool-calls must be positive");
         this.streamAssemblyMaxChars = streamAssemblyMaxChars;
@@ -278,6 +279,39 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Route-Preference", required = false) String routePreferenceHeader,
             @RequestHeader Map<String, String> allHeaders,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
+        // ACCEPTED WORK, COUNTED (see StreamSettlementExecutor): the ticket is open until this request has settled -
+        // on return for a synchronous call, at the stream's settlement for a provider stream - so a shutdown waits
+        // for it instead of closing the stores under it.
+        StreamSettlementExecutor.Ticket accepted = streamSettlement.accept();
+        boolean returned = false;
+        try {
+            Object response = handleChatCompletions(request, cacheControlHeader, temperatureModeHeader, contextModeHeader,
+                    guardrailsHeader, routingModeHeader, includeReasoningHeader, taskTypeHeader, sessionHeader,
+                    routeModeHeader, routePreferenceHeader, allHeaders, servletResponse, accepted);
+            returned = true;
+            return response;
+        } finally {
+            // A stream that was handed off closes its ticket at settlement; anything else - a synchronous return,
+            // a refusal, or an exception escaping even after the hand-off - closes it here (closing twice is safe).
+            if (!returned || !accepted.handedToStream()) accepted.close();
+        }
+    }
+
+    private Object handleChatCompletions(
+            ChatCompletionRequest request,
+            String cacheControlHeader,
+            String temperatureModeHeader,
+            String contextModeHeader,
+            String guardrailsHeader,
+            String routingModeHeader,
+            String includeReasoningHeader,
+            String taskTypeHeader,
+            String sessionHeader,
+            String routeModeHeader,
+            String routePreferenceHeader,
+            Map<String, String> allHeaders,
+            jakarta.servlet.http.HttpServletResponse servletResponse,
+            StreamSettlementExecutor.Ticket accepted) {
 
         // ── Stage 1: identity (the scope chain feeds A*) ──────────────────────────
         // ApiKeyAuthFilter authenticated this request (a real key's bundle, or the shared anonymous
@@ -510,7 +544,7 @@ public class ChatCompletionsController {
                 }
                 return buildSseEmitter(req, streamingCacheEnabled ? tenantId : null, cc, tempMode, ctxMode,
                         admission.slot(), ruleCount, bundle, allHeaders, routing, pipeline, directives, budgetGate,
-                        servletResponse);
+                        servletResponse, accepted);
             }
 
             log.debug("sync request model={}", req.model());
@@ -1195,7 +1229,9 @@ public class ChatCompletionsController {
                                        RoutingOutcome.Capture routing, PipelineContext pipeline,
                                        RouteDirectives directives,
                                        BudgetGate budgetGate,
-                                       jakarta.servlet.http.HttpServletResponse servletResponse) {
+                                       jakarta.servlet.http.HttpServletResponse servletResponse,
+                                       StreamSettlementExecutor.Ticket accepted) {
+        accepted.handOffToStream();   // from here the stream's settlement closes the ticket, not the controller's return
         SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         // The receipt stamp, CAPTURED HERE on the request thread and carried into the closures:
@@ -1276,7 +1312,7 @@ public class ChatCompletionsController {
                 // subscription, the dispose INTERRUPTS the worker this callback runs on, and interruptible settlement work
                 // failed there (a journal write closed; budget reconciles refused as "Redis command interrupted" and
                 // swallowed, leaving whole reservations charged). See UninterruptibleSettlement.
-                .doFinally(signalType -> streamSettlement.settle(() -> {
+                .doFinally(signalType -> streamSettlement.settle(accepted, () -> {
                     try {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
                     // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates

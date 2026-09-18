@@ -430,7 +430,7 @@ distinguishes it.
 **Also not covered.** Sentinel- and cluster-managed failover are not validated against the fence. That includes a
 failover back to a node whose `run_id` was recorded earlier. The shipped topology is a single Redis.
 
-## KI-8 🟡 OPEN (cause established, not changed) - an aborted request's error dispatch is denied by security and logged at ERROR
+## KI-8 🟢 FIXED 18 September 2026 - an aborted request's error dispatch was denied by security and logged at ERROR
 
 **Found** 17 September 2026 in the two-hour mixed-workload soaks: about 27,500 pairs of `ERROR` lines per replica in two
 hours - `Servlet.service() for servlet [dispatcherServlet] threw exception` and `Exception Processing
@@ -447,10 +447,17 @@ accounting-failure counters stayed at zero, so this is log noise about disconnec
 failure. The counts do not match the deliberate-disconnect cohorts one to one (a disconnect is detected on several
 paths), which is why the attribution is by stack and not by count.
 
-**Standard remedy, not applied here.** Spring Security's own answer is to permit the error dispatch explicitly:
-`.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()` ahead of `anyRequest()`. It is a security-configuration
-change; it is not made without a test that exercises an error dispatch of an aborted request and asserts both the
-absence of the denial and that no other dispatch type widened. Until then the lines are expected under client
-disconnects and should not be read as failures. The companion noise on the same path - `completeWithError` after the
+**Fix (18 September).** Narrower than Spring Security's usual `dispatcherTypeMatchers(ERROR).permitAll()`, and in
+the two shapes Tomcat actually produces (`SecurityConfig.errorPageDispatch`): a response not yet committed is
+re-dispatched with `DispatcherType.ERROR` and the error path as its URI; a response already committed - the stream a
+client left mid-body, this issue's case - is served by an INCLUDE that keeps the original URI, carries the target in
+`jakarta.servlet.include.request_uri` and the container's `jakarta.servlet.error.*` attributes. The first version of
+the fix covered only the first shape, and the first cancellation smoke still logged 2,252 and 2,012 pairs per replica;
+`ErrorDispatchInTomcatTest` (an embedded Tomcat, a servlet that commits then fails) recorded what the chain is really
+handed and pins the rule against it. `ErrorDispatchSecurityTest` pins the chain's edges: both container shapes are
+not 401/403; a client's own `GET /error` (REQUEST) is still 401; an ERROR dispatch or an error include aimed at
+`/internal/**`, an include without the error attributes, and REQUEST/FORWARD/INCLUDE/ASYNC dispatches of `/internal/**`
+and the admin-only actuator stay 401. Verified live by the cancellation smoke recorded in the readiness document.
+Before the fix the six-hour soak logged 54,143 and 78,132 of these pairs per replica. The companion noise on the same path - `completeWithError` after the
 container had already errored the async context, thrown into a Reactor consumer and dropped - WAS fixed in `21456da6`
 (a debug line in exactly that state).

@@ -317,14 +317,16 @@ public class LimitRuleEngine {
          * Adjust tokens and cost to the truth. Idempotent: several exits may pass the same request out; the first one
          * counts. NEVER throws.
          *
-         * <p>WHAT A FAILURE HERE MEANS (characterised 17 September, after two-hour mixed soaks held five reservations).
-         * A reserve charges the estimate up front; this applies {@code actual - reserved}. If that adjustment fails,
-         * the counter keeps the ESTIMATE - prompt plus the default output estimate - until the window ends or an
-         * operator attests the balance; the token bucket is adjusted before the cost counter, so the two dimensions
-         * can disagree; and NOTHING RETRIES, deliberately: an adjustment whose acknowledgement was lost may already be
-         * applied, and applying it again would double it. Detection is the counter and one attributable line a
-         * minute. Recovery of the reservation itself needs a durable, idempotent record of the delta (recorded as a
-         * design in the readiness document), which this does not yet have.
+         * <p>WHAT A FAILURE HERE MEANS (characterised 17 September, wording corrected 18 September). A reserve
+         * charges the estimate up front; this applies {@code actual - reserved}, token bucket first, then each cost
+         * counter. When a call fails the counter is in ONE OF FOUR STATES this code cannot distinguish: not applied
+         * (the estimate still held); applied with the acknowledgement lost (already correct - a retry would double
+         * it); partially applied (tokens adjusted, cost not, or one cost rule of several); or the process died and
+         * nothing durable says a delta was owed. So NOTHING RETRIES, deliberately, and no bound is claimed: "the
+         * estimate stays reserved" is true of the first state only. Detection is the counter and one attributable
+         * line a minute - which say that a reconcile failed, never by how much a balance is wrong; a balance is
+         * re-derived from the ledger, not from this counter. Recovery needs a durable, idempotent record of the
+         * delta: docs/project/design/budget-reconcile-recovery.md (a production blocker until implemented).
          */
         public void reconcile(long actualTokens, BigDecimal actualCost) {
             if (!done.compareAndSet(false, true)) {
@@ -359,9 +361,10 @@ public class LimitRuleEngine {
                         reservedMicros += c.reservedMicros;
                         rules.append(rules.isEmpty() ? "" : ",").append(c.ruleKey);
                     }
-                    log.warn("limit reconcile failed: {} cost rule(s) [{}] keep their reservation of {} micros against an "
-                                    + "actual {} micros ({} tokens) until the window ends or the balance is attested; not "
-                                    + "retried (the adjustment may already be applied): {}: {}{}",
+                    log.warn("limit reconcile failed: {} cost rule(s) [{}] reserved {} micros against an actual {} micros "
+                                    + "({} tokens); the counter state is UNKNOWN (not applied, applied without acknowledgement, "
+                                    + "or partially applied) and is not retried; re-derive the balance from the ledger, not "
+                                    + "from this line: {}: {}{}",
                             costs.size(), rules, reservedMicros, actualCost == null ? 0 : toMicros(actualCost),
                             actualTokens, t.getClass().getName(), t.getMessage(), suffix);
                 }

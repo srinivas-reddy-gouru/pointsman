@@ -252,6 +252,82 @@ class SoakGatesTest {
         assertOnlyThisGateFailed(report(100, end, 100 * MIB, 100 * MIB, 110 * MIB, 110 * MIB), "stability");
     }
 
+    /** The same sample with the named columns unread (NA), as a scrape that lacked them is retained. */
+    static String withNA(String line, String... columns) {
+        String[] header = SoakScenario.PROM_HEADER.split(",", -1);
+        String[] row = line.split(",", -1);
+        for (String c : columns) for (int i = 0; i < header.length; i++) if (header[i].equals(c)) row[i] = "NA";
+        return String.join(",", row);
+    }
+
+    /** A series of {@code n} samples per replica in which the given column is NA on replica A for the given
+     *  sample indexes; everything else healthy. */
+    static java.util.List<String> seriesWithGaps(long t0, int n, String column, java.util.Set<Integer> gapsOnA) {
+        java.util.List<String> s = new java.util.ArrayList<>();
+        s.add(SoakScenario.PROM_HEADER);
+        for (int i = 0; i < n; i++) {
+            long t = t0 + i * 15_000L;
+            String a = sample(A, t, 200 * MIB, 100 + i, 1000 + i * 10, 600 + i * 15, Long.toString(CEILING), "0", "0", "0");
+            s.add(gapsOnA.contains(i) ? withNA(a, column) : a);
+            s.add(sample(B, t, 190 * MIB, 90 + i, 900 + i * 10, 600 + i * 15, Long.toString(CEILING), "0", "0", "0"));
+        }
+        return s;
+    }
+
+    @Test
+    void uptimeGcCountOrJournalDeliveriesUnreadThroughTheWindowFail() {
+        // Before 18 September these three could be NA in every sample and the gate passed: a null reading was
+        // skipped, so a replica that was never observed read as one that never restarted.
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        for (String[] column : new String[][] {
+                {"process_uptime_s", "uptime"}, {"gc_pause_count", "GC count"}, {"journal_delivered", "journal deliveries"}}) {
+            java.util.List<String> s = seriesWithGaps(t0, 4, column[0], java.util.Set.of(0, 1, 2, 3));
+            assertThat(SoakScenario.stabilityFailure(s, t0)).as(column[0] + " never read")
+                    .contains(A + ": " + column[1] + " never observed in the window").doesNotContain(B + ":");
+        }
+        assertThat(SoakScenario.stabilityFailure(healthySeries(t0), t0)).as("the positive control").isNull();
+    }
+
+    @Test
+    void sparseReadingsBelowTheObservationShareFail() {
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        java.util.List<String> sparse = seriesWithGaps(t0, 10, "process_uptime_s", java.util.Set.of(1, 4, 7));   // 7 of 10
+        assertThat(SoakScenario.stabilityFailure(sparse, t0))
+                .contains(A + ": uptime observed in 7 of 10 samples, below 90%");
+        java.util.List<String> oneGap = seriesWithGaps(t0, 10, "process_uptime_s", java.util.Set.of(4));       // 9 of 10
+        assertThat(SoakScenario.stabilityFailure(oneGap, t0)).as("at the share, a single missed scrape is tolerated").isNull();
+        java.util.List<String> counterSparse = seriesWithGaps(t0, 10, "limits_reconcile_errors", java.util.Set.of(3, 5, 6, 8));
+        assertThat(SoakScenario.stabilityFailure(counterSparse, t0))
+                .contains(A + ": pointsman_limits_engine_errors_total{stage=\"reconcile\"} observed in 6 of 10 samples");
+    }
+
+    @Test
+    void aFailureCounterFirstSeenLateHasNoBaseline() {
+        // NA for the first half of the window, then 0: the delta 0 -> 0 says nothing about the first half.
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        java.util.List<String> late = seriesWithGaps(t0, 40, "journal_replay_failures", java.util.Set.of(0, 1, 2, 3));   // 36 of 40 = 90%
+        assertThat(SoakScenario.stabilityFailure(late, t0))
+                .contains(A + ": gateway_usage_journal_replay_failures_total has no baseline in the first 3 samples of the window (first observed at sample 5)");
+        java.util.List<String> early = seriesWithGaps(t0, 40, "journal_replay_failures", java.util.Set.of(1, 2, 3, 4));   // sample 1 present
+        assertThat(SoakScenario.stabilityFailure(early, t0)).as("a baseline at the window start is enough").isNull();
+    }
+
+    @Test
+    void aFailureCounterThatFellInsideTheWindowIsAResetNotAQuietWindow() {
+        long t0 = Instant.now().minusSeconds(WINDOW).toEpochMilli();
+        java.util.List<String> s = new java.util.ArrayList<>();
+        s.add(SoakScenario.PROM_HEADER);
+        String[] settlement = {"5", "5", "0", "0"};   // a replica restarted with a fresh registry, or the counter was re-created
+        for (int i = 0; i < 4; i++) {
+            long t = t0 + i * 15_000L;
+            s.add(sample(A, t, 200 * MIB, 100 + i, 1000 + i, 600 + i, Long.toString(CEILING), "0", "0", settlement[i]));
+            s.add(sample(B, t, 190 * MIB, 90 + i, 900 + i, 600 + i, Long.toString(CEILING), "0", "0", "0"));
+        }
+        assertThat(SoakScenario.stabilityFailure(s, t0))
+                .contains(A + ": a counter reset inside the window (gateway_stream_settlement_failures_total fell 5 -> 0)")
+                .doesNotContain("rose by");
+    }
+
     @Test
     void samplesBeforeTheMeasuredWindowDoNotCountAgainstIt() {
         // Warmup activates budgets and may legitimately count failures; the window starts at soakStart.
