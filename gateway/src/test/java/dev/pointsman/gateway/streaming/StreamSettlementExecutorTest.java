@@ -3,6 +3,7 @@ package dev.pointsman.gateway.streaming;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -128,6 +129,82 @@ class StreamSettlementExecutorTest {
         executor.stop();
         assertThat(executor.abandonedAtShutdown()).as("the open request is reported, not forgotten").isEqualTo(1);
         accepted.close();
+    }
+
+    // ── A REFUSED SUBMISSION IS THE ONLY FALLBACK. The first version caught RejectedExecutionException around
+    //    submission AND execution, so a settlement that threw it after a side effect was rerun on the fallback
+    //    thread: two ledger writes for one request. Each of these counts executions. ──
+
+    @Test
+    void aRejectedSubmissionRunsTheSettlementExactlyOnceOnTheFallback() {
+        StreamSettlementExecutor executor = new StreamSettlementExecutor(100);
+        executor.start();
+        executor.stop();   // closed to new submissions
+        java.util.concurrent.atomic.AtomicInteger executions = new java.util.concurrent.atomic.AtomicInteger();
+        executor.settle(executions::incrementAndGet);
+        assertThat(executions.get()).isEqualTo(1);
+        assertThat(executor.lateSettlements()).isEqualTo(1);
+    }
+
+    @Test
+    void aRunningSettlementThrowingRejectedExecutionRunsOnceAndPropagates() {
+        StreamSettlementExecutor executor = new StreamSettlementExecutor(1_000);
+        executor.start();
+        java.util.concurrent.atomic.AtomicInteger executions = new java.util.concurrent.atomic.AtomicInteger();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.settle(() -> {
+            executions.incrementAndGet();   // the side effect, e.g. a ledger write
+            throw new RejectedExecutionException("thrown by the settlement itself, not by the executor");
+        })).isInstanceOf(RejectedExecutionException.class).hasMessageContaining("by the settlement itself");
+        assertThat(executions.get()).as("ran once; not rerun as if the submission had been refused").isEqualTo(1);
+        assertThat(executor.lateSettlements()).as("not counted as a late submission").isZero();
+        assertThat(executor.inFlight()).isZero();
+    }
+
+    @Test
+    void anyOtherSettlementFailureRunsOnceAndPropagates() {
+        StreamSettlementExecutor executor = new StreamSettlementExecutor(1_000);
+        executor.start();
+        java.util.concurrent.atomic.AtomicInteger executions = new java.util.concurrent.atomic.AtomicInteger();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.settle(() -> {
+            executions.incrementAndGet();
+            throw new IllegalArgumentException("ledger refused");
+        })).isInstanceOf(IllegalArgumentException.class).hasMessage("ledger refused");
+        assertThat(executions.get()).isEqualTo(1);
+        assertThat(executor.lateSettlements()).isZero();
+    }
+
+    @Test
+    void aFailingSettlementStillClosesItsTicketAndKeepsTheCallersInterrupt() throws Exception {
+        StreamSettlementExecutor executor = new StreamSettlementExecutor(1_000);
+        executor.start();
+        StreamSettlementExecutor.Ticket accepted = executor.accept();
+        accepted.handOffToStream();
+        java.util.concurrent.atomic.AtomicInteger executions = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicBoolean interruptKept = new AtomicBoolean();
+        AtomicReferenceHolder<Throwable> failure = new AtomicReferenceHolder<>();
+        Thread caller = Thread.ofVirtual().start(() -> {
+            Thread.currentThread().interrupt();   // the client's disconnect interrupts the caller
+            try {
+                executor.settle(accepted, () -> {
+                    executions.incrementAndGet();
+                    throw new RejectedExecutionException("from inside");
+                });
+            } catch (RuntimeException e) {
+                failure.value = e;
+            }
+            interruptKept.set(Thread.currentThread().isInterrupted());
+        });
+        caller.join(5_000);
+        assertThat(executions.get()).isEqualTo(1);
+        assertThat(failure.value).isInstanceOf(RejectedExecutionException.class);
+        assertThat(interruptKept).as("the caller's interrupt is restored after the settlement").isTrue();
+        assertThat(executor.outstanding()).as("the ticket is closed whatever the settlement did").isZero();
+        assertThat(executor.inFlight()).isZero();
+    }
+
+    /** A plain holder: the test wants the exception, not an assertion inside another thread. */
+    static final class AtomicReferenceHolder<T> {
+        volatile T value;
     }
 
     @Test

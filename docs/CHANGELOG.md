@@ -25,9 +25,13 @@ in-flight requests finish, and the stream-settlement executor stops AFTER the we
 settlement of a request that finished during the drain would have been rejected; proven against Boot's live
 lifecycle beans and by a SIGTERM drill with open streams). It waits - bounded by
 `pointsman.streaming.settlement-shutdown-wait-ms` (30 s) - for settlements still running; one submitted while it
-closes still runs, on its own thread. A settlement cut off past the bound is reported with what recovery can do: the
-request's dispatch intent lets boot recovery settle it as INTERRUPTED at its ESTIMATE, and a final charge the stream had
-already observed is not carried by that path.
+closes still runs, on its own thread. A settlement cut off past the bound is reported with what recovery can do: boot recovery turns the request's
+intent on disk into one 503 `accounting_interrupted` row with UNKNOWN usage and zero cost; the final charge is not
+recovered, and the budget reservation stays on the counter until its window ends (corrected 18 September: the earlier
+text claimed an "INTERRUPTED row at the estimate", which recovery does not write).
+
+A settlement that itself throws `RejectedExecutionException` is no longer rerun: the fallback thread is taken only
+when the executor refused the submission, so a settlement runs exactly once whatever it throws.
 
 The container's error dispatch of an aborted request is no longer denied by the data-plane security chain (KI-8): a
 client that disconnected produced two `ERROR` log lines per request with no security value. Only the two shapes the

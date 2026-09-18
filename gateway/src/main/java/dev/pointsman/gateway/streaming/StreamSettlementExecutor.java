@@ -42,9 +42,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * between this bean's final check and its executor closing is not rejected: it runs on a fresh thread that nothing
  * interrupts, and is counted ({@link #lateSettlements()}). Work still open when the bounded wait
  * ({@code pointsman.streaming.settlement-shutdown-wait-ms}) expires is reported and counted
- * ({@link #abandonedAtShutdown()}); the report says what recovery can and cannot do for it: the request's dispatch
- * intent is on disk, so boot recovery settles it as INTERRUPTED at its ESTIMATE, and a final charge the stream had
- * already observed is NOT carried by that path.
+ * ({@link #abandonedAtShutdown()}); the report says what recovery can and cannot do for it: the request's intent is
+ * on disk, and boot recovery turns it into ONE 503 {@code accounting_interrupted} row with UNKNOWN usage and zero
+ * cost - it does not recover the final charge, and the budget reservation stays on the counter until its window
+ * ends (UsageJournal.beginRequest, the recovery design).
  */
 @Component
 public class StreamSettlementExecutor implements SmartLifecycle {
@@ -115,14 +116,19 @@ public class StreamSettlementExecutor implements SmartLifecycle {
     public void settle(Runnable settlement) {
         inFlight.incrementAndGet();
         try {
+            java.util.concurrent.Future<?> running;
             try {
-                UninterruptibleSettlement.run(threads, settlement);
+                running = UninterruptibleSettlement.submit(threads, settlement);
             } catch (RejectedExecutionException closedMeanwhile) {
+                // Only a refused SUBMISSION takes the fallback: nothing has run yet. A settlement that itself throws
+                // this exception surfaces from await() below and propagates - it ran once, and is not rerun.
                 late.incrementAndGet();
                 log.warn("stream settlement submitted after the settlement executor closed; running it on its own thread"
                         + " (late settlements so far: {})", late.get());
                 runOnOwnThread(settlement);
+                return;
             }
+            UninterruptibleSettlement.await(running);
         } finally {
             inFlight.decrementAndGet();
         }
@@ -195,9 +201,9 @@ public class StreamSettlementExecutor implements SmartLifecycle {
         if (left > 0 || open > 0) {
             abandoned.addAndGet(Math.max(left, open));
             log.error("shutdown: {} accepted request(s) still open and {} settlement(s) still running after {} ms."
-                    + " Each request's dispatch intent is on disk, so boot recovery settles it as INTERRUPTED at its"
-                    + " ESTIMATE; a final charge the stream had already observed is NOT preserved by that path and"
-                    + " must be reconciled from the ledger.", open, left, shutdownWaitMillis);
+                    + " Their intents are on disk: boot recovery records each as a 503 accounting_interrupted row with"
+                    + " UNKNOWN usage and zero cost; the final charge is NOT recovered and the budget reservation stays"
+                    + " on the counter until its window ends.", open, left, shutdownWaitMillis);
         } else {
             log.info("shutdown: every accepted request settled and every stream settlement in flight completed"
                     + " (late settlements: {})", late.get());

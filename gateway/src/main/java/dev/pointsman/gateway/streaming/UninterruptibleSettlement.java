@@ -19,8 +19,23 @@ import java.util.concurrent.Future;
  */
 public final class UninterruptibleSettlement {
 
+    /** Submits and waits; see {@link #submit} and {@link #await}. */
     public static void run(ExecutorService settlementThreads, Runnable settlement) {
-        Future<?> running = settlementThreads.submit(settlement);
+        await(submit(settlementThreads, settlement));
+    }
+
+    /**
+     * Submission alone. A {@link java.util.concurrent.RejectedExecutionException} thrown HERE means the executor
+     * refused the work and nothing ran; the same exception thrown by the settlement itself surfaces from
+     * {@link #await}, where a caller must not mistake it for a refusal (the first version caught both around one
+     * call and ran a settlement twice - once as the "rejected" submission, once on a fallback thread).
+     */
+    public static Future<?> submit(ExecutorService settlementThreads, Runnable settlement) {
+        return settlementThreads.submit(settlement);
+    }
+
+    /** Waits for a submitted settlement without letting the caller's interrupt cut the wait short. */
+    public static void await(Future<?> running) {
         boolean interrupted = false;
         try {
             while (true) {
