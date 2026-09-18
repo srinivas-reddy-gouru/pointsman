@@ -15,6 +15,11 @@
 # both runs; Postgres CPU computed over the gateway's measured window only). What it does not: the request-path
 # latency with the write IN LINE - slice S2.
 # Usage: EVIDENCE=<root> ./run-manifest-benchmark.sh    (knobs: RPS 200, MINUTES 10, WARMUP_MIN 8, SEED_ROWS 4400000)
+# IN_LINE=1 (slice S2): the manifest run starts its GATEWAYS with POINTSMAN_BUDGET_MANIFEST_ENABLED=true, so the
+# gateway itself writes the manifest in line with admission and settlement; no harness load runs. A sampler reads the
+# gateways' manifest timers (/actuator/prometheus, percentiles) and the table's state counts every 30 s through the
+# measured window into manifest/harness/inline-samples.txt; the gate then requires the soak PASS, samples present, and
+# SETTLED rows >= 99 percent of the measured requests times the caps.
 # Self-test (gate-selftest.sh): BENCH_STUBS=<file> sources stubs for run_soak, seed_cmd, load_cmd and the window wait.
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -36,9 +41,21 @@ fail() { verdict_word=FAIL; verdict_rc=$1; verdict_reason="$2"; say "FAILED: $2"
 trap 'finish' EXIT
 trap 'exit 130' INT TERM
 
-run_soak() {   # run_soak <dir>   -> run-soak.sh's TERMINAL line decides
+IN_LINE="${IN_LINE:-0}"
+run_soak() {   # run_soak <dir> [extra gateway env]  -> run-soak.sh's TERMINAL line decides
   EVIDENCE="$1" RPS="$RPS" WARMUP_MIN="$WARMUP_MIN" SOAK_MIN="$MINUTES" PROJECT=soak SOAK_MIX="$MIX" \
-    RECONCILE_MAX_ROWS=2000000 RECONCILE_HEAP=6g flock -n "$LOCK" ./run-soak.sh > "$1/driver.log" 2>&1
+    GATEWAY_EXTRA_ENV="${2:-}" RECONCILE_MAX_ROWS=2000000 RECONCILE_HEAP=6g flock -n "$LOCK" ./run-soak.sh > "$1/driver.log" 2>&1
+}
+# In-line sampler: the gateways' manifest timers and the manifest table's state counts, every 30 s until the window ends.
+inline_sampler() {   # inline_sampler <out file> <window start epoch ms>
+  local end=$(( $2 / 1000 + MINUTES * 60 + 5 ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    { echo "== $(stamp)"
+      for port in 8080 8081; do curl -fsS "http://localhost:$port/actuator/prometheus" 2>/dev/null | grep '^pointsman_budget_manifest' | sed "s/^/$port /"; done
+      docker exec soak-postgres-1 psql -U postgres -d pointsman -qAt -c "select state, count(*) from counter_reservation where instance_id <> 'seed' group by state order by state" 2>/dev/null | sed 's/^/rows /'
+    } >> "$1"
+    sleep 30
+  done
 }
 seed_cmd() { OUT="$1" taskset -c 0-2 mvn -q --no-transfer-progress exec:java -Dexec.mainClass=dev.pointsman.loadtest.ManifestBenchmark -Dexec.args="seed $SEED_ROWS" < /dev/null; }
 load_cmd() { OUT="$1" RPS="$RPS" MINUTES="$MINUTES" taskset -c 0-2 mvn -q --no-transfer-progress exec:java -Dexec.mainClass=dev.pointsman.loadtest.ManifestBenchmark -Dexec.args="load $2" < /dev/null; }
@@ -71,24 +88,42 @@ sleep "${BETWEEN_S:-30}"
 # ── with the manifest load ──
 M="$ROOT/manifest"; mkdir -p "$M/harness"; echo "$M" > "$CURRENT_RUN_FILE"
 say "manifest START"
-run_soak "$M" & soak_pid=$!
+[ "$IN_LINE" = 1 ] && say "IN-LINE mode: gateways start with POINTSMAN_BUDGET_MANIFEST_ENABLED=true; no harness load"
+run_soak "$M" "$([ "$IN_LINE" = 1 ] && echo POINTSMAN_BUDGET_MANIFEST_ENABLED=true)" & soak_pid=$!
 for _ in $(seq 1 "${STORES_WAIT_TRIES:-120}"); do grep -q '^SOAK ' "$M/status" 2>/dev/null && break; kill -0 $soak_pid 2>/dev/null || break; sleep "${POLL_S:-5}"; done
 grep -q '^SOAK ' "$M/status" 2>/dev/null || { wait $soak_pid; fail 45 "the manifest soak never reached its load phase: $(terminal_of "$M")"; }
 say "seeding $SEED_ROWS rows during the warmup"
+# (in-line mode: the gateways were started with the flag and created the tables; the seed finds them and fills them)
 if ! seed_cmd "$M/harness" > "$M/harness/seed.log" 2>&1; then wait $soak_pid; fail 42 "seed failed (see manifest/harness/seed.log)"; fi
 say "seed: $(grep -m1 'seeded' "$M/harness/manifest-benchmark.txt" 2>/dev/null | cut -c1-200)"
 # The measurement barrier: the soak log's own window line, waited for with a bound, never assumed.
 ws=""
 for _ in $(seq 1 "${WINDOW_WAIT_TRIES:-300}"); do ws="$(window_start_ms "$M")"; [ -n "$ws" ] && break; kill -0 $soak_pid 2>/dev/null || break; sleep "${POLL_S:-2}"; done
 [ -n "$ws" ] || { wait $soak_pid; fail 43 "the gateway's measured window never began (soak: $(terminal_of "$M"))"; }
-say "measured window began at $(date -u -d "@$(( ws / 1000 ))" +%FT%TZ); harness load START aligned to it"
-load_cmd "$M/harness" "$ws" > "$M/harness/load.log" 2>&1; lrc=$?
-say "harness load END rc=$lrc: $(grep -m1 '^\[load.*TERMINAL' "$M/harness/manifest-benchmark.txt" 2>/dev/null | sed -E 's/^\[[^]]*\] //' | cut -c1-200)"
+say "measured window began at $(date -u -d "@$(( ws / 1000 ))" +%FT%TZ); $([ "$IN_LINE" = 1 ] && echo "in-line sampler START" || echo "harness load START aligned to it")"
+if [ "$IN_LINE" = 1 ]; then
+  inline_sampler "$M/harness/inline-samples.txt" "$ws"; lrc=0
+  grep -q "pointsman_budget_manifest_seconds" "$M/harness/inline-samples.txt" 2>/dev/null || lrc=44
+  say "in-line sampler END rc=$lrc ($(grep -c '^==' "$M/harness/inline-samples.txt" 2>/dev/null) samples)"
+else
+  load_cmd "$M/harness" "$ws" > "$M/harness/load.log" 2>&1; lrc=$?
+  say "harness load END rc=$lrc: $(grep -m1 '^\[load.*TERMINAL' "$M/harness/manifest-benchmark.txt" 2>/dev/null | sed -E 's/^\[[^]]*\] //' | cut -c1-200)"
+fi
 wait $soak_pid
 mt="$(terminal_of "$M")"; say "manifest END: ${mt:-no terminal line}"
-[ "$lrc" = 0 ] || fail 44 "the harness load did not pass (rc=$lrc)"
+[ "$lrc" = 0 ] || fail 44 "$([ "$IN_LINE" = 1 ] && echo "the in-line sampler saw no manifest timers" || echo "the harness load did not pass (rc=$lrc)")"
 case "$mt" in "TERMINAL PASS"*) ;; *) fail 45 "the manifest soak did not pass: ${mt:-no terminal line}" ;; esac
 result_lines "$M" | tee -a "$STATUS"; pg_cpu_window "$M" "$ws" | tee -a "$STATUS"
-grep -E "PREPARE tx|SETTLE  tx|ACK     tx|COMBINED|pool wait|sizes|window|SQL differences" "$M/harness/manifest-benchmark.txt" | tee -a "$STATUS"
+if [ "$IN_LINE" = 1 ]; then
+  # The last sample: timers (count, sum, quantiles) per gateway and the rows by state; the gate on settled rows.
+  last=$(grep -n '^==' "$M/harness/inline-samples.txt" | tail -1 | cut -d: -f1)
+  sed -n "${last},\$p" "$M/harness/inline-samples.txt" | grep -E 'quantile|_count|^rows' | tee -a "$STATUS"
+  measured=$(awk '/SOAK RESULT/,0' "$M/soak.log" | grep -m1 'load: expected' | sed -E 's/.*completed=([0-9]+).*/\1/')
+  settled=$(sed -n "${last},\$p" "$M/harness/inline-samples.txt" | grep '^rows SETTLED' | cut -d'|' -f2)
+  say "in-line: measured requests $measured, SETTLED manifest rows ${settled:-0} (warmup and measured, all cost caps)"
+  [ "${settled:-0}" -ge $(( measured * 99 / 100 )) ] || fail 44 "SETTLED manifest rows ${settled:-0} below 99% of measured requests $measured"
+else
+  grep -E "PREPARE tx|SETTLE  tx|ACK     tx|COMBINED|pool wait|sizes|window|SQL differences" "$M/harness/manifest-benchmark.txt" | tee -a "$STATUS"
+fi
 verdict_word=PASS; verdict_rc=0; verdict_reason="baseline and manifest runs passed; harness load passed"
 exit 0

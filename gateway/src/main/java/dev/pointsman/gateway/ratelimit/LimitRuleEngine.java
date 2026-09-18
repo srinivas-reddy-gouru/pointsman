@@ -124,6 +124,13 @@ public class LimitRuleEngine {
     private final ModelRuleRefusalMemory refusalMemory;
     private final BudgetTrustStore trustStore;
     private final BudgetEpochActivator activator;
+    /** Slice S2 measurement prototype (flag off by default): the durable reservation manifest, written in line. */
+    private volatile ReservationManifest manifest;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setReservationManifest(ReservationManifest manifest) {
+        this.manifest = manifest;
+    }
     private volatile RedisScript<Long> costScript;
     private volatile RedisScript<Long> haltSetScript;
     private volatile RedisScript<Long> haltCheckScript;
@@ -175,6 +182,10 @@ public class LimitRuleEngine {
         private final List<Tracked> requests = new ArrayList<>(4);
         private final List<Tracked> tokens = new ArrayList<>(4);
         private final List<TrackedCost> costs = new ArrayList<>(4);
+        /** Slice S2 (flag): the manifest rows this count wrote, settled before any counter adjustment. */
+        List<java.util.UUID> manifestIds;
+        List<ReservationManifest.Entry> manifestEntries;
+        String manifestTag;
         private final AtomicBoolean done = new AtomicBoolean();
         private String wouldRefuse;
         private boolean storeErrored;
@@ -333,6 +344,14 @@ public class LimitRuleEngine {
                 return;
             }
             try {
+                // Slice S2 (flag): S1 SETTLE - the charges and the SETTLED transition are durable BEFORE any counter is
+                // touched (design section 6a); a settlement to zero before dispatch is a RELEASE, not a charge.
+                ReservationManifest m = manifest;
+                if (m != null && manifestIds != null) {
+                    long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
+                    long generation = manifestEntries.isEmpty() ? 0 : manifestEntries.get(0).generation();
+                    m.settle(manifestIds, manifestTag, actualMicros, generation, manifestEntries);
+                }
                 RateLimitStrategy tokenBucket = tokenBucket();
                 if (tokenBucket != null) {
                     for (Tracked t : tokens) {
@@ -527,12 +546,38 @@ public class LimitRuleEngine {
                 }
             }
             count.resolutionComplete = true;   // every applicable counter is known before the store is touched
+            // Slice S2 (flag): R1 PREPARE before the reserve script; R3 the transition after it, before any dispatch.
+            ReservationManifest m = manifest;
+            if (m != null && m.enabled() && !count.costs.isEmpty()) {
+                count.manifestTag = count.costs.get(0).tag;
+                count.manifestEntries = manifestEntries(count, estimatedCost);
+                count.manifestIds = m.prepare(dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId(),
+                        count.manifestTag, count.manifestEntries);
+            }
             reserveOnce(executor, count);
+            if (m != null && count.manifestIds != null) {
+                m.transition(count.manifestIds, count.decided() || count.fenced != null
+                        ? ReservationManifest.Transition.REFUSED : ReservationManifest.Transition.ADMITTED);
+            }
         } catch (Throwable t) {
             count.storeErrored = true;   // no verdict: rate fails open, budget fails closed on enforcingCostCaps
             meters.counter(ERRORS, "stage", "attempt").increment();
         }
         return count;
+    }
+
+    /** The manifest rows for a count's cost counters, from what is known BEFORE the reserve script runs: the
+     *  estimate as the reserved amount, the same as the upper bound until D2's proven bound exists, and the tag's
+     *  trusted generation (0 when the tag is not yet trusted - the reserve then refuses and the rows are REFUSED). */
+    private List<ReservationManifest.Entry> manifestEntries(Count count, BigDecimal estimatedCost) {
+        long micros = estimatedCost == null ? 0 : toMicros(estimatedCost);
+        long generation = trustStore.trusted(count.manifestTag).map(BudgetTrustStore.Trust::generation).orElse(0L);
+        List<ReservationManifest.Entry> entries = new ArrayList<>(count.costs.size());
+        for (TrackedCost c : count.costs) {
+            entries.add(new ReservationManifest.Entry(java.util.UUID.randomUUID(), c.ruleKey, c.ruleId, c.bucket.id(),
+                    c.bucket.start(), c.bucket.end(), micros, micros, generation));
+        }
+        return entries;
     }
 
     /**

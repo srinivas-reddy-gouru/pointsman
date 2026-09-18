@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -1202,5 +1203,65 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         count.reconcile(0, new BigDecimal("0.1"));
         assertThat(plainValue(costRuleKey(monthly)))
                 .as("no blind retry: a retry here would subtract the delta a second time").isEqualTo(100_000);
+    }
+
+    // ── Slice S2 (flag): the manifest is written in the design's order, and only when enabled ──
+
+    /** A recording double: nothing touches a database; the order of calls is the assertion. */
+    static final class RecordingManifest extends ReservationManifest {
+        final List<String> calls = new ArrayList<>();
+        final boolean on;
+        RecordingManifest(boolean on) { super(new SimpleMeterRegistry()); this.on = on; }
+        @Override public boolean enabled() { return on; }
+        @Override public List<java.util.UUID> prepare(java.util.UUID requestId, String tag, List<Entry> entries) {
+            calls.add("prepare:" + entries.size() + ":" + entries.get(0).reservedMicros());
+            return entries.stream().map(Entry::counterReservationId).toList();
+        }
+        @Override public void transition(List<java.util.UUID> ids, Transition to) { calls.add("transition:" + to); }
+        @Override public void settle(List<java.util.UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries) {
+            calls.add("settle:" + actualMicros);
+        }
+    }
+
+    @Test
+    void withTheFlagOffTheManifestIsNeverCalled() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        RecordingManifest off = new RecordingManifest(false);
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.setReservationManifest(off);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.wouldRefuse()).isNull();
+        count.reconcile(0, new BigDecimal("0.000035"));
+        assertThat(off.calls).isEmpty();
+    }
+
+    @Test
+    void withTheFlagOnTheManifestIsPreparedBeforeTheReserveTransitionedAfterItAndSettledBeforeAnyAdjustment() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.setReservationManifest(on);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.wouldRefuse()).isNull();
+        assertThat(on.calls).as("PREPARE with the estimate in micros, then the transition").hasSize(2);
+        assertThat(on.calls.get(0)).isEqualTo("prepare:1:900000");
+        assertThat(on.calls.get(1)).isEqualTo("transition:ADMITTED");
+        count.reconcile(0, new BigDecimal("0.000035"));
+        assertThat(on.calls).hasSize(3);
+        assertThat(on.calls.get(2)).as("SETTLE with the actual, before any counter adjustment").isEqualTo("settle:35");
+    }
+
+    @Test
+    void withTheFlagOnARefusedReserveIsRecordedRefused() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.setReservationManifest(on);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("1.5"));   // over the 1.0 budget
+        assertThat(count.wouldRefuse()).isEqualTo("budget:org");
+        assertThat(on.calls).containsExactly("prepare:1:1500000", "transition:REFUSED");
     }
 }

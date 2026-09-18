@@ -99,6 +99,12 @@ fi
 if [ -n "${CACHE_MAX_DOCUMENTS:-}" ]; then
   COMMON_ENV+=(POINTSMAN_CACHE_L2_MAX_DOCUMENTS="$CACHE_MAX_DOCUMENTS")
 fi
+# Extra gateway settings for one qualification run (space-separated KEY=VALUE), recorded in the log so the arm
+# says what it ran with; e.g. GATEWAY_EXTRA_ENV="POINTSMAN_BUDGET_MANIFEST_ENABLED=true" for the slice-S2 measurement.
+if [ -n "${GATEWAY_EXTRA_ENV:-}" ]; then
+  for kv in $GATEWAY_EXTRA_ENV; do COMMON_ENV+=("$kv"); done
+  echo "-- extra gateway env: $GATEWAY_EXTRA_ENV --"
+fi
 
 # The combination that cannot boot, refused where it is readable rather than 90 seconds later in a
 # health-check timeout. Redis off with the memory vector backend is a legitimate pairing and is
