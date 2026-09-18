@@ -6,6 +6,22 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
+### Reservation manifest (behind `pointsman.budget.manifest.enabled`, default off) - lifecycle, settlement, gate (18 September)
+
+- The manifest records what admission actually did on every path: REFUSED, UNKNOWN (never settled), RELEASED for
+  a genuine pre-dispatch release, ADMITTED before any dispatch after a throttle hold, each with the generation the
+  reserve was made in. A refusal's cleanup manufactures no settlement, no charge and no OWED refund. A SETTLE failure
+  is counted on its own stage and never skips the counter adjustment.
+- SETTLE is idempotent on a caller-supplied event id (charges `on conflict do nothing`, the SETTLED update guarded),
+  so a replay after a rolled-back transaction or a lost commit acknowledgement lands the same rows once; a rolled-back
+  SETTLE leaves no charge and no OWED (design section 6b, the S3/U2 protocol).
+- The reconcile-delta prototype (revision 5) reads PTTL before its first mutation and guards every command after
+  the marker with removal on failure, including the expiry write; a duplicate is detected before the prospective
+  arithmetic, so an applied adjustment at the domain edge replays as `duplicate`, not as out of domain.
+- The in-line benchmark's coverage gate is replaced by `manifest-coverage-check.py`, an identity-level check over
+  the post-drain capture; six negative fixtures in `gate-selftest.sh` must each fail it. The first run's "425,454
+  SETTLED rows" is relabelled a pre-end sample; its latency figures are preliminary until the rerun.
+
 Operator-visible. Two failures that could only be seen as a counter now log one attributable line a minute, with the
 count of what was suppressed: a usage-journal replay that keeps failing names the record file and the exception (a
 permanently failing replay previously needed a diagnostic build to explain), and a budget reconcile that fails names
