@@ -80,9 +80,12 @@ class ReservationManifestTest {
         List<UUID> ids = on.prepare(request, "t1", entries);
         assertThat(ids).hasSize(2);
         assertThat(states(ids)).containsOnly("PREPARED");
-        on.transition(ids, ReservationManifest.Transition.ADMITTED);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 4);   // the reserve resolved a newer generation than PREPARE saw
         assertThat(states(ids)).containsOnly("ADMITTED");
-        on.settle(ids, "t1", 35, 3, entries);
+        assertThat(jdbc.queryForList("select distinct generation from counter_reservation where request_id = ?", Long.class, request))
+                .as("the transition records the generation the reserve was really made in").containsExactly(4L);
+        UUID event = UUID.randomUUID();
+        on.settle(ids, "t1", 35, 4, entries, event);
         assertThat(states(ids)).containsOnly("SETTLED");
         List<Map<String, Object>> rows = jdbc.queryForList("select settled_micros, evidence_seq, apply_state from counter_reservation where request_id = ?", request);
         assertThat(rows).hasSize(2).allSatisfy(r -> {
@@ -93,17 +96,42 @@ class ReservationManifestTest {
         assertThat(jdbc.queryForObject("select count(*) from usage_charges where counter_reservation_id in (?, ?)", Long.class, ids.get(0), ids.get(1))).isEqualTo(2);
         assertThat(jdbc.queryForObject("select count(distinct event_id) from usage_charges where counter_reservation_id in (?, ?)", Long.class, ids.get(0), ids.get(1)))
                 .as("one settlement event for both charges").isEqualTo(1);
+        // S3's replay: the same settlement re-run after a lost commit acknowledgement lands nothing twice.
+        on.settle(ids, "t1", 35, 4, entries, event);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where counter_reservation_id in (?, ?)", Long.class, ids.get(0), ids.get(1))).isEqualTo(2);
+        assertThat(jdbc.queryForList("select evidence_seq from counter_reservation where request_id = ? order by evidence_seq", Long.class, request))
+                .as("the SETTLED rows keep their first evidence sequence").hasSize(2);
+    }
+
+    @Test
+    void aRolledBackSettleLeavesNoChargeAndNoOwedOperation() {
+        // What survives a failed S1 is not these rows (the design's S3: the journal's settled record is what replays).
+        ReservationManifest on = manifest(true);
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(UUID.randomUUID(), "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        jdbc.execute("alter table counter_reservation add constraint bench_no_settle check (state <> 'SETTLED') not valid");
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> on.settle(ids, "t1", 35, 3, entries, UUID.randomUUID()))
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(jdbc.queryForObject("select count(*) from usage_charges where counter_reservation_id = ?", Long.class, ids.get(0)))
+                    .as("the charge inserted earlier in the same transaction rolled back with it").isZero();
+            assertThat(jdbc.queryForObject("select apply_state from counter_reservation where counter_reservation_id = ?", String.class, ids.get(0))).isNull();
+            assertThat(states(ids)).containsOnly("ADMITTED");
+        } finally {
+            jdbc.execute("alter table counter_reservation drop constraint bench_no_settle");
+        }
     }
 
     @Test
     void aRefusedReserveLeavesTheRowsRefusedAndARefundReleasesThem() {
         ReservationManifest on = manifest(true);
         List<UUID> refused = on.prepare(UUID.randomUUID(), "t1", List.of(entry("{t1}:limitrule:key:2026-09", 500_000, 3)));
-        on.transition(refused, ReservationManifest.Transition.REFUSED);
+        on.transition(refused, ReservationManifest.Transition.REFUSED, 3);
         assertThat(states(refused)).containsOnly("REFUSED");
         List<UUID> released = on.prepare(UUID.randomUUID(), "t1", List.of(entry("{t1}:limitrule:key:2026-09", 500_000, 3)));
-        on.transition(released, ReservationManifest.Transition.ADMITTED);
-        on.transition(released, ReservationManifest.Transition.RELEASED);
+        on.transition(released, ReservationManifest.Transition.ADMITTED, 3);
+        on.transition(released, ReservationManifest.Transition.RELEASED, 3);
         assertThat(states(released)).containsOnly("RELEASED");
     }
 

@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * traffic. The invariant now is MARKER PRESENT <=> VALUE APPLIED, with nothing written at any refusal, and marker
  * buckets that expire on their own.
  */
-@DisplayName("reconcile-delta prototype r4: identity fixed at creation; marker <=> applied; bounded retention")
+@DisplayName("reconcile-delta prototype r5: identity fixed at creation; marker <=> applied at every boundary; bounded retention")
 class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess {
 
     private static final long RESERVED = 1_000_000L;
@@ -311,6 +311,39 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
         assertThat(counterValue()).as("no key trick applies the adjustment twice").isEqualTo(35);
         assertThat(raw.execute(prototype, List.of(counter, bucketKey(counter, created.createdMs(), BUCKET_MS), epoch), created.id(),
                 ACTUAL_DELTA, "1", "0", Long.toString(created.createdMs()), Long.toString(BUCKET_MS))).isEqualTo("bad_parameters");
+    }
+
+    // ── revision 5: every command after the first mutation is guarded; reads included ──
+
+    @Test
+    @DisplayName("REPRODUCTION of the r4 defect, now refused before any write: a user denied PTTL")
+    void aDeniedTtlReadIsRefusedBeforeTheMarkerAndTheReplayAppliesOnce() {
+        aclUser("nopttl", io.lettuce.core.protocol.CommandType.PTTL);
+        assertThat(evalAs("nopttl", ACTUAL_DELTA)).startsWith("ttl_probe_failed:");
+        assertThat(counterValue()).isEqualTo(RESERVED);
+        assertThat(marked()).as("revision 4 left the marker here and the replay read duplicate").isFalse();
+        assertThat(apply(ACTUAL_DELTA)).as("the lost-reply replay under the normal user").isEqualTo("applied");
+        assertThat(counterValue()).isEqualTo(35);
+    }
+
+    @Test
+    void aDeniedExpiryWriteAfterTheMarkerRemovesTheMarkerAndTheReplayAppliesOnce() {
+        aclUser("nopexpire", io.lettuce.core.protocol.CommandType.PEXPIRE);
+        assertThat(evalAs("nopexpire", ACTUAL_DELTA)).startsWith("expire_failed:");
+        assertThat(counterValue()).isEqualTo(RESERVED);
+        assertThat(marked()).as("the marker written before the failed PEXPIRE was removed").isFalse();
+        assertThat(apply(ACTUAL_DELTA)).isEqualTo("applied");
+        assertThat(apply(ACTUAL_DELTA)).isEqualTo("duplicate");
+        assertThat(counterValue()).isEqualTo(35);
+    }
+
+    @Test
+    void anAppliedAdjustmentAtTheDomainEdgeReplaysAsADuplicateNotAsOutOfDomain() {
+        raw.opsForValue().set(counter, "999999999999999");
+        assertThat(apply("1")).isEqualTo("applied");
+        assertThat(raw.opsForValue().get(counter)).isEqualTo("1000000000000000");
+        assertThat(apply("1")).as("the duplicate check precedes the prospective arithmetic").isEqualTo("duplicate");
+        assertThat(raw.opsForValue().get(counter)).isEqualTo("1000000000000000");
     }
 
     // ── retention: buckets expire on their own; boundaries; late replay ──

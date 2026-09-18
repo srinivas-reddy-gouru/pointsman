@@ -18,13 +18,16 @@
 # IN_LINE=1 (slice S2): the manifest run starts its GATEWAYS with POINTSMAN_BUDGET_MANIFEST_ENABLED=true, so the
 # gateway itself writes the manifest in line with admission and settlement; no harness load runs. A sampler reads the
 # gateways' manifest timers (/actuator/prometheus, percentiles) and the table's state counts every 30 s through the
-# measured window into manifest/harness/inline-samples.txt; the gate then requires the soak PASS, samples present, and
-# SETTLED rows >= 99 percent of the measured requests times the caps.
+# measured window into manifest/harness/inline-samples.txt (a PRE-END view: the last sample precedes the drain). The
+# gate is then the soak PASS plus manifest-coverage-check.py over the POST-DRAIN capture: every measured served request
+# joined to its CAPS reservation rows, all SETTLED with exactly one charge each, both replicas present, and a positive
+# settle-timer delta over the window on each replica; its exit code and its COVERAGE PASS line are both required.
+# (The first gate compared a cumulative SETTLED count - warmup rows included, caps omitted - and exercised nothing.)
 # Self-test (gate-selftest.sh): BENCH_STUBS=<file> sources stubs for run_soak, seed_cmd, load_cmd and the window wait.
 set -uo pipefail
 cd "$(dirname "$0")"
 ROOT="${EVIDENCE:?set EVIDENCE}"; RPS="${RPS:-200}"; MINUTES="${MINUTES:-10}"; WARMUP_MIN="${WARMUP_MIN:-8}"
-SEED_ROWS="${SEED_ROWS:-4400000}"; MIX="${MIX:-sync=45,hit=15,sse=20,sse_slow=5,sse_cancel=5,sync_cancel=5,large=5}"
+SEED_ROWS="${SEED_ROWS:-4400000}"; CAPS="${CAPS:-2}"; MIX="${MIX:-sync=45,hit=15,sse=20,sse_slow=5,sse_cancel=5,sync_cancel=5,large=5}"
 LOCK="${BENCH_LOCK:-/var/lock/pointsman-fault.lock}"; CURRENT_RUN_FILE="${CURRENT_RUN_FILE:-/srv/pointsman-testing/CURRENT_RUN}"
 mkdir -p "$ROOT"; STATUS="$ROOT/benchmark-status"
 stamp() { date -u +%FT%TZ; }
@@ -57,6 +60,7 @@ inline_sampler() {   # inline_sampler <out file> <window start epoch ms>
     sleep 30
   done
 }
+coverage_cmd() { python3 ./manifest-coverage-check.py "$1" --caps "$CAPS" --replicas 2; }   # the in-line gate proper
 seed_cmd() { OUT="$1" taskset -c 0-2 mvn -q --no-transfer-progress exec:java -Dexec.mainClass=dev.pointsman.loadtest.ManifestBenchmark -Dexec.args="seed $SEED_ROWS" < /dev/null; }
 load_cmd() { OUT="$1" RPS="$RPS" MINUTES="$MINUTES" taskset -c 0-2 mvn -q --no-transfer-progress exec:java -Dexec.mainClass=dev.pointsman.loadtest.ManifestBenchmark -Dexec.args="load $2" < /dev/null; }
 # The gateway's measured window, from the soak log's own line ("[soak <iso>] soak N min…"): its epoch ms, or nothing.
@@ -118,10 +122,11 @@ if [ "$IN_LINE" = 1 ]; then
   # The last sample: timers (count, sum, quantiles) per gateway and the rows by state; the gate on settled rows.
   last=$(grep -n '^==' "$M/harness/inline-samples.txt" | tail -1 | cut -d: -f1)
   sed -n "${last},\$p" "$M/harness/inline-samples.txt" | grep -E 'quantile|_count|^rows' | tee -a "$STATUS"
-  measured=$(awk '/SOAK RESULT/,0' "$M/soak.log" | grep -m1 'load: expected' | sed -E 's/.*completed=([0-9]+).*/\1/')
-  settled=$(sed -n "${last},\$p" "$M/harness/inline-samples.txt" | grep '^rows SETTLED' | cut -d'|' -f2)
-  say "in-line: measured requests $measured, SETTLED manifest rows ${settled:-0} (warmup and measured, all cost caps)"
-  [ "${settled:-0}" -ge $(( measured * 99 / 100 )) ] || fail 44 "SETTLED manifest rows ${settled:-0} below 99% of measured requests $measured"
+  say "in-line: the rows above are the last PRE-END sample (before the drain), not a reconciled count; the coverage check reads the post-drain capture"
+  coverage_cmd "$M" > "$M/harness/coverage.txt" 2>&1; crc=$?
+  tee -a "$STATUS" < "$M/harness/coverage.txt"
+  { [ "$crc" = 0 ] && grep -q '^COVERAGE PASS$' "$M/harness/coverage.txt"; } \
+    || fail 44 "the identity-level coverage check did not pass (rc=$crc; manifest/harness/coverage.txt)"
 else
   grep -E "PREPARE tx|SETTLE  tx|ACK     tx|COMBINED|pool wait|sizes|window|SQL differences" "$M/harness/manifest-benchmark.txt" | tee -a "$STATUS"
 fi

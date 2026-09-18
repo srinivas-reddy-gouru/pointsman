@@ -98,6 +98,23 @@ HOLDER
     echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
   done
 
+  # THE MANIFEST TABLES (slice S2, present only when the gateways ran with the manifest flag): the post-drain rows the
+  # identity-level coverage check (manifest-coverage-check.py) reads, in the same snapshot. Seed rows are the benchmark's
+  # filler (instance_id 'seed'), not gateway evidence, and are excluded. Absence is recorded, never counted as zero.
+  for t in counter_reservation usage_charges; do
+    if [ "$(compose exec -T postgres psql -U postgres -d pointsman -qAt -c "select to_regclass('public.$t') is not null" 2>/dev/null | tr -d '[:space:]')" = t ]; then
+      case "$t" in
+        counter_reservation) sel="counter_reservation where instance_id <> 'seed'" ;;
+        usage_charges)       sel="usage_charges c where exists (select 1 from counter_reservation r where r.counter_reservation_id = c.counter_reservation_id and r.instance_id <> 'seed')" ;;
+      esac
+      if ! psql_csv "$snap" "$sel" > "$d/$t.csv" 2>> "$d/psql.err"; then failed="$failed $t-export;"; fi
+      csv_header_ok "$d/$t.csv" counter_reservation_id || failed="$failed $t-header;"
+      echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows (manifest table present; seed rows excluded)" >> "$d/manifest.txt"
+    else
+      echo "  $t: ABSENT - the gateways ran without the manifest flag (not a count of zero)" >> "$d/manifest.txt"
+    fi
+  done
+
   # The dump shares the snapshot, so it must run before the holder is released: the snapshot dies with it.
   if ! compose exec -T postgres pg_dump -U postgres -d pointsman -Fc ${snap:+--snapshot="$snap"} \
        > "$d/pointsman.dump" 2> "$d/pg_dump.err"; then

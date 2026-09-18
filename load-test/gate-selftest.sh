@@ -440,10 +440,21 @@ fi
 # THE MANIFEST BENCHMARK RUNNER AS A GATE (review of 18 September: the first version logged failing children and
 # exited 0 with "DONE"). Each case runs the real run-manifest-benchmark.sh with stubbed children (BENCH_STUBS) and
 # asserts the exit code and the single terminal line.
-probe_benchmark() {   # probe_benchmark <scenario> -> "rc=<n>|<terminal lines joined by ;>|count=<terminal count>"
+probe_benchmark() {   # probe_benchmark <scenario> [inline 0|1] -> "rc=<n>|<terminal lines joined by ;>|count=<terminal count>"
   local tmp rc; tmp="$(mktemp -d)"
   cat > "$tmp/stubs.sh" <<S
 SCEN="$1"
+inline_sampler() {   # in-line mode: the sampler's file, with or without a settle timer, per scenario
+  mkdir -p "\$(dirname "\$1")"
+  case "\$SCEN" in inline-no-samples) : > "\$1" ;; *) printf '== t\n8080 pointsman_budget_manifest_seconds_count{tx="settle"} 1\nrows SETTLED|1\n' > "\$1" ;; esac
+}
+coverage_cmd() {   # the identity-level check, stubbed: its exit code and its PASS line are both gated
+  case "\$SCEN" in
+    inline-coverage-fail) echo "COVERAGE FAIL 3 served measured request(s) have fewer than 2 reservation rows"; return 1 ;;
+    inline-coverage-silent-zero) echo "coverage: something"; return 0 ;;
+    *) echo "COVERAGE PASS"; return 0 ;;
+  esac
+}
 run_soak() {   # writes a status with a terminal line and a soak.log with the window line, per scenario
   mkdir -p "\$1"; echo "INFRA t" > "\$1/status"; echo "SOAK t" >> "\$1/status"
   : > "\$1/resources.csv"
@@ -459,7 +470,7 @@ load_cmd() { mkdir -p "\$1"; if [ "\$SCEN" = load-fail ]; then echo "[load t] TE
 S
   ( cd "$OLDPWD" 2>/dev/null || true
     EVIDENCE="$tmp/ev" BENCH_STUBS="$tmp/stubs.sh" BENCH_LOCK="$tmp/lock" CURRENT_RUN_FILE="$tmp/current" BETWEEN_S=0 POLL_S=0.2 \
-      STORES_WAIT_TRIES=10 WINDOW_WAIT_TRIES=5 MINUTES=10 ./run-manifest-benchmark.sh > "$tmp/out" 2>&1 ); rc=$?
+      STORES_WAIT_TRIES=10 WINDOW_WAIT_TRIES=5 MINUTES=10 IN_LINE="${2:-0}" ./run-manifest-benchmark.sh > "$tmp/out" 2>&1 ); rc=$?
   printf 'rc=%s|%s|count=%s' "$rc" "$(grep '^BENCHMARK' "$tmp/ev/benchmark-status" 2>/dev/null | tr '\n' ';')" "$(grep -c '^BENCHMARK' "$tmp/ev/benchmark-status" 2>/dev/null || true)"
 }
 b_pass="$(probe_benchmark pass)"; b_base="$(probe_benchmark baseline-fail)"; b_seed="$(probe_benchmark seed-fail)"
@@ -473,6 +484,57 @@ expect_match "benchmark: a failed manifest soak is FAIL, exit 45"               
 for pair in "pass:$b_pass" "baseline-fail:$b_base" "seed-fail:$b_seed" "no-window:$b_win" "load-fail:$b_load" "soak-fail:$b_soak"; do
   case "${pair#*:}" in *"|count=1") note "benchmark: exactly one terminal line (${pair%%:*})" "ok" ;;
     *) note "benchmark: exactly one terminal line (${pair%%:*})" "FAIL - ${pair#*:}"; failures=$((failures + 1)) ;; esac
+done
+# IN-LINE MODE (slice S2): the gate is the coverage check's exit code AND its PASS line, after a sampler that saw timers.
+b_ip="$(probe_benchmark inline-pass 1)"; b_ins="$(probe_benchmark inline-no-samples 1)"
+b_icf="$(probe_benchmark inline-coverage-fail 1)"; b_icz="$(probe_benchmark inline-coverage-silent-zero 1)"
+expect_match "benchmark in-line: soak PASS + coverage PASS is BENCHMARK PASS"        "$b_ip"  "rc=0|BENCHMARK PASS"
+expect_match "benchmark in-line: a sampler that saw no timers is FAIL 44"            "$b_ins" "rc=44|BENCHMARK FAIL rc=44"
+expect_match "benchmark in-line: a failed coverage check is FAIL 44"                 "$b_icf" "rc=44|BENCHMARK FAIL rc=44"
+expect_match "benchmark in-line: coverage exit 0 without a PASS line is FAIL 44"     "$b_icz" "rc=44|BENCHMARK FAIL rc=44"
+
+# THE COVERAGE CHECK ITSELF (manifest-coverage-check.py), against fixtures whose verdicts are known. Each negative
+# shape is one the first in-line gate (a cumulative SETTLED count plus present timer names) would have PASSED.
+probe_coverage() {   # probe_coverage <scenario> -> "rc=<n>|<verdict line>"
+  local d rc; d="$(mktemp -d)"; mkdir -p "$d/capture" "$d/harness"
+  local phase=MEASURED r2rows=2 b2state=SETTLED dup="" inst2=gwB t8080b=20 t8081b=20 charge_b2=1
+  case "$1" in
+    warmup-only)          phase=WARMUP ;;
+    zero-timers)          t8080b=10; t8081b=10 ;;
+    one-inactive-replica) inst2=gwA ;;
+    missing-counter-rows) r2rows=1 ;;
+    duplicate-charges)    dup=yes ;;
+    incomplete-drain)     b2state=ADMITTED; charge_b2=0 ;;
+  esac
+  { echo "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars"
+    echo "c1,syc,$phase,A,1,5,200,(none),yes,(absent),0,no,no,10"; echo "c2,syc,$phase,B,1,5,200,(none),yes,(absent),0,no,no,10"
+    echo "w1,syc,WARMUP,A,1,5,200,(none),yes,(absent),0,no,no,10"; } > "$d/client-outcomes.csv"
+  { echo "id,status,error_type,origin,event_id,request_id,client_request_id"
+    echo "1,200,,UPSTREAM,E1,R1,c1"; echo "2,200,,UPSTREAM,E2,R2,c2"; echo "3,200,,UPSTREAM,EW,RW,w1"; } > "$d/capture/usage_events.csv"
+  { echo "counter_reservation_id,request_id,instance_id,generation,counter_key,state"
+    echo "a1,R1,gwA,1,k1,SETTLED"; echo "a2,R1,gwA,1,k2,SETTLED"
+    echo "b1,R2,$inst2,1,k1,SETTLED"; [ "$r2rows" = 2 ] && echo "b2,R2,$inst2,1,k2,$b2state"
+    echo "w1a,RW,gwA,1,k1,SETTLED"; echo "w1b,RW,gwA,1,k2,SETTLED"; } > "$d/capture/counter_reservation.csv"
+  { echo "event_id,counter_reservation_id,micros"
+    echo "E1,a1,35"; [ -n "$dup" ] && echo "E1,a1,35"; echo "E1,a2,35"
+    echo "E2,b1,35"; [ "$r2rows" = 2 ] && [ "$charge_b2" = 1 ] && echo "E2,b2,35"
+    echo "EW,w1a,35"; echo "EW,w1b,35"; } > "$d/capture/usage_charges.csv"
+  { echo "== t0"; echo '8080 pointsman_budget_manifest_seconds_count{tx="settle"} 10'; echo '8081 pointsman_budget_manifest_seconds_count{tx="settle"} 10'
+    echo "== t1"; echo "8080 pointsman_budget_manifest_seconds_count{tx=\"settle\"} $t8080b"; echo "8081 pointsman_budget_manifest_seconds_count{tx=\"settle\"} $t8081b"; } > "$d/harness/inline-samples.txt"
+  python3 ./manifest-coverage-check.py "$d" --caps 2 --replicas 2 > "$d/out" 2>&1; rc=$?
+  printf 'rc=%s|%s' "$rc" "$(grep '^COVERAGE' "$d/out" | tail -1)"
+  rm -rf "$d"
+}
+expect_match "coverage: a complete measured window passes (canary)"       "$(probe_coverage good)"                 "rc=0|COVERAGE PASS"
+expect_match "coverage: warmup-only rows cannot pass"                     "$(probe_coverage warmup-only)"          "no MEASURED client requests"
+expect_match "coverage: a zero settle-timer delta cannot pass"            "$(probe_coverage zero-timers)"          "did not grow over the measured window"
+expect_match "coverage: one inactive replica cannot pass"                 "$(probe_coverage one-inactive-replica)" "only 1 replica(s) wrote measured reservation rows"
+expect_match "coverage: missing counter rows cannot pass"                 "$(probe_coverage missing-counter-rows)" "fewer than 2 reservation rows"
+expect_match "coverage: a duplicate charge cannot pass"                   "$(probe_coverage duplicate-charges)"    "charged more than once"
+expect_match "coverage: an incomplete drain cannot pass"                  "$(probe_coverage incomplete-drain)"     "not SETTLED after the drain"
+for sc in warmup-only zero-timers one-inactive-replica missing-counter-rows duplicate-charges incomplete-drain; do
+  case "$(probe_coverage "$sc")" in rc=1\|COVERAGE\ FAIL*) note "coverage: $sc exits 1 with COVERAGE FAIL" "ok" ;;
+    *) note "coverage: $sc exits 1 with COVERAGE FAIL" "FAIL - $(probe_coverage "$sc")"; failures=$((failures + 1)) ;; esac
 done
 
 if [ "$failures" -ne 0 ]; then

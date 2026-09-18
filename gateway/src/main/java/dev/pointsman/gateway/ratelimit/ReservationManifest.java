@@ -42,7 +42,8 @@ public class ReservationManifest {
     public record Entry(UUID counterReservationId, String counterKey, UUID ruleId, String bucketId,
                         Instant periodStart, Instant periodEnd, long reservedMicros, long upperBoundMicros, long generation) { }
 
-    public enum Transition { ADMITTED, REFUSED, RELEASED }
+    /** The row states the engine records; PREPARED is the row's birth, SETTLED is written by settle(). */
+    public enum Transition { PREPARED, ADMITTED, REFUSED, UNKNOWN, RELEASED, SETTLED }
 
     private final boolean enabled;
     private final JdbcTemplate jdbc;
@@ -129,34 +130,40 @@ public class ReservationManifest {
         return ids;
     }
 
-    /** R3: ADMITTED before any dispatch; REFUSED when the reserve refused; RELEASED for a refund before dispatch. */
-    public void transition(List<UUID> ids, Transition to) {
+    /** R3: ADMITTED before any dispatch, REFUSED when the reserve wrote nothing, UNKNOWN when the store call threw,
+     *  RELEASED for a refund before dispatch - with the generation the reserve was really made in. */
+    public void transition(List<UUID> ids, Transition to, long generation) {
         if (!enabled || ids.isEmpty()) return;
         long t = System.nanoTime();
         List<Object[]> batch = new ArrayList<>(ids.size());
-        for (UUID id : ids) batch.add(new Object[] {to.name(), id});
+        for (UUID id : ids) batch.add(new Object[] {to.name(), generation, id});
         tx.executeWithoutResult(status -> jdbc.batchUpdate(
-                "update counter_reservation set state = ?, updated_at = now() where counter_reservation_id = ?", batch));
+                "update counter_reservation set state = ?, generation = ?, updated_at = now() where counter_reservation_id = ?", batch));
         transition.record(System.nanoTime() - t, java.util.concurrent.TimeUnit.NANOSECONDS);
     }
 
-    /** S1: the charges and the SETTLED transition, one transaction, under the tag's shared trust lock. */
-    public void settle(List<UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries) {
+    /**
+     * S1: the charges and the SETTLED transition, one transaction, under the tag's shared trust lock - IDEMPOTENT on
+     * the settlement's event id, which the caller supplies (the design's S3: the id the journal's settled record
+     * carries, so a replay after a rolled-back transaction or a lost commit acknowledgement re-runs the same S1 and
+     * lands the same rows exactly once). A rolled-back S1 leaves nothing of this behind - no charge, no OWED; what
+     * survives it is the journal record that names the event, never these rows.
+     */
+    public void settle(List<UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries, UUID eventId) {
         if (!enabled || ids.isEmpty()) return;
         long t = System.nanoTime();
-        UUID event = UUID.randomUUID();
         tx.executeWithoutResult(status -> {
             jdbc.queryForList("select generation from budget_trust where tag = ? for share", Long.class, tag);
             List<Object[]> charges = new ArrayList<>(entries.size());
             List<Object[]> updates = new ArrayList<>(entries.size());
             for (Entry e : entries) {
-                charges.add(new Object[] {event, e.counterReservationId(), e.counterKey(), e.ruleId(), e.bucketId(), actualMicros, generation});
+                charges.add(new Object[] {eventId, e.counterReservationId(), e.counterKey(), e.ruleId(), e.bucketId(), actualMicros, generation});
                 updates.add(new Object[] {actualMicros, e.counterReservationId()});
             }
             jdbc.batchUpdate("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id, bucket_id, micros,"
-                    + " generation, evidence_seq) values (?, ?, ?, ?, ?, ?, ?, nextval('evidence_seq_seq'))", charges);
+                    + " generation, evidence_seq) values (?, ?, ?, ?, ?, ?, ?, nextval('evidence_seq_seq')) on conflict do nothing", charges);
             jdbc.batchUpdate("update counter_reservation set state = 'SETTLED', settled_micros = ?, evidence_seq = currval('evidence_seq_seq'),"
-                    + " apply_state = 'OWED', updated_at = now() where counter_reservation_id = ?", updates);
+                    + " apply_state = 'OWED', updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'", updates);
         });
         settle.record(System.nanoTime() - t, java.util.concurrent.TimeUnit.NANOSECONDS);
     }

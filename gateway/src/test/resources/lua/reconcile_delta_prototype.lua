@@ -1,4 +1,4 @@
--- RECONCILE DELTA, PROTOTYPE revision 4 (not wired into the gateway): apply one owed adjustment to one cost counter
+-- RECONCILE DELTA, PROTOTYPE revision 5 (not wired into the gateway): apply one owed adjustment to one cost counter
 -- at most once, with the invariant  MARKER PRESENT <=> VALUE APPLIED  at every boundary, including a lost reply.
 --
 -- IDENTITY IS THE OPERATION'S, NOT THE CALLER'S CONFIGURATION (review of revision 3, P1). Revision 3 placed the marker
@@ -15,6 +15,13 @@
 -- so an accepted adjustment can never leave the counter outside the domain it validates against - review P2); both
 -- write permissions probed on the exact keys; marker first, value second, marker removed if the value write fails;
 -- no arithmetic on values beyond one exact addition inside +/-10^15 (both operands below 2^53, so the double is exact).
+--
+-- Revision 5 (fourth review, P1): AFTER THE FIRST MUTATION EVERY COMMAND IS GUARDED, READS INCLUDED. Revision 4 read
+-- the bucket's PTTL with a bare redis.call after writing the marker; an ACL user denied PTTL got an error with the
+-- marker in place and the value untouched, and the replay read "duplicate" for an adjustment that never happened -
+-- the poisoned marker again, by another door. Now the TTL read happens BEFORE any write (a refusal there writes
+-- nothing), the duplicate check precedes the prospective arithmetic (an applied 999,999,999,999,999 + 1 replayed as
+-- result_out_of_domain instead of duplicate), and after SADD every call is a pcall whose failure removes the marker.
 --
 -- KEYS[1] = the cost counter (a plain-string micros value)
 -- KEYS[2] = the operation's creation bucket:  <counter>:applied:<floor(created_ms / bucket_ms)>
@@ -70,16 +77,17 @@ if okC == false then return 'counter_out_of_domain' end
 local okD, d = parse(delta)
 if okD == nil then return 'delta_not_integer' end
 if okD == false then return 'delta_out_of_domain' end
+if btype == 'set' and redis.call('SISMEMBER', bucketKey, opid) == 1 then return 'duplicate' end   -- before any prospective arithmetic
 local result = cur + d                                              -- exact: both |operands| <= 10^15 < 2^53
 if result > DOMAIN or result < -DOMAIN then return 'result_out_of_domain' end
 
-if btype == 'set' and redis.call('SISMEMBER', bucketKey, opid) == 1 then return 'duplicate' end
-
--- ---- permission probes on the exact keys, still nothing changed ----
+-- ---- permission probes on the exact keys, still nothing changed: every command the mutation phase will run ----
 local probeApply = redis.pcall('INCRBY', counter, 0)
 if type(probeApply) == 'table' and probeApply.err then return 'apply_probe_failed:' .. probeApply.err end
 local probeMark = redis.pcall('SREM', bucketKey, '__probe__')
 if type(probeMark) == 'table' and probeMark.err then return 'marker_probe_failed:' .. probeMark.err end
+local ttl = redis.pcall('PTTL', bucketKey)                         -- the read revision 4 did after the marker
+if type(ttl) == 'table' and ttl.err then return 'ttl_probe_failed:' .. ttl.err end
 
 -- ---- the marker, then the value ----
 local mark = redis.pcall('SADD', bucketKey, opid)
@@ -89,18 +97,16 @@ if type(mark) == 'table' and mark.err then return 'marker_failed:' .. mark.err e
 local bucketEnd = (bucket + 1) * bucketMs
 local wanted = bucketEnd - nowMs + lifetime
 if wanted < 1 then wanted = 1 end
-local ttl = redis.call('PTTL', bucketKey)
-if ttl < 0 or wanted > ttl then
-  local exp = redis.pcall('PEXPIRE', bucketKey, wanted)
-  if type(exp) == 'table' and exp.err then
-    redis.pcall('SREM', bucketKey, opid)
-    return 'expire_failed:' .. exp.err
-  end
-end
-local apply = redis.pcall('INCRBY', counter, delta)
-if type(apply) == 'table' and apply.err then
+-- From here on, every call is guarded and any failure removes the marker: MARKER PRESENT <=> VALUE APPLIED.
+local function unmarkAnd(status)
   local unmark = redis.pcall('SREM', bucketKey, opid)
   if type(unmark) == 'table' and unmark.err then return 'inconsistent:' .. unmark.err end
-  return 'apply_failed:' .. apply.err
+  return status
 end
+if ttl < 0 or wanted > ttl then
+  local exp = redis.pcall('PEXPIRE', bucketKey, wanted)
+  if type(exp) == 'table' and exp.err then return unmarkAnd('expire_failed:' .. exp.err) end
+end
+local apply = redis.pcall('INCRBY', counter, delta)
+if type(apply) == 'table' and apply.err then return unmarkAnd('apply_failed:' .. apply.err) end
 return 'applied'

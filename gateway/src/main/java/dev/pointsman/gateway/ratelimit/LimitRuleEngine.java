@@ -155,7 +155,8 @@ public class LimitRuleEngine {
         this.refusalMemory = new ModelRuleRefusalMemory(clock);
         // Every stage's error counter registered at construction, exported at zero: a soak that saw no
         // pointsman_limits_engine_errors_total{stage="reconcile"} could not tell "no failure" from "not exported".
-        for (String stage : List.of("reconcile", "attempt", "attempt_model", "hold", "release-ceiling", "halt-check", "halt-set")) {
+        for (String stage : List.of("reconcile", "attempt", "attempt_model", "hold", "release-ceiling", "halt-check", "halt-set",
+                "manifest_transition", "manifest_settle")) {
             meters.counter(ERRORS, "stage", stage);
         }
     }
@@ -182,10 +183,24 @@ public class LimitRuleEngine {
         private final List<Tracked> requests = new ArrayList<>(4);
         private final List<Tracked> tokens = new ArrayList<>(4);
         private final List<TrackedCost> costs = new ArrayList<>(4);
-        /** Slice S2 (flag): the manifest rows this count wrote, settled before any counter adjustment. */
+        /** Slice S2 (flag): the manifest rows this count wrote, and what the reserve actually did to them. */
         List<java.util.UUID> manifestIds;
         List<ReservationManifest.Entry> manifestEntries;
         String manifestTag;
+        ReservationManifest.Transition manifestState;
+        long manifestGeneration;
+        java.util.UUID manifestEventId;
+        private boolean releasing;
+
+        /**
+         * The refund seam's exit (RequestAdmission.refund): tokens and cost to the truth for a request that reached no
+         * provider, and the manifest rows RELEASED - never SETTLED with a zero charge, which would read as a served
+         * request that cost nothing. Idempotent with reconcile through the same once-flag.
+         */
+        public void release() {
+            releasing = true;
+            reconcile(0, BigDecimal.ZERO);
+        }
         private final AtomicBoolean done = new AtomicBoolean();
         private String wouldRefuse;
         private boolean storeErrored;
@@ -343,15 +358,31 @@ public class LimitRuleEngine {
             if (!done.compareAndSet(false, true)) {
                 return;
             }
-            try {
-                // Slice S2 (flag): S1 SETTLE - the charges and the SETTLED transition are durable BEFORE any counter is
-                // touched (design section 6a); a settlement to zero before dispatch is a RELEASE, not a charge.
-                ReservationManifest m = manifest;
-                if (m != null && manifestIds != null) {
-                    long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
-                    long generation = manifestEntries.isEmpty() ? 0 : manifestEntries.get(0).generation();
-                    m.settle(manifestIds, manifestTag, actualMicros, generation, manifestEntries);
+            // Slice S2 (flag): S1 SETTLE before any counter is touched (design section 6a) - but ONLY for a reservation
+            // that was ADMITTED: a refused, unknown or already-released reservation gets no charge and no OWED
+            // operation (a refund manufactured against a reservation that never happened would subtract money the
+            // counter never held). A release is RELEASED, not a zero-charge settlement. Its failure is counted on its own
+            // stage and does NOT skip the counter adjustment below: the prototype's rows are a measurement, not yet the
+            // truth the adjustment depends on (that ordering is slice S3's, design section 6a).
+            ReservationManifest m = manifest;
+            if (m != null && manifestIds != null && manifestState == ReservationManifest.Transition.ADMITTED) {
+                try {
+                    if (releasing) {
+                        m.transition(manifestIds, ReservationManifest.Transition.RELEASED, manifestGeneration);
+                        manifestState = ReservationManifest.Transition.RELEASED;
+                    } else {
+                        long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
+                        // The settlement's event id: minted here for the prototype; in slice S3 it is the id the
+                        // journal's settled record carries, which is what makes a replay land the same rows once.
+                        if (manifestEventId == null) manifestEventId = java.util.UUID.randomUUID();
+                        m.settle(manifestIds, manifestTag, actualMicros, manifestGeneration, manifestEntries, manifestEventId);
+                        manifestState = ReservationManifest.Transition.SETTLED;
+                    }
+                } catch (RuntimeException e) {
+                    meters.counter(ERRORS, "stage", "manifest_settle").increment();
                 }
+            }
+            try {
                 RateLimitStrategy tokenBucket = tokenBucket();
                 if (tokenBucket != null) {
                     for (Tracked t : tokens) {
@@ -546,24 +577,56 @@ public class LimitRuleEngine {
                 }
             }
             count.resolutionComplete = true;   // every applicable counter is known before the store is touched
-            // Slice S2 (flag): R1 PREPARE before the reserve script; R3 the transition after it, before any dispatch.
+            // Slice S2 (flag): R1 PREPARE before the reserve script; R3 the outcome after it, before any dispatch.
             ReservationManifest m = manifest;
             if (m != null && m.enabled() && !count.costs.isEmpty()) {
                 count.manifestTag = count.costs.get(0).tag;
                 count.manifestEntries = manifestEntries(count, estimatedCost);
                 count.manifestIds = m.prepare(dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId(),
                         count.manifestTag, count.manifestEntries);
+                count.manifestState = ReservationManifest.Transition.PREPARED;
             }
             reserveOnce(executor, count);
-            if (m != null && count.manifestIds != null) {
-                m.transition(count.manifestIds, count.decided() || count.fenced != null
-                        ? ReservationManifest.Transition.REFUSED : ReservationManifest.Transition.ADMITTED);
-            }
+            recordReserveOutcome(count);
         } catch (Throwable t) {
             count.storeErrored = true;   // no verdict: rate fails open, budget fails closed on enforcingCostCaps
             meters.counter(ERRORS, "stage", "attempt").increment();
+            recordReserveOutcome(count);   // the manifest says UNKNOWN: the reserve may or may not have applied
         }
         return count;
+    }
+
+    /**
+     * Slice S2: what the reserve ACTUALLY did, recorded on the manifest rows after every reserve - the first attempt,
+     * the fresh attempt after a throttle hold - with the generation the reservation was really made in (the transient
+     * fence retry may have moved it past the one PREPARE captured). UNKNOWN when the store call threw (the design's
+     * ADMISSION_UNKNOWN: resolved by the reserve marker, never assumed); REFUSED when nothing was written (a refusal,
+     * a fence, a degrade crossing, a hold); ADMITTED otherwise. Never throws.
+     */
+    private void recordReserveOutcome(Count count) {
+        ReservationManifest m = manifest;
+        if (m == null || count.manifestIds == null) return;
+        ReservationManifest.Transition to;
+        if (count.storeErrored) to = ReservationManifest.Transition.UNKNOWN;
+        else if (count.decided() || count.fenced != null || count.pendingHoldMillis > 0) to = ReservationManifest.Transition.REFUSED;
+        else to = ReservationManifest.Transition.ADMITTED;
+        // A successful reserve stamps the generation it was made in on the TrackedCost (the transient-fence retry may
+        // have moved it past the one PREPARE captured); a reserve that wrote nothing stamps none, and the rows keep
+        // the generation PREPARE captured - the trust the request was judged against.
+        // For a reserve that wrote nothing the rows record the trust the verdict was judged against: the tag's trusted
+        // generation as it stands now (a first reserve activates the tag before its budget verdict), else PREPARE's.
+        long reserved = count.costs.isEmpty() ? 0 : count.costs.get(0).generation;
+        long generation = reserved > 0 ? reserved
+                : trustStore.trusted(count.manifestTag).map(BudgetTrustStore.Trust::generation)
+                        .orElse(count.manifestEntries.isEmpty() ? 0L : count.manifestEntries.get(0).generation());
+        try {
+            m.transition(count.manifestIds, to, generation);
+            count.manifestState = to;
+            count.manifestGeneration = generation;
+        } catch (RuntimeException e) {
+            meters.counter(ERRORS, "stage", "manifest_transition").increment();
+            count.manifestState = ReservationManifest.Transition.UNKNOWN;
+        }
     }
 
     /** The manifest rows for a count's cost counters, from what is known BEFORE the reserve script runs: the
@@ -749,12 +812,14 @@ public class LimitRuleEngine {
                 count.pendingHoldMillis = 0;
                 refuseThrottled(count, count.pendingHoldLabel, again);
             }
+            recordReserveOutcome(count);               // ADMITTED before any dispatch, or REFUSED again
         } catch (Throwable t) {
             if (t instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
             count.storeErrored = true;   // no verdict: rate fails open, budget fails closed via oracle
             meters.counter(ERRORS, "stage", "hold").increment();
+            recordReserveOutcome(count);
         }
     }
 

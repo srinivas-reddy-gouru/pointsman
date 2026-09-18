@@ -882,7 +882,7 @@ public class RequestAdmission {
 
         /** The single refund implementation, reachable before an Admission exists. */
         static void refund(ConcurrencySlot slot, LimitRuleEngine.Count ruleCount) {
-            ruleCount.reconcile(0, BigDecimal.ZERO);   // tokens and cost to the truth; the burn stands
+            ruleCount.release();   // tokens and cost to the truth; the burn stands; the manifest rows RELEASED, not settled
             if (slot != null) {
                 slot.release();
             }

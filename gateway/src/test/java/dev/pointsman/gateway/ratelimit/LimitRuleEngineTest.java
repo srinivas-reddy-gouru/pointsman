@@ -1205,9 +1205,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .as("no blind retry: a retry here would subtract the delta a second time").isEqualTo(100_000);
     }
 
-    // ── Slice S2 (flag): the manifest is written in the design's order, and only when enabled ──
+    // ── Slice S2 (flag): the manifest describes what admission ACTUALLY did, on every path ──
 
-    /** A recording double: nothing touches a database; the order of calls is the assertion. */
+    /** A recording double: nothing touches a database; the order and content of the calls are the assertion. */
     static final class RecordingManifest extends ReservationManifest {
         final List<String> calls = new ArrayList<>();
         final boolean on;
@@ -1217,51 +1217,147 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
             calls.add("prepare:" + entries.size() + ":" + entries.get(0).reservedMicros());
             return entries.stream().map(Entry::counterReservationId).toList();
         }
-        @Override public void transition(List<java.util.UUID> ids, Transition to) { calls.add("transition:" + to); }
-        @Override public void settle(List<java.util.UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries) {
-            calls.add("settle:" + actualMicros);
+        @Override public void transition(List<java.util.UUID> ids, Transition to, long generation) { calls.add("transition:" + to + ":g" + generation); }
+        @Override public void settle(List<java.util.UUID> ids, String tag, long actualMicros, long generation, List<Entry> entries, java.util.UUID eventId) {
+            calls.add("settle:" + actualMicros + ":g" + generation);
         }
+    }
+
+    private LimitRuleEngine engineWith(RecordingManifest manifest) {
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.setReservationManifest(manifest);
+        return engine;
+    }
+
+    private void monthlyBudgetOfOne() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", calendarWindow(LimitWindow.Unit.MONTH, 1))));
     }
 
     @Test
     void withTheFlagOffTheManifestIsNeverCalled() {
-        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
-        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        monthlyBudgetOfOne();
         RecordingManifest off = new RecordingManifest(false);
-        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
-        engine.setReservationManifest(off);
-        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        LimitRuleEngine.Count count = engineWith(off).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
         assertThat(count.wouldRefuse()).isNull();
         count.reconcile(0, new BigDecimal("0.000035"));
         assertThat(off.calls).isEmpty();
     }
 
     @Test
-    void withTheFlagOnTheManifestIsPreparedBeforeTheReserveTransitionedAfterItAndSettledBeforeAnyAdjustment() {
-        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
-        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+    void aServedRequestIsPreparedAdmittedBeforeAnyDispatchAndSettledWithTheActualBeforeAnyAdjustment() {
+        monthlyBudgetOfOne();
         RecordingManifest on = new RecordingManifest(true);
-        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
-        engine.setReservationManifest(on);
-        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
         assertThat(count.wouldRefuse()).isNull();
-        assertThat(on.calls).as("PREPARE with the estimate in micros, then the transition").hasSize(2);
-        assertThat(on.calls.get(0)).isEqualTo("prepare:1:900000");
-        assertThat(on.calls.get(1)).isEqualTo("transition:ADMITTED");
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1");
         count.reconcile(0, new BigDecimal("0.000035"));
         assertThat(on.calls).hasSize(3);
-        assertThat(on.calls.get(2)).as("SETTLE with the actual, before any counter adjustment").isEqualTo("settle:35");
+        assertThat(on.calls.get(2)).as("the actual, in the generation the reserve was made in").isEqualTo("settle:35:g1");
     }
 
     @Test
-    void withTheFlagOnARefusedReserveIsRecordedRefused() {
-        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
-        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+    void aRefusedReserveIsRecordedRefusedAndItsCleanupManufacturesNoRefund() {
+        monthlyBudgetOfOne();
         RecordingManifest on = new RecordingManifest(true);
-        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
-        engine.setReservationManifest(on);
-        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("1.5"));   // over the 1.0 budget
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("1.5"));   // over the 1.0 budget
         assertThat(count.wouldRefuse()).isEqualTo("budget:org");
-        assertThat(on.calls).containsExactly("prepare:1:1500000", "transition:REFUSED");
+        assertThat(on.calls).containsExactly("prepare:1:1500000", "transition:REFUSED:g1");
+        count.release();   // RequestAdmission.refund on the refusal path
+        assertThat(on.calls).as("a refused reservation gets no charge, no RELEASED, no OWED refund").hasSize(2);
+    }
+
+    @Test
+    void aGenuinePreDispatchReleaseIsRecordedReleasedNotSettledAtZero() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        count.release();   // a refusal downstream of admission, before any provider was reached
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1", "transition:RELEASED:g1");
+        count.reconcile(0, new BigDecimal("0.000035"));
+        assertThat(on.calls).as("the once-flag: a later exit does nothing").hasSize(3);
+    }
+
+    @Test
+    void aCacheHitSettlesTheAdmittedReservationAtZero() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        count.reconcile(0, BigDecimal.ZERO);   // Admission.settle(ExecutionResult.cache(...)): served, cost 0
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1", "settle:0:g1");
+    }
+
+    @Test
+    void aThrottleHoldIsRefusedThenTheFreshReserveIsAdmittedBeforeAnyDispatch() {
+        props.setRpmWindowMillis(600);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(throttleRule("throttle-", "2"),
+                orgCostRule("100", calendarWindow(LimitWindow.Unit.MONTH, 1))));
+        long[] now = {MID_MONTH.toEpochMilli()};
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engineWithHold(steppingClock(now), h -> now[0] += h);
+        engine.setReservationManifest(on);
+        IdentityBundle bundle = budgetBundle();
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        assertThat(third.holdPending()).isTrue();
+        assertThat(on.calls).as("the hold wrote nothing: REFUSED for now").endsWith("transition:REFUSED:g1");
+        engine.settleHold(third);
+        assertThat(third.wouldRefuse()).isNull();
+        assertThat(on.calls).as("the fresh reserve is ADMITTED, recorded before the caller can dispatch").endsWith("transition:ADMITTED:g1");
+        third.reconcile(0, new BigDecimal("0.000035"));
+        assertThat(on.calls).endsWith("settle:35:g1");
+    }
+
+    @Test
+    void aDegradeCrossingReservesNothingAndIsRecordedRefusedForThatCount() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(degradeRule("degrade-", Map.of(), "2", "m-economy"),
+                orgCostRule("100", calendarWindow(LimitWindow.Unit.MONTH, 1))));
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engineWith(on);
+        IdentityBundle bundle = budgetBundle();
+        engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        assertThat(third.degradePending()).isTrue();
+        assertThat(on.calls).as("the crossed count reserved nothing; the re-entry is a new count with its own rows").endsWith("transition:REFUSED:g1");
+        third.release();
+        assertThat(on.calls.get(on.calls.size() - 1)).isEqualTo("transition:REFUSED:g1");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void anAmbiguousReserveOutcomeIsRecordedUnknownAndNeverSettled() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        dev.pointsman.gateway.redis.RedisScriptExecutor broken = org.mockito.Mockito.spy(executor);
+        org.mockito.Mockito.doThrow(new IllegalStateException("connection reset before the reply")).when(broken)
+                .evalLongs(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(String[].class));
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(broken, java.time.Clock.systemUTC())), "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(broken);
+        LimitRuleEngine engine = new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
+                meters, java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC), new PlatformCeilingRules(props), noDefaultKey(), trust);
+        engine.setReservationManifest(on);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.storeErrored()).isTrue();
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:UNKNOWN:g1");
+        count.reconcile(0, new BigDecimal("0.000035"));
+        count.release();
+        assertThat(on.calls).as("an UNKNOWN reservation is neither settled nor released by the engine: recovery resolves it").hasSize(2);
+    }
+
+    @Test
+    void theRecordedGenerationIsTheOneTheReserveWasMadeIn() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.wouldRefuse()).isNull();
+        long recorded = trust.trusted(count.manifestTag).map(BudgetTrustStore.Trust::generation).orElseThrow();
+        assertThat(on.calls.get(1)).isEqualTo("transition:ADMITTED:g" + recorded);
+        // The transient-fence retry re-reserves under the resolved trust; recordReserveOutcome reads the generation
+        // from the TrackedCost the successful run set, so a retry into a newer generation is what gets recorded. That
+        // path needs a stale cached trust to drive and is not exercised here (the in-memory store never goes stale).
     }
 }
