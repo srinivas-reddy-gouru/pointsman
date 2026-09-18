@@ -29,12 +29,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * traffic. The invariant now is MARKER PRESENT <=> VALUE APPLIED, with nothing written at any refusal, and marker
  * buckets that expire on their own.
  */
-@DisplayName("reconcile-delta prototype r3: marker <=> applied at every boundary; bounded retention")
+@DisplayName("reconcile-delta prototype r4: identity fixed at creation; marker <=> applied; bounded retention")
 class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess {
 
     private static final long RESERVED = 1_000_000L;
     private static final String ACTUAL_DELTA = "-999965";   // actual 35 micros against a 1,000,000 estimate
     private static final long LIFETIME_MS = 3_600_000L;
+    private static final long BUCKET_MS = 900_000L;   // the protocol's default bucket width; recorded per operation
     private String tag, counter, epoch, opId;
     private RedisScript<String> prototype, naive;
 
@@ -63,37 +64,41 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
         return ms == null ? 0 : ms;
     }
 
-    private String bucketKey(String counterKey, long bucket) {
-        return counterKey + ":applied:" + bucket;
+    private String bucketKey(String counterKey, long createdMs, long bucketMs) {
+        return counterKey + ":applied:" + (createdMs / bucketMs);
     }
 
-    /** The caller's protocol: read server TIME, compute the bucket, declare current and previous bucket keys. */
-    private String apply(String counterKey, String op, String delta, long lifetimeMs, long createdMs) {
-        String result = "bucket_mismatch";
-        for (int attempt = 0; attempt < 3 && result.equals("bucket_mismatch"); attempt++) {   // a boundary between TIME and EVAL: recompute
-            long bucket = serverNowMs() / lifetimeMs;
-            result = raw.execute(prototype, List.of(counterKey, bucketKey(counterKey, bucket), bucketKey(counterKey, bucket - 1), epoch),
-                    op, delta, "1", Long.toString(lifetimeMs), Long.toString(createdMs), Long.toString(bucket));
-        }
-        return result;
+    /** One operation's recorded identity: creation time, lifetime and bucket width, fixed at creation. */
+    record Op(String id, long createdMs, long lifetimeMs, long bucketMs) { }
+
+    private Op newOp(long lifetimeMs, long bucketMs) {
+        return new Op(UUID.randomUUID() + ":g1", serverNowMs(), lifetimeMs, bucketMs);
     }
+
+    /** The caller's protocol: the marker key is derived from the counter and the operation's recorded parameters. */
+    private String apply(String counterKey, Op op, String delta) {
+        return raw.execute(prototype, List.of(counterKey, bucketKey(counterKey, op.createdMs(), op.bucketMs()), epoch),
+                op.id(), delta, "1", Long.toString(op.lifetimeMs()), Long.toString(op.createdMs()), Long.toString(op.bucketMs()));
+    }
+
+    private Op op;
 
     private String apply(String delta) {
-        return apply(counter, opId, delta, LIFETIME_MS, serverNowMs());
+        if (op == null) op = new Op(opId, serverNowMs(), LIFETIME_MS, BUCKET_MS);
+        return apply(counter, op, delta);
     }
 
     private long counterValue() {
         return Long.parseLong(raw.opsForValue().get(counter));
     }
 
-    private boolean marked(String counterKey, String op) {
-        long bucket = serverNowMs() / LIFETIME_MS;
-        return Boolean.TRUE.equals(raw.opsForSet().isMember(bucketKey(counterKey, bucket), op))
-                || Boolean.TRUE.equals(raw.opsForSet().isMember(bucketKey(counterKey, bucket - 1), op));
+    private boolean marked(String counterKey, Op o) {
+        return Boolean.TRUE.equals(raw.opsForSet().isMember(bucketKey(counterKey, o.createdMs(), o.bucketMs()), o.id()));
     }
 
     private boolean marked() {
-        return marked(counter, opId);
+        if (op == null) op = new Op(opId, serverNowMs(), LIFETIME_MS, BUCKET_MS);
+        return marked(counter, op);
     }
 
     // ── the reproduction of the revision-1 defect, kept ──
@@ -163,15 +168,23 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
     }
 
     @Test
-    void theDomainIsTenToTheFifteenOnBothSidesAndTheSumIsExact() {
+    void theDomainIsTenToTheFifteenOnBothSidesAndOnTheResult() {
+        // The review's reproduction: 10^15 + 1 was accepted by revision 3 and stranded the counter outside the domain
+        // it validates against (its duplicate replay and a corrective -1 were both refused). The RESULT is validated.
         raw.opsForValue().set(counter, "1000000000000000");
-        assertThat(apply("1000000000000000")).isEqualTo("applied");
-        assertThat(raw.opsForValue().get(counter)).as("2 x 10^15, exact").isEqualTo("2000000000000000");
+        assertThat(apply("1")).isEqualTo("result_out_of_domain");
+        assertThat(raw.opsForValue().get(counter)).isEqualTo("1000000000000000");
+        assertThat(marked()).isFalse();
+        assertThat(apply(counter, newOp(LIFETIME_MS, BUCKET_MS), "-1")).as("a corrective adjustment inside the domain applies").isEqualTo("applied");
+        assertThat(raw.opsForValue().get(counter)).isEqualTo("999999999999999");
+        raw.opsForValue().set(counter, "-1000000000000000");
+        assertThat(apply(counter, newOp(LIFETIME_MS, BUCKET_MS), "-1")).isEqualTo("result_out_of_domain");
+        assertThat(apply(counter, newOp(LIFETIME_MS, BUCKET_MS), "2000000000000000")).as("the delta itself is out of domain").isEqualTo("delta_out_of_domain");
         raw.opsForValue().set(counter, "1000000000000001");
-        assertThat(apply(counter, UUID.randomUUID() + ":g1", "1", LIFETIME_MS, serverNowMs())).isEqualTo("counter_out_of_domain");
+        assertThat(apply(counter, newOp(LIFETIME_MS, BUCKET_MS), "1")).isEqualTo("counter_out_of_domain");
         assertThat(raw.opsForValue().get(counter)).isEqualTo("1000000000000001");
         raw.opsForValue().set(counter, "0005");   // Redis's own parser refuses leading zeros; so does the domain check
-        assertThat(apply(counter, UUID.randomUUID() + ":g1", "5", LIFETIME_MS, serverNowMs())).isEqualTo("counter_not_integer");
+        assertThat(apply(counter, newOp(LIFETIME_MS, BUCKET_MS), "5")).isEqualTo("counter_not_integer");
         assertThat(raw.opsForValue().get(counter)).isEqualTo("0005");
     }
 
@@ -203,7 +216,8 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
 
     @Test
     void aWrongTypeMarkerBucketRefusesBeforeWriting() {
-        raw.opsForValue().set(bucketKey(counter, serverNowMs() / LIFETIME_MS), "not-a-set");
+        op = new Op(opId, serverNowMs(), LIFETIME_MS, BUCKET_MS);
+        raw.opsForValue().set(bucketKey(counter, op.createdMs(), op.bucketMs()), "not-a-set");
         assertThat(apply(ACTUAL_DELTA)).isEqualTo("marker_wrongtype");
         assertThat(counterValue()).isEqualTo(RESERVED);
     }
@@ -244,63 +258,118 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
         assertThat(counterValue()).isEqualTo(35);
     }
 
+    // ── identity across configuration changes; mismatched keys ──
+
+    @Test
+    @DisplayName("REPRODUCTION of the r3 defect, now refused: a replay under a changed lifetime finds the same marker")
+    void aLifetimeChangeBetweenApplyAndReplayIsStillADuplicate() {
+        Op created = new Op(opId, serverNowMs(), 3_600_000L, BUCKET_MS);        // created under a 1 h lifetime
+        assertThat(apply(counter, created, ACTUAL_DELTA)).isEqualTo("applied");
+        assertThat(counterValue()).isEqualTo(35);
+        // A replica configured with 2 h replays the operation WITH THE OPERATION'S recorded parameters (the policy):
+        Op replayedAsRecorded = new Op(created.id(), created.createdMs(), created.lifetimeMs(), created.bucketMs());
+        assertThat(apply(counter, replayedAsRecorded, ACTUAL_DELTA)).isEqualTo("duplicate");
+        // and even a replay that passes its OWN longer lifetime finds the marker, because the creation bucket does not
+        // depend on the lifetime at all:
+        Op replayedWithNewLifetime = new Op(created.id(), created.createdMs(), 7_200_000L, BUCKET_MS);
+        assertThat(apply(counter, replayedWithNewLifetime, ACTUAL_DELTA)).isEqualTo("duplicate");
+        assertThat(counterValue()).as("never -999930").isEqualTo(35);
+    }
+
+    @Test
+    void aBucketWidthChangeAppliesToNewOperationsOnlyAndAReplayWithADifferentWidthIsRefusedNotDoubled() {
+        Op created = new Op(opId, serverNowMs(), LIFETIME_MS, 900_000L);
+        assertThat(apply(counter, created, ACTUAL_DELTA)).isEqualTo("applied");
+        // A replay that (wrongly) recomputes the bucket with a new width supplies a key the script derives differently
+        // from the same recorded created_ms... unless it also passes the new width. With the recorded width the key
+        // matches and the marker is found; with a new width AND the matching key the script cannot know - which is why
+        // the width is part of the operation's durable record, never a live setting. Both consistent forms are safe:
+        Op sameParams = new Op(created.id(), created.createdMs(), LIFETIME_MS, 900_000L);
+        assertThat(apply(counter, sameParams, ACTUAL_DELTA)).isEqualTo("duplicate");
+        // An inconsistent call - the recorded width with a key computed from another width - is refused, not applied:
+        String wrongKey = bucketKey(counter, created.createdMs(), 1_800_000L);
+        String r = raw.execute(prototype, List.of(counter, wrongKey, epoch), created.id(), ACTUAL_DELTA, "1",
+                Long.toString(LIFETIME_MS), Long.toString(created.createdMs()), "900000");
+        assertThat(r).isEqualTo("marker_key_mismatch");
+        assertThat(counterValue()).isEqualTo(35);
+    }
+
+    @Test
+    void suppliedMarkerKeysAreVerifiedAgainstTheCounterAndTheCreationBucket() {
+        Op created = new Op(opId, serverNowMs(), LIFETIME_MS, BUCKET_MS);
+        assertThat(apply(counter, created, ACTUAL_DELTA)).isEqualTo("applied");
+        long bucket = created.createdMs() / BUCKET_MS;
+        for (String key : List.of(
+                counter + ":applied:" + (bucket + 1),                       // the right number's neighbour
+                counter + ":applied:" + bucket + ":x",                      // a decorated key
+                "{" + tag + "}:other:applied:" + bucket,                    // another counter's bucket
+                counter + ":applied")) {                                    // revision 2's unbucketed set
+            String r = raw.execute(prototype, List.of(counter, key, epoch), created.id(), ACTUAL_DELTA, "1",
+                    Long.toString(LIFETIME_MS), Long.toString(created.createdMs()), Long.toString(BUCKET_MS));
+            assertThat(r).as(key).isEqualTo("marker_key_mismatch");
+        }
+        assertThat(counterValue()).as("no key trick applies the adjustment twice").isEqualTo(35);
+        assertThat(raw.execute(prototype, List.of(counter, bucketKey(counter, created.createdMs(), BUCKET_MS), epoch), created.id(),
+                ACTUAL_DELTA, "1", "0", Long.toString(created.createdMs()), Long.toString(BUCKET_MS))).isEqualTo("bad_parameters");
+    }
+
     // ── retention: buckets expire on their own; boundaries; late replay ──
 
     @Test
-    void retentionIsBoundedUnderContinuousTrafficAcrossSeveralLifetimes() throws Exception {
-        long lifetime = 300;
+    void retentionStaysBoundedWhileTrafficContinuesAcrossSeveralBuckets() throws Exception {
+        long bucketMs = 200, lifetime = 200;   // a bucket lives until its end plus the lifetime: at most three alive
         long start = serverNowMs();
-        List<String> bucketsSeen = new ArrayList<>();
         int ops = 0;
-        while (serverNowMs() - start < lifetime * 5) {   // five lifetimes of continuous inserts
-            String op = UUID.randomUUID() + ":g1";
-            assertThat(apply(counter, op, "-1", lifetime, serverNowMs())).isEqualTo("applied");
+        long maxLive = 0, maxMembers = 0;
+        long nextSample = start + bucketMs;
+        java.util.Map<Long, Integer> perBucket = new java.util.TreeMap<>();
+        while (serverNowMs() - start < bucketMs * 8) {
+            Op o = newOp(lifetime, bucketMs);
+            assertThat(apply(counter, o, "-1")).isEqualTo("applied");
             ops++;
-            String b = bucketKey(counter, serverNowMs() / lifetime);
-            if (!bucketsSeen.contains(b)) bucketsSeen.add(b);
-            Thread.sleep(5);
+            perBucket.merge(o.createdMs() / bucketMs, 1, Integer::sum);
+            if (serverNowMs() >= nextSample) {   // SAMPLE WHILE TRAFFIC CONTINUES
+                long live = perBucket.keySet().stream().filter(b -> Boolean.TRUE.equals(raw.hasKey(counter + ":applied:" + b))).count();
+                long members = perBucket.keySet().stream().filter(b -> Boolean.TRUE.equals(raw.hasKey(counter + ":applied:" + b)))
+                        .mapToLong(b -> raw.opsForSet().size(counter + ":applied:" + b)).sum();
+                maxLive = Math.max(maxLive, live);
+                maxMembers = Math.max(maxMembers, members);
+                assertThat(live).as("live buckets at sample %d", (nextSample - start) / bucketMs).isLessThanOrEqualTo(3);
+                nextSample += bucketMs;
+            }
+            Thread.sleep(3);
         }
-        assertThat(bucketsSeen.size()).isGreaterThanOrEqualTo(5);
-        Thread.sleep(lifetime * 2 + 100);   // every bucket older than two lifetimes is gone
-        long survivors = bucketsSeen.stream().filter(b -> Boolean.TRUE.equals(raw.hasKey(b))).count();
-        assertThat(survivors).as("only the last two lifetimes' buckets can remain; %d ops were inserted", ops).isLessThanOrEqualTo(2);
-        long members = bucketsSeen.stream().filter(b -> Boolean.TRUE.equals(raw.hasKey(b))).mapToLong(b -> raw.opsForSet().size(b)).sum();
-        assertThat(members).isLessThan(ops);
-        assertThat(counterValue()).as("every apply landed exactly once").isEqualTo(RESERVED - ops);
+        assertThat(perBucket.size()).isGreaterThanOrEqualTo(7);
+        long largestThree = perBucket.values().stream().sorted(java.util.Comparator.reverseOrder()).limit(3).mapToLong(Integer::longValue).sum();
+        assertThat(maxMembers).as("%d ops over %d buckets; the live markers never exceeded three buckets' worth", ops, perBucket.size())
+                .isLessThanOrEqualTo(largestThree);
+        assertThat(maxLive).isLessThanOrEqualTo(3);
+        assertThat(counterValue()).isEqualTo(RESERVED - ops);
     }
 
     @Test
     void aBoundaryTimeRetryIsStillADuplicateAndALateReplayIsRefused() throws Exception {
-        long lifetime = 400;
-        // Apply just before a bucket boundary, replay just after it: the previous bucket is checked too.
+        long bucketMs = 400, lifetime = 400;
         long now = serverNowMs();
-        long untilBoundary = lifetime - (now % lifetime);
+        long untilBoundary = bucketMs - (now % bucketMs);
         if (untilBoundary > 60) Thread.sleep(untilBoundary - 60);
-        long created = serverNowMs();
-        assertThat(apply(counter, opId, ACTUAL_DELTA, lifetime, created)).isEqualTo("applied");
-        Thread.sleep(120);   // across the boundary, well inside the lifetime
-        assertThat(apply(counter, opId, ACTUAL_DELTA, lifetime, created)).isEqualTo("duplicate");
+        Op created = new Op(opId, serverNowMs(), lifetime, bucketMs);   // created just before a bucket boundary
+        assertThat(apply(counter, created, ACTUAL_DELTA)).isEqualTo("applied");
+        Thread.sleep(120);                                              // replayed just after it, inside the lifetime
+        assertThat(apply(counter, created, ACTUAL_DELTA)).isEqualTo("duplicate");
         assertThat(counterValue()).isEqualTo(35);
-        // Past the lifetime the script refuses to decide: the caller must never send it (PRESERVED, fence).
-        String late = UUID.randomUUID() + ":g1";
-        assertThat(apply(counter, late, "-1", lifetime, serverNowMs() - lifetime - 1)).isEqualTo("too_late");
+        Op late = new Op(UUID.randomUUID() + ":g1", serverNowMs() - lifetime - 1, lifetime, bucketMs);
+        assertThat(apply(counter, late, "-1")).isEqualTo("too_late");
         assertThat(counterValue()).isEqualTo(35);
         assertThat(marked(counter, late)).isFalse();
-    }
-
-    @Test
-    void aCallerWhoseBucketIsStaleIsToldToRecomputeAndNothingIsWritten() {
-        long bucket = serverNowMs() / LIFETIME_MS;
-        String r = raw.execute(prototype, List.of(counter, bucketKey(counter, bucket - 1), bucketKey(counter, bucket - 2), epoch),
-                opId, ACTUAL_DELTA, "1", Long.toString(LIFETIME_MS), Long.toString(serverNowMs()), Long.toString(bucket - 1));
-        assertThat(r).isEqualTo("bucket_mismatch");
-        assertThat(counterValue()).isEqualTo(RESERVED);
+        Op future = new Op(UUID.randomUUID() + ":g1", serverNowMs() + 120_000, lifetime, bucketMs);
+        assertThat(apply(counter, future, "-1")).isEqualTo("created_in_future");
     }
 
     @Test
     void memoryPerMarkerIsMeasuredNotEstimated() {
         // Representative member: "<uuid>:g<generation>" (the counter is implied by the bucket key).
-        String bucket = bucketKey(counter, serverNowMs() / LIFETIME_MS);
+        String bucket = bucketKey(counter, serverNowMs(), BUCKET_MS);
         for (int i = 0; i < 10_000; i++) raw.opsForSet().add(bucket, UUID.randomUUID() + ":g1");
         Long bytes;
         try (RedisClient client = RedisClient.create(uri(null, null));
@@ -319,14 +388,14 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
     void twoCapsWithOneFailingCompleteTheOtherAndReplayFinishesOnlyTheFailedOne() {
         // One counter_reservation per counter (budget-recovery.md 4.2): distinct ids, distinct operations.
         String orgCounter = "{" + tag + "}:limitrule:" + UUID.randomUUID() + ":org=o:2026-09";
-        String orgOp = UUID.randomUUID() + ":g1";
+        Op orgOp = newOp(LIFETIME_MS, BUCKET_MS);
         raw.opsForList().rightPush(orgCounter, "x");
         assertThat(apply(ACTUAL_DELTA)).isEqualTo("applied");
-        assertThat(apply(orgCounter, orgOp, ACTUAL_DELTA, LIFETIME_MS, serverNowMs())).isEqualTo("counter_wrongtype");
+        assertThat(apply(orgCounter, orgOp, ACTUAL_DELTA)).isEqualTo("counter_wrongtype");
         raw.delete(orgCounter);
         raw.opsForValue().set(orgCounter, Long.toString(RESERVED));
         assertThat(apply(ACTUAL_DELTA)).isEqualTo("duplicate");
-        assertThat(apply(orgCounter, orgOp, ACTUAL_DELTA, LIFETIME_MS, serverNowMs())).isEqualTo("applied");
+        assertThat(apply(orgCounter, orgOp, ACTUAL_DELTA)).isEqualTo("applied");
         assertThat(counterValue()).isEqualTo(35);
         assertThat(Long.parseLong(raw.opsForValue().get(orgCounter))).isEqualTo(35);
     }
@@ -342,12 +411,12 @@ class ReconcileDeltaScriptPrototypeTest extends AbstractRedisStrategyTestAccess 
     }
 
     private String evalAs(String user, String delta) {
-        long bucket = serverNowMs() / LIFETIME_MS;
+        if (op == null) op = new Op(opId, serverNowMs(), LIFETIME_MS, BUCKET_MS);
         try (RedisClient restricted = RedisClient.create(uri(user, "pw"));
              StatefulRedisConnection<String, String> conn = restricted.connect()) {
             Object result = conn.sync().eval(scriptBody("lua/reconcile_delta_prototype.lua"), io.lettuce.core.ScriptOutputType.VALUE,
-                    new String[] {counter, bucketKey(counter, bucket), bucketKey(counter, bucket - 1), epoch},
-                    opId, delta, "1", Long.toString(LIFETIME_MS), Long.toString(serverNowMs()), Long.toString(bucket));
+                    new String[] {counter, bucketKey(counter, op.createdMs(), op.bucketMs()), epoch},
+                    op.id(), delta, "1", Long.toString(op.lifetimeMs()), Long.toString(op.createdMs()), Long.toString(op.bucketMs()));
             return String.valueOf(result);
         }
     }

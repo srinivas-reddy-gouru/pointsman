@@ -86,11 +86,42 @@ class ReconcileRecoveryStateMachineTest {
                 Optional.of(new Adjustment(live.recoveryId(), r.counterReservationId(), delta, live.generation(), "PENDING")));
     }
 
-    /** A pending adjustment bound to recovery R meets the live generation: applied in G, or VOID when a later
-     *  recovery already rebuilt the counter (4.5's review scenario). */
-    static String applyPending(Adjustment a, LiveTrust live) {
-        if (a.generation() == live.generation() && a.recoveryId().equals(live.recoveryId())) return "APPLIED";
-        return "VOID";
+    enum PendingOutcome { APPLY, VOID_SUPERSEDED, PRESERVE_NOT_INCLUDED, REFUSE_FUTURE_GENERATION, REFUSE_RECOVERY_MISMATCH }
+
+    /**
+     * A pending adjustment bound to recovery R (generation G) meets the live trust. It applies only under (R, G). A
+     * LATER recovery voids it only when that recovery's inclusions name the adjustment's counter reservation (its
+     * snapshot then contained the settlement, 4.5's review scenario); a later recovery without that inclusion has not
+     * established coverage, so the adjustment is preserved and the tag fenced. A generation the trust store does not
+     * know, or a different recovery id on the SAME generation, is an inconsistency the caller must not retire silently.
+     */
+    static PendingOutcome applyPending(Adjustment a, LiveTrust live) {
+        if (a.generation() > live.generation()) return PendingOutcome.REFUSE_FUTURE_GENERATION;
+        if (a.generation() == live.generation()) {
+            return a.recoveryId().equals(live.recoveryId()) ? PendingOutcome.APPLY : PendingOutcome.REFUSE_RECOVERY_MISMATCH;
+        }
+        return live.inclusionOf(a.counterReservationId()).isPresent() ? PendingOutcome.VOID_SUPERSEDED : PendingOutcome.PRESERVE_NOT_INCLUDED;
+    }
+
+    // ── resolving a PREPARED reservation after a crash (4.2; review of 18 September, P1 finding 3) ──
+
+    enum PreparedOutcome { ADMITTED, RELEASED, UNRESOLVED_HOLD }
+
+    /** What Redis can say about the reserve marker {tag}:rsv:<id>:g<gen> at recovery time. */
+    record RedisEvidence(boolean epochTrustedAndUnchanged, boolean markerPresent) { }
+
+    /**
+     * A row still PREPARED after a crash: the reserve may or may not have been applied, and the request may or may not
+     * have been dispatched. The marker proves admission. Its ABSENCE proves non-admission only while the epoch that
+     * would have held it is trusted and unchanged - after a Redis loss, restore, expiry or an untrusted generation a
+     * missing marker is missing evidence, not evidence. Dispatch evidence (a dispatch intent or a provider dispatch
+     * row for the request) proves admission on its own. Anything short of proof keeps the reservation UNRESOLVED,
+     * held at its bound, and never RELEASED.
+     */
+    static PreparedOutcome resolvePrepared(RedisEvidence redis, boolean dispatchEvidence) {
+        if (redis.markerPresent() || dispatchEvidence) return PreparedOutcome.ADMITTED;
+        if (redis.epochTrustedAndUnchanged()) return PreparedOutcome.RELEASED;
+        return PreparedOutcome.UNRESOLVED_HOLD;
     }
 
     // ── fixtures ──
@@ -235,7 +266,30 @@ class ReconcileRecoveryStateMachineTest {
         Adjustment pending = retire(owed(r, Optional.of(c)).get(), c, r, g1).adjustment().get();
         assertThat(pending.deltaMicros()).isEqualTo(-15_000_000);
         LiveTrust g2 = new LiveTrust(r2, 3, List.of(new Inclusion(r2, 3, r.counterReservationId(), KEY_COUNTER, Basis.SETTLED, 5_000_000)));
-        assertThat(applyPending(pending, g2)).as("never subtracts the $15 a second time").isEqualTo("VOID");
-        assertThat(applyPending(pending, g1)).isEqualTo("APPLIED");
+        assertThat(applyPending(pending, g2)).as("never subtracts the $15 a second time").isEqualTo(PendingOutcome.VOID_SUPERSEDED);
+        assertThat(applyPending(pending, g1)).isEqualTo(PendingOutcome.APPLY);
+    }
+
+    @Test
+    void aPendingAdjustmentIsNeverRetiredSilentlyByAFutureGenerationARecoveryMismatchOrAnUncoveredRecovery() {
+        CounterReservation r = reservation(KEY_COUNTER, 20_000_000, 20_000_000, UUID.randomUUID());
+        UUID r1 = UUID.randomUUID();
+        Adjustment pending = new Adjustment(r1, r.counterReservationId(), -15_000_000, 2, "PENDING");
+        assertThat(applyPending(pending, new LiveTrust(UUID.randomUUID(), 1, List.of())))
+                .as("a generation the trust store has not reached").isEqualTo(PendingOutcome.REFUSE_FUTURE_GENERATION);
+        assertThat(applyPending(pending, new LiveTrust(UUID.randomUUID(), 2, List.of())))
+                .as("the same generation under a different recovery id is an inconsistency, not a supersession").isEqualTo(PendingOutcome.REFUSE_RECOVERY_MISMATCH);
+        assertThat(applyPending(pending, new LiveTrust(UUID.randomUUID(), 3, List.of())))
+                .as("a later recovery that did not include the reservation has not covered the correction").isEqualTo(PendingOutcome.PRESERVE_NOT_INCLUDED);
+    }
+
+    @Test
+    void aPreparedReservationIsReleasedOnlyWhenTheUnchangedTrustedEpochShowsNoMarkerAndNothingWasDispatched() {
+        // The review's scenario: Redis accepted the reserve, the provider was called while PostgreSQL still said
+        // PREPARED, then the gateway crashed and Redis lost its marker. Missing evidence must not read as "never called".
+        assertThat(resolvePrepared(new RedisEvidence(true, true), false)).isEqualTo(PreparedOutcome.ADMITTED);
+        assertThat(resolvePrepared(new RedisEvidence(false, false), true)).as("dispatch evidence proves admission").isEqualTo(PreparedOutcome.ADMITTED);
+        assertThat(resolvePrepared(new RedisEvidence(true, false), false)).as("the epoch that would hold the marker is intact and empty").isEqualTo(PreparedOutcome.RELEASED);
+        assertThat(resolvePrepared(new RedisEvidence(false, false), false)).as("Redis lost, restored, expired or untrusted: hold, never release").isEqualTo(PreparedOutcome.UNRESOLVED_HOLD);
     }
 }

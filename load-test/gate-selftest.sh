@@ -437,6 +437,44 @@ else
   failures=$((failures + 1))
 fi
 
+# THE MANIFEST BENCHMARK RUNNER AS A GATE (review of 18 September: the first version logged failing children and
+# exited 0 with "DONE"). Each case runs the real run-manifest-benchmark.sh with stubbed children (BENCH_STUBS) and
+# asserts the exit code and the single terminal line.
+probe_benchmark() {   # probe_benchmark <scenario> -> "rc=<n>|<terminal lines joined by ;>|count=<terminal count>"
+  local tmp rc; tmp="$(mktemp -d)"
+  cat > "$tmp/stubs.sh" <<S
+SCEN="$1"
+run_soak() {   # writes a status with a terminal line and a soak.log with the window line, per scenario
+  mkdir -p "\$1"; echo "INFRA t" > "\$1/status"; echo "SOAK t" >> "\$1/status"
+  : > "\$1/resources.csv"
+  case "\$SCEN:\$(basename "\$1")" in
+    baseline-fail:baseline) echo "TERMINAL FAIL rc=41 gates failed" >> "\$1/status"; return 1 ;;
+    no-window:manifest) echo "TERMINAL PASS rc=0" >> "\$1/status"; return 0 ;;
+    soak-fail:manifest) echo "[soak 2026-09-18T00:00:00.000000Z] soak 10 min…" > "\$1/soak.log"; sleep 1; echo "TERMINAL FAIL rc=41 gates failed" >> "\$1/status"; return 1 ;;
+    *) echo "[soak 2026-09-18T00:00:00.000000Z] soak 10 min…" > "\$1/soak.log"; echo "TERMINAL PASS rc=0 all gates passed" >> "\$1/status"; return 0 ;;
+  esac
+}
+seed_cmd() { mkdir -p "\$1"; [ "\$SCEN" = seed-fail ] && { echo "seed exploded"; return 42; }; echo "[seed] seeded 1 rows" > "\$1/manifest-benchmark.txt"; return 0; }
+load_cmd() { mkdir -p "\$1"; if [ "\$SCEN" = load-fail ]; then echo "[load t] TERMINAL FAIL 3 requests failed" >> "\$1/manifest-benchmark.txt"; return 42; fi; echo "[load t] TERMINAL PASS 1 requests" >> "\$1/manifest-benchmark.txt"; return 0; }
+S
+  ( cd "$OLDPWD" 2>/dev/null || true
+    EVIDENCE="$tmp/ev" BENCH_STUBS="$tmp/stubs.sh" BENCH_LOCK="$tmp/lock" CURRENT_RUN_FILE="$tmp/current" BETWEEN_S=0 POLL_S=0.2 \
+      STORES_WAIT_TRIES=10 WINDOW_WAIT_TRIES=5 MINUTES=10 ./run-manifest-benchmark.sh > "$tmp/out" 2>&1 ); rc=$?
+  printf 'rc=%s|%s|count=%s' "$rc" "$(grep '^BENCHMARK' "$tmp/ev/benchmark-status" 2>/dev/null | tr '\n' ';')" "$(grep -c '^BENCHMARK' "$tmp/ev/benchmark-status" 2>/dev/null || true)"
+}
+b_pass="$(probe_benchmark pass)"; b_base="$(probe_benchmark baseline-fail)"; b_seed="$(probe_benchmark seed-fail)"
+b_win="$(probe_benchmark no-window)"; b_load="$(probe_benchmark load-fail)"; b_soak="$(probe_benchmark soak-fail)"
+expect_match "benchmark: all children passing is BENCHMARK PASS, exit 0"           "$b_pass" "rc=0|BENCHMARK PASS"
+expect_match "benchmark: a failed baseline is BENCHMARK FAIL, exit 41"              "$b_base" "rc=41|BENCHMARK FAIL rc=41"
+expect_match "benchmark: a failed seed is BENCHMARK FAIL, exit 42"                  "$b_seed" "rc=42|BENCHMARK FAIL rc=42"
+expect_match "benchmark: a measured window that never begins is FAIL, exit 43"      "$b_win"  "rc=43|BENCHMARK FAIL rc=43"
+expect_match "benchmark: a failed harness load is FAIL, exit 44"                    "$b_load" "rc=44|BENCHMARK FAIL rc=44"
+expect_match "benchmark: a failed manifest soak is FAIL, exit 45"                   "$b_soak" "rc=45|BENCHMARK FAIL rc=45"
+for pair in "pass:$b_pass" "baseline-fail:$b_base" "seed-fail:$b_seed" "no-window:$b_win" "load-fail:$b_load" "soak-fail:$b_soak"; do
+  case "${pair#*:}" in *"|count=1") note "benchmark: exactly one terminal line (${pair%%:*})" "ok" ;;
+    *) note "benchmark: exactly one terminal line (${pair%%:*})" "FAIL - ${pair#*:}"; failures=$((failures + 1)) ;; esac
+done
+
 if [ "$failures" -ne 0 ]; then
   echo "GATE SELF-TEST FAILED: $failures case(s) - the gates are not trustworthy, so no run may rely on them"
   exit 1

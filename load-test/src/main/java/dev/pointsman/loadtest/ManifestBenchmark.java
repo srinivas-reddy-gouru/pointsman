@@ -40,9 +40,21 @@ import java.util.concurrent.atomic.AtomicLong;
  * write in line - that needs the write inside the gateway (slice S2 behind a flag), and the driver script records
  * request latency of the mixed profile with and without this load on the same database as the nearest evidence.
  *
- * Commands: {@code seed <rows>} (representative growth through COPY), {@code load} (the measured run).
+ * Commands: {@code seed <rows>} (representative growth through COPY), {@code load [window-start-epoch-ms]} (the
+ * measured run; with a window start it WAITS for that instant - the gateway's measured window from the soak log - so
+ * both windows begin together, and it records both). The process exits 0 only when every scheduled request completed,
+ * none failed, the drain finished inside its bound and the rate held is at least 99 percent of the target; every other
+ * outcome is a nonzero exit and a {@code TERMINAL FAIL} line, last (review of 18 September: the first version counted
+ * failures and exited 0).
  * Environment: PG_URL/PG_USER/PG_PASSWORD (the soak's Postgres), RPS (200), MINUTES (10), CAPS (2), REQUEST_MS (260),
  * POOL (20, the gateway's Hikari maximum), OUT (report directory), TAG (the budget_trust tag to lock; created if absent).
+ *
+ * SQL DIFFERENCES FROM THE FULL PROTOCOL (budget-recovery.md 4.2/4.3, this design's 6a), stated: the settlement writes
+ * its ledger row into {@code bench_usage_events}, a table created LIKE usage_events INCLUDING ALL (same columns, same
+ * indexes) rather than usage_events itself, so the soak's reconciliation of the real ledger stays exact; there is no
+ * ADMITTED transition between PREPARE and SETTLE (R3 of 6a) and no Redis reserve or apply call; the request's dispatch
+ * is a sleep. Everything else - the watermark read, the PREPARED rows, the FOR SHARE lock, the charges, the evidence
+ * sequence, the SETTLED and APPLIED transitions - is the intended shape.
  */
 public final class ManifestBenchmark {
 
@@ -70,7 +82,7 @@ public final class ManifestBenchmark {
         }
         switch (args[0]) {
             case "seed" -> seed(Long.parseLong(args[1]));
-            case "load" -> load();
+            case "load" -> load(args.length > 1 ? Long.parseLong(args[1]) : 0L);
             default -> throw new IllegalArgumentException("usage: seed <rows> | load");
         }
     }
@@ -97,6 +109,7 @@ public final class ManifestBenchmark {
                     + " counter_key text not null, rule_id uuid not null, bucket_id text not null, micros bigint not null,"
                     + " generation bigint not null, evidence_seq bigint not null, primary key (event_id, counter_reservation_id))");
             s.execute("create index if not exists idx_uc_counter on usage_charges(counter_key, bucket_id, evidence_seq)");
+            s.execute("create table if not exists bench_usage_events (like usage_events including all)");
             // The trust row the settlement takes FOR SHARE (4.2 step 1); the gateway's migration owns the table.
             try (ResultSet rs = s.executeQuery("select 1 from budget_trust where tag = '" + TAG + "'")) {
                 if (!rs.next()) {
@@ -187,16 +200,28 @@ public final class ManifestBenchmark {
     }
 
     static final Histogram PREPARE = new Histogram(3_600_000_000L, 3), SETTLE = new Histogram(3_600_000_000L, 3), ACK = new Histogram(3_600_000_000L, 3);
+    /** Per request: PREPARE + SETTLE + ACK wall time, the simulated dispatch excluded - the combined cost, measured, not a sum of percentiles. */
+    static final Histogram COMBINED = new Histogram(3_600_000_000L, 3);
     static final AtomicLong scheduled = new AtomicLong(), completed = new AtomicLong(), failed = new AtomicLong();
 
-    static void load() throws Exception {
+    static void load(long windowStartEpochMs) throws Exception {
         Pool pool = new Pool();
         long total = (long) RPS * MINUTES * 60;
         long intervalNs = 1_000_000_000L / RPS;
         String sizesBefore = sizes();
         long commitsBefore = xactCommits();
-        report("load", "start %s: %d rps x %d min = %,d requests, %d caps, request %d ms, pool %d; before: %s".formatted(
-                Instant.now(), RPS, MINUTES, total, CAPS, REQUEST_MS, POOL, sizesBefore));
+        if (windowStartEpochMs > 0) {   // THE MEASUREMENT BARRIER: start with the gateway's measured window, not before it
+            long wait = windowStartEpochMs - System.currentTimeMillis();
+            if (wait > 0) {
+                report("load", "waiting %d ms for the gateway's measured window at %s".formatted(wait, Instant.ofEpochMilli(windowStartEpochMs)));
+                Thread.sleep(wait);
+            } else if (wait < -5_000) {
+                report("load", "TERMINAL FAIL the gateway's measured window began %d ms ago; the harness would not be aligned".formatted(-wait));
+                System.exit(41);
+            }
+        }
+        report("load", "start %s (gateway window start %s): %d rps x %d min = %,d requests, %d caps, request %d ms, pool %d; before: %s".formatted(
+                Instant.now(), windowStartEpochMs > 0 ? Instant.ofEpochMilli(windowStartEpochMs) : "not given", RPS, MINUTES, total, CAPS, REQUEST_MS, POOL, sizesBefore));
         CountDownLatch done = new CountDownLatch((int) total);
         long start = System.nanoTime();
         try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
@@ -221,24 +246,36 @@ public final class ManifestBenchmark {
                             i / (RPS * 60L), scheduled.get(), completed.get(), failed.get(), p(PREPARE, 99), p(SETTLE, 99)));
                 }
             }
-            done.await(5, TimeUnit.MINUTES);
+            boolean drained = done.await(5, TimeUnit.MINUTES);
+            double seconds = (System.nanoTime() - start) / 1e9;
+            long commitsAfter = xactCommits();
+            String sizesAfter = sizes();
+            double rate = completed.get() / (MINUTES * 60.0);
+            report("load", "END %s: %,d scheduled, %,d completed, %,d failed in %.1f s (%.1f req/s over the %d min window); drained=%s; commits %,d".formatted(
+                    Instant.now(), scheduled.get(), completed.get(), failed.get(), seconds, rate, MINUTES, drained, commitsAfter - commitsBefore));
+            report("load", "PREPARE tx (ms): " + summary(PREPARE));
+            report("load", "SETTLE  tx (ms): " + summary(SETTLE));
+            report("load", "ACK     tx (ms): " + summary(ACK));
+            report("load", "COMBINED per request, prepare+settle+ack wall (ms): " + summary(COMBINED));
+            report("load", "pool wait (ms): " + summary(pool.wait));
+            report("load", "sizes before: " + sizesBefore);
+            report("load", "sizes after:  " + sizesAfter);
+            report("load", "SQL differences from the full protocol: ledger row into bench_usage_events (LIKE usage_events INCLUDING ALL), no ADMITTED transition, no Redis reserve/apply, dispatch simulated");
+            List<String> problems = new ArrayList<>();
+            if (!drained) problems.add("drain timed out: " + (scheduled.get() - completed.get() - failed.get()) + " requests unfinished after 5 min");
+            if (failed.get() > 0) problems.add(failed.get() + " requests failed");
+            if (completed.get() != total) problems.add("completed " + completed.get() + " of " + total);
+            if (rate < RPS * 0.99) problems.add("rate held %.1f req/s below 99%% of %d".formatted(rate, RPS));
+            if (!problems.isEmpty()) {
+                report("load", "TERMINAL FAIL " + String.join("; ", problems));
+                System.exit(42);
+            }
+            report("load", "TERMINAL PASS %,d requests, 0 failed, drained, %.1f req/s".formatted(completed.get(), rate));
         }
-        double seconds = (System.nanoTime() - start) / 1e9;
-        long commitsAfter = xactCommits();
-        String sizesAfter = sizes();
-        report("load", "END %s: %,d scheduled, %,d completed, %,d failed in %.1f s (%.1f req/s held); commits %,d".formatted(
-                Instant.now(), scheduled.get(), completed.get(), failed.get(), seconds, completed.get() / seconds, commitsAfter - commitsBefore));
-        report("load", "PREPARE tx (ms): " + summary(PREPARE));
-        report("load", "SETTLE  tx (ms): " + summary(SETTLE));
-        report("load", "ACK     tx (ms): " + summary(ACK));
-        report("load", "pool wait (ms): " + summary(pool.wait));
-        report("load", "sizes before: " + sizesBefore);
-        report("load", "sizes after:  " + sizesAfter);
-        report("load", "request-path estimate (serial, added to a request): prepare p50+settle p50+ack p50 = %.2f ms; p99 sum = %.2f ms - an ESTIMATE of the in-line cost, not a measurement of it (S2)".formatted(
-                p(PREPARE, 50) + p(SETTLE, 50) + p(ACK, 50), p(PREPARE, 99) + p(SETTLE, 99) + p(ACK, 99)));
     }
 
     static void request(Pool pool) throws Exception {
+        long t0 = System.nanoTime();
         UUID request = UUID.randomUUID();
         List<UUID> reservations = new ArrayList<>(CAPS);
         for (int i = 0; i < CAPS; i++) reservations.add(UUID.randomUUID());
@@ -271,7 +308,9 @@ public final class ManifestBenchmark {
         }
         synchronized (PREPARE) { PREPARE.recordValue(Math.max(1, (System.nanoTime() - t) / 1_000)); }
         // the request is served
+        long t1 = System.nanoTime();
         Thread.sleep(REQUEST_MS);
+        long slept = System.nanoTime() - t1;
         // SETTLE
         t = System.nanoTime();
         c = pool.take();
@@ -281,6 +320,16 @@ public final class ManifestBenchmark {
                 try (ResultSet rs = lock.executeQuery()) { rs.next(); }
             }
             UUID event = UUID.randomUUID();
+            try (PreparedStatement row = c.prepareStatement("insert into bench_usage_events (org_id, app_id, user_id, api_key_id, model, provider,"
+                    + " prompt_tokens, completion_tokens, total_tokens, cost_usd, cache_hit, created_at, status, origin, usage_provenance, event_id, request_id, client_request_id)"
+                    + " values (?, null, null, ?, 'gpt-load', 'openai', 25, 50, 75, 0.000035, false, now(), 200, 'UPSTREAM', 'OBSERVED', ?, ?, ?)")) {
+                row.setObject(1, UUID.nameUUIDFromBytes(TAG.getBytes()));
+                row.setObject(2, UUID.nameUUIDFromBytes("key".getBytes()));
+                row.setObject(3, event);
+                row.setObject(4, request);
+                row.setString(5, "bench-" + request);
+                row.executeUpdate();
+            }
             try (PreparedStatement chg = c.prepareStatement("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id,"
                     + " bucket_id, micros, generation, evidence_seq) values (?, ?, ?, ?, '2026-09', 35, 1, nextval('evidence_seq_seq'))");
                  PreparedStatement upd = c.prepareStatement("update counter_reservation set state = 'SETTLED', settled_micros = 35,"
@@ -325,6 +374,7 @@ public final class ManifestBenchmark {
             pool.give(c);
         }
         synchronized (ACK) { ACK.recordValue(Math.max(1, (System.nanoTime() - t) / 1_000)); }
+        synchronized (COMBINED) { COMBINED.recordValue(Math.max(1, (System.nanoTime() - t0 - slept) / 1_000)); }
     }
 
     static double p(Histogram h, double pct) {
