@@ -647,6 +647,7 @@ class UsageJournalTest {
     @Test
     void carriedObligationsNeverConsumeTheBatchOrdinaryRecordsNeed() throws Exception {
         UsageJournal journal = new UsageJournal(repo, meters, directory.toString(), 1000, 1, 1000);   // batch of ONE
+        journal.setDispatchRepository(dispatches);
         for (int i = 0; i < 250; i++) {
             UUID request = UUID.randomUUID();
             journal.append(settling(request));
@@ -654,9 +655,14 @@ class UsageJournalTest {
         }
         UUID ordinary = UUID.randomUUID();
         journal.append(event(ordinary));
-        journal.replay();   // manifest off: no delivery at all
+        UUID dispatchRequest = UUID.randomUUID();
+        UUID dispatchId = UUID.randomUUID();
+        journal.settleDispatch(dispatchObserved(dispatchId, dispatchRequest));
+        journal.replay();   // manifest off: no delivery at all; a batch of one, twice (the pass continues while a batch is full)
         verify(repo, times(1)).saveAndFlush(any());
-        assertThat(Files.exists(directory.resolve(ordinary + ".json"))).as("delivered on the first pass").isFalse();
+        verify(dispatches, times(1)).saveAndFlush(any());
+        assertThat(Files.exists(directory.resolve(ordinary + ".json"))).as("the usage record delivered").isFalse();
+        assertThat(Files.exists(directory.resolve(dispatchRequest + "." + dispatchId + ".dispatch.json"))).as("the dispatch record delivered").isFalse();
         assertThat(journal.pending()).as("the 250 carried obligations are all still there").isEqualTo(250);
     }
 

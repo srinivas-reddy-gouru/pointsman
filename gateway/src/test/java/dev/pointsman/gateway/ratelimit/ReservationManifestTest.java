@@ -329,4 +329,35 @@ class ReservationManifestTest {
     private List<String> states(List<UUID> ids) {
         return ids.stream().map(id -> jdbc.queryForObject("select state from counter_reservation where counter_reservation_id = ?", String.class, id)).toList();
     }
+
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path journalDir;
+
+    /** The reviewer's sequence, END TO END through the real journal: flag-off replay delivers the ledger row and carries
+     *  the record over; PostgreSQL is restored to before that delivery (the row is gone, the reservation rows remain);
+     *  a flag-on replay runs the full delivery on the carried record - the row comes back with the charges - and only
+     *  then is the obligation acknowledged. */
+    @Test
+    void aFlagOffDeliveryThenARestoreThenAFlagOnReplayRestoresTheRowAndCompletesTheSettlement() throws Exception {
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = ledger();
+        dev.pointsman.gateway.tenancy.UsageJournal journal = new dev.pointsman.gateway.tenancy.UsageJournal(ledger, new SimpleMeterRegistry(), journalDir.toString(), 10);
+        journal.append(record(request, ids, entries, "0.000035", 3));
+        journal.replay();   // the manifest OFF: the ledger row lands, the record is carried over
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
+        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".reservation"))).isTrue();
+        assertThat(states(ids)).containsOnly("ADMITTED");
+        jdbc.update("delete from usage_events where event_id = ?", request);   // PostgreSQL restored to before the delivery
+        journal.setSettlementDelivery(on);   // the manifest ON again
+        journal.replay();
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).as("the row restored").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ? and micros = 35", Long.class, request)).isEqualTo(1);
+        assertThat(states(ids)).containsOnly("SETTLED");
+        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".reservation"))).as("acknowledged only now").isFalse();
+        assertThat(journal.pending()).isZero();
+        journal.close();
+    }
 }

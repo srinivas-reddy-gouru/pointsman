@@ -1453,4 +1453,24 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         count.release();
         assertThat(on.calls).isEmpty();
     }
+
+    /** Slice S4a's expiry rule, on the path that CREATES counters: the reserve installs the absolute horizon - the
+     *  period's end plus the grace - as a duration from its own clock, per touch; the apply re-asserts the same horizon
+     *  (ReconcileApplierTest); epoch activation adopts counters into the set without touching their expiry. */
+    @Test
+    void theReserveInstallsTheCountersAbsoluteExpiryHorizon() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        assertThat(engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
+        long periodEnd = dev.pointsman.gateway.core.limit.CalendarBucket.of(monthly, MID_MONTH).end().toEpochMilli();
+        long expectedTtl = periodEnd - MID_MONTH.toEpochMilli() + LimitRuleEngine.BUCKET_GRACE_MILLIS;
+        Long ttl = raw.getExpire(costRuleKey(monthly), java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertThat(ttl).isNotNull();
+        assertThat(Math.abs(ttl - expectedTtl)).as("period remaining plus the grace, from the engine's clock").isLessThan(5_000);
+        // A second touch re-asserts it rather than extending it.
+        assertThat(engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
+        Long again = raw.getExpire(costRuleKey(monthly), java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertThat(Math.abs(again - expectedTtl)).isLessThan(5_000);
+    }
 }
