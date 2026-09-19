@@ -6,6 +6,25 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
+### Reservation manifest - slices S4b, S5 (manual-recovery scope) and S6 (19 September, overnight)
+
+- `pointsman.budget.reconcile.transaction-first` (default off; requires the manifest and the applier, refused at
+  boot otherwise): the settlement transaction writes each counter's adjustment as an OWED operation with its
+  identity fixed there, and the applier runs it after the commit; the engine runs no cost adjustment in that mode;
+  releases stay immediate. The applier drains in bounded bursts and records each batch in one ownership-guarded
+  update, so it keeps up with the settlement rate. The soak's drain waits for owed work when the manifest tables
+  exist. The platform slot and per-attempt model cost rules stay outside the manifest's scope and are refused while
+  it is on: a narrower, enforced scope, not a representation.
+- `recovery_inclusions` exists; the applier decides retirement from the trust row before the script: a future
+  generation refused, the live one applied, an older one VOID when an inclusion holds the reservation as SETTLED and
+  PRESERVED otherwise; an attestation writes no inclusions and its audit row says so. The derived recovery of the
+  design's 4.7 is not implemented: every fence is lifted by an operator's attestation and older-generation owed
+  work stays preserved - the release's documented recovery behaviour, not automatic recovery.
+- The journal replay drill runs with the manifest, the applier and transaction-first on (`DRILL_MANIFEST=true`):
+  the crash boundary, the boot replay, the applier draining the replayed settlements' owed operations, and every
+  cost counter equal to the ledger afterwards. `qualification-night.sh` sequences the drills and the endurance run.
+- The soak can declare the model's token encoding (`SOAK_TOKEN_ENCODING`) so tokenizer mode is exercised.
+
 ### Reservation manifest - slice S4a, the owed-adjustment applier, and the S3 repairs (19 September)
 
 - The apply script is in main (`lua/reconcile_delta.lua`) with the live fence's protections: the epoch's run id,
