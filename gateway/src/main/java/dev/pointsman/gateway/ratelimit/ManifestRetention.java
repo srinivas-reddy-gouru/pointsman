@@ -29,8 +29,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@code SETTLED} rows whose {@code apply_state} says the adjustment is DONE ({@code LEGACY_APPLIED}: the
  *       pre-S4 Redis adjustment ran; {@code LEGACY_NONE}: nothing was ever reserved): eligible once their period ended
  *       {@code row-retention-days} ago - outside any live counter's window, so no recovery re-derives from their
- *       charges any more. A journal record that still names them replays as ROWS_MISSING with its ledger row intact
- *       (ReservationManifestTest), so a retained journal cannot be stranded by this.</li>
+ *       charges any more. A journal record that still names them replays as RETIRED with its ledger row intact
+ *       (ReservationManifestTest) - the record's own period end proves the retirement - so a retained journal cannot
+ *       be stranded by this; a record whose rows are gone WITHOUT that proof is EVIDENCE_HELD and never acknowledged.</li>
  *   <li>Everything else stays, whatever its age: {@code PREPARED}, {@code ADMITTED}, {@code UNKNOWN} (unresolved
  *       reservations, recovery's input); {@code SETTLED} with {@code LEGACY_UNKNOWN}, {@code LEGACY_NOT_APPLIED} or
  *       {@code LEGACY_FENCED} (an adjustment that did not demonstrably happen: the charge is the evidence a recovery

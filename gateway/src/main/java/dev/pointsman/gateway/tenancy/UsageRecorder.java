@@ -35,7 +35,7 @@ public class UsageRecorder {
     /** Slice S3: the settlement's delivery transaction (the reservation manifest) and its failure counters. */
     private volatile SettlementDelivery delivery;
     private io.micrometer.core.instrument.Counter deliveryFailures;
-    private io.micrometer.core.instrument.Counter deliveryRowsMissing;
+    private io.micrometer.core.instrument.Counter deliveryHeld;
     private static final dev.pointsman.gateway.observability.RateLimitedLog DELIVERY_LOG =
             new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
 
@@ -49,7 +49,7 @@ public class UsageRecorder {
     public void configureSettlement(SettlementDelivery delivery, io.micrometer.core.instrument.MeterRegistry meters) {
         this.delivery = delivery;
         this.deliveryFailures = meters.counter("gateway.usage.settlement.delivery_failures");
-        this.deliveryRowsMissing = meters.counter("gateway.usage.settlement.rows_missing");
+        this.deliveryHeld = meters.counter("gateway.usage.settlement.evidence_held");
     }
 
     /** V52: a settled provider send. Durable only with the journal: without it dispatch records are not kept. */
@@ -69,10 +69,11 @@ public class UsageRecorder {
             SettlementDelivery deliver = delivery;
             if (event.getSettlement() != null && deliver != null && deliver.enabled()) {
                 try {
-                    if (deliver.deliver(event, usageEvents) == SettlementDelivery.Result.ROWS_MISSING) {   // S1
-                        deliveryRowsMissing.increment();
+                    if (deliver.deliver(event, usageEvents) == SettlementDelivery.Result.EVIDENCE_HELD) {   // S1
+                        deliveryHeld.increment();   // the record stays: it is the evidence for rows that are gone
+                    } else {
+                        journal.delivered(event.getEventId());                           // S2
                     }
-                    journal.delivered(event.getEventId());                               // S2
                 } catch (RuntimeException failure) {
                     deliveryFailures.increment();
                     String suffix = DELIVERY_LOG.allow("deliver");

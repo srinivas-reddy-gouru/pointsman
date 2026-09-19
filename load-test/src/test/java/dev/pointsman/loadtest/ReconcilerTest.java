@@ -1362,4 +1362,86 @@ class ReconcilerTest {
         for (String row : rows) text.append(row).append('\n');
         Files.writeString(path, text.toString());
     }
+
+    // ---------------------------------------------------------------- the reservation manifest (S3/S4a, U6)
+
+    static final String RSV_HEADER = "counter_reservation_id,request_id,counter_key,generation,state,apply_state,settled_micros";
+    static final String CHARGE_HEADER = "event_id,counter_reservation_id,counter_key,rule_id,bucket_id,micros,generation";
+
+    private static void manifest(Path dir, List<String> reservations, List<String> charges) throws IOException {
+        Path capture = dir.resolve("capture");
+        write(capture.resolve("counter_reservation.csv"), RSV_HEADER, reservations);
+        write(capture.resolve("usage_charges.csv"), CHARGE_HEADER, charges);
+    }
+
+    @Test
+    @DisplayName("manifest: a settled request with its charges equal to the ledger cost, under its own event id, reconciles")
+    void aConsistentManifestReconciles(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        manifest(dir, List.of("A1,R1,{t}:k1,1,SETTLED,LEGACY_APPLIED,100", "A2,R1,{t}:k2,1,SETTLED,APPLIED,100"),
+                List.of("R1,A1,{t}:k1,rule,b,100,1", "R1,A2,{t}:k2,rule,b,100,1"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.inputProblems()).isEmpty();
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.population("manifest_rows")).isEqualTo(2);
+        assertThat(report.count("manifest_applied_operation")).isEqualTo(1);
+        assertThat(report.count("manifest_legacy_terminal")).isEqualTo(1);
+        assertThat(report.money("manifest_charges_{t}:k1")).isEqualByComparingTo(new BigDecimal("0.000100"));
+    }
+
+    @Test
+    @DisplayName("manifest: absent tables are a note, never a zero")
+    void anAbsentManifestIsNoted(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+        assertThat(report.count("manifest_absent")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("manifest: a charge that differs from the ledger cost breaks a rule")
+    void aChargeThatDiffersFromTheLedgerFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        manifest(dir, List.of("A1,R1,{t}:k1,1,SETTLED,APPLIED,100"), List.of("R1,A1,{t}:k1,rule,b,99000000,1"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("manifest_charge_amount_differs")).isEqualTo(1);
+        assertThat(report.count("manifest_counter_sum_differs")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("manifest: an undrained row, a remaining OWED operation and a PRESERVED one each break a rule")
+    void undrainedOwedAndPreservedRowsFail(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        manifest(dir, List.of("A1,R1,{t}:k1,1,ADMITTED,,", "A2,R1,{t}:k2,1,SETTLED,OWED,100", "A3,R1,{t}:k3,1,SETTLED,PRESERVED,100"),
+                List.of("R1,A2,{t}:k2,rule,b,100,1", "R1,A3,{t}:k3,rule,b,100,1"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.verdict()).isEqualTo("RULES BROKEN");
+        assertThat(report.count("manifest_row_undrained")).isEqualTo(1);
+        assertThat(report.count("manifest_owed_remaining")).isEqualTo(1);
+        assertThat(report.count("manifest_preserved_operation")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("manifest: a charge under an event id that is not the request's, or on another counter, breaks a rule")
+    void aChargeUnderAnotherIdentityFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        manifest(dir, List.of("A1,R1,{t}:k1,1,SETTLED,APPLIED,100"), List.of("E9,A1,{t}:k9,rule,b,100,2"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("manifest_charge_event_not_request")).isEqualTo(1);
+        assertThat(report.count("manifest_charge_counter_differs")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("manifest: unresolved legacy work is an unexplained gap until a person explains it; an unknown apply state breaks a rule")
+    void unresolvedLegacyWorkIsUnexplainedAndAnUnknownStateFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        manifest(dir, List.of("A1,R1,{t}:k1,1,SETTLED,LEGACY_UNKNOWN,100"), List.of("R1,A1,{t}:k1,rule,b,100,1"));
+        assertThat(Reconciler.reconcile(dir).verdict()).isEqualTo("UNEXPLAINED GAPS");
+        manifest(dir, List.of("A1,R1,{t}:k1,1,SETTLED,SOMETHING_NEW,100"), List.of("R1,A1,{t}:k1,rule,b,100,1"));
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.verdict()).isEqualTo("RULES BROKEN");
+        assertThat(report.count("manifest_apply_state_undocumented")).isEqualTo(1);
+    }
 }

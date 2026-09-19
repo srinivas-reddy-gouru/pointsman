@@ -81,6 +81,9 @@ public interface BudgetTrustStore {
     /** The script's fence reasons, in the script's numbering. */
     enum FenceReason {
         EPOCH_MISSING(1), RUN_ID(2), GENERATION(3), COUNTER_LOST(4), SEQ(5), UNINITIALIZED(6), ACTIVATING(7),
+        /** Slice S4a: an owed adjustment could not be applied and was PRESERVED (too late, its counter unknown to the
+         *  fence, an impossible result, or attempts exhausted): the tag's balance is not provably complete. */
+        RECONCILE_PRESERVED(8),
         UNTRUSTED(0);
 
         private final int code;

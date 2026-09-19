@@ -1415,4 +1415,42 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         // from the TrackedCost the successful run set, so a retry into a newer generation is what gets recorded. That
         // path needs a stale cached trust to drive and is not exercised here (the in-memory store never goes stale).
     }
+
+    // ── Slice S4a: enforcing configurations the manifest does not cover are refused while it is on ──────────────
+
+    private LimitRule modelCostRule(String model, String budget) {
+        return new LimitRule(UUID.nameUUIDFromBytes(("model-cost-" + model + orgId).getBytes()),
+                orgScope, Map.of(LimitAttribute.MODEL, model), List.of(),
+                LimitAmount.COST, new BigDecimal(budget), calendarWindow(LimitWindow.Unit.MONTH, 1),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    @Test
+    void anEnforcingPerAttemptModelCostRuleIsRefusedUnrecordedWhileTheManifestIsOnAndReservesNothing() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelCostRule("m-expensive", "2")));
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engineWith(on);
+        LimitRuleEngine.Count count = engine.attemptForModel(budgetBundle(), orgPath, "m-expensive", 0, new BigDecimal("0.5"), null);
+        assertThat(count.costVerdict()).isEqualTo(RuleCostVerdict.UNRECORDED);
+        assertThat(count.unrecorded()).isEqualTo("model_cost_rule_unsupported");
+        assertThat(on.calls).as("nothing prepared, nothing reserved").isEmpty();
+        assertThat(meters.get("pointsman.limits.engine.errors").tag("stage", "manifest_unsupported").counter().count()).isEqualTo(1);
+        // With the manifest off the same rule reserves as it always did.
+        RecordingManifest off = new RecordingManifest(false);
+        assertThat(engineWith(off).attemptForModel(budgetBundle(), orgPath, "m-expensive", 0, new BigDecimal("0.5"), null).costVerdict())
+                .isEqualTo(RuleCostVerdict.ADMIT);
+    }
+
+    @Test
+    void anEnforcingPlatformCostCeilingIsRefusedUnrecordedWhileTheManifestIsOnAndReservesNothing() {
+        props.setGlobalBudgetMicros(5_000_000L);   // a platform-wide cost ceiling: a supra-tenant cost counter
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.5"));
+        assertThat(count.costVerdict()).isEqualTo(RuleCostVerdict.UNRECORDED);
+        assertThat(count.unrecorded()).isEqualTo("platform_cost_ceiling_unsupported");
+        assertThat(on.calls).as("refused before PREPARE: nothing to release later").isEmpty();
+        count.release();
+        assertThat(on.calls).isEmpty();
+    }
 }

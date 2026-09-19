@@ -536,6 +536,15 @@ Retention for the manifest tables (slice S3, design section 8): terminal, unrefe
 - `POINTSMAN_BUDGET_MANIFEST_RETENTION_BATCH_SIZE` - defaults to `5000`.
 - `POINTSMAN_BUDGET_MANIFEST_RETENTION_CRON` - defaults to `0 50 3 * * *`.
 
+RECONCILE APPLY (slice S4a): the owed-adjustment applier, driven from OWED rows of the manifest and nothing else. OFF by default; when on it also requires the manifest, and it refuses a Redis Cluster endpoint (qualified on a single node only). LEGACY rows are never applied. The dedupe lifetime and bucket width are FIXED per operation at its creation and stored with it (a change applies to new operations only); lease-ms is how long a worker owns a claimed operation before another may take it; max-attempts bounds transient retries before an operation is PRESERVED and its tag fenced.
+
+- `POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED` - defaults to `false`.
+- `POINTSMAN_BUDGET_RECONCILE_DEDUPE_LIFETIME_MS` - defaults to `3600000`.
+- `POINTSMAN_BUDGET_RECONCILE_MAX_ATTEMPTS` - defaults to `64`.
+- `POINTSMAN_BUDGET_RECONCILE_LEASE_MS` - defaults to `30000`.
+- `POINTSMAN_BUDGET_RECONCILE_BATCH` - defaults to `100`.
+- `POINTSMAN_BUDGET_RECONCILE_RETRY_INTERVAL_MS` - defaults to `1000`.
+
 The cache replayer's emitter reads the same value since 2026-09-02; before that its five minutes were a separate literal this setting could not reach. Outbound timeouts for every dynamically-built provider client. A provider row's own timeout_ms always wins; default-timeout-ms is the read timeout for a row that declares none (the sync client's socket read, and the streaming client's total). connect-timeout-ms is the sync client's TCP connect budget; the streaming client's first-byte budget is POINTSMAN_INTAKE_FIRST_CHUNK_TIMEOUT_MS, a different thing. Both were literals inside the client builder until 2026-09-02.
 
 - `POINTSMAN_PROVIDERS_DEFAULT_TIMEOUT_MS` - defaults to `60000`.

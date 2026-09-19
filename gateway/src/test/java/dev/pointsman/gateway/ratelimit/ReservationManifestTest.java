@@ -55,7 +55,7 @@ class ReservationManifestTest {
         when(j.getIfAvailable()).thenReturn(jdbc);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
         when(t.getIfAvailable()).thenReturn(txm);
-        return new ReservationManifest(enabled, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal");
+        return new ReservationManifest(enabled, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35);
     }
 
     /** The ledger as the delivery sees it, over THIS test's DataSourceTransactionManager: a repository double whose
@@ -167,33 +167,69 @@ class ReservationManifestTest {
         assertThat(states(ids)).containsOnly("REFUSED");
     }
 
+    private static dev.pointsman.gateway.tenancy.UsageEvent recordWithPeriodEnd(UUID request, List<UUID> ids, List<ReservationManifest.Entry> entries, long periodEndMs) {
+        dev.pointsman.gateway.tenancy.SettlementReservation.Counter[] counters = new dev.pointsman.gateway.tenancy.SettlementReservation.Counter[ids.size()];
+        for (int i = 0; i < ids.size(); i++) {
+            counters[i] = dev.pointsman.gateway.tenancy.SettlementTestEvents.counter(ids.get(i), entries.get(i).counterKey(),
+                    entries.get(i).bucketId(), entries.get(i).reservedMicros(), 3, "APPLIED", periodEndMs);
+        }
+        return dev.pointsman.gateway.tenancy.SettlementTestEvents.settling(request, new java.math.BigDecimal("0.000035"), 75,
+                dev.pointsman.gateway.tenancy.SettlementTestEvents.reservation("t1", 3, counters));
+    }
+
     @Test
-    void aRecordWhoseReservationRowsAreGoneStillLandsTheRowAndSaysSo() {
-        // Retention retired the rows, or the database was restored to before PREPARE: the ledger row is still owed to
-        // the ledger; the charges cannot be written and the caller counts it.
+    void rowsGoneForAPeriodPastTheRetentionHorizonIsProvenRetirementTheRowLandsAndTheRecordIsDone() {
         ReservationManifest on = manifest(true);
         UUID request = UUID.randomUUID();
         List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
         List<UUID> ids = on.prepare(request, "t1", entries);
         jdbc.update("delete from counter_reservation where counter_reservation_id = ?", ids.get(0));
-        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3), ledger()))
-                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.ROWS_MISSING);
+        long fortyDaysAgo = System.currentTimeMillis() - 40L * 86_400_000L;
+        assertThat(on.deliver(recordWithPeriodEnd(request, ids, entries, fortyDaysAgo), ledger()))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.RETIRED);
         assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ?", Long.class, request)).isZero();
     }
 
     @Test
-    void aCarriedOverReservationCompletesWithoutTheRow() {
+    void rowsGoneForACurrentPeriodIsUnexplainedAbsenceTheRowLandsAndTheRecordIsHeldAsEvidence() {
+        // A database restored to before PREPARE: the record is the only evidence of those counters; never acknowledged.
+        ReservationManifest on = manifest(true);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        jdbc.update("delete from counter_reservation where counter_reservation_id = ?", ids.get(0));
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = ledger();
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3), ledger))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.EVIDENCE_HELD);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ?", Long.class, request)).isZero();
+        // The rows come back (a recovery re-created them from the evidence): the held record completes.
+        on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3), ledger))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
+    }
+
+    @Test
+    void aCarriedRecordRestoresItsLedgerRowWhenARestoredDatabaseLostIt() {
+        // Flag-off replay delivered the row; the database was restored to before that; the carried record - the whole
+        // settled record - runs the full delivery: the row comes back with the charges, and only then is it done.
         ReservationManifest on = manifest(true);
         UUID request = UUID.randomUUID();
         List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3));
         List<UUID> ids = on.prepare(request, "t1", entries);
         on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
-        dev.pointsman.gateway.tenancy.UsageEvent carried = record(request, ids, entries, "0.000035", 3);
-        assertThat(on.deliverReservation(request, 35, carried.getSettlement()))
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = ledger();
+        jdbc.update("insert into usage_events (org_id, api_key_id, model, provider, prompt_tokens, completion_tokens, total_tokens, cost_usd,"
+                + " cache_hit, status, origin, usage_provenance, event_id, request_id, created_at) values (?, ?, 'model', 'provider', 0, 0, 75,"
+                + " 0.000035, false, 200, 'UPSTREAM', 'OBSERVED', ?, ?, now())", UUID.randomUUID(), UUID.randomUUID(), request, request);
+        jdbc.update("delete from usage_events where event_id = ?", request);   // the restore
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3), ledger))
                 .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).as("restored").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ?", Long.class, request)).isEqualTo(1);
         assertThat(states(ids)).containsOnly("SETTLED");
-        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ? and micros = 35", Long.class, request)).isEqualTo(1);
     }
 
     @Test
@@ -227,9 +263,9 @@ class ReservationManifestTest {
     void theManifestRefusesToBootWithoutTheJournal() {
         ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReservationManifest(true, j, t, new SimpleMeterRegistry(), ""))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "", 35))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("journal-directory");
-        assertThat(new ReservationManifest(false, j, t, new SimpleMeterRegistry(), "").enabled()).as("off needs nothing").isFalse();
+        assertThat(new ReservationManifest(false, j, t, new SimpleMeterRegistry(), "", 35).enabled()).as("off needs nothing").isFalse();
     }
 
     @Test

@@ -109,7 +109,7 @@ public class LimitRuleEngine {
 
     /** How long a cost bucket outlives its period: generous against late reconciliation
      *  (which arrives in seconds to minutes), cheap to hold. */
-    static final long BUCKET_GRACE_MILLIS = 3 * 86_400_000L;
+    public static final long BUCKET_GRACE_MILLIS = 3 * 86_400_000L;
 
     private static final BigDecimal MICROS = new BigDecimal(1_000_000);
 
@@ -156,7 +156,7 @@ public class LimitRuleEngine {
         // Every stage's error counter registered at construction, exported at zero: a soak that saw no
         // pointsman_limits_engine_errors_total{stage="reconcile"} could not tell "no failure" from "not exported".
         for (String stage : List.of("reconcile", "attempt", "attempt_model", "hold", "release-ceiling", "halt-check", "halt-set",
-                "manifest_transition", "manifest_settle")) {
+                "manifest_transition", "manifest_settle", "manifest_unsupported")) {
             meters.counter(ERRORS, "stage", stage);
         }
     }
@@ -624,6 +624,9 @@ public class LimitRuleEngine {
             count.resolutionComplete = true;   // every applicable counter is known before the store is touched
             // Slice S2 (flag): R1 PREPARE before the reserve script; R3 the outcome after it, before any dispatch.
             ReservationManifest m = manifest;
+            if (m != null && m.enabled() && unsupportedUnderManifest(count, "platform_cost_ceiling")) {
+                return count;   // refused before anything is reserved: the manifest cannot account for it (S4a, U3)
+            }
             java.util.UUID requestId = dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId();
             // Slice S3: a request without an identity has no stable event id for its settlement record to replay
             // under, so it writes no manifest - stated as unsupported (design 9b), never rows nothing can settle.
@@ -641,6 +644,36 @@ public class LimitRuleEngine {
             recordReserveOutcome(count);   // the manifest says UNKNOWN: the reserve may or may not have applied
         }
         return count;
+    }
+
+    /**
+     * Slice S4a: an ENFORCING cost configuration the manifest does not cover - a supra-tenant (platform ceiling) cost
+     * counter, or a per-attempt MODEL cost rule - is refused while the manifest is on, at the one chokepoint every
+     * reservation passes, rather than served unmanifested: a documented exclusion would leave a hole in the recovery
+     * guarantee that a runtime rule change could open silently. The count's verdict becomes UNRECORDED (503
+     * accounting_unavailable, before any reservation and any dispatch); the refusal is counted on its own stage and
+     * logged once a minute. Returns true when the count was refused.
+     */
+    private boolean unsupportedUnderManifest(Count count, String what) {
+        boolean applies = what.equals("model_cost_rule");
+        if (!applies) {
+            for (TrackedCost c : count.costs) {
+                if (c.supraTenant && !"0".equals(c.gateFlag)) {
+                    applies = true;
+                    break;
+                }
+            }
+        }
+        if (!applies) return false;
+        count.unrecorded = what + "_unsupported";
+        meters.counter(ERRORS, "stage", "manifest_unsupported").increment();
+        String suffix = MANIFEST_LOG.allow(what);
+        if (suffix != null) {
+            log.warn("refusing a request under an enforcing {} while the reservation manifest is on: the manifest does not"
+                    + " account for it (design 9b), and an unmanifested reservation would be a hole in the recovery"
+                    + " guarantee; remove the rule or turn the manifest off{}", what.replace('_', ' '), suffix);
+        }
+        return true;
     }
 
     /**
@@ -773,6 +806,11 @@ public class LimitRuleEngine {
             count.resolutionComplete = true;   // every model-touching counter is known before the store is touched
             if (count.requests.isEmpty() && count.tokens.isEmpty() && count.costs.isEmpty()) {
                 return count;   // no model-touching rule governs this arm: free
+            }
+            ReservationManifest m = manifest;
+            if (m != null && m.enabled() && count.enforcingCostCaps() > 0) {
+                unsupportedUnderManifest(count, "model_cost_rule");   // refused before anything is reserved (S4a, U4)
+                return count;
             }
             reserveOnce(executor, count);
             // This gate never holds and never re-enters: a throttle's wait and a degrade's

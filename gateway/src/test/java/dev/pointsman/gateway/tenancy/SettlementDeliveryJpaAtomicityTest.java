@@ -72,7 +72,7 @@ class SettlementDeliveryJpaAtomicityTest {
         when(j.getIfAvailable()).thenReturn(jdbc);
         ObjectProvider<PlatformTransactionManager> t = mock(ObjectProvider.class);
         when(t.getIfAvailable()).thenReturn(txm);
-        manifest = new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal");
+        manifest = new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35);
         jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, recovery_id, trusted_at)"
                 + " values ('t1', 3, 'TRUSTED', 0, null, now()) on conflict (tag) do nothing");
     }

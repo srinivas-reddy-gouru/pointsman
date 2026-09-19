@@ -90,6 +90,23 @@ public class RedisScriptExecutor {
         return script;
     }
 
+    /** Slice S4a: the apply script answers with a STATUS WORD the caller records durably. */
+    public String evalString(RedisScript<String> script, List<String> keys, String... args) {
+        return breaker.call("evalString", () -> redis.execute(script, keys, (Object[]) args));
+    }
+
+    public RedisScript<String> stringScript(String classpathLocation) {
+        DefaultRedisScript<String> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource(classpathLocation));
+        script.setResultType(String.class);
+        return script;
+    }
+
+    /** Whether the counter endpoint is a Redis Cluster (slice S4a refuses to activate against one). */
+    public boolean clusterMode() {
+        return redis.getConnectionFactory() instanceof LettuceConnectionFactory lettuce && lettuce.isClusterAware();
+    }
+
     /**
      * Executes {@code script} atomically and returns its Lua-table result as a list of longs -
      * for the one script that answers with more than a verdict (the atomic reserve returns its

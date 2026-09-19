@@ -26,13 +26,18 @@ public final class SettlementTestEvents {
     }
 
     public static SettlementReservation.Counter counter(UUID id, String key, String bucket, long reservedMicros, long generation, String legacy) {
+        return counter(id, key, bucket, reservedMicros, generation, legacy, System.currentTimeMillis() + 3_600_000L);
+    }
+
+    /** The same, with the counter's period end: a CURRENT period by default (absence is then never retirement). */
+    public static SettlementReservation.Counter counter(UUID id, String key, String bucket, long reservedMicros, long generation, String legacy, long periodEndMs) {
         SettlementReservation.Counter c = new SettlementReservation.Counter();
         c.counterReservationId = id;
         c.counterKey = key;
         c.ruleId = UUID.randomUUID();
         c.bucketId = bucket;
-        c.periodStartMs = 1_000;
-        c.periodEndMs = 2_000;
+        c.periodStartMs = periodEndMs - 3_600_000L;
+        c.periodEndMs = periodEndMs;
         c.reservedMicros = reservedMicros;
         c.upperBoundMicros = reservedMicros;
         c.generation = generation;

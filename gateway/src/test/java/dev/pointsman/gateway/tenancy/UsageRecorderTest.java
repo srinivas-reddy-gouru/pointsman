@@ -166,7 +166,6 @@ class UsageRecorderTest {
                         + ":block=" + (event.getSettlement() != null) + ":event=" + event.getEventId().equals(request));
                 return Result.SETTLED;
             }
-            @Override public Result deliverReservation(UUID eventId, long micros, SettlementReservation settlement) { throw new AssertionError(); }
         };
         journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, reservation());
         assertThat(order).containsExactly("deliver:record-on-disk=true:block=true:event=true");
@@ -183,7 +182,6 @@ class UsageRecorderTest {
         SettlementDelivery delivery = new SettlementDelivery() {
             @Override public boolean enabled() { return true; }
             @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) { throw new IllegalStateException("commit acknowledgement lost"); }
-            @Override public Result deliverReservation(UUID eventId, long micros, SettlementReservation settlement) { throw new AssertionError(); }
         };
         assertThatCode(() -> journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, reservation()))
                 .doesNotThrowAnyException();
@@ -200,10 +198,24 @@ class UsageRecorderTest {
         SettlementDelivery delivery = new SettlementDelivery() {
             @Override public boolean enabled() { return true; }
             @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) { throw new AssertionError("nothing to settle"); }
-            @Override public Result deliverReservation(UUID eventId, long micros, SettlementReservation settlement) { throw new AssertionError(); }
         };
         journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, null);
         assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".json"))).as("left for the asynchronous replay").isTrue();
+        journal.close();
+    }
+
+    @Test
+    void aDeliveryThatHoldsEvidenceKeepsTheRecordOnTheRequestPathToo() throws Exception {
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        UsageJournal journal = new UsageJournal(repo, meters, journalDir.toString(), 10);
+        UUID request = UUID.randomUUID();
+        SettlementDelivery delivery = new SettlementDelivery() {
+            @Override public boolean enabled() { return true; }
+            @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) { return Result.EVIDENCE_HELD; }
+        };
+        journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, reservation());
+        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".json"))).as("never acknowledged: the evidence stays").isTrue();
+        assertThat(meters.counter("gateway.usage.settlement.evidence_held").count()).isEqualTo(1);
         journal.close();
     }
 }

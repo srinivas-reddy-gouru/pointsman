@@ -539,20 +539,13 @@ class UsageJournalTest {
         boolean on = true;
         RuntimeException failure;
         final List<UUID> delivered = new java.util.ArrayList<>();
-        final List<UUID> carriedCompleted = new java.util.ArrayList<>();
         @Override public boolean enabled() { return on; }
         @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) {
             if (failure != null) throw failure;
             delivered.add(event.getEventId());
-            return Result.SETTLED;
+            return result;
         }
-        @Override public Result deliverReservation(UUID eventId, long micros, SettlementReservation settlement) {
-            if (failure != null) throw failure;
-            assertThat(micros).isEqualTo(123_456);
-            assertThat(settlement.counters).hasSize(1);
-            carriedCompleted.add(eventId);
-            return Result.SETTLED;
-        }
+        Result result = Result.SETTLED;
     }
 
     private UsageEvent settling(UUID request) {
@@ -634,13 +627,78 @@ class UsageJournalTest {
         off.close();
 
         UsageJournal on = open(10);   // restarted with the manifest on
-        FakeDelivery working = new FakeDelivery();
+        FakeDelivery working = new FakeDelivery() {
+            @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) {
+                assertThat(event.getSettlement()).as("the carried file is the WHOLE record: the row can be restored").isNotNull();
+                assertThat(event.getCostUsd()).isEqualByComparingTo("0.123456");
+                return super.deliver(event, ledger);
+            }
+        };
         on.setSettlementDelivery(working);
         on.replay();
-        assertThat(working.carriedCompleted).containsExactly(request);
-        assertThat(working.delivered).as("the row was delivered earlier; only the reservation completes").isEmpty();
+        assertThat(working.delivered).as("the full delivery runs on the carried record").containsExactly(request);
         assertThat(on.pending()).isZero();
         on.close();
+    }
+
+    /** The review's probe: 250 carried obligations and one ordinary usage record, a batch of one, the manifest off -
+     *  the first version listed both kinds in one batch, skipped the carried file it drew every pass, and never
+     *  reached the usage record. */
+    @Test
+    void carriedObligationsNeverConsumeTheBatchOrdinaryRecordsNeed() throws Exception {
+        UsageJournal journal = new UsageJournal(repo, meters, directory.toString(), 1000, 1, 1000);   // batch of ONE
+        for (int i = 0; i < 250; i++) {
+            UUID request = UUID.randomUUID();
+            journal.append(settling(request));
+            Files.move(directory.resolve(request + ".json"), directory.resolve(request + ".reservation"));
+        }
+        UUID ordinary = UUID.randomUUID();
+        journal.append(event(ordinary));
+        journal.replay();   // manifest off: no delivery at all
+        verify(repo, times(1)).saveAndFlush(any());
+        assertThat(Files.exists(directory.resolve(ordinary + ".json"))).as("delivered on the first pass").isFalse();
+        assertThat(journal.pending()).as("the 250 carried obligations are all still there").isEqualTo(250);
+    }
+
+    /** Rows gone without retention explaining it: the record is the evidence and stays - not a failure, not a stop,
+     *  retried after its backoff, and it never blocks the records behind it. */
+    @Test
+    void aHeldRecordStaysAndIsRetriedWithoutStoppingThePass() throws Exception {
+        UsageJournal journal = open(10);
+        journal.heldRetryMs = 200;
+        FakeDelivery delivery = new FakeDelivery();
+        delivery.result = SettlementDelivery.Result.EVIDENCE_HELD;
+        journal.setSettlementDelivery(delivery);
+        UUID held = UUID.randomUUID();
+        journal.append(settling(held));
+        UUID behind = UUID.randomUUID();
+        journal.append(event(behind));
+        journal.replay();
+        assertThat(delivery.delivered).containsExactly(held);
+        assertThat(Files.exists(directory.resolve(held + ".json"))).as("kept: the only evidence for its counters").isTrue();
+        assertThat(Files.exists(directory.resolve(behind + ".json"))).as("the record behind it was delivered").isFalse();
+        assertThat(meters.counter("gateway.usage.journal.replay_failures").count()).isZero();
+        assertThat(meters.counter("gateway.usage.journal.settlements_held").count()).isEqualTo(1);
+        journal.replay();
+        assertThat(delivery.delivered).as("under its backoff: not retried yet").hasSize(1);
+        Thread.sleep(250);
+        delivery.result = SettlementDelivery.Result.SETTLED;   // the rows came back (a recovery re-created them)
+        journal.replay();
+        assertThat(delivery.delivered).hasSize(2);
+        assertThat(journal.pending()).isZero();
+    }
+
+    @Test
+    void aRetiredRecordIsDoneAndCounted() throws Exception {
+        UsageJournal journal = open(10);
+        FakeDelivery delivery = new FakeDelivery();
+        delivery.result = SettlementDelivery.Result.RETIRED;
+        journal.setSettlementDelivery(delivery);
+        UUID request = UUID.randomUUID();
+        journal.append(settling(request));
+        journal.replay();
+        assertThat(journal.pending()).isZero();
+        assertThat(meters.counter("gateway.usage.journal.settlements_retired").count()).isEqualTo(1);
     }
 
     @Test

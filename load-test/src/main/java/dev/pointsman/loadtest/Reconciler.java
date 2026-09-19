@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -315,8 +316,110 @@ public final class Reconciler {
         joinAttemptsToLedger(dispatchesWithPending, committedByRequestId, journal, report);
         joinClientsToLedger(clients, ledger, index(ledger, "client_request_id"), dispatchByRequestId, journal, options, report);
         checkCohortSettlements(clients, ledgerByClientId, options, report);
+        checkReservationManifest(capture, ledger, report);
         readReceipts(capture, dispatchesWithPending, journal, report, options);
         return report;
+    }
+
+    // ------------------------------------------------------------------ the reservation manifest (slice S3/S4a, U6)
+
+    /**
+     * The reservation manifest's OPERATIONS and their accounting effects, when the capture holds the two tables
+     * (the gateways ran with {@code pointsman.budget.manifest.enabled}); absence is noted, never counted as zero.
+     * Rules (design 6b, 9c): every ledger row in scope with reservation rows is SETTLED on all of them with exactly
+     * one charge each, the charge's micros equal to the row's cost in micros, under the row's own event id; a
+     * SETTLED row's settled_micros equal the same; no row of any request is left PREPARED, ADMITTED or UNKNOWN; no
+     * OWED or APPLYING operation remains (the drain, or the applier, finished); a PRESERVED operation is a broken rule
+     * until a person explains it; a LEGACY row is counted by state (terminal or unresolved), never applied; and the
+     * accounting effect - per counter key, the sum of charges equals the sum of the ledger costs of the requests
+     * that reserved on it (the same number the counter store is later reconciled against).
+     */
+    static void checkReservationManifest(Path capture, List<Map<String, String>> ledger, Report report) {
+        Path rows = capture.resolve("counter_reservation.csv");
+        Path charges = capture.resolve("usage_charges.csv");
+        if (!Files.isRegularFile(rows) || !Files.isRegularFile(charges)) {
+            report.declare("manifest_absent", NOTE);
+            report.add("manifest_absent", NOTE, "the capture holds no manifest tables (the flag was off): not counted as zero");
+            return;
+        }
+        for (String category : new String[] {"manifest_row_undrained", "manifest_settled_without_charge", "manifest_charge_amount_differs",
+                "manifest_charge_event_not_request", "manifest_charge_counter_differs", "manifest_charges_duplicated",
+                "manifest_settled_micros_differ", "manifest_owed_remaining", "manifest_preserved_operation",
+                "manifest_counter_sum_differs", "manifest_apply_state_undocumented"}) {
+            report.declare(category, VIOLATION);
+        }
+        report.declare("manifest_legacy_unresolved", UNEXPLAINED);
+        report.declare("manifest_legacy_terminal", NOTE);
+        report.declare("manifest_applied_operation", NOTE);
+        List<Map<String, String>> reservations = readTable(rows, List.of("counter_reservation_id", "request_id", "counter_key",
+                "generation", "state", "apply_state", "settled_micros"), report);
+        List<Map<String, String>> chargeRows = readTable(charges, List.of("event_id", "counter_reservation_id", "counter_key",
+                "rule_id", "bucket_id", "micros", "generation"), report);
+        Map<String, List<Map<String, String>>> byRequest = index(reservations, "request_id");
+        Map<String, Map<String, String>> rowById = new HashMap<>();
+        for (Map<String, String> r : reservations) rowById.put(r.get("counter_reservation_id"), r);
+        Map<String, List<Map<String, String>>> chargesByRow = index(chargeRows, "counter_reservation_id");
+        Map<String, BigDecimal> ledgerByCounter = new LinkedHashMap<>();
+        Map<String, BigDecimal> chargesByCounter = new LinkedHashMap<>();
+        Set<String> documentedApply = Set.of("", "LEGACY_APPLIED", "LEGACY_NONE", "LEGACY_UNKNOWN", "LEGACY_NOT_APPLIED",
+                "LEGACY_FENCED", "OWED", "APPLYING", "APPLIED", "PRESERVED");
+        for (Map<String, String> row : ledger) {
+            String requestId = row.get("request_id");
+            List<Map<String, String>> rs = byRequest.getOrDefault(requestId, List.of());
+            if (rs.isEmpty()) continue;   // a request the engine never manifested (refused before it; documented in 9b)
+            long micros = micros(row.get("cost_usd"));
+            for (Map<String, String> r : rs) {
+                String id = r.get("counter_reservation_id");
+                String state = r.get("state");
+                String apply = r.getOrDefault("apply_state", "");
+                if (!documentedApply.contains(apply)) report.add("manifest_apply_state_undocumented", VIOLATION, id + " apply_state=" + apply);
+                if (state.equals("PREPARED") || state.equals("ADMITTED") || state.equals("UNKNOWN")) {
+                    report.add("manifest_row_undrained", VIOLATION, id + " state=" + state);
+                    continue;
+                }
+                List<Map<String, String>> cs = chargesByRow.getOrDefault(id, List.of());
+                if (state.equals("SETTLED")) {
+                    ledgerByCounter.merge(r.get("counter_key"), BigDecimal.valueOf(micros), BigDecimal::add);
+                    if (cs.isEmpty()) report.add("manifest_settled_without_charge", VIOLATION, id);
+                    if (cs.size() > 1) report.add("manifest_charges_duplicated", VIOLATION, id + " charges=" + cs.size());
+                    if (!r.getOrDefault("settled_micros", "").isEmpty() && Long.parseLong(r.get("settled_micros")) != micros) {
+                        report.add("manifest_settled_micros_differ", VIOLATION, id + " settled=" + r.get("settled_micros") + " ledger=" + micros);
+                    }
+                    switch (apply) {
+                        case "OWED", "APPLYING" -> report.add("manifest_owed_remaining", VIOLATION, id + " " + apply);
+                        case "PRESERVED" -> report.add("manifest_preserved_operation", VIOLATION, id);
+                        case "APPLIED" -> report.add("manifest_applied_operation", NOTE, id);
+                        case "LEGACY_APPLIED", "LEGACY_NONE" -> report.add("manifest_legacy_terminal", NOTE, id);
+                        case "LEGACY_UNKNOWN", "LEGACY_NOT_APPLIED", "LEGACY_FENCED" -> report.add("manifest_legacy_unresolved", UNEXPLAINED, id + " " + apply);
+                        default -> { }
+                    }
+                }
+                for (Map<String, String> c : cs) {
+                    long charged = Long.parseLong(c.get("micros"));
+                    chargesByCounter.merge(c.get("counter_key"), BigDecimal.valueOf(charged), BigDecimal::add);
+                    if (charged != micros) report.add("manifest_charge_amount_differs", VIOLATION, id + " charge=" + charged + " ledger=" + micros);
+                    if (!c.get("event_id").equals(requestId)) report.add("manifest_charge_event_not_request", VIOLATION, id + " event=" + c.get("event_id"));
+                    if (!c.get("counter_key").equals(r.get("counter_key")) || !c.get("generation").equals(r.get("generation"))) {
+                        report.add("manifest_charge_counter_differs", VIOLATION, id);
+                    }
+                }
+            }
+        }
+        for (Map.Entry<String, BigDecimal> e : ledgerByCounter.entrySet()) {
+            BigDecimal charged = chargesByCounter.getOrDefault(e.getKey(), BigDecimal.ZERO);
+            if (charged.compareTo(e.getValue()) != 0) {
+                report.add("manifest_counter_sum_differs", VIOLATION, e.getKey() + " charges=" + charged + " ledger=" + e.getValue());
+            }
+            report.addMoney("manifest_charges_" + e.getKey(), charged.movePointLeft(6));
+        }
+        report.populations.put("manifest_rows", (long) reservations.size());
+        report.populations.put("manifest_charges", (long) chargeRows.size());
+    }
+
+    /** Money to micros, half-up: the gateway's own conversion. */
+    static long micros(String costUsd) {
+        if (costUsd == null || costUsd.isBlank()) return 0;
+        return new BigDecimal(costUsd).movePointRight(6).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
     }
 
     // ------------------------------------------------------------------ capture artefacts

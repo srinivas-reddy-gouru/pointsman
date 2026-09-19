@@ -17,18 +17,20 @@ public interface SettlementDelivery {
      *  leaves nothing of this transaction behind, and the journal record it replays stays. */
     Result deliver(UsageEvent event, UsageEventRepository ledger);
 
-    /** The charges and SETTLED for a row delivered earlier (a reservation block carried over from a replay that ran
-     *  with the manifest off). */
-    Result deliverReservation(UUID eventId, long micros, SettlementReservation settlement);
-
     enum Result {
         /** The charges and the SETTLED state were written in this call. */
         SETTLED,
         /** Everything was already in place: a replay of a committed settlement. */
         ALREADY_SETTLED,
-        /** The ledger row is in place and the reservation rows no longer exist (retired by retention or lost with a
-         *  restored database): nothing further can be settled, and the caller counts it. */
-        ROWS_MISSING
+        /** The ledger row is in place and the reservation rows no longer exist, and the record's own period end lies
+         *  past the retention horizon: retention retired them, provably. Nothing further can be settled; the record
+         *  has done its work. */
+        RETIRED,
+        /** The ledger row is in place and the reservation rows no longer exist WITHOUT retention explaining it (a
+         *  database restored to before PREPARE, or anything else): the record is the only recovery evidence for those
+         *  counters - their identities, amounts and generations - and the caller KEEPS it, retrying later, until a
+         *  person or a recovery resolves it. Never acknowledged, never deleted. */
+        EVIDENCE_HELD
     }
 
     /** The record and the database disagree about a settlement that already exists: never overwritten. */

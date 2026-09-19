@@ -46,6 +46,9 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
     public enum Transition { PREPARED, ADMITTED, REFUSED, UNKNOWN, RELEASED, SETTLED }
 
     private final boolean enabled;
+    /** Retention's horizon (ManifestRetention reads the same setting): a record whose period ended this many days
+     *  ago may find its rows retired; a younger record whose rows are gone is unexplained absence. */
+    private final int retentionDays;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final String instanceId;
@@ -56,7 +59,9 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                                ObjectProvider<JdbcTemplate> jdbc,
                                ObjectProvider<org.springframework.transaction.PlatformTransactionManager> txManager,
                                MeterRegistry meters,
-                               @Value("${pointsman.usage.journal-directory:}") String journalDirectory) {
+                               @Value("${pointsman.usage.journal-directory:}") String journalDirectory,
+                               @Value("${pointsman.budget.manifest.row-retention-days:35}") int retentionDays) {
+        this.retentionDays = retentionDays;
         if (enabled && (journalDirectory == null || journalDirectory.isBlank())) {
             // Slice S3: the journal's settled record is what replays a settlement whose transaction rolled back or
             // whose acknowledgement was lost. Without it a failed delivery would leave an ADMITTED reservation with
@@ -83,6 +88,7 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
     /** For tests and doubles: an instance that records nothing and is not enabled. */
     protected ReservationManifest(MeterRegistry meters) {
         this.enabled = false;
+        this.retentionDays = 35;
         this.jdbc = null;
         this.tx = null;
         this.instanceId = "test";
@@ -112,6 +118,13 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
         jdbc.execute("create index if not exists idx_cr_counter_state on counter_reservation(counter_key, bucket_id, state)");
         jdbc.execute("create index if not exists idx_cr_evidence_seq on counter_reservation(evidence_seq)");
         jdbc.execute("create index if not exists idx_cr_period_end on counter_reservation(period_end)");   // retention's horizon
+        // Slice S4a: the operation's fixed identity parameters and the applier's claim (design 5, revision 4: every
+        // identity parameter is fixed when the operation is created and stored with it).
+        for (String column : new String[] {"op_created_ms bigint", "op_lifetime_ms bigint", "op_bucket_ms bigint",
+                "apply_delta_micros bigint", "apply_owner text", "apply_claimed_at timestamptz", "apply_attempts int not null default 0"}) {
+            jdbc.execute("alter table counter_reservation add column if not exists " + column);
+        }
+        jdbc.execute("create index if not exists idx_cr_apply_state on counter_reservation(apply_state) where apply_state in ('OWED', 'APPLYING')");
         jdbc.execute("create sequence if not exists evidence_seq_seq");
         jdbc.execute("create table if not exists usage_charges (event_id uuid not null, counter_reservation_id uuid not null,"
                 + " counter_key text not null, rule_id uuid not null, bucket_id text not null, micros bigint not null,"
@@ -172,14 +185,6 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                 event.getSettlement(), ledger);
     }
 
-    /** The charges and SETTLED for a row that was delivered earlier (a reservation carried over from a replay that ran
-     *  with the manifest off). */
-    @Override
-    public Result deliverReservation(UUID eventId, long micros, dev.pointsman.gateway.tenancy.SettlementReservation settlement) {
-        if (!enabled) throw new IllegalStateException("the manifest is not enabled");
-        return settleOnce(null, eventId, micros, settlement, null);
-    }
-
     private Result settleOnce(dev.pointsman.gateway.tenancy.UsageEvent event, UUID eventId, long micros,
                               dev.pointsman.gateway.tenancy.SettlementReservation settlement,
                               dev.pointsman.gateway.tenancy.UsageEventRepository ledger) {
@@ -211,7 +216,18 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                     }
                 }
             }
-            if (rows.isEmpty()) return Result.ROWS_MISSING;
+            if (rows.isEmpty()) {
+                // Absence is proven retirement only when retention COULD have removed the rows: every counter's period
+                // ended more than the retention horizon ago (the record carries its own period ends). Otherwise the
+                // rows were lost some other way - a database restored to before PREPARE - and this record is the only
+                // evidence of those counters: it is held, never acknowledged (review of slice S3, P1).
+                long youngestPeriodEnd = Long.MIN_VALUE;
+                for (dev.pointsman.gateway.tenancy.SettlementReservation.Counter c : settlement.counters) {
+                    youngestPeriodEnd = Math.max(youngestPeriodEnd, c.periodEndMs);
+                }
+                long horizon = System.currentTimeMillis() - retentionDays * 86_400_000L;
+                return youngestPeriodEnd < horizon ? Result.RETIRED : Result.EVIDENCE_HELD;
+            }
             boolean changed = false;
             for (dev.pointsman.gateway.tenancy.SettlementReservation.Counter c : settlement.counters) {
                 java.util.Map<String, Object> r = rows.get(c.counterReservationId);
