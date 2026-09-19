@@ -111,7 +111,7 @@ public class ReconcileApplier {
         meters.gauge("pointsman.budget.reconcile.legacy_terminal", legacyTerminal);
         meters.gauge("pointsman.budget.reconcile.owed", owed);
         meters.gauge("pointsman.budget.reconcile.preserved", preserved);
-        for (String outcome : new String[] {"applied", "duplicate", "retry", "preserved"}) {
+        for (String outcome : new String[] {"applied", "duplicate", "retry", "preserved", "void"}) {
             meters.counter("pointsman.budget.reconcile.apply", "outcome", outcome);
         }
         this.active = activate();
@@ -119,7 +119,15 @@ public class ReconcileApplier {
 
     /** The gate: on only when asked, with the manifest on, a database, a counter store, and NOT a Redis Cluster. */
     private boolean activate() {
-        if (!gate) return false;
+        if (!gate) {
+            if (manifest.transactionFirst()) {
+                // Slice S4b: settlements would write OWED rows nobody applies, and every counter would hold its
+                // estimate forever. Refused at boot rather than discovered as a budget that never recovers.
+                throw new IllegalStateException("pointsman.budget.reconcile.transaction-first=true requires"
+                        + " pointsman.budget.reconcile.apply-enabled=true: the owed adjustments it writes need the applier");
+            }
+            return false;
+        }
         if (!manifest.enabled() || jdbc == null || redis == null || trust == null) {
             throw new IllegalStateException("pointsman.budget.reconcile.apply-enabled=true requires the reservation"
                     + " manifest (pointsman.budget.manifest.enabled), a database and a counter store");
@@ -144,40 +152,110 @@ public class ReconcileApplier {
 
     public record PassReport(int claimed, int applied, int retried, int preserved) { }
 
+    /** A scheduled run drains: batches follow one another while they come back full, bounded to about one interval,
+     *  so the applier keeps up with the settlement rate (two operations per request at 200 requests per second is
+     *  400 per second; one batch of 100 per second would fall behind forever). */
     @Scheduled(initialDelayString = "${pointsman.budget.reconcile.retry-interval-ms:1000}",
                fixedDelayString = "${pointsman.budget.reconcile.retry-interval-ms:1000}")
     void scheduled() {
         if (!active) return;
         try {
-            pass();
+            long until = System.currentTimeMillis() + 2_000;
+            while (pass().claimed() >= batch && System.currentTimeMillis() < until) {
+                // keep draining
+            }
+            census();   // once per run, not per batch: the second in-line attempt counted a 4.6 M-row table per batch
         } catch (RuntimeException e) {
             String suffix = APPLY_LOG.allow("pass");
             if (suffix != null) log.warn("reconcile apply pass failed: {}{}", e.toString(), suffix);
         }
     }
 
-    /** One pass: claim, apply, record. Public for tests, which create their own OWED rows; never touches LEGACY rows. */
+    /**
+     * One pass: claim a batch, apply each operation through the script, record the whole batch in ONE ownership-guarded
+     * update. The first version recorded one row at a time with a trust lookup per operation and fell behind the
+     * settlement rate (190 applied per second against 320 arriving in the S4b measurement); the database side is now
+     * two statements per batch and the trust row is read once per tag per batch. Public for tests, which create their
+     * own OWED rows; never touches LEGACY rows.
+     */
     public PassReport pass() {
         if (jdbc == null || redis == null) return new PassReport(0, 0, 0, 0);
         List<Claimed> claimed = claim();
-        int applied = 0;
-        int retried = 0;
-        int preservedNow = 0;
+        if (claimed.isEmpty()) {
+            return new PassReport(0, 0, 0, 0);
+        }
+        Map<String, Map<String, Object>> trustByTag = new java.util.HashMap<>();
+        List<Object[]> updates = new ArrayList<>(claimed.size());
+        List<String> states = new ArrayList<>(claimed.size());
+        List<String> outcomes = new ArrayList<>(claimed.size());
+        java.util.Set<String> fenced = new java.util.HashSet<>();
+        List<Claimed> preservedOps = new ArrayList<>();
         for (Claimed op : claimed) {
             String status;
             try {
-                status = apply(op);
+                status = apply(op, trustByTag);
             } catch (RuntimeException e) {
                 status = "call_failed:" + e.getClass().getSimpleName();
             }
-            switch (record(op, status)) {
-                case "APPLIED" -> applied++;
-                case "OWED" -> retried++;
-                default -> preservedNow++;
+            String state = stateFor(op, status);
+            states.add(state);
+            outcomes.add(switch (state) {
+                case "APPLIED" -> status;
+                case "VOID" -> "void";
+                case "OWED" -> "retry";
+                default -> "preserved";
+            });
+            updates.add(new Object[] {state, status.length() > 200 ? status.substring(0, 200) : status, op.id(), owner});
+            if (state.equals("PRESERVED")) {
+                preservedOps.add(op);
+                String suffix = APPLY_LOG.allow("preserved");
+                if (suffix != null) {
+                    log.warn("owed adjustment {} on {} (generation {}, {} micros) PRESERVED after {} attempt(s): {}; the tag is"
+                            + " fenced until a recovery or an operator resolves it{}", op.id(), op.counterKey(), op.generation(),
+                            op.deltaMicros(), op.attempts(), status, suffix);
+                }
             }
         }
-        census();
+        int[] written = jdbc.batchUpdate("update counter_reservation set apply_state = ?, apply_status = ?, updated_at = now()"
+                + " where counter_reservation_id = ? and apply_state = 'APPLYING' and apply_owner = ?", updates);
+        int applied = 0;
+        int retried = 0;
+        int preservedNow = 0;
+        for (int i = 0; i < states.size(); i++) {
+            String outcome = outcomes.get(i);
+            if (written[i] == 0) {
+                outcome = "reclaimed";   // another worker took it after our lease expired: its re-run answers duplicate
+            } else {
+                switch (states.get(i)) {
+                    case "APPLIED", "VOID" -> applied++;
+                    case "OWED" -> retried++;
+                    default -> preservedNow++;
+                }
+            }
+            meters.counter("pointsman.budget.reconcile.apply", "outcome", outcome).increment();
+        }
+        if (trust != null) {
+            for (Claimed op : preservedOps) {
+                if (fenced.add(op.tag() + "\u0000" + op.generation())) {
+                    trust.fence(op.tag(), op.generation(), BudgetTrustStore.FenceReason.RECONCILE_PRESERVED);
+                }
+            }
+        }
         return new PassReport(claimed.size(), applied, retried, preservedNow);
+    }
+
+    /** The gauges, from the pending-work index: once per scheduled run (tests call it directly). */
+    void census() {
+        owed.set(count("apply_state in ('OWED', 'APPLYING')"));
+        preserved.set(count("apply_state = 'PRESERVED'"));
+    }
+
+    /** The state a status implies for the row. */
+    private String stateFor(Claimed op, String status) {
+        if (status.equals("applied") || status.equals("duplicate")) return "APPLIED";
+        if (status.equals("void_included_settled")) return "VOID";
+        if (transient_(status)) return op.attempts() >= maxAttempts ? "PRESERVED" : "OWED";
+        return "PRESERVED";
     }
 
     private List<Claimed> claim() {
@@ -187,7 +265,7 @@ public class ReconcileApplier {
                 + " apply_attempts = apply_attempts + 1 where counter_reservation_id in ("
                 + "  select counter_reservation_id from counter_reservation"
                 + "  where apply_state = 'OWED' or (apply_state = 'APPLYING' and apply_claimed_at < ?)"
-                + "  order by updated_at limit ? for update skip locked)"
+                + "  limit ? for update skip locked)"
                 + " returning counter_reservation_id, counter_key, generation, apply_delta_micros, op_created_ms, op_lifetime_ms,"
                 + " op_bucket_ms, period_end, apply_attempts", owner, staleBefore, batch);
         List<Claimed> claimed = new ArrayList<>(rows.size());
@@ -211,10 +289,42 @@ public class ReconcileApplier {
         return counterKey.startsWith("{") && close > 0 ? counterKey.substring(1, close) : counterKey;
     }
 
-    private String apply(Claimed op) {
+    /**
+     * Slice S5, the retirement rules of design section 6 in the manual-recovery scope, decided BEFORE the script from
+     * the tag's durable trust row: an operation of a FUTURE generation is refused (the trust store does not know it);
+     * one of the LIVE generation applies; one of an OLDER generation is VOID when the current recovery's inclusions
+     * hold its reservation as SETTLED (the recovered balance already contains the actual), and PRESERVED otherwise -
+     * an inclusion at the bound would need the bound-to-recovery adjustment of design 4.5, which this scope does not
+     * implement, and NO inclusion (every attestation) means coverage is not established. Never a decision from a
+     * generation number alone.
+     */
+    private String retirement(Claimed op, Map<String, Map<String, Object>> trustByTag) {
+        Map<String, Object> trustRow = trustByTag.computeIfAbsent(op.tag(), tag -> {
+            try {
+                return jdbc.queryForMap("select generation, recovery_id from budget_trust where tag = ?", tag);
+            } catch (org.springframework.dao.EmptyResultDataAccessException none) {
+                return Map.of();
+            }
+        });
+        if (trustRow.isEmpty()) return "trust_missing";
+        long live = ((Number) trustRow.get("generation")).longValue();
+        if (op.generation() > live) return "refuse_future_generation";
+        if (op.generation() == live) return null;   // apply in the live generation (the script re-checks the epoch)
+        Object recovery = trustRow.get("recovery_id");
+        if (recovery == null) return "preserved_no_inclusion";
+        List<String> basis = jdbc.queryForList("select basis from recovery_inclusions where recovery_id = ? and counter_reservation_id = ?",
+                String.class, recovery, op.id());
+        if (basis.isEmpty()) return "preserved_no_inclusion";
+        if (basis.get(0).equals("SETTLED")) return "void_included_settled";
+        return "preserved_unresolved_bound_inclusion";   // design 4.5's adjustment: not in this scope
+    }
+
+    private String apply(Claimed op, Map<String, Map<String, Object>> trustByTag) {
         if (op.deltaMicros() == Long.MIN_VALUE || op.createdMs() == Long.MIN_VALUE) {
             return "bad_parameters";   // an OWED row without its recorded identity: never sent to the script
         }
+        String retired = retirement(op, trustByTag);
+        if (retired != null) return retired;
         RedisScript<String> s = script;
         if (s == null) script = s = redis.stringScript("lua/reconcile_delta.lua");
         String bucket = op.counterKey() + ":applied:" + Math.floorDiv(op.createdMs(), op.bucketMs());
@@ -226,47 +336,6 @@ public class ReconcileApplier {
                 Long.toString(op.lifetimeMs()), Long.toString(op.createdMs()), Long.toString(op.bucketMs()), Long.toString(horizon));
     }
 
-    /** Records the status and the state it implies on the row; returns the state. A row another worker reclaimed
-     *  meanwhile (the lease expired during a long call) is left to that worker: the update is guarded by ownership. */
-    private String record(Claimed op, String status) {
-        String state;
-        String outcome;
-        if (status.equals("applied") || status.equals("duplicate")) {
-            state = "APPLIED";
-            outcome = status;
-        } else if (transient_(status)) {
-            if (op.attempts() >= maxAttempts) {
-                state = "PRESERVED";
-                outcome = "preserved";
-            } else {
-                state = "OWED";
-                outcome = "retry";
-            }
-        } else {
-            state = "PRESERVED";
-            outcome = "preserved";
-        }
-        int n = jdbc.update("update counter_reservation set apply_state = ?, apply_status = ?, updated_at = now()"
-                + " where counter_reservation_id = ? and apply_state = 'APPLYING' and apply_owner = ?",
-                state, status.length() > 200 ? status.substring(0, 200) : status, op.id(), owner);
-        meters.counter("pointsman.budget.reconcile.apply", "outcome", outcome).increment();
-        if (n == 0) {
-            // Reclaimed by another worker after our lease expired: its own re-run answers duplicate. Nothing lost.
-            meters.counter("pointsman.budget.reconcile.apply", "outcome", "reclaimed").increment();
-            return "RECLAIMED";
-        }
-        if (state.equals("PRESERVED")) {
-            String suffix = APPLY_LOG.allow("preserved");
-            if (suffix != null) {
-                log.warn("owed adjustment {} on {} (generation {}, {} micros) PRESERVED after {} attempt(s): {}; the tag is"
-                        + " fenced until a recovery or an operator resolves it{}", op.id(), op.counterKey(), op.generation(),
-                        op.deltaMicros(), op.attempts(), status, suffix);
-            }
-            if (trust != null) trust.fence(op.tag(), op.generation(), BudgetTrustStore.FenceReason.RECONCILE_PRESERVED);
-        }
-        return state;
-    }
-
     /** Statuses a retry may resolve: a denied or failed command, a lost connection. Everything else is principled. */
     static boolean transient_(String status) {
         return status.startsWith("apply_probe_failed") || status.startsWith("marker_probe_failed")
@@ -274,11 +343,6 @@ public class ReconcileApplier {
                 || status.startsWith("expire_failed") || status.startsWith("seq_failed")
                 || status.startsWith("horizon_failed") || status.startsWith("apply_failed")
                 || status.startsWith("call_failed");
-    }
-
-    private void census() {
-        owed.set(count("apply_state in ('OWED', 'APPLYING')"));
-        preserved.set(count("apply_state = 'PRESERVED'"));
     }
 
     private long count(String where) {

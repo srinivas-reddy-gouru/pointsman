@@ -92,8 +92,9 @@ sleep "${BETWEEN_S:-30}"
 # ── with the manifest load ──
 M="$ROOT/manifest"; mkdir -p "$M/harness"; echo "$M" > "$CURRENT_RUN_FILE"
 say "manifest START"
-[ "$IN_LINE" = 1 ] && say "IN-LINE mode: gateways start with POINTSMAN_BUDGET_MANIFEST_ENABLED=true; no harness load"
-run_soak "$M" "$([ "$IN_LINE" = 1 ] && echo POINTSMAN_BUDGET_MANIFEST_ENABLED=true)" & soak_pid=$!
+[ "$IN_LINE" = 1 ] && say "IN-LINE mode: gateways start with POINTSMAN_BUDGET_MANIFEST_ENABLED=true ${INLINE_EXTRA_ENV:-}; no harness load"
+# INLINE_EXTRA_ENV: further gateway environment for the in-line stage (slice S4b: the applier and transaction-first).
+run_soak "$M" "$([ "$IN_LINE" = 1 ] && echo "POINTSMAN_BUDGET_MANIFEST_ENABLED=true ${INLINE_EXTRA_ENV:-}")" & soak_pid=$!
 for _ in $(seq 1 "${STORES_WAIT_TRIES:-120}"); do grep -q '^SOAK ' "$M/status" 2>/dev/null && break; kill -0 $soak_pid 2>/dev/null || break; sleep "${POLL_S:-5}"; done
 grep -q '^SOAK ' "$M/status" 2>/dev/null || { wait $soak_pid; fail 45 "the manifest soak never reached its load phase: $(terminal_of "$M")"; }
 say "seeding $SEED_ROWS rows during the warmup"

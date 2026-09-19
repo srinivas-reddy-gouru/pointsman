@@ -69,7 +69,7 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
         when(t.getIfAvailable()).thenReturn(new DataSourceTransactionManager(ds));
         meters = new SimpleMeterRegistry();
-        manifest = new ReservationManifest(true, j, t, meters, "/var/lib/pointsman/journal", 35);
+        manifest = new ReservationManifest(true, j, t, meters, "/var/lib/pointsman/journal", 35, false, 3_600_000L);
         trust = mock(BudgetTrustStore.class);
         tag = UUID.randomUUID().toString();
         counter = "{" + tag + "}:limitrule:" + UUID.randomUUID() + ":2026-09";
@@ -379,5 +379,126 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
             long expiresAt = System.currentTimeMillis() + raw.getExpire(key, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertThat(Math.abs(expiresAt - horizonMs(id))).as("had " + had).isLessThan(5_000);
         }
+    }
+
+    /** Slice S4b end to end: the settlement transaction writes the OWED row (a DEFERRED counter delivered through the
+     *  manifest, as the gateway does with transaction-first on), and the applier applies exactly that row. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void anOwedRowWrittenByTheSettlementTransactionIsAppliedByTheApplier() {
+        ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
+        when(j.getIfAvailable()).thenReturn(jdbc);
+        ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
+        when(t.getIfAvailable()).thenReturn(new DataSourceTransactionManager(new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword())));
+        ReservationManifest first = new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35, true, LIFETIME);
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(new ReservationManifest.Entry(UUID.randomUUID(), counter, UUID.randomUUID(), "2026-09",
+                Instant.now().minusSeconds(3600), Instant.now().plusSeconds(86_400), 1_000_000, 1_000_000, 1));
+        List<UUID> ids = first.prepare(request, tag, entries);
+        first.transition(ids, ReservationManifest.Transition.ADMITTED, 1);
+        dev.pointsman.gateway.tenancy.UsageEventRepository ledger = mock(dev.pointsman.gateway.tenancy.UsageEventRepository.class);
+        when(ledger.existsByEventId(any())).thenReturn(true);   // the row is not this test's subject
+        dev.pointsman.gateway.tenancy.SettlementReservation block = dev.pointsman.gateway.tenancy.SettlementTestEvents.reservation(tag, 1,
+                dev.pointsman.gateway.tenancy.SettlementTestEvents.counter(ids.get(0), counter, "2026-09", 1_000_000, 1, "DEFERRED"));
+        dev.pointsman.gateway.tenancy.UsageEvent event = dev.pointsman.gateway.tenancy.SettlementTestEvents.settling(request, new java.math.BigDecimal("0.000035"), 75, block);
+        jdbc.update("insert into usage_events (org_id, api_key_id, model, provider, prompt_tokens, completion_tokens, total_tokens, cost_usd, cache_hit,"
+                + " status, origin, usage_provenance, event_id, request_id, created_at) values (?, ?, 'm', 'p', 0, 0, 75, 0.000035, false, 200,"
+                + " 'UPSTREAM', 'OBSERVED', ?, ?, now())", UUID.randomUUID(), UUID.randomUUID(), request, request);
+        assertThat(first.deliver(event, ledger)).isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
+        assertThat(applyState(ids.get(0))).isEqualTo("OWED");
+        assertThat(counterValue(counter)).as("the counter holds the estimate until the applier runs").isEqualTo(1_000_000);
+        ReconcileApplier.PassReport report = applier(executor, 3).pass();
+        assertThat(report.applied()).isEqualTo(1);
+        assertThat(applyState(ids.get(0))).isEqualTo("APPLIED");
+        assertThat(counterValue(counter)).isEqualTo(35);
+        assertThat(seq()).isEqualTo(1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void transactionFirstWithoutTheApplierIsRefusedAtBoot() {
+        ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
+        when(j.getIfAvailable()).thenReturn(jdbc);
+        ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
+        when(t.getIfAvailable()).thenReturn(new DataSourceTransactionManager(new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword())));
+        ReservationManifest first = new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35, true, LIFETIME);
+        ObjectProvider<RedisScriptExecutor> r = mock(ObjectProvider.class);
+        when(r.getIfAvailable()).thenReturn(executor);
+        ObjectProvider<BudgetTrustStore> tr = mock(ObjectProvider.class);
+        when(tr.getIfAvailable()).thenReturn(trust);
+        assertThatThrownBy(() -> new ReconcileApplier(first, j, r, tr, new SimpleMeterRegistry(), false, LIFETIME, 3, 1000, 100))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("apply-enabled");
+    }
+
+    // ── Slice S5, the retirement rules (design 6) in the manual-recovery scope ────────────────────────────────────
+
+    @Test
+    void anOperationOfAnOlderGenerationIsPreservedWhenNoInclusionCoversItAndVoidWhenASettledInclusionDoes() {
+        // The tag was attested to generation 2 (no inclusions): an operation of generation 1 is preserved, fenced.
+        UUID recovery = UUID.randomUUID();
+        jdbc.update("update budget_trust set generation = 2, recovery_id = ? where tag = ?", recovery, tag);
+        liveEpoch(2);
+        UUID uncovered = owed(counter, -999_965, serverNowMs(), 1);
+        assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
+        assertThat(applyState(uncovered)).isEqualTo("PRESERVED");
+        assertThat(applyStatus(uncovered)).isEqualTo("preserved_no_inclusion");
+        assertThat(counterValue(counter)).isEqualTo(1_000_000);
+        verify(trust).fence(eq(tag), eq(1L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+        // A recovery that derived its balances from the charges included this reservation as SETTLED: void, untouched.
+        UUID covered = owed(counter, -999_965, serverNowMs(), 1);
+        jdbc.update("insert into recovery_inclusions (recovery_id, counter_reservation_id, counter_key, bucket_id, basis, included_micros)"
+                + " values (?, ?, ?, '2026-09', 'SETTLED', 35)", recovery, covered, counter);
+        assertThat(applier(executor, 3).pass().applied()).isEqualTo(1);
+        assertThat(applyState(covered)).isEqualTo("VOID");
+        assertThat(applyStatus(covered)).isEqualTo("void_included_settled");
+        assertThat(counterValue(counter)).as("nothing applied: the recovered balance already holds the actual").isEqualTo(1_000_000);
+        assertThat(seq()).isZero();
+        // Included at its bound: the bound-to-recovery adjustment is outside this scope - preserved, said so.
+        UUID bound = owed(counter, -999_965, serverNowMs(), 1);
+        jdbc.update("insert into recovery_inclusions (recovery_id, counter_reservation_id, counter_key, bucket_id, basis, included_micros)"
+                + " values (?, ?, ?, '2026-09', 'UNRESOLVED_BOUND', 1000000)", recovery, bound, counter);
+        assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
+        assertThat(applyStatus(bound)).isEqualTo("preserved_unresolved_bound_inclusion");
+    }
+
+    @Test
+    void anOperationOfAFutureGenerationIsRefusedAndPreserved() {
+        UUID future = owed(counter, -999_965, serverNowMs(), 5);
+        assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
+        assertThat(applyStatus(future)).isEqualTo("refuse_future_generation");
+        assertThat(counterValue(counter)).isEqualTo(1_000_000);
+        verify(trust).fence(eq(tag), eq(5L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+    }
+
+    /** The applier must keep up with the settlement rate (400 operations per second at the qualified 200 rps): two
+     *  thousand owed operations on the test containers drain well inside ten seconds - the pin that catches the
+     *  per-operation and per-batch costs the two in-line attempts of 19 September fell to (a row update per operation,
+     *  then a full-table census per batch). */
+    @Test
+    void twoThousandOwedOperationsDrainWithinTheRateBudget() {
+        List<String> keys = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            String key = "{" + tag + "}:limitrule:" + UUID.randomUUID() + ":2026-09";
+            raw.opsForValue().set(key, "100000000");
+            raw.opsForSet().add(counters, key);
+            keys.add(key);
+        }
+        long created = serverNowMs();
+        List<Object[]> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < 2000; i++) {
+            rows.add(new Object[] {UUID.randomUUID(), UUID.randomUUID(), keys.get(i % 20), UUID.randomUUID(), -999_965L, created, LIFETIME, BUCKET});
+        }
+        jdbc.batchUpdate("insert into counter_reservation (counter_reservation_id, request_id, instance_id, generation, counter_key, rule_id,"
+                + " bucket_id, period_start, period_end, reserved_micros, upper_bound_micros, state, settled_micros, apply_state,"
+                + " apply_delta_micros, op_created_ms, op_lifetime_ms, op_bucket_ms) values (?, ?, 'test', 1, ?, ?, '2026-09', now() - interval '1 day',"
+                + " now() + interval '1 day', 1000000, 1000000, 'SETTLED', 35, 'OWED', ?, ?, ?, ?)", rows);
+        ReconcileApplier applier = applier(executor, 3);
+        long t0 = System.nanoTime();
+        int applied = 0;
+        while (applied < 2000 && System.nanoTime() - t0 < 30_000_000_000L) applied += applier.pass().applied();
+        long seconds = (System.nanoTime() - t0) / 1_000_000_000L;
+        assertThat(applied).isEqualTo(2000);
+        assertThat(seconds).as("2,000 operations in under 10 s (" + seconds + " s)").isLessThan(10);
+        for (String key : keys) assertThat(counterValue(key)).isEqualTo(100_000_000L - 100 * 999_965L);
     }
 }

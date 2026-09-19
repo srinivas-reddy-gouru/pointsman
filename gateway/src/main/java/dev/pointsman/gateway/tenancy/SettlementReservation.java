@@ -15,7 +15,9 @@ import java.util.UUID;
  * applied without acknowledgement, or partially applied), {@code NOT_APPLIED} (skipped because an earlier counter's
  * call threw), {@code NONE} (never reserved). These become the row's {@code apply_state} as {@code LEGACY_<outcome>},
  * and NONE of them is a replayable OWED operation: the adjustment either already happened or must be resolved by the
- * recovery procedure, never re-run from these rows (design section 6b).
+ * recovery procedure, never re-run from these rows (design section 6b). {@code DEFERRED} (slice S4b, behind
+ * {@code pointsman.budget.reconcile.transaction-first}) means the adjustment was NOT run: the settlement transaction
+ * writes it as OWED with the operation's identity, and the applier runs it afterwards.
  */
 public final class SettlementReservation {
     public String tag;

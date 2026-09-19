@@ -55,7 +55,7 @@ class ReservationManifestTest {
         when(j.getIfAvailable()).thenReturn(jdbc);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
         when(t.getIfAvailable()).thenReturn(txm);
-        return new ReservationManifest(enabled, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35);
+        return new ReservationManifest(enabled, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35, false, 3_600_000L);
     }
 
     /** The ledger as the delivery sees it, over THIS test's DataSourceTransactionManager: a repository double whose
@@ -263,9 +263,9 @@ class ReservationManifestTest {
     void theManifestRefusesToBootWithoutTheJournal() {
         ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "", 35))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "", 35, false, 3_600_000L))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("journal-directory");
-        assertThat(new ReservationManifest(false, j, t, new SimpleMeterRegistry(), "", 35).enabled()).as("off needs nothing").isFalse();
+        assertThat(new ReservationManifest(false, j, t, new SimpleMeterRegistry(), "", 35, false, 3_600_000L).enabled()).as("off needs nothing").isFalse();
     }
 
     @Test
@@ -359,5 +359,52 @@ class ReservationManifestTest {
         assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".reservation"))).as("acknowledged only now").isFalse();
         assertThat(journal.pending()).isZero();
         journal.close();
+    }
+
+    @SuppressWarnings("unchecked")
+    private ReservationManifest transactionFirst() {
+        ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
+        when(j.getIfAvailable()).thenReturn(jdbc);
+        ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
+        when(t.getIfAvailable()).thenReturn(txm);
+        return new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35, true, 3_600_000L);
+    }
+
+    /** Slice S4b: a DEFERRED counter lands as an OWED operation with its identity fixed in the settlement transaction;
+     *  a counter whose actual equals its reservation owes nothing. */
+    @Test
+    void aDeferredAdjustmentIsWrittenOwedWithTheOperationsIdentityAndNoDeltaOwesNothing() {
+        ReservationManifest on = transactionFirst();
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:limitrule:key:2026-09", 1_000_000, 3), entry("{t1}:limitrule:org:2026-09", 35, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        long before = System.currentTimeMillis();
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3, "DEFERRED", "DEFERRED"), ledger()))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
+        Map<String, Object> owed = jdbc.queryForMap("select apply_state, apply_status, apply_delta_micros, op_created_ms, op_lifetime_ms, op_bucket_ms"
+                + " from counter_reservation where counter_reservation_id = ?", ids.get(0));
+        assertThat(owed.get("apply_state")).isEqualTo("OWED");
+        assertThat(owed.get("apply_status")).isNull();
+        assertThat(((Number) owed.get("apply_delta_micros")).longValue()).isEqualTo(35 - 1_000_000);
+        assertThat(((Number) owed.get("op_created_ms")).longValue()).isBetween(before, System.currentTimeMillis());
+        assertThat(((Number) owed.get("op_lifetime_ms")).longValue()).isEqualTo(3_600_000L);
+        assertThat(((Number) owed.get("op_bucket_ms")).longValue()).isEqualTo(3_600_000L);
+        Map<String, Object> none = jdbc.queryForMap("select apply_state, apply_status, apply_delta_micros from counter_reservation where counter_reservation_id = ?", ids.get(1));
+        assertThat(none.get("apply_state")).isEqualTo("APPLIED");
+        assertThat(none.get("apply_status")).isEqualTo("no_delta");
+        // The replay after a lost acknowledgement changes nothing: the operation keeps its first identity.
+        assertThat(on.deliver(record(request, ids, entries, "0.000035", 3, "DEFERRED", "DEFERRED"), ledger()))
+                .isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.ALREADY_SETTLED);
+        assertThat(jdbc.queryForObject("select op_created_ms from counter_reservation where counter_reservation_id = ?", Long.class, ids.get(0)))
+                .isEqualTo(((Number) owed.get("op_created_ms")).longValue());
+    }
+
+    @Test
+    void transactionFirstRefusesToBootWithoutTheManifest() {
+        ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
+        ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ReservationManifest(false, j, t, new SimpleMeterRegistry(), "/j", 35, true, 3_600_000L))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("transaction-first");
     }
 }

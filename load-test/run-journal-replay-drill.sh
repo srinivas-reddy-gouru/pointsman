@@ -333,6 +333,19 @@ if [ "$runtime_left" != 0 ]; then
 fi
 [ "$(journal_records)" = 0 ] || fail "leftover records were removed neither by runtime nor by boot replay"
 
+# Slice S6 (DRILL_MANIFEST=true): after the boot replay the applier must drain every OWED operation the replayed
+# settlements wrote, bounded; a crash between the settlement transaction and the apply is exactly what this proves.
+if [ "${DRILL_MANIFEST:-false}" = true ]; then
+  owed=-1
+  for _ in $(seq 1 120); do
+    owed="$(psql_db -c "select count(*) from counter_reservation where apply_state in ('OWED', 'APPLYING')" 2>/dev/null | tr -d ' ')"
+    [ "$owed" = 0 ] && break
+    sleep 1
+  done
+  echo "after boot replay: owed operations remaining $owed $(stamp)" >> "$EVIDENCE/facts.txt"
+  [ "$owed" = 0 ] || fail "the applier did not drain the replayed settlements' owed operations (remaining: $owed)"
+fi
+
 # -------------------------------------------------------------------------------------------------------- 6 final
 step FINAL
 compose stop --timeout 30 gateway > "$EVIDENCE/gateway-final-stop.log" 2>&1
@@ -380,6 +393,23 @@ PY
 dups=$(count_of "$S6" duplicate_ledger_row_for_one_client_request); dupset=$(count_of "$S6" duplicate_settlement)
 echo "final: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S6/reconciliation.txt"); duplicates=$dups duplicate_settlements=$dupset; $(grep -E '^client requests' "$S6/replay-comparison.txt")" | tee -a "$EVIDENCE/facts.txt"
 [ "$RECON_RC" = 0 ] || fail "final state did not reconcile (rc=$RECON_RC)"
+# Slice S6: the counters the applier adjusted equal the ledger. Every cost counter in this single-tenant stack (the
+# organisation's and the key's) counted every request, so each must hold the ledger's total cost in micros - the
+# store-agreement check of the soak, applied to a stack whose adjustments ran AFTER their settlement transactions.
+if [ "${DRILL_MANIFEST:-false}" = true ]; then
+  ledger_micros="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events" | tr -d ' ')"
+  counters="$(compose exec -T redis-stack redis-cli --scan --pattern '*:limitrule:*' 2>/dev/null | grep -v ':applied:' || true)"
+  [ -n "$counters" ] || fail "no cost counter found in the counter store"
+  mismatch=""
+  for k in $counters; do
+    v="$(compose exec -T redis-stack redis-cli GET "$k" | tr -d '\r')"
+    echo "counter $k = $v (ledger $ledger_micros)" >> "$S6/store-agreement.txt"
+    [ "$v" = "$ledger_micros" ] || mismatch="$mismatch $k=$v"
+  done
+  owed_final="$(count_of "$S6" manifest_owed_remaining)"; preserved_final="$(count_of "$S6" manifest_preserved_operation)"
+  echo "final store agreement: ledger $ledger_micros micros; counters $(echo "$counters" | wc -l | tr -d ' '); mismatches:${mismatch:- none}; owed remaining ${owed_final:-?}; preserved ${preserved_final:-?}" | tee -a "$EVIDENCE/facts.txt"
+  [ -z "$mismatch" ] || fail "a cost counter disagrees with the ledger after the applier drained:$mismatch"
+fi
 [ "${dups:-0}" = 0 ] && [ "${dupset:-0}" = 0 ] || fail "duplicate rows after replay"
 # The verdict is recorded here and PUBLISHED by the EXIT trap, after capture and verified cleanup.
 drill_set_verdict PASS 0 "deferred settlements replayed by identity with no duplicate and no discard"

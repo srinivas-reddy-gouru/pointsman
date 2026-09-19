@@ -1208,7 +1208,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
     // ── Slice S2 (flag): the manifest describes what admission ACTUALLY did, on every path ──
 
     /** A recording double: nothing touches a database; the order and content of the calls are the assertion. */
-    static final class RecordingManifest extends ReservationManifest {
+    static class RecordingManifest extends ReservationManifest {
         final List<String> calls = new ArrayList<>();
         final boolean on;
         RecordingManifest(boolean on) { super(new SimpleMeterRegistry()); this.on = on; }
@@ -1472,5 +1472,28 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
         Long again = raw.getExpire(costRuleKey(monthly), java.util.concurrent.TimeUnit.MILLISECONDS);
         assertThat(Math.abs(again - expectedTtl)).isLessThan(5_000);
+    }
+
+    /** Slice S4b: with transaction-first on, reconcile runs NO cost adjustment; the block says DEFERRED and the counter
+     *  holds the estimate until the applier runs the OWED operation the settlement transaction writes. */
+    @Test
+    void withTransactionFirstTheReconcileDefersTheCostAdjustmentToTheApplier() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        RecordingManifest on = new RecordingManifest(true) {
+            @Override public boolean transactionFirst() { return true; }
+        };
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        assertThat(count.wouldRefuse()).isNull();
+        count.reconcile(0, new BigDecimal("0.000035"));
+        assertThat(raw.opsForValue().get(costRuleKey(monthly))).as("the estimate stays on the counter").isEqualTo("900000");
+        dev.pointsman.gateway.tenancy.SettlementReservation s = count.settlementReservation();
+        assertThat(s.counters.get(0).legacyAdjustment).isEqualTo("DEFERRED");
+        assertThat(s.counters.get(0).reservedMicros).isEqualTo(900_000);
+        // A release is still immediate: nothing was spent, and the rows say RELEASED.
+        LimitRuleEngine.Count released = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.05"));
+        released.release();
+        assertThat(raw.opsForValue().get(costRuleKey(monthly))).isEqualTo("900000");
+        assertThat(released.settlementReservation()).isNull();
     }
 }

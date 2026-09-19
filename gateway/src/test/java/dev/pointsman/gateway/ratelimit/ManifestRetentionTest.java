@@ -48,7 +48,7 @@ class ManifestRetentionTest {
         when(j.getIfAvailable()).thenReturn(jdbc);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);
         when(t.getIfAvailable()).thenReturn(txm);
-        manifest = new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35);
+        manifest = new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35, false, 3_600_000L);
         jdbc.update("delete from usage_charges");
         jdbc.update("delete from counter_reservation");
     }

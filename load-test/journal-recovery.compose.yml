@@ -22,6 +22,12 @@ services:
       POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
       POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "100"
       POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS: "250"
+      # Slice S6 (DRILL_MANIFEST=true): the reservation manifest, the applier and transaction-first, so the crash
+      # boundary and the boot replay are judged on OWED operations as well as on rows.
+      POINTSMAN_BUDGET_MANIFEST_ENABLED: "${DRILL_MANIFEST:-false}"
+      POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED: "${DRILL_MANIFEST:-false}"
+      POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST: "${DRILL_MANIFEST:-false}"
+      POINTSMAN_BUDGET_RECONCILE_RETRY_INTERVAL_MS: "250"
   wiremock:
     image: wiremock/wiremock:3.9.1
     ports:

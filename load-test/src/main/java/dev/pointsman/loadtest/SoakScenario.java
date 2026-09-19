@@ -639,7 +639,11 @@ public final class SoakScenario {
                 Map.entry("input_per1k", new BigDecimal("0.0002")),
                 Map.entry("output_per1k", new BigDecimal("0.0006")),
                 Map.entry("context_window", 128_000),
-                Map.entry("capabilities", Map.of()),
+                // SOAK_TOKEN_ENCODING (e.g. cl100k_base): the model row declares its encoding, which is what lets the
+                // gateway's tokenizer mode (POINTSMAN_TOKENS_MODE=tokenizer) count this model's prompts exactly - the
+                // endurance profile's near-context cohort runs with it; unset, the row declares nothing (estimate mode).
+                Map.entry("capabilities", env("SOAK_TOKEN_ENCODING", "").isBlank() ? Map.of()
+                        : Map.of("token_encoding", env("SOAK_TOKEN_ENCODING", ""))),
                 Map.entry("enabled", true)), 201);
         log("setup done: org=%s key=%s… registry model gpt-load registered".formatted(orgId, apiKey.substring(0, 12)));
         Thread.sleep(1_500);   // let the registry.changed publish reach both instances
@@ -1124,15 +1128,30 @@ public final class SoakScenario {
         return new DrainResult(converged, (System.currentTimeMillis() - start) / 1000, ledgerSnapshot());
     }
 
-    /** Polls usage_events until the row count is stable for DRAIN_STABLE_SECONDS. Loud on timeout. */
+    /** Polls usage_events until the row count is stable for DRAIN_STABLE_SECONDS - and, when the reservation manifest's
+     *  tables exist (slice S4b), until no OWED or APPLYING operation remains: the applier runs the Redis adjustment AFTER
+     *  the settlement transaction, so the store-agreement check below must not read the counter before it has. Loud on
+     *  timeout. */
     static boolean drainUntilStable() throws Exception {
         try (Connection pg = postgresConnection()) {
             long lastCount = -1, stableSince = System.currentTimeMillis(), start = stableSince;
+            boolean manifest;
+            try (ResultSet rs = pg.createStatement().executeQuery("select to_regclass('public.counter_reservation') is not null")) {
+                rs.next(); manifest = rs.getBoolean(1);
+            }
             while (true) {
                 long now = System.currentTimeMillis();
                 long count;
                 try (ResultSet rs = pg.createStatement().executeQuery("select count(*) from usage_events")) {
                     rs.next(); count = rs.getLong(1);
+                }
+                if (manifest) {
+                    long owed;
+                    try (ResultSet rs = pg.createStatement().executeQuery(
+                            "select count(*) from counter_reservation where apply_state in ('OWED', 'APPLYING')")) {
+                        rs.next(); owed = rs.getLong(1);
+                    }
+                    if (owed > 0) count = -2 - owed;   // owed work is movement: never stable while it remains
                 }
                 if (count == lastCount) {
                     if (now - stableSince >= DRAIN_STABLE_SECONDS * 1000L) return true;
@@ -1179,6 +1198,10 @@ public final class SoakScenario {
             } while (!cursor.isFinished());
             long sum = 0;
             for (String key : keys) {
+                // Slice S4a: the applier's dedupe markers live beside their counter as SETS named
+                // <counter>:applied:<bucket>; they match this scan and are not balances (the third S4b
+                // in-line attempt aborted here on a GET of a set).
+                if (key.contains(":applied:") || !"string".equals(redis.type(key))) continue;
                 String v = redis.get(key);
                 if (v != null) sum = Math.addExact(sum, Long.parseLong(v));
             }

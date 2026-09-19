@@ -49,6 +49,10 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
     /** Retention's horizon (ManifestRetention reads the same setting): a record whose period ended this many days
      *  ago may find its rows retired; a younger record whose rows are gone is unexplained absence. */
     private final int retentionDays;
+    /** Slice S4b: the settlement transaction writes the owed adjustment (OWED, with the operation's identity) and
+     *  the Redis adjustment runs AFTER it, by the applier; off, the legacy adjustment runs first (LEGACY_*). */
+    private final boolean transactionFirst;
+    private final long dedupeLifetimeMs;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final String instanceId;
@@ -60,8 +64,17 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                                ObjectProvider<org.springframework.transaction.PlatformTransactionManager> txManager,
                                MeterRegistry meters,
                                @Value("${pointsman.usage.journal-directory:}") String journalDirectory,
-                               @Value("${pointsman.budget.manifest.row-retention-days:35}") int retentionDays) {
+                               @Value("${pointsman.budget.manifest.row-retention-days:35}") int retentionDays,
+                               @Value("${pointsman.budget.reconcile.transaction-first:false}") boolean transactionFirst,
+                               @Value("${pointsman.budget.reconcile.dedupe-lifetime-ms:3600000}") long dedupeLifetimeMs) {
         this.retentionDays = retentionDays;
+        if (transactionFirst && !enabled) {
+            throw new IllegalStateException("pointsman.budget.reconcile.transaction-first=true requires the reservation"
+                    + " manifest (pointsman.budget.manifest.enabled): the settlement transaction is what carries the owed"
+                    + " adjustment");
+        }
+        this.transactionFirst = transactionFirst;
+        this.dedupeLifetimeMs = dedupeLifetimeMs;
         if (enabled && (journalDirectory == null || journalDirectory.isBlank())) {
             // Slice S3: the journal's settled record is what replays a settlement whose transaction rolled back or
             // whose acknowledgement was lost. Without it a failed delivery would leave an ADMITTED reservation with
@@ -89,6 +102,8 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
     protected ReservationManifest(MeterRegistry meters) {
         this.enabled = false;
         this.retentionDays = 35;
+        this.transactionFirst = false;
+        this.dedupeLifetimeMs = 3_600_000L;
         this.jdbc = null;
         this.tx = null;
         this.instanceId = "test";
@@ -104,6 +119,11 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
 
     public boolean enabled() {
         return enabled;
+    }
+
+    /** Slice S4b: whether settlements defer their Redis adjustment to the applier (OWED rows) instead of running it first. */
+    public boolean transactionFirst() {
+        return transactionFirst;
     }
 
     void createTables() {
@@ -124,7 +144,13 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                 "apply_delta_micros bigint", "apply_owner text", "apply_claimed_at timestamptz", "apply_attempts int not null default 0"}) {
             jdbc.execute("alter table counter_reservation add column if not exists " + column);
         }
-        jdbc.execute("create index if not exists idx_cr_apply_state on counter_reservation(apply_state) where apply_state in ('OWED', 'APPLYING')");
+        jdbc.execute("create index if not exists idx_cr_apply_pending on counter_reservation(apply_state) where apply_state in ('OWED', 'APPLYING', 'PRESERVED')");
+        // Slice S5 (manual-recovery scope): the reservations a recovery's balances were built from (design 6, 4.5).
+        // An ATTESTATION writes none - it covers nothing by construction - so an owed operation of an older generation
+        // meeting an attested generation is PRESERVED, never re-applied or voided on the strength of a number.
+        jdbc.execute("create table if not exists recovery_inclusions (recovery_id uuid not null, counter_reservation_id uuid not null,"
+                + " counter_key text not null, bucket_id text not null, basis text not null, included_micros bigint not null,"
+                + " evidence_seq_at_inclusion bigint, primary key (recovery_id, counter_reservation_id))");
         jdbc.execute("create sequence if not exists evidence_seq_seq");
         jdbc.execute("create table if not exists usage_charges (event_id uuid not null, counter_reservation_id uuid not null,"
                 + " counter_key text not null, rule_id uuid not null, bucket_id text not null, micros bigint not null,"
@@ -254,6 +280,19 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                 if (charged == null || charged != micros) {
                     throw new SettlementConflictException("charge for reservation " + c.counterReservationId + " of event "
                             + eventId + " exists at " + charged + " micros; the record says " + micros);
+                }
+                if ("DEFERRED".equals(c.legacyAdjustment)) {
+                    // Slice S4b: the adjustment is OWED to the applier, with the operation's identity fixed HERE, in
+                    // the settlement transaction (design 5, revision 4: created time, lifetime and bucket width are
+                    // the operation's, never the caller's configuration at apply time). No delta: nothing is owed.
+                    long delta = micros - c.reservedMicros;
+                    changed |= jdbc.update("update counter_reservation set state = 'SETTLED', settled_micros = ?,"
+                            + " evidence_seq = (select evidence_seq from usage_charges where event_id = ? and counter_reservation_id = ?),"
+                            + " apply_state = ?, apply_status = ?, apply_delta_micros = ?, op_created_ms = ?, op_lifetime_ms = ?,"
+                            + " op_bucket_ms = ?, updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'",
+                            micros, eventId, c.counterReservationId, delta == 0 ? "APPLIED" : "OWED", delta == 0 ? "no_delta" : null,
+                            delta, System.currentTimeMillis(), dedupeLifetimeMs, dedupeLifetimeMs, c.counterReservationId) > 0;
+                    continue;
                 }
                 String applyState = "LEGACY_" + (c.legacyAdjustment == null ? "NONE" : c.legacyAdjustment);
                 changed |= jdbc.update("update counter_reservation set state = 'SETTLED', settled_micros = ?,"

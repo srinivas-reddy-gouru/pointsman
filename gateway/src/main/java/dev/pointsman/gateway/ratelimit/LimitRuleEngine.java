@@ -418,8 +418,13 @@ public class LimitRuleEngine {
                     meters.counter(ERRORS, "stage", "manifest_settle").increment();
                 }
             }
+            // Slice S4b (pointsman.budget.reconcile.transaction-first): the cost adjustment is NOT run here. The
+            // settlement transaction records it as OWED with the operation's identity, and the applier runs it after
+            // that transaction committed - the order design 6b requires. The counter holds the estimate until then.
+            boolean deferred = m != null && m.enabled() && m.transactionFirst() && !releasing
+                    && manifestState == ReservationManifest.Transition.ADMITTED;
             for (TrackedCost c : costs) {
-                c.legacyAdjustment = c.reserved ? "NOT_APPLIED" : "NONE";
+                c.legacyAdjustment = c.reserved ? (deferred ? "DEFERRED" : "NOT_APPLIED") : "NONE";
             }
             try {
                 RateLimitStrategy tokenBucket = tokenBucket();
@@ -431,7 +436,7 @@ public class LimitRuleEngine {
                     }
                 }
                 RedisScriptExecutor executor = redis.getIfAvailable();
-                if (executor != null) {
+                if (executor != null && !deferred) {
                     long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
                     for (TrackedCost c : costs) {
                         if (!c.reserved) continue;

@@ -351,6 +351,7 @@ public final class Reconciler {
         report.declare("manifest_legacy_unresolved", UNEXPLAINED);
         report.declare("manifest_legacy_terminal", NOTE);
         report.declare("manifest_applied_operation", NOTE);
+        report.declare("manifest_void_operation", NOTE);
         List<Map<String, String>> reservations = readTable(rows, List.of("counter_reservation_id", "request_id", "counter_key",
                 "generation", "state", "apply_state", "settled_micros"), report);
         List<Map<String, String>> chargeRows = readTable(charges, List.of("event_id", "counter_reservation_id", "counter_key",
@@ -362,7 +363,7 @@ public final class Reconciler {
         Map<String, BigDecimal> ledgerByCounter = new LinkedHashMap<>();
         Map<String, BigDecimal> chargesByCounter = new LinkedHashMap<>();
         Set<String> documentedApply = Set.of("", "LEGACY_APPLIED", "LEGACY_NONE", "LEGACY_UNKNOWN", "LEGACY_NOT_APPLIED",
-                "LEGACY_FENCED", "OWED", "APPLYING", "APPLIED", "PRESERVED");
+                "LEGACY_FENCED", "OWED", "APPLYING", "APPLIED", "PRESERVED", "VOID");
         for (Map<String, String> row : ledger) {
             String requestId = row.get("request_id");
             List<Map<String, String>> rs = byRequest.getOrDefault(requestId, List.of());
@@ -389,6 +390,7 @@ public final class Reconciler {
                         case "OWED", "APPLYING" -> report.add("manifest_owed_remaining", VIOLATION, id + " " + apply);
                         case "PRESERVED" -> report.add("manifest_preserved_operation", VIOLATION, id);
                         case "APPLIED" -> report.add("manifest_applied_operation", NOTE, id);
+                        case "VOID" -> report.add("manifest_void_operation", NOTE, id);
                         case "LEGACY_APPLIED", "LEGACY_NONE" -> report.add("manifest_legacy_terminal", NOTE, id);
                         case "LEGACY_UNKNOWN", "LEGACY_NOT_APPLIED", "LEGACY_FENCED" -> report.add("manifest_legacy_unresolved", UNEXPLAINED, id + " " + apply);
                         default -> { }

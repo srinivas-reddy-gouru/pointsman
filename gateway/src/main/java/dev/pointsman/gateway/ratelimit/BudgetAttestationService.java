@@ -91,9 +91,14 @@ public class BudgetAttestationService {
             jdbc.update("update budget_trust set generation = ?, state = 'TRUSTED', recovery_id = ?, trusted_at = current_timestamp, "
                     + "activation_state = 'NONE', activation_id = null, activation_started_at = null, "
                     + "updated_at = current_timestamp where tag = ?", generation, recoveryId, tag);
+            // Slice S5 (design 6, D13): an attestation is an operator's number, not a derivation. It records NO
+            // recovery inclusions, and says so in its audit row: every owed adjustment of an older generation on
+            // this tag is PRESERVED by the applier (never re-applied, never voided) until a recovery that derives
+            // its balances from the charges includes it, or an operator resolves it with the evidence in hand.
             auditor.record("budget.attest", "budget_tag", tag, Map.of(
                     "generation", generation, "counters", balances.size(), "evidence_ref", evidenceRef,
-                    "recovery_id", recoveryId.toString()));
+                    "recovery_id", recoveryId.toString(), "inclusions", 0,
+                    "owed_older_generation", "preserved: an attestation covers no reservation"));
             return new Attested(tag, generation, recoveryId, balances.size());
         });
         activate(tag);

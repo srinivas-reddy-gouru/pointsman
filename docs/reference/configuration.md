@@ -545,6 +545,10 @@ RECONCILE APPLY (slice S4a): the owed-adjustment applier, driven from OWED rows 
 - `POINTSMAN_BUDGET_RECONCILE_BATCH` - defaults to `100`.
 - `POINTSMAN_BUDGET_RECONCILE_RETRY_INTERVAL_MS` - defaults to `1000`.
 
+TRANSACTION FIRST (slice S4b): the settlement transaction writes each counter's adjustment as an OWED operation, and the applier runs it AFTER that transaction committed - the order the recovery design requires (a settlement is never applied to the counter store before its durable evidence exists). Requires the manifest AND the applier; refused at boot otherwise. Off, the adjustment runs first as it always has and the rows record LEGACY_<outcome>.
+
+- `POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST` - defaults to `false`.
+
 The cache replayer's emitter reads the same value since 2026-09-02; before that its five minutes were a separate literal this setting could not reach. Outbound timeouts for every dynamically-built provider client. A provider row's own timeout_ms always wins; default-timeout-ms is the read timeout for a row that declares none (the sync client's socket read, and the streaming client's total). connect-timeout-ms is the sync client's TCP connect budget; the streaming client's first-byte budget is POINTSMAN_INTAKE_FIRST_CHUNK_TIMEOUT_MS, a different thing. Both were literals inside the client builder until 2026-09-02.
 
 - `POINTSMAN_PROVIDERS_DEFAULT_TIMEOUT_MS` - defaults to `60000`.
