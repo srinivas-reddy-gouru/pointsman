@@ -376,6 +376,12 @@ receives the 503 `budget_unverifiable`, no longer the 402. ALLOW's ledger reads 
 
 ## KI-7 🟠 OPEN (accepted, phase 1 of budget recovery) - every Redis restart refuses budgeted traffic until an operator attests
 
+*19 September, slice S5 in the manual-recovery scope: an attestation records that it covers NO reservation, and an
+owed adjustment of a generation older than the attested one is PRESERVED by the applier with its tag fenced - never
+re-applied, never voided on the strength of an attested number. Reopening by attestation therefore cannot regrant
+spent budget through the manifest's operations; the derived recovery of the design's section 4.7, which would
+retire such operations through inclusions, is not implemented.*
+
 **Symptom.** After any counter-store restart, failover, reload or data loss, requests governed by an enforcing cost
 rule (block, degrade, throttle) are refused with **503** `budget_recovering`, including after a clean restart that
 lost nothing. They stay refused until an operator attests the tag's balances
@@ -461,3 +467,27 @@ and the admin-only actuator stay 401. Verified live by the cancellation smoke re
 Before the fix the six-hour soak logged 54,143 and 78,132 of these pairs per replica. The companion noise on the same path - `completeWithError` after the
 container had already errored the async context, thrown into a Reactor consumer and dropped - WAS fixed in `21456da6`
 (a debug line in exactly that state).
+
+## KI-9 🟠 OPEN (finding of the 19 September qualification night) - the semantic-cache L2 store fills at about 21 KB per document and the store checks then close L2 writes
+
+**What happened.** The six-hour mixed soak of 19 September (`44a17e7a`, evidence
+`/srv/pointsman-testing/evidence/night-20260919T090953Z/endurance/soak-6h`) was run with the L2 store sized to
+1,000,000 documents (`POINTSMAN_CACHE_L2_MAX_DOCUMENTS`) on a 4 GB cache Redis (`allkeys-lru`), to keep L2 writes
+open for the whole run. The store reached its memory limit at 10:58, twenty-three minutes into the measured window,
+holding about 196,000 documents - about 21 KB per document with its 384-dimension vector and index entries. Eviction
+and CPU saturation of the store's single pinned core followed, its configuration read timed out, the cache store
+checks failed (`enforce`), and `L2WriteAdmission` CLOSED L2 writes (`store_checks`, then `size_unknown` with the
+document count unreadable). Writes were open for 6.4 percent of the window. Nothing was lost: L1 hits held (the hit
+cohort's p99 23 ms), every gate passed, and the closure is the designed protection.
+
+**What it means.** `max-documents` bounds nothing when it exceeds what the store's memory holds; the store's memory
+is the real ceiling, at about 21 KB per document for this embedder. At the soak's miss rate a six-hour run needs
+roughly 16 GB of cache store, or a TTL short enough that the working set fits. The store checks cannot read the
+index size while the store is saturated, so the closure persists rather than oscillating - which is the safer
+behaviour, and also why the run could not reopen.
+
+**What to do.** Size `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` to the cache store's `maxmemory` divided by about 21 KB
+(with headroom), not above it; watch `pointsman_cache_l2_documents` against that figure and the store's memory; and
+treat a `size_unknown` closure as a saturated store, not a cache defect. The "L2 writes open for the whole run" item
+of the readiness plan stays open until a run on a store sized this way shows it.
+
