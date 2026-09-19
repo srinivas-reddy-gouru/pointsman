@@ -6,6 +6,21 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
+### Ingress from an independent machine, and the semantic cache's real bound (19 September)
+
+- `load-test/run-ingress.sh` publishes the soak's own stack behind nginx TLS termination, firewalled to one
+  address and torn down with its rules removed; `load-test/ingress-generator.py` drives it from another machine,
+  mirroring the soak's cohort semantics so the shipped reconciler can judge the result, and separating gateway
+  refusals from network failures and from the generator's own saturation.
+- First run: 81,004 requests from a laptop in the United States to the Helsinki host, every one accounted for
+  exactly once in the ledger, the request-id chain intact through the proxy, and a six-fold burst absorbed without
+  a single refusal. The deployment port itself is unreachable from outside the host's cloud firewall, so the run
+  went through forwarded ports and establishes the ingress path and its accounting, not capacity.
+- The reconciler no longer treats a free cache row for a CANCELLED client as a violation: the client never read a
+  header, so it cannot report a hit, and what must hold is that the row is free.
+- Known issue KI-9 gains its cause: the shipped configuration sets no L2 time-to-live, so the 24-hour default means
+  nothing expires inside a six-hour run and the document cap is the only bound. The store is bounded by time first.
+
 ### The qualification night (19 September, `44a17e7a`)
 
 - One hour then six hours of the mixed profile with tokenizer mode, near-context prompts, 500 ms slow readers and

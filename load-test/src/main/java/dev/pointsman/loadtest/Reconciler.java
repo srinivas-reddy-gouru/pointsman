@@ -901,6 +901,7 @@ public final class Reconciler {
         report.declare("stream_cancel_completed_before_disconnect", NOTE);
         report.declare("sync_cancel_settled_observed", NOTE);
         report.declare("sync_cancel_refused_uncharged", NOTE);
+        report.declare("cache_row_for_cancelled_client", NOTE);
 
         for (Map<String, String> c : clients) {
             MixedWorkload.Cohort cohort = MixedWorkload.Cohort.ofCode(val(c, "cohort"));
@@ -926,6 +927,19 @@ public final class Reconciler {
                 continue;
             }
             if (origin.equals("CACHE")) {
+                // A client that CANCELLED never read a response header, so it cannot report a cache hit - while the
+                // gateway may already have served it from cache and written the (free) row for it. Judging that as
+                // "a cache row nobody hit" mistakes a race for a defect. What must still hold is the invariant this
+                // category exists to protect: a cache row is FREE. Found by the 19 September ingress run, where one
+                // cancelled request in 81,004 lost this race.
+                if (cancelled) {
+                    if (charged(cost)) {
+                        report.add("cache_hit_not_settled_as_free_cache_row", VIOLATION, key + " (cancelled client)");
+                    } else {
+                        report.add("cache_row_for_cancelled_client", NOTE, key);
+                    }
+                    continue;
+                }
                 report.add("cache_row_without_client_hit", VIOLATION, key + " x_cache=" + val(c, "cache_header"));
                 continue;
             }

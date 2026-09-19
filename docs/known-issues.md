@@ -486,8 +486,16 @@ roughly 16 GB of cache store, or a TTL short enough that the working set fits. T
 index size while the store is saturated, so the closure persists rather than oscillating - which is the safer
 behaviour, and also why the run could not reopen.
 
-**What to do.** Size `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` to the cache store's `maxmemory` divided by about 21 KB
-(with headroom), not above it; watch `pointsman_cache_l2_documents` against that figure and the store's memory; and
-treat a `size_unknown` closure as a saturated store, not a cache defect. The "L2 writes open for the whole run" item
-of the readiness plan stays open until a run on a store sized this way shows it.
+**The cause, found 19 September.** The shipped configuration sets no `pointsman.cache.l2.ttl-hours`, so
+`CacheProperties.L2` applies its default of **24 hours**. Inside a six-hour run nothing an entry ever expires, so the
+store grows monotonically at the miss rate and `max-documents` is the only bound - and a document cap above what the
+store's memory holds is not a bound at all. That is why the count kept climbing until memory, not eviction, ended it.
+
+**What to do.** Bound the store by TIME first and by count second. With a TTL the steady-state document count is
+`miss rate x TTL` and is INDEPENDENT of how long the run lasts: at the qualified profile's measured 142 documents
+per second, a one-hour TTL settles at about 511,000 documents, near 10.7 GB at 21 KB each, whatever the run's
+length. So set `POINTSMAN_CACHE_L2_TTL_HOURS` to the window the workload actually needs, size the store above
+`rate x TTL x 21 KB`, and set `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` BELOW what that memory holds so the cap and the
+memory agree. Treat a `size_unknown` closure as a saturated store, not a cache defect. The readiness item is closed
+by a run configured this way (evidence table).
 

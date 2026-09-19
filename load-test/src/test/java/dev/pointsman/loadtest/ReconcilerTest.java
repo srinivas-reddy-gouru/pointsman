@@ -1444,4 +1444,41 @@ class ReconcilerTest {
         assertThat(report.verdict()).isEqualTo("RULES BROKEN");
         assertThat(report.count("manifest_apply_state_undocumented")).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("MIXED: a CANCELLED client served from cache is explained, not a violation")
+    void aCancelledClientServedFromCacheReconciles(@TempDir Path dir) throws IOException {
+        // The client aborted before reading any header, so it reports no X-Cache, while the gateway had already
+        // served it from cache and wrote the free row. The 19 September ingress run lost this race once in 81,004
+        // requests and the run was judged RULES BROKEN for it.
+        mixedEvidence(dir, List.of("lts-m-syc-B-8,syc,MEASURED,B,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+                List.of("E8,R8,lts-m-syc-B-8,,CACHE,OBSERVED,200,,0.000000,75,true"), List.of());
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.count("cache_row_without_client_hit")).isZero();
+        assertThat(report.count("cache_row_for_cancelled_client")).isEqualTo(1);
+        assertThat(report.verdict()).isEqualTo("RECONCILED");
+    }
+
+    @Test
+    @DisplayName("MIXED: a CANCELLED client whose cache row is CHARGED is still a violation")
+    void aCancelledClientChargedForACacheRowFails(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of("lts-m-syc-B-8,syc,MEASURED,B,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+                List.of("E8,R8,lts-m-syc-B-8,,CACHE,OBSERVED,200,,0.000100,75,true"), List.of());
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.count("cache_hit_not_settled_as_free_cache_row")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a cache row for a client that did NOT cancel and did NOT hit is still a violation")
+    void aCacheRowForAnUnexplainedClientStillFails(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of("lts-m-syn-B-9,syn,MEASURED,B,9,300,200,(none),yes,MISS,0,no,no,60"),
+                List.of("E9,R9,lts-m-syn-B-9,,CACHE,OBSERVED,200,,0.000000,75,true"), List.of());
+        Reconciler.Report report = reconcileMixed(dir);
+
+        assertThat(report.count("cache_row_without_client_hit")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
 }
