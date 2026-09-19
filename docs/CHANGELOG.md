@@ -6,6 +6,27 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
+### Reservation manifest - slice S4a, the owed-adjustment applier, and the S3 repairs (19 September)
+
+- The apply script is in main (`lua/reconcile_delta.lua`) with the live fence's protections: the epoch's run id,
+  the generation, the counter's membership in the tag's counters set, the epoch sequence advanced once per applied
+  adjustment and never for a duplicate; a negative result is refused before any mutation, never clamped; the
+  counter's absolute expiry horizon is re-asserted. Its caller (`ReconcileApplier`) runs only behind
+  `pointsman.budget.reconcile.apply-enabled` (default off), requires the manifest and refuses a Redis Cluster
+  endpoint; it claims OWED rows under a lease, applies with each operation's own recorded identity, records the
+  status and state, retries transient failures to a bound and PRESERVES the rest with the tag fenced. LEGACY rows
+  are never claimed; their classification never turns them into OWED. The gateway writes no OWED row yet.
+- Rows absent at delivery are RETIRED only when the record's own period ends prove retention could have removed
+  them; otherwise the record is held as the evidence, retried under a backoff, never acknowledged. Carried
+  obligations are the whole settled record, replayed in their own batch, and restore a lost ledger row before
+  acknowledgement; they never starve ordinary delivery.
+- With the manifest on, an enforcing platform cost ceiling or an enforcing per-attempt model cost rule is refused
+  before any reservation (`503 accounting_unavailable`) rather than served unmanifested.
+- The load-test reconciler judges the manifest tables when present: charges against ledger costs and identities,
+  undrained rows, remaining OWED or PRESERVED operations, unknown apply states, unresolved legacy work, and the
+  per-counter sums.
+- OOM on the pinned counter-store image: the script's first write probe receives the error and nothing is written.
+
 ### Reservation manifest (behind `pointsman.budget.manifest.enabled`, default off) - slice S3, the durable settlement protocol (18 September, night)
 
 - The journal's settled record now carries the reservation it settles and is written BEFORE the one delivery
