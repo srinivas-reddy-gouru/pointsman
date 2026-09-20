@@ -158,3 +158,30 @@ audio, and document embedders - but only the text embedder ships in v0.1. If the
 cannot load, the embedder falls back to lexical hashing, loudly; deployments where a false
 positive is worse than an outage can set `POINTSMAN_CACHE_REQUIRE_SEMANTIC=true` and refuse
 to start instead.
+
+
+### Lexical verification safety boundaries (20 September 2026)
+
+The default lexical verifier requires stored source text. Legacy entries without it
+are misses and are replaced by normal write-through; switching verification on no
+longer silently accepts unverifiable old answers. Word matching uses Unicode letters
+and numbers, so different non-Latin prompts do not compare as two empty ASCII sets.
+
+Digit-bearing, whitespace-delimited tokens must match literally in order, including
+signs, punctuation, identifiers and repetitions. Changing `100` to `1000`, `AB123`
+to `AB124`, or `1/2` to `2/1` cannot pass just because most words match. This is a
+conservative filter: a valid paraphrase that changes punctuation around a number
+can miss. `verification=none` explicitly disables these checks along with lexical
+overlap. No new numerical threshold is introduced.
+
+This remains a heuristic, not proof that two questions have interchangeable answers.
+It does not establish equivalence of spelled-out numbers, negation, units or other
+facts. For workloads requiring literal request matching, disable semantic text reuse
+with `pointsman.cache.modalities.text.enabled: false`; the L1 exact cache remains
+available. Use `X-Cache-Control: no-store` to bypass both tiers for a request. The
+shipped configuration enables semantic text reuse for eligible requests, including
+`temperature: 0`. Despite its name, `temperature-mode: exact-only` skips semantic
+reuse only for nonzero or omitted temperature; it is not a global L2-off switch.
+Evaluate semantic reuse against a labeled workload before relying on it.
+The hashing embedder can map distinct texts to identical vectors; unique request text
+alone is not a guarantee of a cache miss in a semantic-cache benchmark.

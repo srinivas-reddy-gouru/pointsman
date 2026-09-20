@@ -46,8 +46,68 @@ class LexicalOverlapHitVerifierTest {
     }
 
     @Test
-    void acceptsWhenCandidateHasNoStoredText() {
-        // Entry written before verification was enabled → don't strand it.
-        assertThat(verifier.accept(query("anything at all here"), hit(null))).isTrue();
+    void rejectsWhenCandidateHasNoStoredText() {
+        // Verification cannot attest an entry without its source text; recompute it.
+        assertThat(verifier.accept(query("anything at all here"), hit(null))).isFalse();
     }
+
+    @Test
+    void rejectsChangedAmountDespiteNearIdenticalWording() {
+        assertThat(verifier.accept(query("Calculate the invoice total for 100 widgets at 20 dollars each"),
+                hit("Calculate the invoice total for 1000 widgets at 20 dollars each"))).isFalse();
+    }
+
+    @Test
+    void rejectsChangedIdentifierDespiteHighOverlap() {
+        assertThat(verifier.accept(query("Please summarize the status of order AB123 for this customer"),
+                hit("Please summarize the status of order AB124 for this customer"))).isFalse();
+    }
+
+    @Test
+    void rejectsChangedSignsAndRatios() {
+        assertThat(verifier.accept(query("Explain the result for a balance of -100 in this account"),
+                hit("Explain the result for a balance of 100 in this account"))).isFalse();
+        assertThat(verifier.accept(query("Explain the probability ratio 1/2 for this experiment"),
+                hit("Explain the probability ratio 2/1 for this experiment"))).isFalse();
+    }
+
+    @Test
+    void preservesNumericOrderAndMultiplicity() {
+        assertThat(verifier.accept(query("Compute the result of 10 minus 20 for this report"),
+                hit("Compute the result of 20 minus 10 for this report"))).isFalse();
+        assertThat(verifier.accept(query("Compute the result of adding 10 and 10 for this report"),
+                hit("Compute the result of adding 10 for this report"))).isFalse();
+    }
+
+    @Test
+    void acceptsParaphraseWithIdenticalNumericTokens() {
+        assertThat(verifier.accept(query("Please show the status of order AB123 today"),
+                hit("Show the status of order AB123 today please"))).isTrue();
+    }
+
+    @Test
+    void rejectsDifferentNonLatinTextInsteadOfComparingTwoEmptySets() {
+        assertThat(verifier.accept(query("東京の天気"), hit("大阪の天気"))).isFalse();
+        assertThat(verifier.accept(query("東京の天気"), hit("東京の天気"))).isTrue();
+    }
+
+    @Test
+    void preservesUnicodeNumbers() {
+        assertThat(verifier.accept(query("Please calculate the total for ١٠ items in the order"),
+                hit("Please calculate the total for ٢٠ items in the order"))).isFalse();
+    }
+
+    @Test
+    void rejectsTheObservedHashCollisionDespiteCosineOne() {
+        var collision = new LexicalOverlapHitVerifier(0.4);
+        assertThat(collision.accept(query("ingress unique 18d7190fbc9d6910/11819: 452551086"),
+                hit("ingress unique 18d7190fbc9d6910/10889: 994316344"))).isFalse();
+    }
+
+    @Test
+    void emptyLexicalEvidenceIsNotAgreement() {
+        assertThat(verifier.accept(query("☀️☀️☀️"), hit("🌧️🌧️🌧️"))).isFalse();
+        assertThat(verifier.accept(query("☀️☀️☀️"), hit("☀️☀️☀️"))).isTrue();
+    }
+
 }

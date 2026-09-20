@@ -76,11 +76,14 @@ instance keeps its own position in each group's rotation.
 - **Why it is not shared:** a shared cursor is a write per request to buy an ordering nobody
   observes.
 
-**L1 exact-match cache** (`CaffeineResponseStore`, and the `CacheContextClient` memo). The
-in-process tier in front of the shared L2.
+**L1 exact-match cache** (`ExactMatchCache`). The in-process tier in front of the shared
+L2. Each replica owns its own entries and eviction history.
 
-- **What it costs across instances:** for ordinary reads, an L1 hit on one instance is an L2 hit on
-  another - slower, not wrong. The shared tier below it is what makes the cache correct.
+- **What it costs across instances:** an L1 hit on one instance does not guarantee an L2 hit
+  on another. L2 may be disabled, a write may be pending or refused by the capacity guard,
+  an entry may have expired, or approximate lookup/verification may yield no candidate.
+  The other replica then calls the provider. Request/tenant scoping and verification
+  govern safe reuse; a shared store alone does not guarantee either correctness or a hit.
 - **After an invalidation it is not that simple.** `DELETE /internal/cache` reaches one instance.
   Until multi-instance slice B (finding M-3) that instance cleared its own L1 and the shared L2 and
   the other N-1 kept serving their L1 entries for up to fifteen minutes - and an L1 hit after an
