@@ -123,6 +123,16 @@ class TrafficVerdictTest(unittest.TestCase):
 
 
 class RequestBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_connection_failure_retains_exception_before_any_request(self):
+        ep = SimpleNamespace(letter='A', acquire=AsyncMock(side_effect=ConnectionRefusedError(61, 'refused')))
+        cfg = SimpleNamespace(timeout=1, large_words=1, run_id='test')
+        row, kind = await generator.one_request(ep, 'syn', 1, 'measured', 'id', 'key', 'model', cfg, 0)
+        self.assertEqual('network', kind)
+        self.assertEqual('connect_failed', row.error)
+        self.assertEqual('connect', row.diagnostic['stage'])
+        self.assertEqual('ConnectionRefusedError', row.diagnostic['exception_type'])
+        self.assertEqual(61, row.diagnostic['errno'])
+
     async def test_sse_refusal_code_is_preserved(self):
         body = b'event: error\ndata: {"error":{"code":"budget_recovering"}}\n\ndata: [DONE]\n\n'
         self.assertEqual('budget_recovering', generator._error_code(body, 'text/event-stream;charset=UTF-8'))

@@ -210,6 +210,10 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
         got = await ep.acquire()
     except Exception as e:
         out.update(status=-1, error="connect_failed", latency_ms=int((time.time() - started) * 1000))
+        # This is before request bytes are written. Preserve transport evidence separately
+        # from the verdict; never silently retry or turn a failed connection into a success.
+        out['diagnostic'] = dict(stage='connect', exception_type=type(e).__name__,
+                                 exception_message=str(e)[:1024], errno=getattr(e, 'errno', None))
         return Outcome(**out), "network"
     if got is None:
         out.update(error="generator_saturated", latency_ms=int((time.time() - started) * 1000))
@@ -275,6 +279,8 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
     except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, OSError) as e:
         out.update(status=-1, error=type(e).__name__.lower()[:24],
                    latency_ms=int((time.time() - started) * 1000))
+        out.setdefault('diagnostic', {}).update(stage='exchange', exception_type=type(e).__name__,
+                                              exception_message=str(e)[:1024], errno=getattr(e, 'errno', None))
         return Outcome(**out), "network"
     finally:
         ep.release(reader, writer, reusable)

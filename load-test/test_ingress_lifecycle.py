@@ -21,6 +21,7 @@ if cmd=='docker':
         if os.environ.get('REFUSE_NGINX_STOP')=='yes': sys.exit(1)
         (root/'nginx').unlink(missing_ok=True)
     if args[:1]==['exec']: print('PONG')
+    if args[:1]==['logs'] and os.environ.get('REFUSE_LOGS')=='yes': sys.exit(1)
 elif cmd=='iptables':
     path=root/'rules'
     rows=json.loads(path.read_text()) if path.exists() else []
@@ -78,6 +79,10 @@ apply_evidence_verdict() { :; }
 
     def test_allowlist_precedes_listener_and_down_restores_original_settings(self):
         up=self.run_mode('up'); self.assertEqual(0,up.returncode,up.stdout+up.stderr)
+        config=(self.evidence/'tls'/'nginx.conf').read_text()
+        self.assertIn('$http_x_request_id', config)
+        self.assertIn('$upstream_addr', config)
+        self.assertNotIn('$http_authorization', config)
         calls=self.calls()
         allow=max(i for i,c in enumerate(calls) if c[:2]==['iptables','-I'])
         listen=next(i for i,c in enumerate(calls) if c[:2]==['docker','run'])
@@ -89,9 +94,18 @@ apply_evidence_verdict() { :; }
         calls=self.calls()
         removed=next(i for i,c in enumerate(calls[listen:],listen) if c[:3]==['docker','rm','-f'])
         unguarded=next(i for i,c in enumerate(calls[listen:],listen) if c[:2]==['iptables','-D'])
+        captured=next(i for i,c in enumerate(calls[listen:],listen) if c[:2]==['docker','logs'])
+        self.assertLess(captured,removed)
         self.assertLess(removed,unguarded)
         self.assertEqual([],json.loads((self.root/'rules').read_text()))
         self.assertIn('FAIL', (self.evidence/'status').read_text())
+
+    def test_runtime_log_capture_failure_cannot_skip_cleanup(self):
+        self.assertEqual(0,self.run_mode('up').returncode)
+        result=self.run_mode('down',{**self.env,'REFUSE_LOGS':'yes'})
+        self.assertEqual(17,result.returncode,result.stdout+result.stderr)
+        self.assertFalse((self.root/'nginx').exists())
+        self.assertEqual([],json.loads((self.root/'rules').read_text()))
 
     def test_firewall_failure_never_opens_a_listener(self):
         result=self.run_mode('up',{**self.env,'REFUSE_FIREWALL':'yes'})

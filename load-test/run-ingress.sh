@@ -172,7 +172,9 @@ $(tls_server "$TLS_PORT_B" gw_b)"
 worker_processes auto;
 events { worker_connections 4096; }
 http {
-  access_log off;
+  # Correlate failed transport with the selected replica without logging keys or bodies.
+  log_format qualification escape=json '{"request_id":"\$http_x_request_id","status":\$status,"upstream":"\$upstream_addr","upstream_status":"\$upstream_status","request_time":\$request_time}';
+  access_log /dev/stdout qualification;
   upstream gw_a { server 127.0.0.1:8080; keepalive 128; }
   upstream gw_b { server 127.0.0.1:8081; keepalive 128; }
   # Both replicas behind one listener, round-robin. keepalive is per-upstream, so this keeps the
@@ -233,6 +235,9 @@ if [ "$MODE" = down ]; then
     set_verdict FAIL 21 "source provenance changed; cleanup and capture still required"
   fi
   # Stop the listener while its allowlist still protects it, THEN remove our tagged rules.
+  # Retain runtime evidence before docker rm removes it. A capture failure cannot skip cleanup.
+  docker logs "$NGINX_NAME" > "$EVIDENCE/tls-runtime.log" 2>&1 \
+    || set_verdict ERROR 17 "TLS runtime log capture failed"
   if ! docker rm -f "$NGINX_NAME" > /dev/null 2>&1; then
     echo "TERMINAL ERROR rc=16 TLS listener could not be removed; firewall retained" | tee -a "$STATUS"
     exit 16
