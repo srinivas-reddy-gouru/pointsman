@@ -5,6 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.pointsman.gateway.cache.CacheKeys;
 import dev.pointsman.gateway.cache.CacheRedisConnection;
 import io.lettuce.core.api.sync.RedisCommands;
+import io.lettuce.core.codec.ByteArrayCodec;
+import io.lettuce.core.codec.RedisCodec;
+import io.lettuce.core.codec.StringCodec;
+import io.lettuce.core.output.NestedMultiOutput;
+import io.lettuce.core.protocol.CommandArgs;
+import io.lettuce.core.protocol.ProtocolKeyword;
 import io.lettuce.core.search.SearchReply;
 import io.lettuce.core.search.arguments.CreateArgs;
 import io.lettuce.core.search.arguments.FieldArgs;
@@ -29,6 +35,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Redis-backed {@link VectorIndex}: one RediSearch HNSW index over hashes, with KNN cosine search.
@@ -95,6 +102,12 @@ public class RedisVectorIndex implements VectorIndex {
         this.redis = redis;
         ensureIndex();
     }
+
+    /** The connection's codec, needed to build raw command arguments for FT.INFO. */
+    private static final RedisCodec<String, byte[]> CODEC =
+            RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE);
+    private static final String NUM_DOCS = "num_docs";
+    private final AtomicBoolean infoUnavailable = new AtomicBoolean();
 
     private RedisCommands<String, byte[]> cmd() {
         return redis.sync();
@@ -182,7 +195,84 @@ public class RedisVectorIndex implements VectorIndex {
      * while Redis is unreachable; the caller treats that as an unknown size.
      */
     public long documentCount() {
+        Long fromInfo = numDocsFromIndexInfo();
+        return fromInfo != null ? fromInfo : documentCountByFullQuery();
+    }
+
+    /**
+     * The count as {@code FT.INFO} already holds it.
+     *
+     * <p>This used to be {@code FT.SEARCH <index> * LIMIT 0 0}, which asks RediSearch to RUN a query matching
+     * every document. Its cost tracks the index's doc-id space rather than its live documents, and an index
+     * under a time-to-live accumulates tombstones fast: measured on the 20 September six-hour run, 226,197 live
+     * documents against a {@code max_doc_id} of 1,237,735, five deleted ids for every live one. The count query
+     * cost about 21 ms there against a 50 ms op timeout, and it grew as the run went on - which is why write
+     * availability decayed from 78 percent to 70 percent over three hours while the store's memory FELL and its
+     * CPU sat at 13 percent. The store was never busy; the question was expensive to ask.
+     *
+     * <p>{@code FT.INFO} carries {@code num_docs} as a field of the index, so it answers in constant time:
+     * 26 microseconds server-side against the query's 488, and the two agreed to within live churn when both
+     * were read. Lettuce 6.8 exposes no {@code ftInfo}, hence the raw dispatch.
+     *
+     * @return the count, or null if FT.INFO could not be read or did not carry the field
+     */
+    private Long numDocsFromIndexInfo() {
+        try {
+            List<Object> reply = cmd().dispatch(SearchCommand.FT_INFO,
+                    new NestedMultiOutput<>(CODEC), new CommandArgs<>(CODEC).add(INDEX));
+            if (reply == null) {
+                return null;
+            }
+            for (int i = 0; i + 1 < reply.size(); i++) {
+                if (!NUM_DOCS.equals(asText(reply.get(i)))) {
+                    continue;
+                }
+                Object value = reply.get(i + 1);
+                if (value instanceof Long count) {
+                    return count;
+                }
+                String text = asText(value);
+                return text == null ? null : Long.parseLong(text.trim());
+            }
+            return null;
+        } catch (RuntimeException e) {
+            // Never fatal: the caller falls back to the query. Said once, because a per-check line would be
+            // ten a minute, and silence would let a permanent regression look like a working optimisation.
+            if (infoUnavailable.compareAndSet(false, true)) {
+                log.warn("FT.INFO is unavailable for {} ({}); counting documents with a full query instead, "
+                        + "which is slower and gets slower as the index accumulates deleted ids",
+                        INDEX, e.toString());
+            }
+            return null;
+        }
+    }
+
+    /** The original count, kept as the fallback and as the thing FT.INFO's answer is checked against in tests. */
+    long documentCountByFullQuery() {
         return cmd().ftSearch(INDEX, utf8("*"), SearchArgs.<String, byte[]>builder().limit(0, 0).build()).getCount();
+    }
+
+    private static String asText(Object value) {
+        if (value instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        return value instanceof String text ? text : null;
+    }
+
+    /** FT.INFO, which Lettuce 6.8 does not expose on its RediSearch interface. */
+    private enum SearchCommand implements ProtocolKeyword {
+        FT_INFO("FT.INFO");
+
+        private final byte[] bytes;
+
+        SearchCommand(String wireName) {
+            this.bytes = wireName.getBytes(StandardCharsets.US_ASCII);
+        }
+
+        @Override
+        public byte[] getBytes() {
+            return bytes;
+        }
     }
 
     // ── Delete ────────────────────────────────────────────────────────────────────

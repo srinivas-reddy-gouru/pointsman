@@ -635,15 +635,15 @@ pointsman:
       # report | enforce: the cache Redis must have maxmemory and an allkeys-* eviction policy (health detail and
       # gateway.cache.l2.store_checks_failing). enforce also stops L2 writes while that fails; requests are served.
       store-checks: report
-      # Both readings this gate depends on are Redis commands that can exceed op-timeout-ms while the cache store is
-      # busy: the document count is an FT.SEARCH, and the store check is a CONFIG GET. The 20 September six-hour run
+      # Both readings this gate depends on are Redis commands, and either can fail to arrive. The 20 September six-hour run
       # closed writes 136 times on one replica, every one a command timeout, none of them because the store was full,
       # and not one store-check closure reporting an actual misconfiguration. A reading that failed to ARRIVE is not a
       # reading that came back bad, so a bounded run of them is tolerated rather than paid for at every timeout.
       # Bounded so the gate still closes when it should: the count is tolerated only while the last count READ sits
       # below 90 percent of max-documents, and the configuration only while the last configuration READ passed. Zero
       # closes writes on the first unreadable sample, as before. This is the gate's reaction, not the cause: steady
-      # timeouts mean the cache store needs more CPU or a higher op-timeout-ms.
+      # timeouts mean the cache store is overloaded or distant. (The one expensive reading that provoked this, a
+      # document count run as a full query over a tombstoned index, is fixed at its source in RedisVectorIndex.)
       size-unknown-tolerance: 3
     modalities:
       text:

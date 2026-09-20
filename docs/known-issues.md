@@ -527,23 +527,31 @@ transitions. 136 closure episodes on one replica and 143 on the other, mean 16 s
 None was `full`. The final figure for the full six hours replaces this one when the run ends; it is an interim
 measurement, not a result.
 
-**One cause, two expressions.** Every closure was a cache Redis command timing out while that store served vector
-searches on a single pinned core. 82 were the document count, read with `FT.SEARCH <index> * LIMIT 0 0`; 54 were the
-configuration read behind the store checks, and all 54 carried `RedisCommandTimeoutException` rather than an actual
-misconfiguration. The gate was closing writes on the ABSENCE of a reading in both cases, which is not the same as a
-reading that came back bad. A store whose memory bound could not be read is not a store without a memory bound.
+**One cause, two expressions - and it is not a busy store.** Every closure was a cache Redis command timing out:
+111 on the document count and 69 on the configuration read behind the store checks, and not one of the 69 reported an
+actual misconfiguration. The gate was closing writes on the ABSENCE of a reading, which is not the same as a reading
+that came back bad. A store whose memory bound could not be read is not a store without a memory bound.
 
-**What changed.** Both readings now tolerate a bounded run of failures, and both bounds are chosen so the gate still
-closes when it should. The document count tolerates `pointsman.cache.l2.size-unknown-tolerance` consecutive misses
-(default 3) and only while the last count actually read sits below ninety percent of the cap. The configuration
-tolerates the same number and only while the last configuration actually read PASSED: a store that was already
-misconfigured, or whose configuration has never been read at all, still closes writes on the spot. Setting the
-tolerance to zero restores the previous behaviour. This is the same exposure the gate accepts by design between
-checks, now bounded explicitly rather than paid for at every timeout.
+**Why the readings timed out, measured rather than assumed.** The first explanation written here - a store too busy
+to answer - was wrong, and the numbers say so: at three hours the cache Redis was at 13 percent CPU, its memory was
+FALLING as entries expired, and `CONFIG GET` averaged 6 microseconds. The count was the expensive one, and not
+because of load. It was read with `FT.SEARCH <index> * LIMIT 0 0`, which asks RediSearch to RUN a query matching
+every document, and that cost tracks the index's doc-id space rather than its live documents. Under a time-to-live
+the two diverge fast: 226,197 live documents against a `max_doc_id` of 1,237,735, five deleted ids for every live
+one. The query cost about 21 ms against a 50 ms op timeout and grew as the run went on, which is exactly the shape
+of the decay - 78 percent of writes open at two hours, 76 at two and a half, 70 at three, while the store got
+emptier. The time-to-live fixes the sizing problem and manufactures the tombstones that make the count expensive.
 
-**What it does not fix.** The timeouts themselves. Raising `pointsman.cache.l2.op-timeout-ms` above its 50 ms
-default, or giving the cache store more than one core, addresses the cause rather than the gate's reaction to it;
-the sizing guidance above remains the first thing to get right.
+**What changed.** Two things, and the first is the real repair. `documentCount()` now reads `num_docs` from
+`FT.INFO`, which the index already holds: 26 microseconds server-side, constant time, and pinned by a test against a
+real Redis asserting it agrees with the query it replaced, including after deletions. Second, both readings now
+tolerate a bounded run of failures, because any Redis call can time out and the gate should not answer a question it
+could not ask. Both bounds keep the gate closing when it should: the count is tolerated only while the last count
+READ sits below ninety percent of the cap, the configuration only while the last configuration READ passed, and
+`pointsman.cache.l2.size-unknown-tolerance` set to zero restores the previous behaviour.
+
+**What it does not fix.** Nothing now makes the gate's own readings expensive, but a genuinely overloaded or distant
+cache store will still time out, and the sizing guidance above remains the first thing to get right.
 
 Step 3 is not theoretical: a first attempt set the cap at 600,000 against a steady state of about 600,000, and
 writes began closing with `reason=full` while the store held 3.25 GB of its 14 GB - the CAP bound, not the memory,

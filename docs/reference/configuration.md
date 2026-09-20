@@ -328,6 +328,10 @@ The Redis tier's bound (vector-backend=redis). New L2 writes stop while the inde
 
 - `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` - defaults to `200000`.
 - `POINTSMAN_CACHE_L2_SIZE_CHECK_MS` - defaults to `10000`.
+
+How many CONSECUTIVE unreadable document counts are tolerated before L2 writes close. The count is an FT.SEARCH against the index and can exceed the op timeout on a busy cache store; closing writes on one such sample costs a whole check interval for a momentary read failure. Tolerating a few is bounded twice: by this count, and by requiring the last count that WAS read to sit below 90 percent of max-documents. Zero restores the previous behaviour of closing on the first unreadable count.
+
+- `POINTSMAN_CACHE_L2_SIZE_UNKNOWN_TOLERANCE` - defaults to `3`.
 - `POINTSMAN_CACHE_L2_STORE_CHECKS` - defaults to `report`.
 
 Threads for the gateway's periodic jobs (cache write admission, budget store checks, reconcilers, parameter polls). At least 2: jobs on one thread wait for each other, so a slow job used to delay the checks that decide admission.

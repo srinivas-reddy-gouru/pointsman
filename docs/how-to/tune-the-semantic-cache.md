@@ -164,15 +164,15 @@ symptom misleads you - a cap set at the steady state closes writes with `full` w
 holds a fifth of its memory, and a run sized by memory alone reads that as a cache problem.
 
 **A closure of exactly one check interval is a timeout, not a limit.** Both readings the gate
-depends on are Redis commands, and both can exceed `POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` when the
-cache store is busy - the document count is an `FT.SEARCH`, and the store check is a `CONFIG GET`.
-Measured over six hours with the store at a third of its cap and a seventh of its memory: 136
-closures on one replica, every one a command timeout, none of them `full`, and not one store-check
-closure reporting an actual misconfiguration. A bounded run of unreadable readings is now tolerated
-(`POINTSMAN_CACHE_L2_SIZE_UNKNOWN_TOLERANCE`, default 3) rather than closing writes each time, but
-that is the gate's reaction, not the cause. If you see this steadily, the cache store needs more
-CPU or a higher op budget - the same diagnosis as a steady `X-Cache-Semantic: error` above, and the
-same warning: raising the budget hides an undersized store rather than fixing it.
+depends on are Redis commands, and either can fail to arrive within
+`POINTSMAN_CACHE_L2_OP_TIMEOUT_MS`. Measured over six hours: 180 closures on one replica, every one
+a command timeout, none of them `full`, and not one store-check closure reporting an actual
+misconfiguration - while the cache store sat at 13 percent CPU with its memory falling. The store
+was not busy; one of the questions was expensive to ask, and that is fixed. A bounded run of
+unreadable readings is also tolerated now (`POINTSMAN_CACHE_L2_SIZE_UNKNOWN_TOLERANCE`, default 3)
+rather than closing writes each time. If you still see this steadily, the cache store is overloaded
+or distant - the same diagnosis as a steady `X-Cache-Semantic: error` above, and the same warning:
+raising the budget hides an undersized store rather than fixing it.
 
 ## The honest loop
 

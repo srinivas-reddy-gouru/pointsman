@@ -167,11 +167,11 @@ public class L2WriteAdmission implements HealthIndicator {
     /**
      * The same decision, tolerating a BOUNDED run of unreadable counts.
      *
-     * <p>The count is read with {@code FT.SEARCH <index> * LIMIT 0 0}, and on a busy cache store that query can
-     * exceed {@code op-timeout-ms}. Closing writes on a single timed-out sample costs a whole check interval of
-     * write availability for a momentary read failure: the 20 September six-hour run lost about four percent of its
-     * window that way, in episodes of exactly one interval, while the store sat at a third of its memory and a
-     * third of its document cap.
+     * <p>Any Redis call can time out, and the gate should not answer a question it could not ask. Closing writes on
+     * a single missed sample costs a whole check interval of write availability for a momentary read failure. The
+     * expensive reading that provoked this - a count run as a full query over an index full of tombstones - is
+     * fixed at its source in {@code RedisVectorIndex.documentCount()}; this remains as the bound for every other
+     * way a reading can fail to arrive.
      *
      * <p>Tolerating a few missed checks is the SAME class of exposure the gate already accepts by design - writes
      * between checks are unchecked too - and it is bounded twice: by {@code unknownTolerance} consecutive misses,
@@ -192,11 +192,11 @@ public class L2WriteAdmission implements HealthIndicator {
     /**
      * The decision, with bounded tolerance for BOTH readings.
      *
-     * <p>The 20 September six-hour run closed writes 136 times on one replica while the store sat at a third of
-     * its cap and a seventh of its memory. Every one of those closures was a Redis command timing out: 82 on the
-     * {@code FT.SEARCH} that counts documents, and 54 on the {@code CONFIG GET} that reads the memory bound - and
-     * not one of the 54 reported an actual misconfiguration. One cause, two expressions, so one answer: a reading
-     * that failed to ARRIVE is not a reading that came back bad, and the gate waits for the next one.
+     * <p>The 20 September six-hour run closed writes 180 times on one replica while the store sat at 13 percent CPU
+     * with its memory falling. Every closure was a Redis command timing out: 111 on the document count and 69 on
+     * the {@code CONFIG GET} that reads the memory bound - and not one of the 69 reported an actual
+     * misconfiguration. A reading that failed to ARRIVE is not a reading that came back bad, so the gate waits for
+     * the next one.
      *
      * <p>Bounded in both cases, because the gate must still close when it should. The document count tolerates a
      * run only while the last count read sits below ninety percent of the cap. The configuration tolerates a run

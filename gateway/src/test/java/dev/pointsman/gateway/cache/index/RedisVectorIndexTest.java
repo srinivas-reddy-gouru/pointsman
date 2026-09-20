@@ -103,6 +103,27 @@ class RedisVectorIndexTest {
     }
 
     @Test
+    void theCountFromIndexInfoAgreesWithTheFullQueryItReplaced() {
+        // documentCount() reads num_docs from FT.INFO in constant time instead of running a query that matches
+        // every document. The two must agree, INCLUDING after deletions: the query's cost grows with deleted
+        // doc ids, which is the whole reason for the change, and a count that drifted with them would be worse
+        // than the slow call it replaced.
+        assertThat(index.documentCount()).isEqualTo(index.documentCountByFullQuery());
+
+        for (int i = 0; i < 12; i++) {
+            index.upsert("t:sem:text", "id" + i, basis(i % 8), Map.of(), TTL);
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> index.documentCount() == 12);
+        assertThat(index.documentCountByFullQuery()).isEqualTo(12);
+
+        // Delete most of them, so live documents and allocated doc ids diverge the way a TTL makes them diverge.
+        index.deleteByPrefix("t:sem:text:id1");
+        await().atMost(Duration.ofSeconds(5)).until(
+                () -> index.documentCount() == index.documentCountByFullQuery());
+        assertThat(index.documentCount()).isEqualTo(index.documentCountByFullQuery());
+    }
+
+    @Test
     void exactVectorMatchesAboveThreshold() {
         float[] a = basis(0);
         index.upsert("t:sem:text", "id1", a, Map.of("k", "v"), TTL);
