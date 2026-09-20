@@ -110,7 +110,7 @@ PY_SAVE
   flock -n "$LOCK" true || { echo "TERMINAL ERROR rc=2 the host lock is held $(stamp)" | tee -a "$STATUS"; exit 2; }
   [ "$(docker ps --format '{{.Names}}' | grep -vcE '^corpus-')" = 0 ] || { echo "TERMINAL ERROR rc=2 containers are running $(stamp)" | tee -a "$STATUS"; exit 2; }
   say "INGRESS up: project $PROJECT, TLS :$TLS_PORT_A/:$TLS_PORT_B open to $INGRESS_ALLOW_IP only"
-  say "candidate: $(cat ../source-commit.txt 2>/dev/null || echo unrecorded)"
+  say "candidate: $(git -C .. rev-parse HEAD)"
 
   step INFRA
   compose up -d > "$EVIDENCE/infra-up.log" 2>&1 || { say "infra did not start"; exit 10; }

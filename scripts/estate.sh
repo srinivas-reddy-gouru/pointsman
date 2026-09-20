@@ -51,7 +51,13 @@ ISO="$LOGDIR/pointsman-estate-$STAMP.isolation.log"
 # 20 MB rotation is far above what a summary log reaches.)
 GCLOG="$LOGDIR/pointsman-estate-$STAMP.gc.log"
 
-load() { sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'; }
+load() {
+  if [ -r /proc/loadavg ]; then
+    awk '{print $1}' /proc/loadavg
+  else
+    sysctl -n vm.loadavg 2>/dev/null | awk '{gsub(/[{}]/, ""); print $1} END {if (NR == 0) print "unavailable"}'
+  fi
+}
 say() { echo "$@"; echo "$@" >> "$LOG"; }
 
 cd "$ROOT/gateway" || { echo "ESTATE: cannot cd to $ROOT/gateway"; exit 2; }
