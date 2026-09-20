@@ -477,15 +477,13 @@ open for the whole run. The store reached its memory limit at 10:58, twenty-thre
 holding about 196,000 documents - about 21 KB per document with its 384-dimension vector and index entries. Eviction
 and CPU saturation of the store's single pinned core followed, its configuration read timed out, the cache store
 checks failed (`enforce`), and `L2WriteAdmission` CLOSED L2 writes (`store_checks`, then `size_unknown` with the
-document count unreadable). **Writes were open for about 50 percent of the window** - 445 closures and 445
-reopenings on one replica, 423 and 424 on the other, alternating with each closure lasting roughly 24 seconds as
-eviction brought the count back under the cap and the next batch of writes pushed it over again. (An earlier
-revision of this entry said 6.4 percent. That was wrong and the error was mine: the parser matched only the
-closure lines, which are WARN, and not the reopenings, which are INFO - so it modelled every closure as permanent.
-The contrast is worth keeping: the 17 September soak, with a 200,000-document cap on a 2 GB store, closed ONCE
-about sixteen minutes in and was open only 4.6 percent of its window, because that store saturated and stayed
-saturated. The 19 September store oscillated at its boundary instead.) Nothing was lost: L1 hits held (the hit
-cohort's p99 23 ms), every gate passed, and the closure is the designed protection.
+document count unreadable). The logs reported 445 closures and 445 reopenings on one
+replica, and 423 and 424 on the other. **Neither the earlier 6.4-percent calculation
+nor its 50-percent replacement establishes whole-window write availability.** Both
+are withdrawn pending integration over explicit start/end boundaries with the initial
+state and missing-data coverage. The store oscillated at its boundary; the hit cohort's
+p99 was 23 ms and that historical run's declared gates passed. Those observations do
+not establish that cache writes remained available throughout the run.
 
 **What it means.** `max-documents` bounds nothing when it exceeds what the store's memory holds; the store's memory
 is the real ceiling, at about 21 KB per document for this embedder. At the soak's miss rate a six-hour run needs
@@ -538,9 +536,9 @@ reported one-hour confirmation of the index-count fix observed zero write closur
 does not establish six- or 24-hour availability on the corrected source.
 
 419 closure episodes on one replica and 404 on the other, measured by integrating the closed intervals between the
-admission gate's own OPEN and CLOSED transitions (`load-test/l2-window.py`). The gate spent half the run refusing
-writes to a store that was nearly empty, and got worse as the store got emptier - which is the shape that identified
-the cause.
+admission gate's own OPEN and CLOSED transitions (`load-test/l2-window.py`). These transitions establish repeated write refusal despite a store below its configured
+capacity. They do not, without complete measurement boundaries, establish a fraction of
+the whole run spent refusing writes.
 
 **One cause, two expressions - and it is not a busy store.** Every closure was a cache Redis command timing out:
 111 on the document count and 69 on the configuration read behind the store checks, and not one of the 69 reported an
@@ -577,7 +575,8 @@ configured this way (evidence table).
 
 ## KI-10 — Semantic cache verification could accept changed numeric details
 
-**20 September: repaired in `3d8bda39`; traffic qualification pending.** The direct TLS diagnostic found nominally
+**20 September: repaired in `3d8bda39`; the subsequent `ceffd08e` ingress observed no
+false semantic hits on its unique synchronous prompts. The overall ingress gate remains failed.** The direct TLS diagnostic found nominally
 unique prompts served from L2. A live pair probe reproduced two distinct prompts with
 cosine approximately 1 and an accepting lexical verifier. The old verifier compared
 word sets only, so changed amounts/identifiers could survive its overlap threshold.
@@ -592,9 +591,11 @@ precision and can reduce cache reuse, including legitimate paraphrases with diff
 numeric punctuation. It does not prove semantic equivalence. Use exact caching or
 `X-Cache-Control: no-store` when approximate answer reuse is inappropriate.
 
-Separate unresolved observations: repeated-prompt cache misses clustered around
-708–711 seconds in both direct ingress runs, and the latest run had 22 connection
-failures before HTTP request bytes were sent. The numeric fix does not by itself
-explain those observations. See the [review record](project/record/qualification-review-2026-09-20.md)
-for failed evidence and subsequent validation. Never describe a later clean run as an
-explanation of missing historical transport evidence.
+Separate unresolved observation: repeated-prompt misses recur around 708 seconds;
+the repaired-candidate run observed 16 during measurement (707.5–720.4 seconds).
+All 63,004 requests in that run reconciled without network failures. That does not
+explain the earlier run's 22 pre-send connection failures. Source inspection also
+found Redis search-command exceptions being swallowed as empty results; its separate
+repair must be qualified before error counters can exclude that failure class. See
+the [review record](project/record/qualification-review-2026-09-20.md) for failed evidence
+and subsequent validation. A clean run cannot explain missing historical evidence.
