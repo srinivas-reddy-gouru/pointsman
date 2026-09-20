@@ -102,4 +102,86 @@ class L2WriteAdmissionTest {
         assertThatThrownBy(() -> new L2WriteAdmission(() -> 0, () -> BOUNDED, 0, "report", meters))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    // ── a BOUNDED run of unreadable counts (20 September: one timed-out read cost a whole check interval) ────────
+
+    /** The count comes from an FT.SEARCH against the index, which on a busy single-core cache store occasionally
+     *  exceeds the operation timeout. Closing writes for a whole interval on ONE such sample cost the 20 September
+     *  six-hour run about four percent of its write availability while the store sat at a third of its cap. */
+    private L2WriteAdmission tolerating(AtomicLong count, int tolerance, long maxDocuments) {
+        return new L2WriteAdmission(() -> {
+            long v = count.get();
+            if (v < 0) throw new IllegalStateException("cache Redis timed out reading the count");
+            return v;
+        }, () -> BOUNDED, maxDocuments, "report", meters, 30_000, System::currentTimeMillis, tolerance);
+    }
+
+    @Test
+    void aSingleUnreadableCountIsToleratedOnceAGoodCountHasBeenSeenWellUnderTheCap() {
+        AtomicLong count = new AtomicLong(100);
+        L2WriteAdmission admission = tolerating(count, 3, 1000);
+        admission.check();
+        assertThat(admission.admitsWrite()).isTrue();
+
+        count.set(-1);
+        admission.check();
+        assertThat(admission.admitsWrite()).as("one missed read must not take writes offline").isTrue();
+        assertThat(admission.reason()).isEqualTo("size_unknown_tolerated");
+    }
+
+    @Test
+    void theToleranceIsBoundedAndWritesCloseOnceItIsExhausted() {
+        AtomicLong count = new AtomicLong(100);
+        L2WriteAdmission admission = tolerating(count, 3, 1000);
+        admission.check();
+        count.set(-1);
+        for (int i = 1; i <= 3; i++) {
+            admission.check();
+            assertThat(admission.admitsWrite()).as("tolerated miss " + i).isTrue();
+        }
+        admission.check();
+        assertThat(admission.admitsWrite()).as("the fourth consecutive miss closes writes").isFalse();
+        assertThat(admission.reason()).isEqualTo("size_unknown");
+    }
+
+    @Test
+    void aSuccessfulReadResetsTheTolerance() {
+        AtomicLong count = new AtomicLong(100);
+        L2WriteAdmission admission = tolerating(count, 1, 1000);
+        admission.check();
+        count.set(-1);
+        admission.check();
+        assertThat(admission.admitsWrite()).isTrue();
+        count.set(120);
+        admission.check();
+        assertThat(admission.reason()).isEqualTo("open");
+        count.set(-1);
+        admission.check();
+        assertThat(admission.admitsWrite()).as("the run of misses starts again from zero").isTrue();
+    }
+
+    @Test
+    void anUnreadableCountNearTheCapClosesWritesImmediately() {
+        // Near the cap the number is exactly what matters, so nothing is tolerated there.
+        AtomicLong count = new AtomicLong(950);
+        L2WriteAdmission admission = tolerating(count, 3, 1000);
+        admission.check();
+        assertThat(admission.admitsWrite()).isTrue();
+        count.set(-1);
+        admission.check();
+        assertThat(admission.admitsWrite()).as("at 95 percent of the cap an unknown count is not tolerated").isFalse();
+        assertThat(admission.reason()).isEqualTo("size_unknown");
+    }
+
+    @Test
+    void aZeroToleranceRefusesEveryUnreadableCountAndANegativeOneIsRefusedAtConstruction() {
+        AtomicLong count = new AtomicLong(100);
+        L2WriteAdmission strict = tolerating(count, 0, 1000);
+        strict.check();
+        count.set(-1);
+        strict.check();
+        assertThat(strict.admitsWrite()).isFalse();
+        assertThatThrownBy(() -> tolerating(count, -1, 1000))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("size-unknown-tolerance");
+    }
 }

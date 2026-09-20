@@ -159,12 +159,14 @@ public class CacheBackendConfig {
             io.micrometer.core.instrument.MeterRegistry meters,
             @Value("${pointsman.cache.l2.max-documents:200000}") long maxDocuments,
             @Value("${pointsman.cache.l2.size-check-ms:10000}") long sizeCheckMs,
-            @Value("${pointsman.cache.l2.store-checks:report}") String storeChecks) {
+            @Value("${pointsman.cache.l2.store-checks:report}") String storeChecks,
+            @Value("${pointsman.cache.l2.size-unknown-tolerance:3}") int unknownTolerance) {
         RedisVectorIndex index = (RedisVectorIndex) redisVectorIndex;
         // An open decision expires after three missed checks: if the scheduler stops running the check, writes close.
+        // The same three bound how many consecutive UNREADABLE counts are tolerated while the checks do run.
         return new L2WriteAdmission(index::documentCount,
                 () -> cacheRedis.sync().configGet("maxmemory", "maxmemory-policy"),
-                maxDocuments, storeChecks, meters, sizeCheckMs * 3, System::currentTimeMillis);
+                maxDocuments, storeChecks, meters, sizeCheckMs * 3, System::currentTimeMillis, unknownTolerance);
     }
 
     // ── ResponseStore (L2 body store) ─────────────────────────────────────────────

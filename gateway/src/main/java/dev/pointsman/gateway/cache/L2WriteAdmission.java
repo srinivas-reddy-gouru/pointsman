@@ -54,6 +54,10 @@ public class L2WriteAdmission implements HealthIndicator {
     record Decision(boolean admits, String reason, long documents, StoreCheck storeCheck, long checkedAtMillis) { }
 
     private final LongSupplier documentCount;
+    /** Consecutive unreadable counts, and the last one that was readable: the bounded-tolerance state. */
+    private int consecutiveUnknowns;
+    private long lastKnownDocuments = -1;
+    private int unknownTolerance;
     private final Supplier<Map<String, String>> redisConfig;
     private final long maxDocuments;
     private final Mode mode;
@@ -67,9 +71,23 @@ public class L2WriteAdmission implements HealthIndicator {
         this(documentCount, redisConfig, maxDocuments, mode, meters, 30_000, System::currentTimeMillis);
     }
 
+    /** Consecutive unreadable counts tolerated before writes close; three, matching the staleness guard's three
+     *  missed checks, so the two bounds agree instead of each implying a different one. */
+    static final int DEFAULT_UNKNOWN_TOLERANCE = 3;
+
     public L2WriteAdmission(LongSupplier documentCount, Supplier<Map<String, String>> redisConfig,
                             long maxDocuments, String mode, MeterRegistry meters,
                             long staleAfterMillis, LongSupplier clock) {
+        this(documentCount, redisConfig, maxDocuments, mode, meters, staleAfterMillis, clock, DEFAULT_UNKNOWN_TOLERANCE);
+    }
+
+    public L2WriteAdmission(LongSupplier documentCount, Supplier<Map<String, String>> redisConfig,
+                            long maxDocuments, String mode, MeterRegistry meters,
+                            long staleAfterMillis, LongSupplier clock, int unknownTolerance) {
+        if (unknownTolerance < 0) {
+            throw new IllegalArgumentException("pointsman.cache.l2.size-unknown-tolerance must be zero or more");
+        }
+        this.unknownTolerance = unknownTolerance;
         if (maxDocuments < 1) {
             throw new IllegalArgumentException("pointsman.cache.l2.max-documents must be positive");
         }
@@ -110,12 +128,39 @@ public class L2WriteAdmission implements HealthIndicator {
         return new StoreCheck(failures.isEmpty(), List.copyOf(failures));
     }
 
-    /** {@code documents} below zero means the count could not be read. */
+    /** {@code documents} below zero means the count could not be read. Kept for callers that tolerate nothing. */
     static Decision decide(long documents, long maxDocuments, StoreCheck check, Mode mode, long checkedAtMillis) {
+        return decide(documents, maxDocuments, check, mode, checkedAtMillis, Integer.MAX_VALUE, 0, -1);
+    }
+
+    /**
+     * The same decision, tolerating a BOUNDED run of unreadable counts.
+     *
+     * <p>The count is read with {@code FT.SEARCH <index> * LIMIT 0 0}, and on a busy cache store that query can
+     * exceed {@code op-timeout-ms}. Closing writes on a single timed-out sample costs a whole check interval of
+     * write availability for a momentary read failure: the 20 September six-hour run lost about four percent of its
+     * window that way, in episodes of exactly one interval, while the store sat at a third of its memory and a
+     * third of its document cap.
+     *
+     * <p>Tolerating a few missed checks is the SAME class of exposure the gate already accepts by design - writes
+     * between checks are unchecked too - and it is bounded twice: by {@code unknownTolerance} consecutive misses,
+     * and by requiring the last count that WAS read to sit below ninety percent of the cap. Near the cap, or with
+     * no count ever read, an unknown count still closes writes immediately, because that is when the number
+     * matters.
+     *
+     * @param consecutiveUnknowns how many unreadable counts have preceded this one, this one included
+     * @param lastKnown           the last count actually read, or negative if none has been
+     */
+    static Decision decide(long documents, long maxDocuments, StoreCheck check, Mode mode, long checkedAtMillis,
+                           int consecutiveUnknowns, int unknownTolerance, long lastKnown) {
         if (mode == Mode.ENFORCE && !check.passing()) {
             return new Decision(false, "store_checks", documents, check, checkedAtMillis);
         }
         if (documents < 0) {
+            boolean headroom = lastKnown >= 0 && lastKnown < maxDocuments - maxDocuments / 10;
+            if (consecutiveUnknowns <= unknownTolerance && headroom) {
+                return new Decision(true, "size_unknown_tolerated", documents, check, checkedAtMillis);
+            }
             return new Decision(false, "size_unknown", documents, check, checkedAtMillis);
         }
         if (documents >= maxDocuments) {
@@ -140,7 +185,14 @@ public class L2WriteAdmission implements HealthIndicator {
             storeCheck = new StoreCheck(false,
                     List.of("cache Redis configuration unreadable: " + e.getClass().getSimpleName()));
         }
-        Decision decision = decide(documents, maxDocuments, storeCheck, mode, clock.getAsLong());
+        if (documents < 0) {
+            consecutiveUnknowns++;
+        } else {
+            consecutiveUnknowns = 0;
+            lastKnownDocuments = documents;
+        }
+        Decision decision = decide(documents, maxDocuments, storeCheck, mode, clock.getAsLong(),
+                consecutiveUnknowns, unknownTolerance, lastKnownDocuments);
         Decision previous = last.getAndSet(decision);
         if (previous.admits() != decision.admits()) {
             if (decision.admits()) {
