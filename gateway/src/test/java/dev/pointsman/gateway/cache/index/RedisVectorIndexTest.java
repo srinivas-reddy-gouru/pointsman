@@ -143,6 +143,16 @@ class RedisVectorIndexTest {
     }
 
     @Test
+    void aMissingSearchIndexIsAnErrorRatherThanAHealthyMiss() {
+        // Simulate loss of the index after bootstrap. The orchestrator must observe the
+        // command failure so it can count it, fail open and trip the shared L2 breaker.
+        redis.sync().flushall();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> index.query("t:sem:text", basis(0), 5, 0.92))
+                .isInstanceOf(io.lettuce.core.RedisCommandExecutionException.class);
+    }
+
+    @Test
     void exactVectorMatchesAboveThreshold() {
         float[] a = basis(0);
         index.upsert("t:sem:text", "id1", a, Map.of("k", "v"), TTL);

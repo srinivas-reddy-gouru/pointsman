@@ -152,13 +152,10 @@ public class RedisVectorIndex implements VectorIndex {
                 .dialect(QueryDialects.DIALECT2)
                 .build();
 
-        SearchReply<String, byte[]> reply;
-        try {
-            reply = cmd().ftSearch(INDEX, utf8(q), args);
-        } catch (RedisCommandExecutionException e) {
-            log.debug("RediSearch query failed (treating as miss): {}", e.getMessage());
-            return List.of();
-        }
+        // Let CacheService's guarded L2 operation observe command errors. Returning an empty
+        // result here would report a healthy miss, suppress the error metric and keep the
+        // breaker probing a failed index. The orchestrator still fails open to the provider.
+        SearchReply<String, byte[]> reply = cmd().ftSearch(INDEX, utf8(q), args);
 
         List<VectorHit> hits = new ArrayList<>();
         for (SearchReply.SearchResult<String, byte[]> doc : reply.getResults()) {

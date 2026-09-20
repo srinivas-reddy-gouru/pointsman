@@ -73,7 +73,7 @@ class CacheL2ArmorTest {
         when(l2.lookup(any(), anyString(), anyString(), any(Duration.class)))
                 .thenAnswer(inv -> {
                     l2Calls.incrementAndGet();
-                    throw new RuntimeException("redis op timed out");
+                    throw new io.lettuce.core.RedisCommandExecutionException("search command failed");
                 });
 
         for (int i = 0; i < 40; i++) {
@@ -93,6 +93,8 @@ class CacheL2ArmorTest {
         }
 
         int reached = l2Calls.get();
+        assertThat(metrics.counter("gateway.cache.errors", "stage", "lookup").count())
+                .isEqualTo(reached);                             // errors are not healthy misses
         assertThat(reached).isLessThan(40);                       // the breaker cut Redis off
         assertThat(metrics.counter("gateway.cache.l2.skipped", "op", "lookup").count())
                 .isEqualTo(40 - reached);                         // the rest were zero-cost skips
