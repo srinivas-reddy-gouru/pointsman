@@ -195,6 +195,36 @@ METER=$!
 trap 'kill $METER 2>/dev/null || true; cleanup' EXIT
 
 # ---- run ---------------------------------------------------------------------------------------
+# ---- vendor-side balance, where a vendor exposes one to an inference key --------------------------
+# The reviewer's ask was to reconcile a bounded live cohort against the PROVIDER's records, not only
+# against ours. Most inference keys cannot read billing; two of these five expose a balance endpoint
+# that an inference key may read. Best effort by design: an endpoint that is absent or forbidden is
+# recorded as unavailable, never as zero, because a missing number that reads as agreement is worse
+# than an admitted gap.
+balance() { # vendor -> prints a number, or nothing
+  case "$1" in
+    deepseek) curl -sf -m 15 https://api.deepseek.com/user/balance \
+                -H "Authorization: Bearer ${DEEPSEEK_API_KEY:-}" 2>/dev/null \
+              | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["balance_infos"][0]["total_balance"])' 2>/dev/null ;;
+    kimi)     curl -sf -m 15 https://api.moonshot.ai/v1/users/me/balance \
+                -H "Authorization: Bearer ${MOONSHOT_API_KEY:-}" 2>/dev/null \
+              | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"]["available_balance"])' 2>/dev/null ;;
+  esac
+}
+: > "$EVIDENCE/vendor-balance.txt"
+cat >> "$EVIDENCE/vendor-balance.txt" <<'NOTE'
+# A vendor balance falls for EVERY call on that account, not only this run's. The difference below is
+# our ledger measured against the account's movement, and it is only a reconciliation of this run if
+# nothing else used these keys while it ran. Read it as an upper bound on our spend, not as proof of
+# agreement to the cent; vendors also round and settle on their own schedule.
+NOTE
+for v in deepseek kimi; do
+  case "$ONBOARDED" in *"$v="*) ;; *) continue ;; esac
+  b=$(balance "$v" || true)
+  if [ -n "$b" ]; then echo "$v before $b" >> "$EVIDENCE/vendor-balance.txt"; say "  $v balance before: $b"
+  else echo "$v before unavailable" >> "$EVIDENCE/vendor-balance.txt"; say "  $v balance: not readable with an inference key"; fi
+done
+
 FIRST=${ONBOARDED%%,*}; CONTRACT_MODEL=${FIRST#*=}
 say "MATRIX ceiling=\$$CEILING max_tokens=$LIVE_MAX_TOKENS vendors=${ONBOARDED%,}"
 set +e
@@ -208,6 +238,23 @@ set -e
 kill $METER 2>/dev/null || true
 
 # ---- capture and reconcile ----------------------------------------------------------------------
+say "BALANCE AFTER"
+for v in deepseek kimi; do
+  grep -q "^$v before [0-9]" "$EVIDENCE/vendor-balance.txt" 2>/dev/null || continue
+  b=$(balance "$v" || true)
+  before=$(awk -v v="$v" '$1==v && $2=="before" {print $3}' "$EVIDENCE/vendor-balance.txt")
+  if [ -n "$b" ]; then
+    echo "$v after $b" >> "$EVIDENCE/vendor-balance.txt"
+    ours=$(pg "select coalesce(sum(cost_usd),0) from usage_events where provider = '$v'" || echo 0)
+    awk -v b="$before" -v a="$b" -v o="${ours:-0}" -v n="$v" \
+      'BEGIN{ d=b-a; printf "%s vendor_delta %.6f our_ledger %.6f difference %.6f\n", n, d, o, d-o }' \
+      >> "$EVIDENCE/vendor-balance.txt"
+    say "  $v: vendor balance fell $(awk -v b="$before" -v a="$b" 'BEGIN{printf "%.6f", b-a}'), our ledger charged $ours"
+  else
+    echo "$v after unavailable" >> "$EVIDENCE/vendor-balance.txt"
+  fi
+done
+
 say "CAPTURE"
 pg "copy (select event_id, client_request_id, request_id, model, provider, prompt_tokens, completion_tokens,
                  total_tokens, cost_usd, status, error_type, cache_hit, latency_ms, created_at
