@@ -42,6 +42,7 @@ if [ "${REUSE_JAR:-false}" != "true" ] && [ "$JAR_EPOCH" -lt "$BUILD_STARTED" ];
 fi
 
 COMMON_ENV=(
+  SERVER_ADDRESS=${GATEWAY_BIND_ADDRESS:-127.0.0.1} # TLS ingress is the separately controlled external entry
   POSTGRES_PORT=5434
   REDIS_CACHE_PORT=6380
   REDIS_COUNTER_PORT=${COUNTER_REDIS_PORT:-6380}      # run-soak.sh points this at its dedicated counter Redis
@@ -181,4 +182,4 @@ done
 echo "PIDs: $(tr '\n' ' ' < .gateway-pids)"
 # The flag line the scenario also records. Printed here so a run's console log carries it even if
 # the scenario never gets far enough to write a result.
-echo "ARM=${ARM:-(unlabelled)} gc=${GC:-g1} heap=${HEAP_MIN:-256m}-${HEAP_MAX:-512m} auth=${AUTH_ENABLED:-true} limits+budgets=${REDIS_ENABLED:-true} guardrails=${GUARDRAILS_ENABLED:-true} cache=${CACHE_ENABLED:-true} otel=${OTEL_ENABLED:-true} journal=${JOURNAL:-off}"
+echo "ARM=${ARM:-(unlabelled)} bind=${GATEWAY_BIND_ADDRESS:-127.0.0.1} gc=${GC:-g1} heap=${HEAP_MIN:-256m}-${HEAP_MAX:-512m} auth=${AUTH_ENABLED:-true} limits+budgets=${REDIS_ENABLED:-true} guardrails=${GUARDRAILS_ENABLED:-true} cache=${CACHE_ENABLED:-true} otel=${OTEL_ENABLED:-true} journal=${JOURNAL:-off}"

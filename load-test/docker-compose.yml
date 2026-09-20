@@ -4,15 +4,17 @@
 # THIS IS A LAB FIXTURE, NOT A TEMPLATE (September 2026 review, F05). Everything here is
 # throwaway: the Postgres data lives in tmpfs and is destroyed with the container, the credentials
 # are postgres/postgres, and the WireMock accepts any stub anyone posts to it. The ports below are
-# published on every host interface deliberately, because a benchmark is sometimes driven from a
-# second machine. Postgres and Redis sit on dedicated ports (5434, 6380) so a soak can never reach
+# bound to loopback by default. An independent generator reaches the gateway through its
+# explicitly configured ingress; it does not need the database or fake-provider admin port.
+# LOAD_TEST_BIND_IP can select a trusted private interface for a deliberate split-host lab.
+# Postgres and Redis sit on dedicated ports (5434, 6380) so a soak can never reach
 # the dev stack's data; the WireMock shares 8089 with the dev stack's demo arms, which holds no
 # data but does mean the two cannot run at once. Run it on a host you control and do not copy this file's port shapes into
 # docker/docker-compose.yml, which is the one an operator actually deploys.
 services:
   postgres:
     image: postgres:16
-    ports: ["5434:5432"]                  # 5434: the dev stack owns 5433 — never soak into the dev DB
+    ports: ["${LOAD_TEST_BIND_IP:-127.0.0.1}:5434:5432"]                  # 5434: the dev stack owns 5433 — never soak into the dev DB
     environment:
       POSTGRES_DB: pointsman
       POSTGRES_USER: postgres
@@ -30,11 +32,11 @@ services:
     # this harness has retracted one contaminated figure already. Bump = tag AND digest together,
     # in step with the gateway's.
     image: redis/redis-stack-server:7.4.0-v8@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
-    ports: ["6380:6379"]           # 6380: the dev stack owns 6379
+    ports: ["${LOAD_TEST_BIND_IP:-127.0.0.1}:6380:6379"]           # 6380: the dev stack owns 6379
 
   wiremock:
     image: wiremock/wiremock:3.9.1
-    ports: ["8089:8080"]
+    ports: ["${LOAD_TEST_BIND_IP:-127.0.0.1}:8089:8080"]
     volumes:
       - ./wiremock:/home/wiremock:ro
     command: ["--no-request-journal"]     # journaling ~80k requests would be its own memory soak

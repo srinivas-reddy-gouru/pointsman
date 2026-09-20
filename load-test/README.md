@@ -19,6 +19,13 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile exec:java   # 2min warm
 ./stop-gateways.sh && docker compose down
 ```
 
+The fixture stores, fake provider and local gateway JVMs bind to `127.0.0.1` by
+default. Direct external traffic belongs through the controlled ingress listener
+(`run-ingress.sh`, normally 8443). `LOAD_TEST_BIND_IP` changes the fixture store/provider
+bind address and `GATEWAY_BIND_ADDRESS` changes the JVM bind address for an explicitly
+configured private-network lab. Neither setting adds authentication or firewall rules;
+the disposable fixture is not a deployment template.
+
 Knobs (env): `RPS` (100), `WARMUP_MIN` (2), `SOAK_MIN` (13), `REPEAT_PCT` (0 - keep 0 for
 counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic by design),
 `PG_URL`, `PG_USER` and `PG_PASSWORD` (each has the local fixture default). The Postgres
