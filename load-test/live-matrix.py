@@ -202,17 +202,26 @@ def contract_cases(gw, run, model):
     refused("unknown_role_refused",
             {"model": model, "messages": [{"role": "moderator", "content": "hello"}]}, code="unknown_role")
 
-    # An unresolvable model. The status depends on the key's resolution policy, so accept either
-    # documented refusal and RECORD which one this deployment gives.
-    cid = run.cid("contract")
-    st, _, _, got = gw.chat(dict(base, model="model-that-does-not-exist"), cid)
-    run.record("unknown_model_refused", "contract", st in (400, 404),
-               "%s / %s" % (st, got) if st in (400, 404) else "got %s, expected 400 or 404" % st)
+    # MODEL RESOLUTION, asserted against the policy that actually ships. These two cases previously
+    # demanded a 400, which is the behaviour of `pointsman.registry.resolution.unknown-model` set to
+    # resolve-only or reject. The DEFAULT is fallback-to-allowed, documented in application.yml as
+    # "collapse into the blank flow - availability by removing a special case, never 400 while E(r)
+    # has a member". So a 400 here would have been the bug, and the passing assertion was the wrong
+    # one. Both cases therefore assert the default and RECORD which model served, because "resolved
+    # to something in the allow set" is the promise and the served model is the evidence for it.
+    cid = run.cid("accept")
+    st, _, body, got = gw.chat(dict(base, max_tokens=8, model="model-that-does-not-exist"), cid)
+    served = body.get("model") if st == 200 and isinstance(body, dict) else None
+    run.record("unknown_model_falls_back_to_an_allowed_model", "contract", st == 200 and bool(served),
+               "200, served by %s" % served if served else "status %s / %s (default policy is fallback-to-allowed)" % (st, got),
+               cid=cid, status=st, prompt_chars=5)
 
-    # A missing model parameter at all.
-    cid = run.cid("contract")
-    st, _, _, got = gw.chat({"messages": [{"role": "user", "content": "hello"}]}, cid)
-    run.record("missing_model_refused", "contract", st == 400, "400 / %s" % got if st == 400 else "got %s" % st)
+    cid = run.cid("accept")
+    st, _, body, got = gw.chat({"messages": [{"role": "user", "content": "hello"}], "max_tokens": 8}, cid)
+    served = body.get("model") if st == 200 and isinstance(body, dict) else None
+    run.record("omitted_model_falls_back_to_an_allowed_model", "contract", st == 200 and bool(served),
+               "200, served by %s" % served if served else "status %s / %s (default policy is fallback-to-allowed)" % (st, got),
+               cid=cid, status=st, prompt_chars=5)
 
     # NEGATIVE CONTROLS. These must NOT be refused: the same cap under both names, and the
     # controls the document says are tolerated and dropped. A gateway that refuses everything
@@ -328,8 +337,22 @@ def live_cases(gw, run, provider, model, spend, args):
     tools = [{"type": "function", "function": {"name": "get_weather", "description": "Get weather",
               "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                              "required": ["city"]}}}]
-    st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "tools": tools,
-                                  "tool_choice": "required", "temperature": 0,
+    # tool_choice "auto", and a cap big enough to fit a tool call.
+    #
+    # This case used tool_choice "required" with the run's 64-token cap, and failed on two of the
+    # five vendors for reasons that were nothing to do with tool pass-through. Measured directly
+    # against both vendors on 20 September: kimi-k2.6 answers "tool_choice 'required' is
+    # incompatible with thinking enabled" and deepseek-flash answers "Thinking mode does not
+    # support this tool_choice" - reasoning models decline to have a tool call forced. With "auto"
+    # and 256 tokens BOTH return a complete tool call. At 64 tokens kimi stopped on length before
+    # it could decide, so the cap was hiding the capability as well.
+    #
+    # The assertion is not weakened: the vendor must still return a well-formed tool call, which is
+    # the thing being tested. What changed is the mechanism used to ask for one, which two of the
+    # five vendors reject outright.
+    tool_cap = max(args.max_tokens, 256)
+    st, hd, body, code = gw.chat({"model": model, "max_tokens": tool_cap, "tools": tools,
+                                  "tool_choice": "auto", "temperature": 0,
                                   "messages": [{"role": "user", "content": "Weather in Helsinki?"}]}, cid)
     if provider == "anthropic":
         ok = st == 400 and code == "no_capable_model_allowed"
@@ -349,8 +372,8 @@ def live_cases(gw, run, provider, model, spend, args):
     # arguments incrementally. Counting the deltas that carry tool_calls is how you tell.
     if provider != "anthropic":
         cid = run.cid(tag)
-        st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "tools": tools,
-                                      "tool_choice": "required", "temperature": 0, "stream": True,
+        st, hd, body, code = gw.chat({"model": model, "max_tokens": tool_cap, "tools": tools,
+                                      "tool_choice": "auto", "temperature": 0, "stream": True,
                                       "messages": [{"role": "user", "content": "Weather in Oslo?"}]},
                                      cid, stream=True)
         carrying, whole = 0, 0
