@@ -35,6 +35,11 @@ CACHE_MAX_DOCUMENTS="${CACHE_MAX_DOCUMENTS:-200000}"; CACHE_REDIS_MAXMEMORY="${C
 FIXTURE_OVERRIDE="${FIXTURE_OVERRIDE:-soak-fixture.compose.yml}"
 STORES_OVERRIDE="${STORES_OVERRIDE:-soak-stores.compose.yml}"
 TLS_PORT_A="${TLS_PORT_A:-8443}"; TLS_PORT_B="${TLS_PORT_B:-8444}"
+# balanced: ONE TLS port with both replicas behind it, which is what a real deployment looks like and what a
+# cloud firewall admitting a single port allows. split: a port per replica, for the forwarded-port path that
+# was the only way in before the firewall was opened. The reconciler reads each replica's journal from the
+# host either way, so per-replica accounting does not depend on the client knowing which one served it.
+INGRESS_UPSTREAM_MODE="${INGRESS_UPSTREAM_MODE:-balanced}"
 LOCK=/var/lock/pointsman-fault.lock
 mkdir -p "$EVIDENCE"; STATUS="$EVIDENCE/status"
 stamp() { date -u +%FT%TZ; }
@@ -46,9 +51,10 @@ compose() { CACHE_REDIS_MAXMEMORY="$CACHE_REDIS_MAXMEMORY" docker compose -p "$P
 STORE_ENV=(COUNTER_REDIS_PORT=6381 BUDGET_STORE_CHECKS=enforce CACHE_STORE_CHECKS=enforce CACHE_MAX_DOCUMENTS="$CACHE_MAX_DOCUMENTS")
 
 CERT_DIR="$EVIDENCE/tls"; NGINX_NAME="$PROJECT-tls"
+ports_in_use() { if [ "$INGRESS_UPSTREAM_MODE" = balanced ]; then echo "$TLS_PORT_A"; else echo "$TLS_PORT_A $TLS_PORT_B"; fi; }
 firewall_rules() {   # firewall_rules <-I|-D> ; ACCEPT for the one address, DROP for everyone else
   local op="$1" port
-  for port in "$TLS_PORT_A" "$TLS_PORT_B"; do
+  for port in $(ports_in_use); do
     if [ "$op" = "-I" ]; then
       # Order matters and loopback is not exempt: this host has a bare ACCEPT policy and no rules, so traffic to
       # 127.0.0.1 traverses INPUT like any other. Without the loopback ACCEPT first, the DROP below also blocks the
@@ -110,6 +116,25 @@ if [ "$MODE" = up ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
     -keyout "$CERT_DIR/key.pem" -out "$CERT_DIR/cert.pem" -subj "/CN=$host_ip" \
     -addext "subjectAltName=IP:$host_ip" > "$EVIDENCE/tls-cert.log" 2>&1 || { say "certificate generation failed"; exit 14; }
+  proxy_body() {
+    echo "    location / { proxy_pass http://$1; proxy_http_version 1.1; proxy_set_header Connection \"\";"
+    echo "                 proxy_buffering off; proxy_read_timeout 300s;"
+    echo "                 proxy_set_header X-Forwarded-Proto https; proxy_set_header Host \$host; }"
+  }
+  tls_server() {  # tls_server <port> <upstream>
+    echo "  server {"
+    echo "    listen $1 ssl; http2 on;"
+    echo "    ssl_certificate /tls/cert.pem; ssl_certificate_key /tls/key.pem;"
+    echo "    ssl_protocols TLSv1.2 TLSv1.3;"
+    proxy_body "$2"
+    echo "  }"
+  }
+  if [ "$INGRESS_UPSTREAM_MODE" = balanced ]; then
+    SERVER_BLOCKS="$(tls_server "$TLS_PORT_A" gw_both)"
+  else
+    SERVER_BLOCKS="$(tls_server "$TLS_PORT_A" gw_a)
+$(tls_server "$TLS_PORT_B" gw_b)"
+  fi
   cat > "$CERT_DIR/nginx.conf" <<NGINX
 worker_processes auto;
 events { worker_connections 4096; }
@@ -117,22 +142,12 @@ http {
   access_log off;
   upstream gw_a { server 127.0.0.1:8080; keepalive 128; }
   upstream gw_b { server 127.0.0.1:8081; keepalive 128; }
+  # Both replicas behind one listener, round-robin. keepalive is per-upstream, so this keeps the
+  # same pooled-connection behaviour the split mode had, with one door instead of two.
+  upstream gw_both { server 127.0.0.1:8080; server 127.0.0.1:8081; keepalive 256; }
   # Streaming must not be buffered: an SSE response held by the proxy would hide the gateway's own pacing and make
   # a slow reader look fast. proxy_buffering off is what an operator terminating TLS in front of SSE must set.
-  server {
-    listen $TLS_PORT_A ssl; http2 on;
-    ssl_certificate /tls/cert.pem; ssl_certificate_key /tls/key.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    location / { proxy_pass http://gw_a; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;
-                 proxy_read_timeout 300s; proxy_set_header X-Forwarded-Proto https; proxy_set_header Host \$host; }
-  }
-  server {
-    listen $TLS_PORT_B ssl; http2 on;
-    ssl_certificate /tls/cert.pem; ssl_certificate_key /tls/key.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    location / { proxy_pass http://gw_b; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;
-                 proxy_read_timeout 300s; proxy_set_header X-Forwarded-Proto https; proxy_set_header Host \$host; }
-  }
+$SERVER_BLOCKS
 }
 NGINX
   docker rm -f "$NGINX_NAME" > /dev/null 2>&1
@@ -151,7 +166,8 @@ NGINX
 
   cat > "$EVIDENCE/ingress.env" <<ENV
 INGRESS_A=https://$host_ip:$TLS_PORT_A
-INGRESS_B=https://$host_ip:$TLS_PORT_B
+INGRESS_B=$([ "$INGRESS_UPSTREAM_MODE" = balanced ] && echo "https://$host_ip:$TLS_PORT_A" || echo "https://$host_ip:$TLS_PORT_B")
+INGRESS_UPSTREAM_MODE=$INGRESS_UPSTREAM_MODE
 INGRESS_KEY=$apikey
 INGRESS_MODEL=gpt-load
 ENV
