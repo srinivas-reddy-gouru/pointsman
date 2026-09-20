@@ -477,7 +477,14 @@ open for the whole run. The store reached its memory limit at 10:58, twenty-thre
 holding about 196,000 documents - about 21 KB per document with its 384-dimension vector and index entries. Eviction
 and CPU saturation of the store's single pinned core followed, its configuration read timed out, the cache store
 checks failed (`enforce`), and `L2WriteAdmission` CLOSED L2 writes (`store_checks`, then `size_unknown` with the
-document count unreadable). Writes were open for 6.4 percent of the window. Nothing was lost: L1 hits held (the hit
+document count unreadable). **Writes were open for about 50 percent of the window** - 445 closures and 445
+reopenings on one replica, 423 and 424 on the other, alternating with each closure lasting roughly 24 seconds as
+eviction brought the count back under the cap and the next batch of writes pushed it over again. (An earlier
+revision of this entry said 6.4 percent. That was wrong and the error was mine: the parser matched only the
+closure lines, which are WARN, and not the reopenings, which are INFO - so it modelled every closure as permanent.
+The contrast is worth keeping: the 17 September soak, with a 200,000-document cap on a 2 GB store, closed ONCE
+about sixteen minutes in and was open only 4.6 percent of its window, because that store saturated and stayed
+saturated. The 19 September store oscillated at its boundary instead.) Nothing was lost: L1 hits held (the hit
 cohort's p99 23 ms), every gate passed, and the closure is the designed protection.
 
 **What it means.** `max-documents` bounds nothing when it exceeds what the store's memory holds; the store's memory
@@ -491,11 +498,30 @@ behaviour, and also why the run could not reopen.
 store grows monotonically at the miss rate and `max-documents` is the only bound - and a document cap above what the
 store's memory holds is not a bound at all. That is why the count kept climbing until memory, not eviction, ended it.
 
-**What to do.** Bound the store by TIME first and by count second. With a TTL the steady-state document count is
-`miss rate x TTL` and is INDEPENDENT of how long the run lasts: at the qualified profile's measured 142 documents
-per second, a one-hour TTL settles at about 511,000 documents, near 10.7 GB at 21 KB each, whatever the run's
-length. So set `POINTSMAN_CACHE_L2_TTL_HOURS` to the window the workload actually needs, size the store above
-`rate x TTL x 21 KB`, and set `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` BELOW what that memory holds so the cap and the
-memory agree. Treat a `size_unknown` closure as a saturated store, not a cache defect. The readiness item is closed
-by a run configured this way (evidence table).
+**The two numbers, measured rather than estimated (20 September, `l2-ttl-20260919T235018Z`).** A run with a
+one-hour TTL was instrumented against the gateway's own `l2WriteAdmission` health detail rather than against a
+document count inferred from key counts:
+
+| | value | how |
+|---|---|---|
+| write rate into L2 | about **165 documents per second** | 552,783 documents after 58 minutes of traffic at the qualified 200 rps mixed profile |
+| cost per document in the store | about **5.8 KB** | 3.25 GB of `used_memory` at 556,440 indexed documents, vector and response entries together |
+| steady state at a one-hour TTL | about **600,000 documents, 3.5 GB** | `rate x TTL`, reached at the one-hour mark and flat thereafter |
+
+The earlier figure of 21 KB per document was derived from the saturated run's 4 GB at 196,000 documents and was
+wrong: at that point the store was at its memory limit and fragmenting, so the ratio measured pressure, not cost.
+
+**What to do. Bound the store by TIME first, and make the COUNT cap clear the resulting steady state.** With a TTL
+the steady-state document count is `miss rate x TTL` and does not grow with the run's length, so:
+
+1. set `POINTSMAN_CACHE_L2_TTL_HOURS` to the window the workload needs (one hour is the floor: the setting is an
+   integer number of hours);
+2. size the store's memory above `rate x TTL x 5.8 KB` with headroom;
+3. set `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` clear ABOVE `rate x TTL`, and below what the memory holds.
+
+Step 3 is not theoretical: a first attempt set the cap at 600,000 against a steady state of about 600,000, and
+writes began closing with `reason=full` while the store held 3.25 GB of its 14 GB - the CAP bound, not the memory,
+and a run sized by memory alone would have read that closure as a cache problem. Treat a `size_unknown` closure as
+a saturated store, and a `full` closure as a cap below the steady state. The readiness item is closed by a run
+configured this way (evidence table).
 

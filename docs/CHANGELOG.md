@@ -25,8 +25,10 @@ a **caller** would notice. Newest first.
 
 - One hour then six hours of the mixed profile with tokenizer mode, near-context prompts, 500 ms slow readers and
   cancellations: both stages pass and reconcile with exact store agreement; RSS plateaus at 1.78 GB per replica.
-  Finding: a 4 GB cache store fills at about 196,000 documents (about 21 KB each) and the store checks close L2
-  writes, so the L2-writes-open gap stays open, now sized. Restore, outage and crash/replay drills pass on the
+  Finding: a 4 GB cache store reaches its memory limit and the store checks then oscillate L2 writes closed and
+  open, leaving them open about half the window, so the L2-writes-open gap stays open and is now sized by
+  measurement (KI-9: about 165 documents per second at about 5.8 KB each, so the steady state under a time-to-live
+  is rate times that window). Restore, outage and crash/replay drills pass on the
   candidate. The four fault profiles needed three reruns for harness reasons, each fixed in the sequencer: it held
   the host lock the fault driver's self-test needs free; it leaked the endurance knobs (tokenizer mode, a
   1,000,000-document cache) into the fault runs; and it ran the fault driver's default fixture version 3, whose
