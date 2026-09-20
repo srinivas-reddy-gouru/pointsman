@@ -60,10 +60,14 @@ fi
 # ---- step 1: prepare the environment --------------------------------------------------------------
 # A pristine tree: no target/, no out/, no node_modules, no docker/.env, nothing built. This is the
 # substitution for the clone, and it is the strict version of it - a clone would also carry none of these.
-say "STEP 1 prepare the environment (pristine copy of the tree under test)"
+say "STEP 1 prepare the environment (the tracked tree at HEAD, which is what a clone gives you)"
 mkdir -p "$FRESH"
-tar -C "$SRC" --exclude=.git --exclude=target --exclude=node_modules --exclude=out \
-    --exclude='docker/.env' --exclude='*.jar' -cf - . | tar -C "$FRESH" -xf -
+# git archive, not a filtered copy. It writes exactly the files git tracks at HEAD, which is precisely
+# what `git clone` leaves in a working tree - no target, no node_modules, no docker/.env, and notably
+# no gateway/.mvn/wrapper/maven-wrapper.jar, which is untracked here. A reader's build downloads that
+# wrapper on first use, so excluding it is not a convenience, it is the condition under test. Guessing
+# an exclude list would have got this right by luck and something else wrong silently.
+git -C "$SRC" archive HEAD | tar -C "$FRESH" -xf -
 cd "$FRESH"
 [ -e docker/.env ] && { bad "the pristine tree already had docker/.env"; rm -f docker/.env; }
 cp docker/.env.example docker/.env
