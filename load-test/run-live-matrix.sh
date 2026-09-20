@@ -53,11 +53,21 @@ flock -n 9 || fail "the host lock $LOCK is held by another run"
 # quirks are the MEASURED profiles from scripts/onboard-providers.sh and onboard-grok-kimi.sh, not guesses.
 # Models are overridable, because a vendor renaming a model should surface as a loud probe failure that an
 # operator can correct in one variable, not as a silent skip.
+# Verified against each vendor's own /models listing on 20 September, not recalled: three of the five
+# names a first draft used had already been retired (deepseek-chat, grok-3, claude-3-5-haiku-latest).
+# A vendor renaming a model should surface as a loud probe failure an operator corrects in one
+# variable, never as a silent skip, so these stay overridable and the probe stays mandatory.
 OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
-ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}
-DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-chat}
+ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-haiku-4-5-20251001}
+DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-flash}
 KIMI_MODEL=${KIMI_MODEL:-kimi-k2.6}
-GROK_MODEL=${GROK_MODEL:-grok-3}
+GROK_MODEL=${GROK_MODEL:-grok-4.5}
+
+# PRICES ARE DELIBERATELY ROUNDED UP where the published rate is not known to this harness, because
+# the ceiling is computed FROM our ledger: overestimating stops the run early, underestimating would
+# let it run past the cap. Where a price is a guess it is a HIGH guess, and the vendor-balance check
+# below is what turns these into measured numbers - a large gap between the account's movement and
+# our ledger's charge is itself a finding about our pricing rows, which is half the point of the run.
 
 # ---- stores -----------------------------------------------------------------------------------
 say "STORES"
@@ -150,31 +160,31 @@ say "ONBOARD"
 onboard openai \
   "{\"name\":\"openai\",\"adapter_type\":\"openai\",\"timeout_ms\":60000,\"enabled\":false}" \
   "{\"name\":\"openai\",\"adapter_type\":\"openai\",\"timeout_ms\":60000,\"enabled\":true}" \
-  "{\"provider_name\":\"openai\",\"model_id\":\"$OPENAI_MODEL\",\"input_per1k\":0.00015,\"output_per1k\":0.0006,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"openai\",\"model_id\":\"$OPENAI_MODEL\",\"context_window\":128000,\"input_per1k\":0.00015,\"output_per1k\":0.0006,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
   "$OPENAI_MODEL"
 
 onboard anthropic \
   "{\"name\":\"anthropic\",\"adapter_type\":\"anthropic\",\"timeout_ms\":60000,\"enabled\":false}" \
   "{\"name\":\"anthropic\",\"adapter_type\":\"anthropic\",\"timeout_ms\":60000,\"enabled\":true}" \
-  "{\"provider_name\":\"anthropic\",\"model_id\":\"$ANTHROPIC_MODEL\",\"input_per1k\":0.0008,\"output_per1k\":0.004,\"enabled\":true}" \
+  "{\"provider_name\":\"anthropic\",\"model_id\":\"$ANTHROPIC_MODEL\",\"context_window\":200000,\"input_per1k\":0.001,\"output_per1k\":0.005,\"enabled\":true}" \
   "$ANTHROPIC_MODEL"
 
 onboard deepseek \
   '{"name":"deepseek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com","credential_ref":"env:DEEPSEEK_API_KEY","quirks":{"reasoningField":"reasoning_content"},"timeout_ms":60000,"enabled":false}' \
   '{"name":"deepseek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com","credential_ref":"env:DEEPSEEK_API_KEY","quirks":{"reasoningField":"reasoning_content"},"timeout_ms":60000,"enabled":true}' \
-  "{\"provider_name\":\"deepseek\",\"model_id\":\"$DEEPSEEK_MODEL\",\"input_per1k\":0.00027,\"output_per1k\":0.0011,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"deepseek\",\"model_id\":\"$DEEPSEEK_MODEL\",\"context_window\":128000,\"input_per1k\":0.0003,\"output_per1k\":0.0012,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
   "$DEEPSEEK_MODEL"
 
 onboard kimi \
   '{"name":"kimi","adapter_type":"openai_compatible","base_url":"https://api.moonshot.ai","credential_ref":"env:MOONSHOT_API_KEY","quirks":{"reasoningField":"reasoning_content","streamUsage":"stream_options","temperatureClamp":[1.0,1.0]},"timeout_ms":60000,"enabled":false}' \
   '{"name":"kimi","adapter_type":"openai_compatible","base_url":"https://api.moonshot.ai","credential_ref":"env:MOONSHOT_API_KEY","quirks":{"reasoningField":"reasoning_content","streamUsage":"stream_options","temperatureClamp":[1.0,1.0]},"timeout_ms":60000,"enabled":true}' \
-  "{\"provider_name\":\"kimi\",\"model_id\":\"$KIMI_MODEL\",\"input_per1k\":0.0006,\"output_per1k\":0.0025,\"cache_read_per1k\":0.00015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"kimi\",\"model_id\":\"$KIMI_MODEL\",\"context_window\":200000,\"input_per1k\":0.0006,\"output_per1k\":0.0025,\"cache_read_per1k\":0.00015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
   "$KIMI_MODEL"
 
 onboard grok \
   '{"name":"grok","adapter_type":"openai_compatible","base_url":"https://api.x.ai","credential_ref":"env:XAI_API_KEY","quirks":{"reasoningTokens":"excluded_from_completion","streamUsage":"stream_options"},"timeout_ms":60000,"enabled":false}' \
   '{"name":"grok","adapter_type":"openai_compatible","base_url":"https://api.x.ai","credential_ref":"env:XAI_API_KEY","quirks":{"reasoningTokens":"excluded_from_completion","streamUsage":"stream_options"},"timeout_ms":60000,"enabled":true}' \
-  "{\"provider_name\":\"grok\",\"model_id\":\"$GROK_MODEL\",\"input_per1k\":0.003,\"output_per1k\":0.015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"grok\",\"model_id\":\"$GROK_MODEL\",\"context_window\":256000,\"input_per1k\":0.003,\"output_per1k\":0.015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
   "$GROK_MODEL"
 
 curl -s "$API/providers" "${ADMIN[@]}" | jq '[.[] | {name, enabled, probe_status}]' > "$EVIDENCE/catalogue.json"
