@@ -45,9 +45,23 @@ cleanup() {
 trap cleanup EXIT
 
 [ -f "$SECRETS_FILE" ] || { say "TERMINAL FAIL no secrets file at $SECRETS_FILE"; exit 1; }
-for p in 8080 3001; do
-  ss -ltn "sport = :$p" 2>/dev/null | grep -q LISTEN && { say "TERMINAL FAIL port $p is in use"; exit 1; }
-done
+# A port still held right after the previous phase tore down is a teardown finishing, not a
+# competing run. In an unattended sequence an instant refusal here throws away the whole window for
+# a few seconds of docker cleanup, so wait briefly first and then refuse exactly as before.
+wait_for_free() {  # wait_for_free <port>...
+  local port waited
+  for port in "$@"; do
+    waited=0
+    while ss -ltn "sport = :$port" 2>/dev/null | grep -q LISTEN; do
+      [ "$waited" -ge 90 ] && return 1
+      [ "$waited" = 0 ] && say "  port $port is still held; waiting up to 90s for a teardown to finish"
+      sleep 5; waited=$((waited + 5))
+    done
+    [ "$waited" -gt 0 ] && say "  port $port free after ${waited}s"
+  done
+  return 0
+}
+wait_for_free 8080 3001 || { say "TERMINAL FAIL a port is still in use after 90s"; exit 1; }
 
 # ---- step 0: the documented clone URL, checked rather than assumed --------------------------------
 say "STEP 0 the documented clone URL"

@@ -41,11 +41,24 @@ fail() { say "TERMINAL FAIL $*"; exit 1; }
 [ -f "$SECRETS_FILE" ] || fail "no secrets file at $SECRETS_FILE (mode 600, KEY=value per line)"
 PERM=$(stat -c %a "$SECRETS_FILE")
 [ "$PERM" = "600" ] || fail "secrets file $SECRETS_FILE is mode $PERM; refusing to read it unless it is 600"
-for p in 8080 5434 6380 6381; do
-  if ss -ltn "sport = :$p" 2>/dev/null | grep -q LISTEN; then
-    fail "port $p is already in use - another run is live. Load runs are sequential on this host."
-  fi
-done
+# A port still held right after the previous phase tore down is a teardown finishing, not a
+# competing run. In an unattended sequence an instant refusal here throws away the whole window for
+# a few seconds of docker cleanup, so wait briefly first and then refuse exactly as before.
+wait_for_free() {  # wait_for_free <port>...
+  local port waited
+  for port in "$@"; do
+    waited=0
+    while ss -ltn "sport = :$port" 2>/dev/null | grep -q LISTEN; do
+      [ "$waited" -ge 90 ] && return 1
+      [ "$waited" = 0 ] && say "  port $port is still held; waiting up to 90s for a teardown to finish"
+      sleep 5; waited=$((waited + 5))
+    done
+    [ "$waited" -gt 0 ] && say "  port $port free after ${waited}s"
+  done
+  return 0
+}
+wait_for_free 8080 5434 6380 6381 \
+  || fail "a port is still in use after 90s - another run is live. Load runs are sequential on this host."
 exec 9>"$LOCK"
 flock -n 9 || fail "the host lock $LOCK is held by another run"
 
