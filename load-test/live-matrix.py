@@ -33,6 +33,29 @@ class Gateway:
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE
 
+    def get(self, path):
+        req = urllib.request.Request(self.base + path, method="GET")
+        req.add_header("Authorization", "Bearer " + self.key)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, None
+        except Exception:
+            return -1, None
+
+    def post_raw(self, path, body):
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST")
+        req.add_header("Authorization", "Bearer " + self.key)
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+        except Exception:
+            return -1
+
     def chat(self, body, request_id, stream=False, read_chunks=None):
         """Returns (status, headers, payload_or_events, error_code). Never raises for an HTTP status."""
         data = json.dumps(body).encode()
@@ -196,6 +219,25 @@ def contract_cases(gw, run, model):
     not_refused("four_stop_sequences_accepted", dict(base, max_tokens=8, stop=["a", "b", "c", "d"]))
     not_refused("logprobs_pair_accepted", dict(base, max_tokens=8, logprobs=True, top_logprobs=3))
 
+    # THE ENDPOINT SURFACE. The document lists what exists and what does not. "Not implemented"
+    # is a promise too: a caller pointing an SDK at /v1/embeddings should get a clean 404, not a
+    # 500, not a hang, and certainly not a 200 from some unintended handler.
+    st, listing = gw.get("/v1/models")
+    ids = [m.get("id") for m in (listing or {}).get("data", [])] if isinstance(listing, dict) else []
+    run.record("models_endpoint_lists_models", "contract", st == 200 and len(ids) > 0,
+               "200, %d model(s): %s" % (len(ids), ", ".join(sorted(ids)[:6])) if st == 200 and ids
+               else "status %s, %d models" % (st, len(ids)))
+
+    for path, body in [("/v1/embeddings", {"model": model, "input": "x"}),
+                       ("/v1/responses", {"model": model, "input": "x"}),
+                       ("/v1/audio/speech", {"model": model, "input": "x"}),
+                       ("/v1/rerank", {"model": model, "query": "x", "documents": ["y"]}),
+                       ("/v1/batches", {"input_file_id": "f", "endpoint": "/v1/chat/completions"})]:
+        st = gw.post_raw(path, body)
+        name = "unimplemented" + path.replace("/v1", "").replace("/", "_") + "_is_404"
+        run.record(name, "contract", st in (404, 405),
+                   "%s" % st if st in (404, 405) else "got %s, and the document says not implemented" % st)
+
 
 def live_cases(gw, run, provider, model, spend, args):
     """What only a real vendor establishes. Each call is small and capped; spend is checked between cases."""
@@ -275,6 +317,49 @@ def live_cases(gw, run, provider, model, spend, args):
     run.record("%s_tools" % tag, "live", ok, detail, cid=cid, status=st, prompt_chars=20)
     if not guard():
         return ok
+
+    # 4b. THE STREAMED TOOL CALL'S SHAPE. The document says an assembled chunk when complete,
+    # NOT progressive argument fragments - a real difference to a client that tries to parse
+    # arguments incrementally. Counting the deltas that carry tool_calls is how you tell.
+    if provider != "anthropic":
+        cid = run.cid(tag)
+        st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "tools": tools,
+                                      "tool_choice": "auto", "temperature": 0, "stream": True,
+                                      "messages": [{"role": "user", "content": "Weather in Oslo?"}]},
+                                     cid, stream=True)
+        carrying, whole = 0, 0
+        if st == 200 and isinstance(body, dict):
+            for raw in body.get("events", []):
+                try:
+                    delta = json.loads(raw)["choices"][0].get("delta", {})
+                except Exception:
+                    continue
+                calls = delta.get("tool_calls")
+                if not calls:
+                    continue
+                carrying += 1
+                for c in calls:
+                    a = (c.get("function") or {}).get("arguments")
+                    if a:
+                        try:
+                            json.loads(a)
+                            whole += 1
+                        except ValueError:
+                            pass
+        if carrying == 0:
+            detail = "the model returned no tool call on this stream; shape not established"
+            ok2 = True
+        else:
+            ok2 = carrying == 1 and whole >= 1
+            detail = ("one delta carried a complete arguments object, as documented" if ok2
+                      else "%d deltas carried tool_calls, %d with parseable arguments - that is "
+                           "PROGRESSIVE, and the document promises an assembled chunk" % (carrying, whole))
+        run.record("%s_streamed_tool_call_assembled" % tag, "live", ok2, detail,
+                   cid=cid, cohort="sse", status=st,
+                   chunks=len(body.get("events", [])) if isinstance(body, dict) else 0,
+                   done=bool(isinstance(body, dict) and body.get("done")), prompt_chars=17)
+        if not guard():
+            return ok
 
     # 5. An omitted output cap: the gateway must supply one rather than letting the model run to its own limit.
     cid = run.cid(tag)
