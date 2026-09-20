@@ -106,14 +106,16 @@ def main():
         except openai.BadRequestError as e:
             return True, "BadRequestError, status %s" % e.status_code
 
-    def unknown_model_is_typed():
-        try:
-            client.chat.completions.create(
-                model="model-that-does-not-exist", max_tokens=cap,
-                messages=[{"role": "user", "content": "hello"}])
-            return False, "an unresolvable model was accepted"
-        except (openai.BadRequestError, openai.NotFoundError) as e:
-            return True, "%s, status %s" % (type(e).__name__, e.status_code)
+    def unknown_model_falls_back():
+        # The same correction the contract cases needed. This asserted a typed error for an
+        # unresolvable model, which is the behaviour of unknown-model set to resolve-only or
+        # reject. The shipped default is fallback-to-allowed - "never 400 while E(r) has a
+        # member" - so the SDK should receive an ordinary completion served by a model from the
+        # allow set, and the served name is the evidence that resolution did its job.
+        r = client.chat.completions.create(
+            model="model-that-does-not-exist", max_tokens=cap, temperature=0,
+            messages=[{"role": "user", "content": "hello"}])
+        return bool(r.model and r.choices), "resolved and served by %s" % r.model
 
     def models_list():
         ids = [m.id for m in client.models.list().data]
@@ -124,7 +126,7 @@ def main():
     case("sdk_cancellation", cancellation)
     case("sdk_tools", tools)
     case("sdk_refused_control_is_typed_error", refusal_is_typed)
-    case("sdk_unknown_model_is_typed_error", unknown_model_is_typed)
+    case("sdk_unknown_model_falls_back", unknown_model_falls_back)
     case("sdk_models_list", models_list)
 
     bad = [r for r in RESULTS if not r[1]]
