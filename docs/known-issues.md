@@ -519,13 +519,21 @@ the steady-state document count is `miss rate x TTL` and does not grow with the 
 2. size the store's memory above `rate x TTL x 5.8 KB` with headroom;
 3. set `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` clear ABOVE `rate x TTL`, and below what the memory holds.
 
-**The residual, once the store is sized correctly (20 September, `l2-ttl-20260920T010659Z`, RUN IN FLIGHT).** With
-the time-to-live holding the store off both bounds - about 551,000 documents against a 1,500,000 cap, and memory
-falling from 3.2 GB to 2.0 GB as entries expire, against 14 GB - L2 writes were open **75.7 percent** of the first
-9,060 seconds, measured by integrating the closed intervals between the admission gate's own OPEN and CLOSED
-transitions. 136 closure episodes on one replica and 143 on the other, mean 16 seconds, which is one check interval.
-None was `full`. The final figure for the full six hours replaces this one when the run ends; it is an interim
-measurement, not a result.
+**The residual, once the store is sized correctly (20 September, `l2-ttl-20260920T010659Z`, COMPLETE: TERMINAL
+PASS, RECONCILED, 0 violations and 0 unexplained).** The time-to-live did what it was meant to: the store stayed off
+both bounds all night, finishing at 1.15 GB of 14 GB and under a sixth of its 1,500,000-document cap, and not one
+write closure was `full`. Write availability was still poor, and it DECAYED:
+
+| Elapsed | Writes open | Mean closure |
+|---|---|---|
+| 2 h | 78.4 % | 16.5 s |
+| 3 h | 69.6 % | 18.6 s |
+| 6 h (final) | 51.5 % on one replica, 49.9 % on the other | 25.4 s, 27.2 s |
+
+419 closure episodes on one replica and 404 on the other, measured by integrating the closed intervals between the
+admission gate's own OPEN and CLOSED transitions (`load-test/l2-window.py`). The gate spent half the run refusing
+writes to a store that was nearly empty, and got worse as the store got emptier - which is the shape that identified
+the cause.
 
 **One cause, two expressions - and it is not a busy store.** Every closure was a cache Redis command timing out:
 111 on the document count and 69 on the configuration read behind the store checks, and not one of the 69 reported an
