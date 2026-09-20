@@ -124,6 +124,25 @@ class RedisVectorIndexTest {
     }
 
     @Test
+    void theCountFromIndexInfoAgreesWithTheFullQueryAfterEntriesEXPIRE() {
+        // Deletion is the easy case. PRODUCTION removes documents by expiry, which Redis does lazily, and the
+        // whole reason the count moved to FT.INFO is that a time-to-live leaves the index full of dead ids.
+        // If num_docs counted expired-but-unreclaimed documents while the query did not, the gate would read a
+        // store as fuller than it is - and this is the only place that difference would show up.
+        long before = index.documentCount();
+        for (int i = 0; i < 8; i++) {
+            index.upsert("t:sem:text", "live" + i, basis(i % 8), Map.of(), TTL);
+        }
+        for (int i = 0; i < 8; i++) {
+            index.upsert("t:sem:text", "doomed" + i, basis(i % 8), Map.of(), Duration.ofMillis(300));
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> index.documentCount() == before + 8);
+        assertThat(index.documentCount())
+                .as("after the short-lived entries expire, both counts see the same index")
+                .isEqualTo(index.documentCountByFullQuery());
+    }
+
+    @Test
     void exactVectorMatchesAboveThreshold() {
         float[] a = basis(0);
         index.upsert("t:sem:text", "id1", a, Map.of("k", "v"), TTL);
