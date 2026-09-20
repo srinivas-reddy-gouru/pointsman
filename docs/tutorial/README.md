@@ -133,3 +133,29 @@ docker compose --env-file docker/.env -f docker/docker-compose.yml down
 
 This stops the stack while retaining named volumes. Keep those volumes and the
 same pepper if you want existing keys and data to survive the next start.
+
+## See routing learn on a controlled demo
+
+Once the quickstart works, the included demo can show the mechanism with three
+fixture providers: fast/good, slow/good and fast/poor. It sends requests and feedback,
+then reads the gateway's own learned beliefs. It is not a benchmark of real-model
+answer quality or savings. First-build/download time is separate: one recorded clean
+rehearsal took about seven minutes to become ready, so a ten-minute total setup is a
+goal to test, not a launch promise.
+
+Run this on your disposable evaluation stack. The script temporarily restarts the
+gateway with disclosed demo settings. Set the same admin credentials you chose in
+`docker/.env` (use your shell's private input for the password), then run:
+
+```bash
+export POINTSMAN_ADMIN_USERNAME=admin
+read -r -s -p 'Pointsman admin password: ' POINTSMAN_ADMIN_PASSWORD; printf '\n'
+export POINTSMAN_ADMIN_PASSWORD
+bash scripts/demo-learning.sh
+unset POINTSMAN_ADMIN_PASSWORD
+```
+
+The input example is for Bash. The script reads Compose settings from
+`docker/.env`. Keep its per-checkpoint output and final verdict: seeing traffic pass
+is not the same as seeing the arms separate. This demo is an operator-run traffic
+test; its successful completion on the release candidate is still a launch gate.

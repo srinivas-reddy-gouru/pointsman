@@ -28,7 +28,7 @@
 --   applied | duplicate | too_late | created_in_future | bad_parameters | marker_key_mismatch | epoch_missing
 --   | run_id_mismatch | generation_mismatch | counter_not_member | counter_missing | counter_wrongtype
 --   | marker_wrongtype | counter_not_integer | delta_not_integer | counter_out_of_domain | delta_out_of_domain
---   | result_out_of_domain | result_negative
+--   | result_out_of_domain | result_negative | counter_horizon_elapsed
 --   | apply_probe_failed:<err> | marker_probe_failed:<err> | ttl_probe_failed:<err> | marker_failed:<err>
 --   | expire_failed:<err> | seq_failed:<err> | horizon_failed:<err> | apply_failed:<err> | inconsistent:<err>
 local counter, bucketKey, epoch, counters = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
@@ -76,6 +76,10 @@ local okD, d = parse(delta)
 if okD == nil then return 'delta_not_integer' end
 if okD == false then return 'delta_out_of_domain' end
 if btype == 'set' and redis.call('SISMEMBER', bucketKey, opid) == 1 then return 'duplicate' end   -- before any prospective arithmetic
+-- An unexpired operation can target an expired accounting period (restore, retained keys,
+-- or delayed settlement). PEXPIREAT in the past DELETES a key; INCRBY would then recreate
+-- it with only delta, possibly negative and with no TTL. Refuse before either mutation.
+if horizon <= nowMs then return 'counter_horizon_elapsed' end
 local result = cur + d                                              -- exact: both |operands| <= 10^15 < 2^53
 if result > DOMAIN or result < -DOMAIN then return 'result_out_of_domain' end
 if result < 0 then return 'result_negative' end                    -- refused before any mutation; never clamped

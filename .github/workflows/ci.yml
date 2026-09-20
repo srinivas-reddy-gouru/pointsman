@@ -179,3 +179,20 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  qualification-checkers:
+    name: Qualification checker regressions (no load or provider calls)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline traffic, lifecycle and spend-meter fixtures
+        run: python3 -m unittest discover -s load-test -p 'test_*.py' -v
+      - name: Shell syntax
+        run: |
+          bash -n load-test/run-ingress.sh
+          bash -n load-test/run-live-matrix.sh
+          bash -n scripts/anonymous-clone-check.sh
+          bash -n scripts/clean-install-rehearsal.sh

@@ -23,13 +23,13 @@ cd "$(dirname "$0")/.."
 GATEWAY_URL=${GATEWAY_URL:-http://localhost:8080}
 # Plugin form when present, hyphenated binary otherwise - same stacks, older hosts.
 if docker compose version >/dev/null 2>&1; then
-  COMPOSE="docker compose -f docker/docker-compose.yml"
+  COMPOSE="docker compose --env-file docker/.env -f docker/docker-compose.yml"
 else
-  COMPOSE="docker-compose -f docker/docker-compose.yml"
+  COMPOSE="docker-compose --env-file docker/.env -f docker/docker-compose.yml"
 fi
 ADMIN_USER=${POINTSMAN_ADMIN_USERNAME:?"export POINTSMAN_ADMIN_USERNAME - the quickstart admin user"}
 ADMIN_PASS=${POINTSMAN_ADMIN_PASSWORD:?"export POINTSMAN_ADMIN_PASSWORD"}
-ADMIN="-u $ADMIN_USER:$ADMIN_PASS"
+ADMIN=(-u "$ADMIN_USER:$ADMIN_PASS")
 N=${N:-300}
 # Report where the learning HAPPENS, not on a fixed stride. With the tuned floor and weighted
 # feedback the arms separate well inside the first fifty requests, so even-50 buckets printed
@@ -88,21 +88,21 @@ for arm in $(jq -c '.arms[]' $ARMS_JSON); do
     \"timeout_ms\": 10000, \"enabled\": true}"
   # UPSERT, not create-or-skip: a previous run (or its teardown) may have left the row
   # disabled or with a stale base_url, and "reusing" a broken row is a silent 503.
-  if ! curl -sf --retry 3 --retry-all-errors --retry-delay 2 $ADMIN -X POST "$API/providers" -H "Content-Type: application/json" \
+  if ! curl -sf --retry 3 --retry-all-errors --retry-delay 2 "${ADMIN[@]}" -X POST "$API/providers" -H "Content-Type: application/json" \
       -d "$PAYLOAD" | jq -r '"  provider " + .name'; then
-    ID=$(curl -sf $ADMIN "$API/providers" | jq -r ".[] | select(.name==\"$model\") | .id")
-    curl -sf $ADMIN -X PUT "$API/providers/$ID" -H "Content-Type: application/json" \
+    ID=$(curl -sf "${ADMIN[@]}" "$API/providers" | jq -r ".[] | select(.name==\"$model\") | .id")
+    curl -sf "${ADMIN[@]}" -X PUT "$API/providers/$ID" -H "Content-Type: application/json" \
       -d "$PAYLOAD" | jq -r '"  provider " + .name + " (updated in place)"'
   fi
-  curl -sf --retry 3 --retry-all-errors --retry-delay 2 $ADMIN -X POST "$API/models" -H "Content-Type: application/json" -d "{
+  curl -sf --retry 3 --retry-all-errors --retry-delay 2 "${ADMIN[@]}" -X POST "$API/models" -H "Content-Type: application/json" -d "{
     \"provider_name\": \"$model\", \"model_id\": \"$model\",
     \"input_per1k\": 0.001, \"output_per1k\": 0.001, \"enabled\": true}" >/dev/null \
     || true
 done
 
-ORG=$(curl -sf $ADMIN -X POST "$GATEWAY_URL/admin/organizations" -H "Content-Type: application/json" \
+ORG=$(curl -sf "${ADMIN[@]}" -X POST "$GATEWAY_URL/admin/organizations" -H "Content-Type: application/json" \
   -d '{"name":"demo-learning-org"}' | jq -r .id)
-KEY=$(curl -sf $ADMIN -X POST "$GATEWAY_URL/admin/organizations/$ORG/keys" -H "Content-Type: application/json" \
+KEY=$(curl -sf "${ADMIN[@]}" -X POST "$GATEWAY_URL/admin/organizations/$ORG/keys" -H "Content-Type: application/json" \
   -d '{"label":"demo-learning","kind":"service","allowed_models":["demo-arm-a","demo-arm-b","demo-arm-c"]}' \
   | jq -r .key)
 say "org $ORG, key ${KEY:0:14}..."
@@ -139,11 +139,11 @@ for ((i=1; i<=N; i++)); do
   case " $CHECKPOINTS " in *" $i "*) REPORT=yes ;; *) REPORT=no ;; esac
   if [ "$REPORT" = yes ]; then
     BUCKET=$((i - PREV))
-    STATE=$(curl -sf $ADMIN "$GATEWAY_URL/admin/bandit/state")
+    STATE=$(curl -sf "${ADMIN[@]}" "$GATEWAY_URL/admin/bandit/state")
     MA=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-a"))][0].mean // 0.5' <<<"$STATE")
     MB=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-b"))][0].mean // 0.5' <<<"$STATE")
     MC=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-c"))][0].mean // 0.5' <<<"$STATE")
-    PROV=$(curl -sf $ADMIN "$GATEWAY_URL/admin/ops/decisions?size=$BUCKET&org=$ORG" \
+    PROV=$(curl -sf "${ADMIN[@]}" "$GATEWAY_URL/admin/ops/decisions?size=$BUCKET&org=$ORG" \
       | jq -r '[.items[].provenance // "none"] | group_by(.) | map({(.[0]): length}) | add // {} | to_entries | map(.key + " " + ((.value*100/'"$BUCKET"')|floor|tostring) + "%") | join(", ")')
     printf '%-10s %-19s %-19s %-19s %s\n' "$((PREV+1))-$i" \
       "$(printf '%.2f' "$MA")" "$(printf '%.2f' "$MB")" "$(printf '%.2f' "$MC")" "$PROV"
@@ -152,7 +152,7 @@ for ((i=1; i<=N; i++)); do
 done
 
 # -- verdict, by the belief surface's own math (>=2 sigma between best and worst) --
-STATE=$(curl -sf $ADMIN "$GATEWAY_URL/admin/bandit/state")
+STATE=$(curl -sf "${ADMIN[@]}" "$GATEWAY_URL/admin/bandit/state")
 jq -r --arg org "$ORG" '
   def var(a; b): (a*b) / (((a+b)*(a+b)) * (a+b+1));
   [.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm"))] | sort_by(-.mean) |
@@ -168,8 +168,8 @@ jq -r --arg org "$ORG" '
 if [ "$KEEP" != "--keep" ]; then
   say "restoring the gateway's product knobs and disabling the demo arms (--keep to skip) ..."
   for m in demo-arm-a demo-arm-b demo-arm-c; do
-    ID=$(curl -sf $ADMIN "$API/providers" | jq -r ".[] | select(.name==\"$m\") | .id" 2>/dev/null || true)
-    [ -n "${ID:-}" ] && curl -sf $ADMIN -X PUT "$API/providers/$ID" -H "Content-Type: application/json" \
+    ID=$(curl -sf "${ADMIN[@]}" "$API/providers" | jq -r ".[] | select(.name==\"$m\") | .id" 2>/dev/null || true)
+    [ -n "${ID:-}" ] && curl -sf "${ADMIN[@]}" -X PUT "$API/providers/$ID" -H "Content-Type: application/json" \
       -d "{\"name\":\"$m\",\"adapter_type\":\"openai_compatible\",\"base_url\":\"http://demo-arms:8080/x\",\"credential_ref\":\"env:OPENAI_API_KEY\",\"quirks\":{},\"timeout_ms\":10000,\"enabled\":false}" >/dev/null || true
   done
   $COMPOSE up -d gateway >/dev/null

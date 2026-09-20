@@ -10,6 +10,7 @@ Start with the task you want to complete. These pages describe the current gatew
 | What is Pointsman? | [Product overview](../README.md) |
 | What is ready for the launch? | [Launch status and open work](launch-status.md) |
 | What is completed and what should we test next? | [Production-readiness checklist](production-readiness.md) |
+| Who runs the remaining tests? | [Current execution plan](project/plans/production-launch-execution-2026-09-20.md) and [operator commands](project/plans/qualification-operator-handoff-2026-09-20.md) |
 | Will my client and provider work? | [API compatibility](reference/compatibility.md) |
 | What do the performance claims measure? | [Benchmarks and evidence](benchmarks.md) |
 | How is it built? | [C4 architecture](explanation/c4-model.md) and [module flows](explanation/modules/README.md) |

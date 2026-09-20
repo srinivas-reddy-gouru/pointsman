@@ -1,0 +1,97 @@
+"""Shell lifecycle tests with fake commands. No listener, firewall mutation or load."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+STUB = r'''#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['STUB_STATE'])
+cmd=Path(sys.argv[0]).name
+args=sys.argv[1:]
+with (root/'calls').open('a') as f: f.write(json.dumps([cmd,*args])+'\n')
+if cmd=='docker':
+    if args[:2]==['ps','--format'] and (root/'nginx').exists(): print('ingress-tls')
+    if args[:1]==['run']: (root/'nginx').write_text('running')
+    if args[:2]==['rm','-f']:
+        if os.environ.get('REFUSE_NGINX_STOP')=='yes': sys.exit(1)
+        (root/'nginx').unlink(missing_ok=True)
+    if args[:1]==['exec']: print('PONG')
+elif cmd=='iptables':
+    path=root/'rules'
+    rows=json.loads(path.read_text()) if path.exists() else []
+    if args[:1]==['-S']:
+        print('\n'.join(' '.join(r) for r in rows))
+    elif args[:1]==['-I']:
+        if os.environ.get('REFUSE_FIREWALL')=='yes': sys.exit(1)
+        rows.append(args[3:]); path.write_text(json.dumps(rows))
+    elif args[:1]==['-D']:
+        row=args[2:]
+        if row not in rows: sys.exit(1)
+        rows.remove(row); path.write_text(json.dumps(rows))
+elif cmd=='curl':
+    if '-o' in args: Path(args[args.index('-o')+1]).write_text('{"status":"UP"}')
+    elif any('ipify' in arg for arg in args): print('198.51.100.10')
+    else: print('{"id":"org-id","key":"test-key"}')
+'''
+
+
+class LifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name); self.tree=self.root/'load-test'; self.tree.mkdir()
+        self.bin=self.root/'bin'; self.bin.mkdir()
+        self.evidence=self.root/'evidence'; self.evidence.mkdir()
+        for name in ('run-ingress.sh','ingress-verdict.py'):
+            shutil.copy(Path(__file__).with_name(name),self.tree/name)
+        for name in ('docker','iptables','curl','openssl','flock','sleep'):
+            path=self.bin/name; path.write_text(STUB); path.chmod(0o755)
+        for name in ('run-gateways.sh','stop-gateways.sh'):
+            path=self.tree/name; path.write_text('#!/bin/sh\nexit 0\n'); path.chmod(0o755)
+        (self.tree/'evidence-capture.sh').write_text('''capture_evidence() { :; }
+reconcile_evidence() { :; }
+teardown_allowed() { return 0; }
+preserve_stores() { :; }
+apply_evidence_verdict() { :; }
+''')
+        self.env={**os.environ,'PATH':str(self.bin)+os.pathsep+os.environ['PATH'],
+                  'STUB_STATE':str(self.root),'EVIDENCE':str(self.evidence),
+                  'INGRESS_ALLOW_IP':'203.0.113.7'}
+
+    def run_mode(self,mode,env=None):
+        return subprocess.run(['bash',str(self.tree/'run-ingress.sh'),mode],env=env or self.env,
+                              capture_output=True,text=True,timeout=20)
+
+    def calls(self): return [json.loads(r) for r in (self.root/'calls').read_text().splitlines()]
+
+    def test_allowlist_precedes_listener_and_down_restores_original_settings(self):
+        up=self.run_mode('up'); self.assertEqual(0,up.returncode,up.stdout+up.stderr)
+        calls=self.calls()
+        allow=max(i for i,c in enumerate(calls) if c[:2]==['iptables','-I'])
+        listen=next(i for i,c in enumerate(calls) if c[:2]==['docker','run'])
+        self.assertLess(allow,listen)
+        down_env={**self.env,'INGRESS_ALLOW_IP':'203.0.113.99','TLS_PORT_A':'9443','PROJECT':'wrong'}
+        down=self.run_mode('down',down_env)
+        # Missing traffic evidence fails even though the accounting stub reports no problem.
+        self.assertEqual(20,down.returncode,down.stdout+down.stderr)
+        calls=self.calls()
+        removed=next(i for i,c in enumerate(calls[listen:],listen) if c[:3]==['docker','rm','-f'])
+        unguarded=next(i for i,c in enumerate(calls[listen:],listen) if c[:2]==['iptables','-D'])
+        self.assertLess(removed,unguarded)
+        self.assertEqual([],json.loads((self.root/'rules').read_text()))
+        self.assertIn('FAIL', (self.evidence/'status').read_text())
+
+    def test_firewall_failure_never_opens_a_listener(self):
+        result=self.run_mode('up',{**self.env,'REFUSE_FIREWALL':'yes'})
+        self.assertNotEqual(0,result.returncode)
+        self.assertFalse(any(c[:2]==['docker','run'] for c in self.calls()))
+
+    def test_failed_listener_stop_retains_allowlist(self):
+        self.assertEqual(0,self.run_mode('up').returncode)
+        result=self.run_mode('down',{**self.env,'REFUSE_NGINX_STOP':'yes'})
+        self.assertEqual(16,result.returncode)
+        self.assertTrue(json.loads((self.root/'rules').read_text()))

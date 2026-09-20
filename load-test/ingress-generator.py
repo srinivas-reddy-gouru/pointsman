@@ -111,7 +111,7 @@ class Endpoint:
                 asyncio.open_connection(self.host, self.port, ssl=self.ctx), timeout=30)
             self.handshakes += 1
             return reader, writer
-        except Exception:
+        except BaseException:
             self.open_count -= 1
             raise
 
@@ -159,7 +159,8 @@ async def stream_lines(reader, chunked, content_length):
             size_line = await reader.readuntil(b"\r\n")
             size = int(size_line.strip().split(b";")[0], 16)
             if size == 0:
-                await reader.readuntil(b"\r\n")
+                while await reader.readuntil(b"\r\n") != b"\r\n":
+                    pass
                 break
             data = await reader.readexactly(size + 2)
             buf += data[:-2]
@@ -168,15 +169,33 @@ async def stream_lines(reader, chunked, content_length):
                 break
             data = await reader.read(min(65536, remaining))
             if not data:
-                break
+                raise asyncio.IncompleteReadError(buf, remaining)
             remaining -= len(data)
             buf += data
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
             yield line.decode("utf-8", "replace").rstrip("\r")
 
+    if buf:
+        yield buf.decode("utf-8", "replace").rstrip("\r")
+
 
 async def one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
+    # Bound the WHOLE request, including an SSE body that stops producing bytes.
+    started = time.time()
+    try:
+        return await asyncio.wait_for(
+            _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms), cfg.timeout)
+    except asyncio.TimeoutError:
+        return Outcome(cid=cid, cohort=cohort, phase=phase, replica=ep.letter,
+                       started_ms=int(started * 1000), latency_ms=int((time.time() - started) * 1000),
+                       status=-1, error="request_timeout", id_echoed="no", cache="(absent)",
+                       chunks=0, done=False, cancelled=False,
+                       prompt_chars=len(prompt_for(cohort, n, cfg.large_words, cfg.run_id)),
+                       lag_ms=lag_ms), "network"
+
+
+async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
     body_obj = {"model": model, "temperature": 0.0,
                 "messages": [{"role": "user", "content": prompt_for(cohort, n, cfg.large_words, cfg.run_id)}]}
     if cohort in STREAMING:
@@ -193,7 +212,8 @@ async def one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
         out.update(status=-1, error="connect_failed", latency_ms=int((time.time() - started) * 1000))
         return Outcome(**out), "network"
     if got is None:
-        return None, "saturated"
+        out.update(error="generator_saturated", latency_ms=int((time.time() - started) * 1000))
+        return Outcome(**out), "saturated"
     reader, writer = got
     reusable = False
     try:
@@ -233,6 +253,9 @@ async def one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
                     out["done"] = True
                     continue
                 out["chunks"] += 1
+                event = json.loads(data)
+                if "error" in event:
+                    out["error"] = event["error"].get("code") or "stream_error"
                 if cohort == "ssc" and '"content"' in data:
                     out["cancelled"] = True      # closing the socket here is the disconnect under test
                     break
@@ -269,15 +292,15 @@ def _error_code(payload):
 
 async def run_phase(name, rate, seconds, eps, key, model, cfg, counter, sink, stats):
     """Constant arrival rate. Requests are SCHEDULED, so falling behind is measured rather than hidden."""
-    t0 = time.time()
+    t0 = time.monotonic()
     tasks = set()
     i = 0
     while True:
         due = t0 + i / rate
-        now = time.time()
+        now = time.monotonic()
         if due - now > 0:
             await asyncio.sleep(due - now)
-        lag_ms = int(max(0.0, time.time() - due) * 1000)
+        lag_ms = int(max(0.0, time.monotonic() - due) * 1000)
         stats.setdefault(name, {"lag": []})["lag"].append(lag_ms)
         n = next(counter)
         cohort = pick_cohort(n, cfg.shares)
@@ -287,10 +310,12 @@ async def run_phase(name, rate, seconds, eps, key, model, cfg, counter, sink, st
         tasks.add(task)
         task.add_done_callback(lambda t: (tasks.discard(t), sink(t)))
         i += 1
-        if time.time() - t0 >= seconds:
+        if time.monotonic() - t0 >= seconds:
             break
     if tasks:
-        await asyncio.wait(tasks, timeout=cfg.timeout + 30)
+        # one_request bounds every task; gather ensures every callback writes before closing files.
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0)
     return i
 
 
@@ -309,12 +334,23 @@ async def main():
     p.add_argument("--slow-pause-ms", type=int, default=100)
     p.add_argument("--sync-abort-ms", type=int, default=100)
     p.add_argument("--large-words", type=int, default=1200)
+    p.add_argument("--p99-ms", type=int, default=5000)
+    p.add_argument("--slow-p99-ms", type=int, default=10000)
+    p.add_argument("--max-lag-p99-ms", type=int, default=250)
     p.add_argument("--mix", default="syn=45,hit=15,sse=20,ssl=5,ssc=5,syc=5,big=5")
     cfg = p.parse_args()
     cfg.shares = {k: int(v) for k, v in (s.split("=") for s in cfg.mix.split(","))}
+    if set(cfg.shares) - {c for c, _ in COHORTS} or any(v < 0 for v in cfg.shares.values()):
+        raise SystemExit("unknown or negative cohort share")
     if sum(cfg.shares.values()) != 100:
         raise SystemExit("mix shares sum to %d, not 100" % sum(cfg.shares.values()))
-    cfg.run_id = "%x" % int(time.time())
+    if min(cfg.rate, cfg.timeout, cfg.overload_multiple, cfg.p99_ms,
+           cfg.slow_p99_ms, cfg.max_lag_p99_ms) <= 0 or cfg.max_conn < 2:
+        raise SystemExit("rates, deadlines, bounds and connection capacity must be positive")
+    if min(cfg.warmup, cfg.measured, cfg.overload, cfg.recovery, cfg.slow_pause_ms,
+           cfg.sync_abort_ms, cfg.large_words) < 0:
+        raise SystemExit("durations and sizes must be nonnegative")
+    cfg.run_id = "%x" % time.time_ns()
 
     env = {}
     for line in open(cfg.env_file):
@@ -361,7 +397,7 @@ async def main():
         oc.write(outcome.csv_row() + "\n")
         ph.write("%s,%s,%s,%s,%d,%d,%d,%s,%s,%d\n" % (
             outcome.cid, outcome.cohort, outcome.phase, outcome.replica, outcome.started_ms,
-            outcome.latency_ms or -1, outcome.status, outcome.error, klass, outcome.lag_ms))
+            outcome.latency_ms if outcome.latency_ms is not None else -1, outcome.status, outcome.error, klass, outcome.lag_ms))
         key = (outcome.phase, klass)
         stats.setdefault("lat", {}).setdefault(outcome.phase, []).append(outcome.latency_ms or 0)
         stats.setdefault("byphase", {}).setdefault(key, 0)
@@ -370,6 +406,13 @@ async def main():
     counter = iter(range(10 ** 9))
     plan = [("warmup", cfg.rate, cfg.warmup), ("measured", cfg.rate, cfg.measured),
             ("overload", cfg.rate * cfg.overload_multiple, cfg.overload), ("recovery", cfg.rate, cfg.recovery)]
+    with open(os.path.join(cfg.evidence, "ingress-profile.json"), "w") as f:
+        json.dump({"plan": plan, "shares": cfg.shares, "p99_ms": cfg.p99_ms,
+                   "slow_p99_ms": cfg.slow_p99_ms, "max_lag_p99_ms": cfg.max_lag_p99_ms,
+                   "timeout_seconds": cfg.timeout,
+                   "replica_column": "client target group; balanced ingress does not identify the serving replica",
+                   "tls": "self-signed, certificate verification disabled; HTTP/1.1"}, f, indent=2)
+    offered = {}
     print("ingress generator: %s -> %s and %s" % (cfg.run_id, env["INGRESS_A"], env["INGRESS_B"]), flush=True)
     for name, rate, seconds in plan:
         if seconds <= 0:
@@ -377,7 +420,8 @@ async def main():
         t = time.time()
         sent = await run_phase(name, rate, seconds, eps, env["INGRESS_KEY"], env["INGRESS_MODEL"], cfg,
                                counter, sink, stats)
-        lag = stats.get(name, {}).get("lag", [0])
+        offered[name] = sent
+        lag = sorted(stats.get(name, {}).get("lag", [0]))
         lat = sorted(stats.get("lat", {}).get(name, [0]))
         print("%-9s rate=%6.1f/s sent=%6d in %5.1fs  lag p50=%dms p99=%dms max=%dms  latency p50=%dms p99=%dms"
               % (name, rate, sent, time.time() - t,
@@ -388,6 +432,7 @@ async def main():
     oc.close(); ph.close()
 
     summary = {"run_id": cfg.run_id, "target": env["INGRESS_A"], "rate": cfg.rate,
+               "offered_by_phase": offered,
                "outcome_classes": tally,
                "generator_errors": errors,
                "generator_saturation": sum(ep.saturated for ep in eps),
@@ -400,6 +445,9 @@ async def main():
     with open(os.path.join(cfg.evidence, "ingress-summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))
+    import subprocess
+    from pathlib import Path
+    return subprocess.call([sys.executable, str(Path(__file__).with_name("ingress-verdict.py")), cfg.evidence])
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(asyncio.run(main()))

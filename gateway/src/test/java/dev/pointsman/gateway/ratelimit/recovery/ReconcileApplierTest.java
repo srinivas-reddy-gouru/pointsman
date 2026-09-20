@@ -167,6 +167,35 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
     }
 
     @Test
+    void anExpiredCounterHorizonPreservesAPositiveAdjustmentWithoutRecreatingTheCounter() {
+        assertExpiredHorizonIsPreserved(35);
+    }
+
+    @Test
+    void anExpiredCounterHorizonPreservesARefundWithoutCreatingANegativeCounter() {
+        assertExpiredHorizonIsPreserved(-999_965);
+    }
+
+    private void assertExpiredHorizonIsPreserved(long delta) {
+        long created = serverNowMs();
+        UUID id = owed(counter, delta, created, 1);
+        // A retained/restored counter outlives its original period, but the freshly settled
+        // operation is still inside its dedupe lifetime. These are different horizons.
+        jdbc.update("update counter_reservation set period_end = ? where counter_reservation_id = ?",
+                new Timestamp(created - LimitRuleEngine.BUCKET_GRACE_MILLIS - 10_000), id);
+        long ttlBefore = raw.getExpire(counter, java.util.concurrent.TimeUnit.MILLISECONDS);
+        ReconcileApplier.PassReport report = applier(executor, 3).pass();
+        assertThat(report.preserved()).isEqualTo(1);
+        assertThat(applyStatus(id)).isEqualTo("counter_horizon_elapsed");
+        assertThat(counterValue(counter)).isEqualTo(1_000_000);
+        assertThat(raw.getExpire(counter, java.util.concurrent.TimeUnit.MILLISECONDS))
+                .isPositive().isLessThanOrEqualTo(ttlBefore);
+        assertThat(seq()).isZero();
+        assertThat(marked(id, created, counter)).isFalse();
+        verify(trust).invalidate(tag);
+    }
+
+    @Test
     void aLostAcknowledgementReplaysAsADuplicateAndAdvancesNothing() {
         long created = serverNowMs();
         UUID id = owed(counter, -999_965, created, 1);
@@ -251,7 +280,7 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(applyState(id)).isEqualTo("PRESERVED");
         assertThat(applyStatus(id)).isEqualTo("too_late");
         assertThat(counterValue(counter)).isEqualTo(1_000_000);
-        verify(trust).fence(eq(tag), eq(1L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+        verify(trust).invalidate(tag);
     }
 
     @Test
@@ -336,7 +365,7 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(restricted.pass().preserved()).isEqualTo(1);
         assertThat(applyState(id)).isEqualTo("PRESERVED");
         assertThat(counterValue(counter)).isEqualTo(1_000_000);
-        verify(trust).fence(eq(tag), eq(1L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+        verify(trust).invalidate(tag);
     }
 
     @Test
@@ -443,7 +472,9 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(applyState(uncovered)).isEqualTo("PRESERVED");
         assertThat(applyStatus(uncovered)).isEqualTo("preserved_no_inclusion");
         assertThat(counterValue(counter)).isEqualTo(1_000_000);
-        verify(trust).fence(eq(tag), eq(1L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+        assertThat(jdbc.queryForObject("select state from budget_trust where tag = ?", String.class, tag))
+                .as("preserving old work fences the CURRENT generation durably").isEqualTo("FENCED");
+        verify(trust).invalidate(tag);
         // A recovery that derived its balances from the charges included this reservation as SETTLED: void, untouched.
         UUID covered = owed(counter, -999_965, serverNowMs(), 1);
         jdbc.update("insert into recovery_inclusions (recovery_id, counter_reservation_id, counter_key, bucket_id, basis, included_micros)"
@@ -467,7 +498,45 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
         assertThat(applyStatus(future)).isEqualTo("refuse_future_generation");
         assertThat(counterValue(counter)).isEqualTo(1_000_000);
-        verify(trust).fence(eq(tag), eq(5L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+        verify(trust).invalidate(tag);
+    }
+
+    @Test
+    void aFailureAfterPreservingCannotLeaveTheDurableTagTrusted() {
+        UUID id = owed(counter, -1_000_001, serverNowMs(), 1);
+        org.mockito.Mockito.doThrow(new IllegalStateException("invalidation unavailable"))
+                .when(trust).invalidate(any());
+        assertThatThrownBy(() -> applier(executor, 3).pass()).isInstanceOf(IllegalStateException.class);
+        assertThat(applyState(id)).isEqualTo("PRESERVED");
+        assertThat(jdbc.queryForObject("select state from budget_trust where tag = ?", String.class, tag))
+                .as("the fence commits with PRESERVED, before optional notification").isEqualTo("FENCED");
+    }
+
+    @Test
+    void aRejectedPreservationRollsBackItsFenceInTheSameStatement() {
+        UUID id = owed(counter, -1_000_001, serverNowMs(), 1);
+        jdbc.execute("alter table counter_reservation add constraint reject_test_preservation check "
+                + "(counter_reservation_id <> '" + id + "'::uuid or apply_state <> 'PRESERVED') not valid");
+        try {
+            assertThatThrownBy(() -> applier(executor, 3).pass())
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(applyState(id)).isEqualTo("APPLYING");
+            assertThat(jdbc.queryForObject("select state from budget_trust where tag = ?", String.class, tag))
+                    .isEqualTo("TRUSTED");
+        } finally {
+            jdbc.execute("alter table counter_reservation drop constraint reject_test_preservation");
+            jdbc.update("delete from counter_reservation where counter_reservation_id = ?", id);
+        }
+    }
+
+    @Test
+    void preservingAnOrphanOperationCreatesAFenceInsteadOfAllowingFreshTrust() {
+        UUID id = owed();
+        jdbc.update("delete from budget_trust where tag = ?", tag);
+        assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
+        assertThat(applyState(id)).isEqualTo("PRESERVED");
+        assertThat(jdbc.queryForObject("select state from budget_trust where tag = ?", String.class, tag))
+                .isEqualTo("FENCED");
     }
 
     /** The applier must keep up with the settlement rate (400 operations per second at the qualified 200 rps): two

@@ -8,7 +8,7 @@
 # files, the same fixture, the same gateway flags, the same stores - so a difference is attributable to the ingress
 # path rather than to a different deployment:
 #
-#   1. nginx terminates TLS on :8443 (replica A) and :8444 (replica B) and proxies to the gateways on loopback;
+#   1. nginx terminates TLS on :8443 (both replicas by default) and proxies to the gateways on loopback;
 #   2. the load comes from INGRESS_ALLOW_IP, over the public internet, and nothing else may reach those ports.
 #
 # THE PORT IS FIREWALLED TO ONE ADDRESS. The host's INPUT policy is ACCEPT and it runs no firewall, so publishing a
@@ -41,7 +41,9 @@ TLS_PORT_A="${TLS_PORT_A:-8443}"; TLS_PORT_B="${TLS_PORT_B:-8444}"
 # host either way, so per-replica accounting does not depend on the client knowing which one served it.
 INGRESS_UPSTREAM_MODE="${INGRESS_UPSTREAM_MODE:-balanced}"
 LOCK=/var/lock/pointsman-fault.lock
-mkdir -p "$EVIDENCE"; STATUS="$EVIDENCE/status"
+umask 077
+mkdir -p "$EVIDENCE"; EVIDENCE="$(cd "$EVIDENCE" && pwd)"; STATUS="$EVIDENCE/status"
+STATE="$EVIDENCE/ingress-state.json"
 stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
 say()  { echo "$(stamp) $*" >> "$STATUS"; }
@@ -50,7 +52,19 @@ compose_files=(-f docker-compose.yml -f "$FIXTURE_OVERRIDE" -f "$STORES_OVERRIDE
 compose() { CACHE_REDIS_MAXMEMORY="$CACHE_REDIS_MAXMEMORY" docker compose -p "$PROJECT" "${compose_files[@]}" "$@"; }
 STORE_ENV=(COUNTER_REDIS_PORT=6381 BUDGET_STORE_CHECKS=enforce CACHE_STORE_CHECKS=enforce CACHE_MAX_DOCUMENTS="$CACHE_MAX_DOCUMENTS")
 
+# Down must use the original run's settings, not a new shell's defaults or guessed iptables text.
+if [ "$MODE" = down ]; then
+  [ -s "$STATE" ] || { echo "missing ingress-state.json; refusing guessed cleanup" >&2; exit 2; }
+  read -r PROJECT TLS_PORT_A TLS_PORT_B INGRESS_UPSTREAM_MODE INGRESS_ALLOW_IP JOURNAL CACHE_REDIS_MAXMEMORY RULE_TAG < <(
+    python3 - "$STATE" <<'PY_STATE'
+import json,sys
+s=json.load(open(sys.argv[1]))
+print(*(s[k] for k in ('project','port_a','port_b','mode','allow_ip','journal','cache_memory','rule_tag')))
+PY_STATE
+  ) || exit 2
+fi
 CERT_DIR="$EVIDENCE/tls"; NGINX_NAME="$PROJECT-tls"
+RULE_TAG="${RULE_TAG:-pointsman-ingress-$(date +%s)-$$}"
 ports_in_use() { if [ "$INGRESS_UPSTREAM_MODE" = balanced ]; then echo "$TLS_PORT_A"; else echo "$TLS_PORT_A $TLS_PORT_B"; fi; }
 firewall_rules() {   # firewall_rules <-I|-D> ; ACCEPT for the one address, DROP for everyone else
   local op="$1" port
@@ -59,21 +73,35 @@ firewall_rules() {   # firewall_rules <-I|-D> ; ACCEPT for the one address, DROP
       # Order matters and loopback is not exempt: this host has a bare ACCEPT policy and no rules, so traffic to
       # 127.0.0.1 traverses INPUT like any other. Without the loopback ACCEPT first, the DROP below also blocks the
       # host's own health check - which is exactly how the first attempt failed.
-      iptables -I INPUT 1 -p tcp --dport "$port" -j DROP
-      iptables -I INPUT 1 -p tcp --dport "$port" -s "$INGRESS_ALLOW_IP" -j ACCEPT
-      iptables -I INPUT 1 -i lo -p tcp --dport "$port" -j ACCEPT
+      iptables -I INPUT 1 -p tcp --dport "$port" -m comment --comment "$RULE_TAG" -j DROP || return
+      iptables -I INPUT 1 -p tcp --dport "$port" -s "$INGRESS_ALLOW_IP" -m comment --comment "$RULE_TAG" -j ACCEPT || return
+      iptables -I INPUT 1 -i lo -p tcp --dport "$port" -m comment --comment "$RULE_TAG" -j ACCEPT || return
     else
-      iptables -D INPUT -i lo -p tcp --dport "$port" -j ACCEPT 2>/dev/null
-      iptables -D INPUT -p tcp --dport "$port" -s "$INGRESS_ALLOW_IP" -j ACCEPT 2>/dev/null
-      iptables -D INPUT -p tcp --dport "$port" -j DROP 2>/dev/null
+      iptables -D INPUT -i lo -p tcp --dport "$port" -m comment --comment "$RULE_TAG" -j ACCEPT 2>/dev/null
+      iptables -D INPUT -p tcp --dport "$port" -s "$INGRESS_ALLOW_IP" -m comment --comment "$RULE_TAG" -j ACCEPT 2>/dev/null
+      iptables -D INPUT -p tcp --dport "$port" -m comment --comment "$RULE_TAG" -j DROP 2>/dev/null
     fi
   done
 }
-firewall_state() { iptables -S INPUT | grep -E "dport (${TLS_PORT_A}|${TLS_PORT_B})" | tr '\n' ';'; }
+firewall_state() { iptables -S INPUT | grep -F -- "$RULE_TAG" | tr '\n' ';'; }
 
 if [ "$MODE" = up ]; then
   : "${INGRESS_ALLOW_IP:?set INGRESS_ALLOW_IP to the ONE address allowed to reach the TLS ports}"
+  [ ! -e "$STATE" ] || { echo "run state already exists; choose a fresh evidence directory" >&2; exit 2; }
+  python3 - "$INGRESS_ALLOW_IP" "$PROJECT" "$TLS_PORT_A" "$TLS_PORT_B" "$INGRESS_UPSTREAM_MODE" <<'PY_VALIDATE'
+import ipaddress,re,sys
+ipaddress.IPv4Address(sys.argv[1])
+assert re.fullmatch(r'[a-z0-9][a-z0-9_-]*',sys.argv[2]), 'invalid project'
+assert all(1024 <= int(p) <= 65535 for p in sys.argv[3:5]), 'invalid port'
+assert sys.argv[5] in ('balanced','split'), 'invalid upstream mode'
+PY_VALIDATE
+  [ "$?" = 0 ] || exit 2
   : > "$STATUS"
+  python3 - "$STATE" "$PROJECT" "$TLS_PORT_A" "$TLS_PORT_B" "$INGRESS_UPSTREAM_MODE" "$INGRESS_ALLOW_IP" "$JOURNAL" "$CACHE_REDIS_MAXMEMORY" "$RULE_TAG" <<'PY_SAVE'
+import json,sys
+json.dump(dict(zip(('project','port_a','port_b','mode','allow_ip','journal','cache_memory','rule_tag'),sys.argv[2:])),open(sys.argv[1],'w'))
+PY_SAVE
+  [ "$?" = 0 ] || exit 2
   flock -n "$LOCK" true || { echo "TERMINAL ERROR rc=2 the host lock is held $(stamp)" | tee -a "$STATUS"; exit 2; }
   [ "$(docker ps --format '{{.Names}}' | grep -vcE '^corpus-')" = 0 ] || { echo "TERMINAL ERROR rc=2 containers are running $(stamp)" | tee -a "$STATUS"; exit 2; }
   say "INGRESS up: project $PROJECT, TLS :$TLS_PORT_A/:$TLS_PORT_B open to $INGRESS_ALLOW_IP only"
@@ -123,7 +151,7 @@ if [ "$MODE" = up ]; then
   }
   tls_server() {  # tls_server <port> <upstream>
     echo "  server {"
-    echo "    listen $1 ssl; http2 on;"
+    echo "    listen $host_ip:$1 ssl; http2 on;"
     echo "    ssl_certificate /tls/cert.pem; ssl_certificate_key /tls/key.pem;"
     echo "    ssl_protocols TLSv1.2 TLSv1.3;"
     proxy_body "$2"
@@ -150,6 +178,11 @@ http {
 $SERVER_BLOCKS
 }
 NGINX
+  # Install the allowlist BEFORE opening an IPv4 listener. No IPv6 wildcard listener.
+  step FIREWALL
+  firewall_rules -I || { say "firewall installation failed; no TLS listener started"; firewall_rules -D; exit 14; }
+  say "firewall: $(firewall_state)"
+  trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker rm -f "$NGINX_NAME" >/dev/null 2>&1; firewall_rules -D; say "TERMINAL ERROR rc=$rc setup failed; stores retained"; fi' EXIT
   docker rm -f "$NGINX_NAME" > /dev/null 2>&1
   docker run -d --name "$NGINX_NAME" --network host --cpuset-cpus "${CPUS_TLS:-0-2}" \
     -v "$CERT_DIR/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$CERT_DIR:/tls:ro" \
@@ -157,10 +190,7 @@ NGINX
   sleep 2
   docker ps --format '{{.Names}}' | grep -qx "$NGINX_NAME" || { say "nginx exited: $(docker logs "$NGINX_NAME" 2>&1 | tail -3)"; exit 14; }
 
-  step FIREWALL
-  firewall_rules -I
-  say "firewall: $(firewall_state)"
-  curl -sS -k -m 10 "https://127.0.0.1:$TLS_PORT_A/actuator/health" -o "$EVIDENCE/tls-health.json" \
+  curl --fail -sS -k -m 10 "https://$host_ip:$TLS_PORT_A/actuator/health" -o "$EVIDENCE/tls-health.json" \
     || { say "the TLS endpoint did not answer locally"; exit 14; }
   say "TLS endpoint healthy: $(head -c 120 "$EVIDENCE/tls-health.json")"
 
@@ -173,7 +203,8 @@ INGRESS_MODEL=gpt-load
 ENV
   step READY
   say "generator target written to $EVIDENCE/ingress.env"
-  cat "$EVIDENCE/ingress.env"
+  chmod 600 "$EVIDENCE/ingress.env"
+  say "ingress.env contains a service key; transfer privately, do not publish"
   exit 0
 fi
 
@@ -181,12 +212,18 @@ if [ "$MODE" = down ]; then
   say "INGRESS down"
   verdict_word=""; verdict_rc=""; verdict_reason=""
   set_verdict() { [ -n "$verdict_word" ] || { verdict_word="$1"; verdict_rc="$2"; verdict_reason="$3"; }; }
-  INGRESS_ALLOW_IP="${INGRESS_ALLOW_IP:-$(grep -oE 'dport (8443|8444) -s [0-9.]+' <(iptables -S INPUT) | awk '{print $NF}' | head -1)}"
+  # Stop the listener while its allowlist still protects it, THEN remove our tagged rules.
+  if ! docker rm -f "$NGINX_NAME" > /dev/null 2>&1; then
+    echo "TERMINAL ERROR rc=16 TLS listener could not be removed; firewall retained" | tee -a "$STATUS"
+    exit 16
+  fi
+  if ! python3 ./ingress-verdict.py "$EVIDENCE" > "$EVIDENCE/traffic-verdict.log" 2>&1; then
+    set_verdict FAIL 20 "ingress traffic gates failed or client evidence missing"
+  fi
   [ -n "${INGRESS_ALLOW_IP:-}" ] && firewall_rules -D
   left="$(firewall_state)"
   say "firewall after removal: ${left:-none}"
   [ -z "$left" ] || set_verdict ERROR 16 "firewall rules remain: $left"
-  docker rm -f "$NGINX_NAME" > /dev/null 2>&1
   # The gateways and the stores, then the evidence the reconciler reads - the same capture the soak takes.
   ./stop-gateways.sh >> "$EVIDENCE/run-gateways.log" 2>&1
   CAPTURE_RECEIPTS=off

@@ -65,8 +65,8 @@ wait_for_free 8080 3001 || { say "TERMINAL FAIL a port is still in use after 90s
 
 # ---- step 0: the documented clone URL, checked rather than assumed --------------------------------
 say "STEP 0 the documented clone URL"
-if git ls-remote --exit-code "$CLONE_URL" HEAD > "$EVIDENCE/clone-url.log" 2>&1; then
-  ok "git ls-remote resolves $CLONE_URL"
+if "$SRC/scripts/anonymous-clone-check.sh" "$CLONE_URL" HEAD > "$EVIDENCE/clone-url.log" 2>&1; then
+  ok "anonymous git ls-remote resolves $CLONE_URL"
 else
   bad "the tutorial's clone URL does not resolve" "a new reader's first command fails"
 fi
@@ -81,7 +81,8 @@ mkdir -p "$FRESH"
 # no gateway/.mvn/wrapper/maven-wrapper.jar, which is untracked here. A reader's build downloads that
 # wrapper on first use, so excluding it is not a convenience, it is the condition under test. Guessing
 # an exclude list would have got this right by luck and something else wrong silently.
-git -C "$SRC" archive HEAD | tar -C "$FRESH" -xf -
+git -C "$SRC" archive HEAD | tar -C "$FRESH" -xf - \
+  || { say "TERMINAL FAIL pristine archive could not be created"; exit 1; }
 cd "$FRESH"
 [ -e docker/.env ] && { bad "the pristine tree already had docker/.env"; rm -f docker/.env; }
 cp docker/.env.example docker/.env

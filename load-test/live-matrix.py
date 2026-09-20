@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""THE ADVERTISED CONTRACT, TESTED AGAINST REAL PROVIDERS, UNDER A HARD SPEND CEILING.
+"""THE ADVERTISED CONTRACT, TESTED AGAINST REAL PROVIDERS, UNDER A GATEWAY-ACCOUNTED CEILING.
 
 docs/reference/compatibility.md is a launch contract: it says which Chat Completions controls are supported,
 which are refused, and which are tolerated and dropped. Until now it was prose. This checks it.
@@ -13,17 +13,38 @@ TWO PHASES, SEPARATED BY WHAT THEY COST.
             caps, cancellation mid-stream, fallback between arms - run per provider, with the spend tracked from
             the gateway's OWN ledger and a hard ceiling that stops the run rather than overrunning it.
 
-WHAT A PASS MEANS. A CONTRACT case passes when the gateway answers as the document says. A LIVE case passes when
-the vendor's answer arrives intact AND the ledger records it once with a cost. The run writes a client-outcomes
-CSV in the harness's own columns, so the shipped reconciler judges the live cohort by the same rules as a soak.
+WHAT A PASS MEANS. A CONTRACT case passes when the gateway answers as the document says. A LIVE case checks the returned wire behaviour. The run writes client outcomes; this alone does NOT
+establish ledger exactly-once or provider-invoice agreement. Those require a separately retained join.
 
 Keys are read from the environment by the GATEWAY, never by this program: rows carry an `env:NAME` reference and
 the secret stays in the gateway's process. Nothing here prints, logs or stores a key.
 """
-import argparse, json, os, ssl, sys, time, urllib.error, urllib.request
+import argparse, json, math, os, ssl, sys, time, urllib.error, urllib.request
 
 HEADER = ("client_request_id,cohort,phase,replica,started_at_ms,latency_ms,http_status,error_code,"
           "id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars")
+
+
+def read_spend(path, max_age_seconds=15):
+    if not path or time.time() - os.stat(path).st_mtime > max_age_seconds:
+        raise ValueError("spend meter missing or stale")
+    with open(path) as handle:
+        value = float(handle.read().strip())
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("spend meter must be finite and nonnegative")
+    return value
+
+
+def valid_tool_calls(calls):
+    if not isinstance(calls, list) or not calls:
+        return False
+    try:
+        return all(call.get("id") and call.get("type") == "function"
+                   and call["function"]["name"] == "get_weather"
+                   and isinstance(json.loads(call["function"]["arguments"]), dict)
+                   for call in calls)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class Gateway:
@@ -244,8 +265,13 @@ def live_cases(gw, run, provider, model, spend, args):
     tag = provider.replace("_", "-")
 
     def guard():
+        try:
+            spend["usd"] = read_spend(args.spend, args.meter_max_age_seconds)
+        except (OSError, ValueError) as exc:
+            run.record("%s_spend_unverifiable" % tag, "live", False, str(exc))
+            return False
         if spend["usd"] >= run.ceiling:
-            run.record("%s_ceiling_reached" % tag, "live", True,
+            run.record("%s_ceiling_reached" % tag, "live", False,
                        "stopping: ledger spend $%.4f reached the $%.2f ceiling" % (spend["usd"], run.ceiling))
             return False
         return True
@@ -304,7 +330,7 @@ def live_cases(gw, run, provider, model, spend, args):
               "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                              "required": ["city"]}}}]
     st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "tools": tools,
-                                  "tool_choice": "auto", "temperature": 0,
+                                  "tool_choice": "required", "temperature": 0,
                                   "messages": [{"role": "user", "content": "Weather in Helsinki?"}]}, cid)
     if provider == "anthropic":
         ok = st >= 400
@@ -312,6 +338,7 @@ def live_cases(gw, run, provider, model, spend, args):
     else:
         ok = st == 200
         calls = (body.get("choices", [{}])[0].get("message", {}).get("tool_calls") if ok and isinstance(body, dict) else None)
+        ok = ok and valid_tool_calls(calls)
         detail = "forwarded; tool_calls %s" % ("returned" if calls else "not returned by the model") if ok \
             else "status %s %s" % (st, str(body)[:120])
     run.record("%s_tools" % tag, "live", ok, detail, cid=cid, status=st, prompt_chars=20)
@@ -324,7 +351,7 @@ def live_cases(gw, run, provider, model, spend, args):
     if provider != "anthropic":
         cid = run.cid(tag)
         st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "tools": tools,
-                                      "tool_choice": "auto", "temperature": 0, "stream": True,
+                                      "tool_choice": "required", "temperature": 0, "stream": True,
                                       "messages": [{"role": "user", "content": "Weather in Oslo?"}]},
                                      cid, stream=True)
         carrying, whole = 0, 0
@@ -348,9 +375,9 @@ def live_cases(gw, run, provider, model, spend, args):
                             pass
         if carrying == 0:
             detail = "the model returned no tool call on this stream; shape not established"
-            ok2 = True
+            ok2 = False
         else:
-            ok2 = carrying == 1 and whole >= 1
+            ok2 = st == 200 and bool(body.get("done")) and carrying == 1 and whole >= 1
             detail = ("one delta carried a complete arguments object, as documented" if ok2
                       else "%d deltas carried tool_calls, %d with parseable arguments - that is "
                            "PROGRESSIVE, and the document promises an assembled chunk" % (carrying, whole))
@@ -382,18 +409,24 @@ def main():
     p.add_argument("--contract-model", required=True, help="a registered model for the free contract cases")
     p.add_argument("--live", default="", help="provider=model pairs, comma separated")
     p.add_argument("--spend", default="", help="a file the driver refreshes with the ledger's spend in USD")
+    p.add_argument("--meter-max-age-seconds", type=float, default=15)
     args = p.parse_args()
+    if not math.isfinite(args.ceiling_usd) or args.ceiling_usd <= 0 or args.max_tokens <= 0:
+        p.error("a positive finite ceiling and positive output cap are required")
+    if args.live and not args.spend:
+        p.error("live calls require a spend meter")
 
     gw = Gateway(args.gateway, args.key)
     run = Run(args.evidence, args.ceiling_usd)
     spend = {"usd": 0.0}
 
     def refresh_spend():
-        if args.spend and os.path.exists(args.spend):
-            try:
-                spend["usd"] = float(open(args.spend).read().strip() or 0)
-            except ValueError:
-                pass
+        try:
+            spend["usd"] = read_spend(args.spend, args.meter_max_age_seconds)
+            return True
+        except (OSError, ValueError) as exc:
+            run.record("spend_unverifiable", "live", False, str(exc))
+            return False
 
     print("CONTRACT cases (no provider is called):", flush=True)
     contract_cases(gw, run, args.contract_model)
@@ -404,7 +437,8 @@ def main():
             if not pair.strip():
                 continue
             provider, _, model = pair.partition("=")
-            refresh_spend()
+            if not refresh_spend():
+                break
             print(" %s (%s), ledger spend so far $%.4f" % (provider, model, spend["usd"]), flush=True)
             live_cases(gw, run, provider.strip(), model.strip(), spend, args)
         refresh_spend()

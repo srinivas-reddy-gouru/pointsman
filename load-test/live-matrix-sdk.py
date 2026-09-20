@@ -73,7 +73,7 @@ def main():
             if seen >= 1:
                 break
         stream.close()
-        return True, "closed the stream after %d chunk(s) without raising" % seen
+        return seen > 0, "closed the stream after %d chunk(s) without raising" % seen
 
     def tools():
         r = client.chat.completions.create(
@@ -82,11 +82,11 @@ def main():
                 "name": "get_weather", "description": "Get weather",
                 "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                                "required": ["city"]}}}],
-            tool_choice="auto",
+            tool_choice="required",
             messages=[{"role": "user", "content": "Weather in Helsinki?"}])
         calls = r.choices[0].message.tool_calls
         if not calls:
-            return True, "the model answered without calling a tool; pass-through not exercised"
+            return False, "no tool call returned; pass-through not exercised"
         args = calls[0].function.arguments
         try:
             json.loads(args)

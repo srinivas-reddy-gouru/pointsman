@@ -205,7 +205,8 @@ public class ReconcileApplier {
                 case "OWED" -> "retry";
                 default -> "preserved";
             });
-            updates.add(new Object[] {state, status.length() > 200 ? status.substring(0, 200) : status, op.id(), owner});
+            updates.add(new Object[] {op.tag(), op.generation(), state, op.id(), owner,
+                    state, status.length() > 200 ? status.substring(0, 200) : status, op.id(), owner});
             if (state.equals("PRESERVED")) {
                 preservedOps.add(op);
                 String suffix = APPLY_LOG.allow("preserved");
@@ -216,7 +217,18 @@ public class ReconcileApplier {
                 }
             }
         }
-        int[] written = jdbc.batchUpdate("update counter_reservation set apply_state = ?, apply_status = ?, updated_at = now()"
+        // PRESERVED is terminal to the ordinary claim loop. Its durable fence must therefore land in
+        // the SAME statement, not in a later call that a crash can skip forever. Fence the current
+        // trust row, retaining its generation: an old operation is exactly the case where fencing
+        // only op.generation would update nothing. A missing trust row is created FENCED so normal
+        // bootstrap cannot mistake an orphan obligation for a new, unspent tag.
+        int[] written = jdbc.batchUpdate("with fenced_tag as ("
+                + " insert into budget_trust (tag, generation, state)"
+                + " select ?, ?, 'FENCED' where ? = 'PRESERVED' and exists ("
+                + " select 1 from counter_reservation where counter_reservation_id = ?"
+                + " and apply_state = 'APPLYING' and apply_owner = ?)"
+                + " on conflict (tag) do update set state = 'FENCED', updated_at = now() returning tag)"
+                + " update counter_reservation set apply_state = ?, apply_status = ?, updated_at = now()"
                 + " where counter_reservation_id = ? and apply_state = 'APPLYING' and apply_owner = ?", updates);
         int applied = 0;
         int retried = 0;
@@ -236,8 +248,12 @@ public class ReconcileApplier {
         }
         if (trust != null) {
             for (Claimed op : preservedOps) {
-                if (fenced.add(op.tag() + "\u0000" + op.generation())) {
-                    trust.fence(op.tag(), op.generation(), BudgetTrustStore.FenceReason.RECONCILE_PRESERVED);
+                if (fenced.add(op.tag())) {
+                    // Invalidate after commit. Do not write the fence a second time: a later
+                    // attestation could legitimately have changed its generation in the meantime.
+                    trust.invalidate(op.tag());
+                    meters.counter("pointsman.budget.fenced", "reason",
+                            BudgetTrustStore.FenceReason.RECONCILE_PRESERVED.wire()).increment();
                 }
             }
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# THE ADVERTISED COMPATIBILITY MATRIX, RUN AGAINST REAL VENDORS UNDER A HARD SPEND CEILING.
+# THE ADVERTISED COMPATIBILITY MATRIX, RUN AGAINST REAL VENDORS UNDER A GATEWAY-ACCOUNTED SPEND CEILING.
 #
 # docs/reference/compatibility.md promises which Chat Completions controls are supported, refused and
 # tolerated, and README/launch-status name the vendors. Every other harness here runs against WireMock,
@@ -219,10 +219,11 @@ curl -s "$API/providers" "${ADMIN[@]}" | jq '[.[] | {name, enabled, probe_status
 SPEND_FILE="$EVIDENCE/spend-usd"
 pg() { docker compose -f docker-compose.yml -f soak-stores.compose.yml exec -T postgres \
          psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 -c "$1" 2>/dev/null; }
-echo 0 > "$SPEND_FILE"
-PRE=$(pg "select coalesce(sum(cost_usd),0) from usage_events" || echo 0)
-awk -v p="${PRE:-0}" -v c="$CEILING" 'BEGIN{ if (p+0 > c+0) exit 1 }' \
+
+PRE=$(pg "select coalesce(sum(cost_usd),0) from usage_events") || fail "preflight spend is unavailable"
+awk -v p="${PRE:-0}" -v c="$CEILING" 'BEGIN{ if (p+0 >= c+0) exit 1 }' \
   || fail "the ledger already holds \$$PRE, at or above the \$$CEILING ceiling, before the live phase"
+printf "%s\n" "$PRE" > "$SPEND_FILE"
 ( while true; do pg "select coalesce(sum(cost_usd),0) from usage_events" > "$SPEND_FILE.tmp" 2>/dev/null \
     && mv "$SPEND_FILE.tmp" "$SPEND_FILE"; sleep 5; done ) &
 METER=$!
@@ -277,6 +278,10 @@ kill $METER 2>/dev/null || true
 # field in the wrong shape fails here even when the JSON looked fine. Pinned image and a recorded SDK
 # version, because "works with the OpenAI SDK" is a claim about a version, not about a library.
 say "SDK"
+if [ "$RC" != 0 ]; then
+  say "SDK not run: matrix incomplete or failed"
+  SDK_RC=1
+else
 set +e
 docker run --rm --network host -e GATEWAY_URL="http://localhost:$PORT" -e POINTSMAN_KEY="$KEY" \
   -e MODEL="$CONTRACT_MODEL" -e MAX_TOKENS="$LIVE_MAX_TOKENS" \
@@ -285,6 +290,7 @@ docker run --rm --network host -e GATEWAY_URL="http://localhost:$PORT" -e POINTS
   2>&1 | tee "$EVIDENCE/sdk.log"
 SDK_RC=${PIPESTATUS[0]}
 set -e
+fi
 [ "$SDK_RC" = 0 ] || say "  SDK phase reported failures (see sdk.log)"
 
 say "BALANCE AFTER"
@@ -308,14 +314,14 @@ say "CAPTURE"
 pg "copy (select event_id, client_request_id, request_id, model, provider, prompt_tokens, completion_tokens,
                  total_tokens, cost_usd, status, error_type, cache_hit, latency_ms, created_at
           from usage_events order by created_at) to stdout with csv header" \
-  > "$EVIDENCE/usage-events.csv" || true
-SPENT=$(pg "select coalesce(sum(cost_usd),0) from usage_events" || echo 0)
+  > "$EVIDENCE/usage-events.csv" || fail "ledger capture failed; no accounting verdict"
+SPENT=$(pg "select coalesce(sum(cost_usd),0) from usage_events") || fail "final spend unavailable"
 say "LEDGER SPEND \$$SPENT of the \$$CEILING ceiling, $(wc -l < "$EVIDENCE/usage-events.csv") ledger lines"
 awk -v s="${SPENT:-0}" -v c="$CEILING" 'BEGIN{ if (s+0 > c+0) exit 1 }' \
-  || say "WARNING the run ended above its ceiling (\$$SPENT > \$$CEILING) - investigate before repeating"
+  || fail "the run ended above its gateway-accounted ceiling (\$$SPENT > \$$CEILING)"
 
 if [ "$RC" = 0 ] && [ "${SDK_RC:-0}" = 0 ]; then
-  say "TERMINAL PASS every contract, live and SDK case held"
+  say "TERMINAL PASS wire contract, live and SDK cases held; ledger export retained, invoice agreement NOT established"
 else
   say "TERMINAL FAIL matrix rc=$RC sdk rc=${SDK_RC:-0} (see matrix.log, sdk.log)"
 fi
