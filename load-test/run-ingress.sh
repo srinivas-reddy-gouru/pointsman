@@ -85,6 +85,11 @@ firewall_rules() {   # firewall_rules <-I|-D> ; ACCEPT for the one address, DROP
 }
 firewall_state() { iptables -S INPUT | grep -F -- "$RULE_TAG" | tr '\n' ';'; }
 
+# Provenance before traffic: a run from an unidentifiable tree is not evidence (see
+# provenance-guard.sh). This refuses rather than warns, and writes what it verified into the run.
+. "$(dirname "$0")/provenance-guard.sh"
+provenance_guard "$(cd "$(dirname "$0")/.." && pwd)" "$EVIDENCE" || exit 2
+
 if [ "$MODE" = up ]; then
   : "${INGRESS_ALLOW_IP:?set INGRESS_ALLOW_IP to the ONE address allowed to reach the TLS ports}"
   [ ! -e "$STATE" ] || { echo "run state already exists; choose a fresh evidence directory" >&2; exit 2; }

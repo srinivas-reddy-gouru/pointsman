@@ -28,6 +28,12 @@ EVIDENCE=${EVIDENCE_DIR:-/srv/pointsman-testing/evidence/live-matrix-$STAMP}
 SECRETS_FILE=${SECRETS_FILE:-/srv/pointsman-testing/secrets/providers.env}
 CEILING=${CEILING_USD:-5.00}
 LIVE_MAX_TOKENS=${LIVE_MAX_TOKENS:-64}
+# The tool cases are budgeted and asked separately, and both values are recorded with the run.
+# 64 tokens is too few for a reasoning model to emit a tool call, and tool_choice "required" is
+# refused outright by vendors with thinking enabled, so a tool result is only meaningful beside
+# the profile that produced it.
+TOOL_MAX_TOKENS=${TOOL_MAX_TOKENS:-256}
+TOOL_CHOICE=${TOOL_CHOICE:-auto}
 PORT=8080
 ADMIN_USER=liveadmin
 ADMIN_PASS=livepass123
@@ -84,6 +90,11 @@ GROK_MODEL=${GROK_MODEL:-grok-4.5}
 # invoice reconciliation. A discrepancy remains a finding, not a certified billing result.
 
 # ---- stores -----------------------------------------------------------------------------------
+# Provenance before traffic: a run from an unidentifiable tree is not evidence (see
+# provenance-guard.sh). This refuses rather than warns, and writes what it verified into the run.
+. "$(dirname "$0")/provenance-guard.sh"
+provenance_guard "$(cd "$(dirname "$0")/.." && pwd)" "$EVIDENCE" || exit 2
+
 say "STORES"
 docker compose -f docker-compose.yml -f soak-stores.compose.yml up -d postgres redis redis-counter \
   > "$EVIDENCE/infra-up.log" 2>&1 || fail "stores did not come up (see infra-up.log)"
@@ -297,11 +308,12 @@ for v in deepseek kimi; do
 done
 
 FIRST=${ONBOARDED%%,*}; CONTRACT_MODEL=${FIRST#*=}
-say "MATRIX ceiling=\$$CEILING max_tokens=$LIVE_MAX_TOKENS vendors=${ONBOARDED%,}"
+say "MATRIX ceiling=\$$CEILING max_tokens=$LIVE_MAX_TOKENS tool_choice=$TOOL_CHOICE tool_max_tokens=$TOOL_MAX_TOKENS vendors=${ONBOARDED%,}"
 set +e
 python3 live-matrix.py \
   --gateway "http://localhost:$PORT" --key "$KEY" --evidence "$EVIDENCE" \
   --ceiling-usd "$CEILING" --max-tokens "$LIVE_MAX_TOKENS" \
+  --tool-max-tokens "$TOOL_MAX_TOKENS" --tool-choice "$TOOL_CHOICE" \
   --contract-model "$CONTRACT_MODEL" \
   --live "${ONBOARDED%,}" --spend "$SPEND_FILE" 2>&1 | tee "$EVIDENCE/matrix.log"
 RC=${PIPESTATUS[0]}
@@ -321,6 +333,7 @@ else
 set +e
 docker run --rm --network host -e GATEWAY_URL="http://localhost:$PORT" -e POINTSMAN_KEY="$KEY" \
   -e MODEL="$CONTRACT_MODEL" -e MAX_TOKENS="$LIVE_MAX_TOKENS" \
+  -e TOOL_MAX_TOKENS="$TOOL_MAX_TOKENS" -e TOOL_CHOICE="$TOOL_CHOICE" \
   -v "$(pwd)/live-matrix-sdk.py:/work/live-matrix-sdk.py:ro" -w /work \
   python:3.12-slim sh -c 'pip install --quiet --disable-pip-version-check openai && python3 live-matrix-sdk.py' \
   2>&1 | tee "$EVIDENCE/sdk.log"

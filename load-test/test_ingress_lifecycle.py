@@ -47,8 +47,15 @@ class LifecycleTest(unittest.TestCase):
         self.root=Path(self.tmp.name); self.tree=self.root/'load-test'; self.tree.mkdir()
         self.bin=self.root/'bin'; self.bin.mkdir()
         self.evidence=self.root/'evidence'; self.evidence.mkdir()
-        for name in ('run-ingress.sh','ingress-verdict.py'):
+        for name in ('run-ingress.sh','ingress-verdict.py','provenance-guard.sh'):
             shutil.copy(Path(__file__).with_name(name),self.tree/name)
+        # The runner now refuses to start traffic from a tree that cannot identify itself, so the
+        # staged tree is a real commit rather than loose files. That is the condition under test
+        # everywhere else; weakening it here would test a runner nobody deploys.
+        subprocess.run(['git','init','-q',str(self.root)],check=True)
+        subprocess.run(['git','-C',str(self.root),'add','-A'],check=True)
+        subprocess.run(['git','-C',str(self.root),'-c','user.email=t@t','-c','user.name=t',
+                        '-c','commit.gpgsign=false','commit','-qm','staged'],check=True)
         for name in ('docker','iptables','curl','openssl','flock','sleep'):
             path=self.bin/name; path.write_text(STUB); path.chmod(0o755)
         for name in ('run-gateways.sh','stop-gateways.sh'):

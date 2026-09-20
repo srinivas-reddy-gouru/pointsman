@@ -118,6 +118,9 @@ class Run:
     def __init__(self, evidence, ceiling):
         self.rows, self.results = [], []
         self.evidence, self.ceiling = evidence, ceiling
+        # What the tool cases were actually asked with. A tool result means nothing without it:
+        # the same vendor passes with auto and is refused outright with required.
+        self.tool_profile = {}
         self.n = 0
         os.makedirs(evidence, exist_ok=True)
 
@@ -144,7 +147,8 @@ class Run:
             for r in self.rows:
                 f.write(r + "\n")
         with open(os.path.join(self.evidence, "live-matrix.json"), "w") as f:
-            json.dump({"results": self.results, "ceiling_usd": self.ceiling}, f, indent=2)
+            json.dump({"results": self.results, "ceiling_usd": self.ceiling,
+                       "tool_profile": self.tool_profile}, f, indent=2)
 
 
 def contract_cases(gw, run, model):
@@ -209,19 +213,33 @@ def contract_cases(gw, run, model):
     # has a member". So a 400 here would have been the bug, and the passing assertion was the wrong
     # one. Both cases therefore assert the default and RECORD which model served, because "resolved
     # to something in the allow set" is the promise and the served model is the evidence for it.
-    cid = run.cid("accept")
-    st, _, body, got = gw.chat(dict(base, max_tokens=8, model="model-that-does-not-exist"), cid)
-    served = body.get("model") if st == 200 and isinstance(body, dict) else None
-    run.record("unknown_model_falls_back_to_an_allowed_model", "contract", st == 200 and bool(served),
-               "200, served by %s" % served if served else "status %s / %s (default policy is fallback-to-allowed)" % (st, got),
-               cid=cid, status=st, prompt_chars=5)
+    # The promise is MEMBERSHIP, so membership is what is checked. Asking only "did a model name
+    # come back" passes a gateway that resolved to something nobody granted, which is the failure
+    # worth catching here: silent substitution outside the permitted set. The allow set is read
+    # from the gateway's own /v1/models, which is what the key is entitled to.
+    _, listing = gw.get("/v1/models")
+    allowed = {m.get("id") for m in (listing or {}).get("data", [])} if isinstance(listing, dict) else set()
 
-    cid = run.cid("accept")
-    st, _, body, got = gw.chat({"messages": [{"role": "user", "content": "hello"}], "max_tokens": 8}, cid)
-    served = body.get("model") if st == 200 and isinstance(body, dict) else None
-    run.record("omitted_model_falls_back_to_an_allowed_model", "contract", st == 200 and bool(served),
-               "200, served by %s" % served if served else "status %s / %s (default policy is fallback-to-allowed)" % (st, got),
-               cid=cid, status=st, prompt_chars=5)
+    def falls_back(name, body_in):
+        cid = run.cid("accept")
+        st, _, body, got = gw.chat(body_in, cid)
+        served = body.get("model") if st == 200 and isinstance(body, dict) else None
+        member = bool(served) and served in allowed
+        if not allowed:
+            detail = "could not read the allow set from /v1/models, so membership is unverifiable"
+        elif member:
+            detail = "200, served by %s, which is in the allow set" % served
+        elif served:
+            detail = ("200 but served by %s, which is NOT in the allow set %s - resolution "
+                      "substituted a model nobody granted" % (served, sorted(allowed)))
+        else:
+            detail = "status %s / %s (the shipped policy is fallback-to-allowed)" % (st, got)
+        run.record(name, "contract", member, detail, cid=cid, status=st, prompt_chars=5)
+
+    falls_back("unknown_model_falls_back_to_an_allowed_model",
+               dict(base, max_tokens=8, model="model-that-does-not-exist"))
+    falls_back("omitted_model_falls_back_to_an_allowed_model",
+               {"messages": [{"role": "user", "content": "hello"}], "max_tokens": 8})
 
     # NEGATIVE CONTROLS. These must NOT be refused: the same cap under both names, and the
     # controls the document says are tolerated and dropped. A gateway that refuses everything
@@ -350,9 +368,10 @@ def live_cases(gw, run, provider, model, spend, args):
     # The assertion is not weakened: the vendor must still return a well-formed tool call, which is
     # the thing being tested. What changed is the mechanism used to ask for one, which two of the
     # five vendors reject outright.
-    tool_cap = max(args.max_tokens, 256)
+    tool_cap = args.tool_max_tokens
+    tool_choice = args.tool_choice
     st, hd, body, code = gw.chat({"model": model, "max_tokens": tool_cap, "tools": tools,
-                                  "tool_choice": "auto", "temperature": 0,
+                                  "tool_choice": tool_choice, "temperature": 0,
                                   "messages": [{"role": "user", "content": "Weather in Helsinki?"}]}, cid)
     if provider == "anthropic":
         ok = st == 400 and code == "no_capable_model_allowed"
@@ -373,9 +392,13 @@ def live_cases(gw, run, provider, model, spend, args):
     if provider != "anthropic":
         cid = run.cid(tag)
         st, hd, body, code = gw.chat({"model": model, "max_tokens": tool_cap, "tools": tools,
-                                      "tool_choice": "auto", "temperature": 0, "stream": True,
+                                      "tool_choice": tool_choice, "temperature": 0, "stream": True,
                                       "messages": [{"role": "user", "content": "Weather in Oslo?"}]},
                                      cid, stream=True)
+        # Structure, not just parseable arguments. The non-streaming case validates through
+        # valid_tool_calls; this one only parsed the arguments string, so a delta carrying a call
+        # with no function name, no id, or the wrong type counted as complete. A client cannot
+        # dispatch any of those, so they are not tool calls. Same rule, both paths.
         carrying, whole = 0, 0
         if st == 200 and isinstance(body, dict):
             for raw in body.get("events", []):
@@ -387,14 +410,8 @@ def live_cases(gw, run, provider, model, spend, args):
                 if not calls:
                     continue
                 carrying += 1
-                for c in calls:
-                    a = (c.get("function") or {}).get("arguments")
-                    if a:
-                        try:
-                            json.loads(a)
-                            whole += 1
-                        except ValueError:
-                            pass
+                if valid_tool_calls(calls):
+                    whole += 1
         if carrying == 0:
             detail = "the model returned no tool call on this stream; shape not established"
             ok2 = False
@@ -428,6 +445,14 @@ def main():
     p.add_argument("--evidence", required=True)
     p.add_argument("--ceiling-usd", type=float, default=5.0)
     p.add_argument("--max-tokens", type=int, default=64)
+    # The tool cases carry their own budget and their own tool_choice, stated rather than derived.
+    # 64 tokens is too few for a reasoning model to emit a tool call - it stops on length first -
+    # and tool_choice "required" is rejected outright by vendors with thinking enabled, so neither
+    # value can be inherited from the general case without excluding vendors for the wrong reason.
+    p.add_argument("--tool-max-tokens", type=int, default=256,
+                   help="output cap for the tool cases only (default 256)")
+    p.add_argument("--tool-choice", default="auto", choices=["auto", "required", "none"],
+                   help="the tool_choice sent by the tool cases (default auto, the portable value)")
     p.add_argument("--contract-model", required=True, help="a registered model for contract cases, including paid positive controls")
     p.add_argument("--live", default="", help="provider=model pairs, comma separated")
     p.add_argument("--spend", default="", help="a file the driver refreshes with the ledger's spend in USD")

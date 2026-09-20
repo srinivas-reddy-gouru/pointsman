@@ -37,8 +37,15 @@ def main():
     base = os.environ["GATEWAY_URL"].rstrip("/") + "/v1"
     model = os.environ["MODEL"]
     cap = int(os.environ.get("MAX_TOKENS", "64"))
+    # Tool cases get their own, larger cap and their own tool_choice, both explicit. A 64-token
+    # cap is too small for a reasoning model to emit a tool call - it stops on length first - and
+    # tool_choice "required" is rejected outright by vendors with thinking enabled.
+    tool_cap = int(os.environ.get("TOOL_MAX_TOKENS", "256"))
+    tool_choice = os.environ.get("TOOL_CHOICE", "auto")
     client = openai.OpenAI(base_url=base, api_key=os.environ["POINTSMAN_KEY"], max_retries=0, timeout=120)
     print("openai SDK %s against %s, model %s" % (openai.__version__, base, model), flush=True)
+    print("  tool profile: tool_choice=%s tool_max_tokens=%d (general cap %d)"
+          % (tool_choice, tool_cap, cap), flush=True)
 
     def nonstreaming():
         r = client.chat.completions.create(
@@ -77,12 +84,12 @@ def main():
 
     def tools():
         r = client.chat.completions.create(
-            model=model, max_tokens=cap, temperature=0,
+            model=model, max_tokens=tool_cap, temperature=0,
             tools=[{"type": "function", "function": {
                 "name": "get_weather", "description": "Get weather",
                 "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                                "required": ["city"]}}}],
-            tool_choice="required",
+            tool_choice=tool_choice,
             messages=[{"role": "user", "content": "Weather in Helsinki?"}])
         calls = r.choices[0].message.tool_calls
         if not calls:
@@ -112,10 +119,16 @@ def main():
         # reject. The shipped default is fallback-to-allowed - "never 400 while E(r) has a
         # member" - so the SDK should receive an ordinary completion served by a model from the
         # allow set, and the served name is the evidence that resolution did its job.
+        allowed = {m.id for m in client.models.list().data}
         r = client.chat.completions.create(
             model="model-that-does-not-exist", max_tokens=cap, temperature=0,
             messages=[{"role": "user", "content": "hello"}])
-        return bool(r.model and r.choices), "resolved and served by %s" % r.model
+        if not allowed:
+            return False, "could not read the allow set, so membership is unverifiable"
+        if r.model in allowed:
+            return True, "resolved and served by %s, which is in the allow set" % r.model
+        return False, ("served by %s, which is NOT in the allow set %s - resolution substituted "
+                       "a model nobody granted" % (r.model, sorted(allowed)))
 
     def models_list():
         ids = [m.id for m in client.models.list().data]
