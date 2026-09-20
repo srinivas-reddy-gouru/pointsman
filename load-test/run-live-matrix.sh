@@ -116,16 +116,27 @@ set -a; . "$SECRETS_FILE"; set +a
 env POSTGRES_PORT=5434 REDIS_CACHE_PORT=6380 REDIS_COUNTER_PORT=6381 \
     POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASS" \
     POINTSMAN_AUTH_PEPPER=live-matrix-pepper-not-a-secret \
-    POINTSMAN_KEY_ENVIRONMENT=live-matrix \
+    POINTSMAN_KEY_ENVIRONMENT=livematrix \
     POINTSMAN_CACHE_EMBEDDER=hashing \
     POINTSMAN_CACHE_ENABLED=false \
     SERVER_PORT=$PORT \
     "${JAVA_HOME:-$(dirname "$(dirname "$(command -v java)")")}/bin/java" \
       -Xmx1g -Xms512m -jar "$JAR" > out/gateway-$PORT.log 2>&1 &
 echo $! > .live-matrix-pid
+GW_PID=$(cat .live-matrix-pid)
 for i in $(seq 1 90); do
   curl -sf "http://localhost:$PORT/actuator/health" 2>/dev/null | grep -q UP && break
-  [ "$i" = 90 ] && fail "gateway did not become healthy (see gateway.log)"
+  # Fail FAST when the JVM has already exited. Polling a dead process for three minutes and then
+  # reporting a timeout describes the symptom and hides the cause; a refused boot says why in its
+  # log within seconds, so say that instead.
+  if ! kill -0 "$GW_PID" 2>/dev/null; then
+    cp out/gateway-$PORT.log "$EVIDENCE/gateway.log" 2>/dev/null || true
+    say "the gateway exited during startup. What it said:"
+    grep -iE "IllegalState|IllegalArgument|Caused by|REFUSED|must be" out/gateway-$PORT.log \
+      | tail -4 | sed 's/^/    /' | tee -a "$EVIDENCE/status"
+    fail "gateway refused to start (see gateway.log)"
+  fi
+  [ "$i" = 90 ] && fail "gateway did not become healthy within 180s (see gateway.log)"
   sleep 2
 done
 say "gateway UP on :$PORT"
