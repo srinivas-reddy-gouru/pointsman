@@ -80,7 +80,9 @@ say "BUILD"
   ./mvnw -q -DskipTests -Djar.forceCreation=true clean package) > "$EVIDENCE/build.log" 2>&1 \
   || fail "gateway build failed (see build.log)"
 JAR=$(ls ../gateway/target/gateway-*.jar | grep -v sources | head -1)
-say "jar $JAR  commit $(git -C .. rev-parse --short HEAD)$(git -C .. status --porcelain | grep -q . && echo ' +uncommitted')"
+# Provenance: from git when the tree has it, else from the PROVENANCE file an rsync'd tree carries.
+SRC=$(git -C .. rev-parse --short HEAD 2>/dev/null || sed -n 1p ../PROVENANCE.txt 2>/dev/null || echo unknown)
+say "jar $JAR  source $SRC"
 
 # ---- one gateway, real vendors ----------------------------------------------------------------
 # Note what is NOT overridden: no OPENAI_BASE_URL, no SPRING_AI_ANTHROPIC_BASE_URL. The other harnesses
