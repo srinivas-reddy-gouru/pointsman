@@ -215,7 +215,7 @@ say "ONBOARD"
 onboard openai \
   "{\"name\":\"openai\",\"adapter_type\":\"openai\",\"timeout_ms\":60000,\"enabled\":false}" \
   "{\"name\":\"openai\",\"adapter_type\":\"openai\",\"timeout_ms\":60000,\"enabled\":true}" \
-  "{\"provider_name\":\"openai\",\"model_id\":\"$OPENAI_MODEL\",\"context_window\":128000,\"input_per1k\":0.00015,\"output_per1k\":0.0006,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"openai\",\"model_id\":\"$OPENAI_MODEL\",\"context_window\":128000,\"input_per1k\":0.00015,\"output_per1k\":0.0006,\"enabled\":true,\"capabilities\":{\"features\":[\"TOOLS\"]}}" \
   "$OPENAI_MODEL"
 
 onboard anthropic \
@@ -227,19 +227,19 @@ onboard anthropic \
 onboard deepseek \
   '{"name":"deepseek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com","credential_ref":"env:DEEPSEEK_API_KEY","quirks":{"reasoningField":"reasoning_content"},"timeout_ms":60000,"enabled":false}' \
   '{"name":"deepseek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com","credential_ref":"env:DEEPSEEK_API_KEY","quirks":{"reasoningField":"reasoning_content"},"timeout_ms":60000,"enabled":true}' \
-  "{\"provider_name\":\"deepseek\",\"model_id\":\"$DEEPSEEK_MODEL\",\"context_window\":128000,\"input_per1k\":0.0003,\"output_per1k\":0.0012,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"deepseek\",\"model_id\":\"$DEEPSEEK_MODEL\",\"context_window\":128000,\"input_per1k\":0.0003,\"output_per1k\":0.0012,\"enabled\":true,\"capabilities\":{\"features\":[\"TOOLS\"]}}" \
   "$DEEPSEEK_MODEL"
 
 onboard kimi \
   '{"name":"kimi","adapter_type":"openai_compatible","base_url":"https://api.moonshot.ai","credential_ref":"env:MOONSHOT_API_KEY","quirks":{"reasoningField":"reasoning_content","streamUsage":"stream_options","temperatureClamp":[1.0,1.0]},"timeout_ms":60000,"enabled":false}' \
   '{"name":"kimi","adapter_type":"openai_compatible","base_url":"https://api.moonshot.ai","credential_ref":"env:MOONSHOT_API_KEY","quirks":{"reasoningField":"reasoning_content","streamUsage":"stream_options","temperatureClamp":[1.0,1.0]},"timeout_ms":60000,"enabled":true}' \
-  "{\"provider_name\":\"kimi\",\"model_id\":\"$KIMI_MODEL\",\"context_window\":200000,\"input_per1k\":0.0006,\"output_per1k\":0.0025,\"cache_read_per1k\":0.00015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"kimi\",\"model_id\":\"$KIMI_MODEL\",\"context_window\":200000,\"input_per1k\":0.0006,\"output_per1k\":0.0025,\"cache_read_per1k\":0.00015,\"enabled\":true,\"capabilities\":{\"features\":[\"TOOLS\"]}}" \
   "$KIMI_MODEL"
 
 onboard grok \
   '{"name":"grok","adapter_type":"openai_compatible","base_url":"https://api.x.ai","credential_ref":"env:XAI_API_KEY","quirks":{"reasoningTokens":"excluded_from_completion","streamUsage":"stream_options"},"timeout_ms":60000,"enabled":false}' \
   '{"name":"grok","adapter_type":"openai_compatible","base_url":"https://api.x.ai","credential_ref":"env:XAI_API_KEY","quirks":{"reasoningTokens":"excluded_from_completion","streamUsage":"stream_options"},"timeout_ms":60000,"enabled":true}' \
-  "{\"provider_name\":\"grok\",\"model_id\":\"$GROK_MODEL\",\"context_window\":256000,\"input_per1k\":0.003,\"output_per1k\":0.015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "{\"provider_name\":\"grok\",\"model_id\":\"$GROK_MODEL\",\"context_window\":256000,\"input_per1k\":0.003,\"output_per1k\":0.015,\"enabled\":true,\"capabilities\":{\"features\":[\"TOOLS\"]}}" \
   "$GROK_MODEL"
 
 curl -s "$API/providers" "${ADMIN[@]}" | jq '[.[] | {name, enabled, probe_status}]' > "$EVIDENCE/catalogue.json"
