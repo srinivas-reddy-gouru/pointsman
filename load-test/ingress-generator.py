@@ -78,10 +78,18 @@ class Outcome:
             self.chunks, "yes" if self.done else "no", "yes" if self.cancelled else "no", self.prompt_chars)
 
 
+class ConnectionFailure(Exception):
+    """A pre-HTTP failure, with TCP and TLS establishment kept distinguishable."""
+    def __init__(self, phase, original, local_address=None, peer_address=None):
+        super().__init__(str(original))
+        self.phase, self.original = phase, original
+        self.local_address, self.peer_address = local_address, peer_address
+
+
 class Endpoint:
     """One TLS target and its connection pool. HTTP/1.1 with keep-alive: one request per connection at a time."""
 
-    def __init__(self, url, letter, max_conn):
+    def __init__(self, url, letter, max_conn, connect_timeout=30.0):
         u = urlparse(url)
         self.host, self.port, self.letter = u.hostname, u.port or 443, letter
         self.ctx = ssl.create_default_context()
@@ -93,6 +101,7 @@ class Endpoint:
         self.idle = []
         self.open_count = 0
         self.max_conn = max_conn
+        self.connect_timeout = connect_timeout
         self.saturated = 0
         self.handshakes = 0
 
@@ -106,13 +115,30 @@ class Endpoint:
             self.saturated += 1
             return None
         self.open_count += 1
+        phase, writer = 'tcp', None
+        local_address = peer_address = None
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port, ssl=self.ctx), timeout=30)
+            # One shared deadline, not a fresh timeout for each stage. No HTTP bytes are
+            # written until TLS has completed; splitting the stages is diagnostic only.
+            async with asyncio.timeout(self.connect_timeout):
+                reader, writer = await asyncio.open_connection(self.host, self.port)
+                local_address = writer.get_extra_info('sockname')
+                peer_address = writer.get_extra_info('peername')
+                phase = 'tls'
+                await writer.start_tls(self.ctx, server_hostname=self.host)
+                if writer.get_extra_info('ssl_object') is None:
+                    raise ConnectionError("TLS transport closed before handshake completed")
             self.handshakes += 1
             return reader, writer
-        except BaseException:
+        except BaseException as exc:
             self.open_count -= 1
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:
+                    pass   # retain the original failure/cancellation and return pool capacity
+            if isinstance(exc, Exception):
+                raise ConnectionFailure(phase, exc, local_address, peer_address) from exc
             raise
 
     def release(self, reader, writer, reusable):
@@ -212,8 +238,12 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
         out.update(status=-1, error="connect_failed", latency_ms=int((time.time() - started) * 1000))
         # This is before request bytes are written. Preserve transport evidence separately
         # from the verdict; never silently retry or turn a failed connection into a success.
-        out['diagnostic'] = dict(stage='connect', exception_type=type(e).__name__,
-                                 exception_message=str(e)[:1024], errno=getattr(e, 'errno', None))
+        original = e.original if isinstance(e, ConnectionFailure) else e
+        out['diagnostic'] = dict(stage='connect', exception_type=type(original).__name__,
+                                 exception_message=str(original)[:1024], errno=getattr(original, 'errno', None))
+        if isinstance(e, ConnectionFailure):
+            out['diagnostic'].update(connection_phase=e.phase, local_address=e.local_address,
+                                     peer_address=e.peer_address)
         return Outcome(**out), "network"
     if got is None:
         out.update(error="generator_saturated", latency_ms=int((time.time() - started) * 1000))
@@ -352,6 +382,8 @@ async def main():
     p.add_argument("--recovery", type=int, default=180)
     p.add_argument("--max-conn", type=int, default=400)
     p.add_argument("--timeout", type=float, default=60.0)
+    p.add_argument("--connect-timeout-seconds", type=float, default=30.0,
+                   help="one shared deadline for TCP plus TLS establishment; no retry")
     p.add_argument("--slow-pause-ms", type=int, default=100)
     p.add_argument("--sync-abort-ms", type=int, default=100)
     p.add_argument("--large-words", type=int, default=1200)
@@ -365,9 +397,11 @@ async def main():
         raise SystemExit("unknown or negative cohort share")
     if sum(cfg.shares.values()) != 100:
         raise SystemExit("mix shares sum to %d, not 100" % sum(cfg.shares.values()))
-    if min(cfg.rate, cfg.timeout, cfg.overload_multiple, cfg.p99_ms,
+    if min(cfg.rate, cfg.timeout, cfg.connect_timeout_seconds, cfg.overload_multiple, cfg.p99_ms,
            cfg.slow_p99_ms, cfg.max_lag_p99_ms) <= 0 or cfg.max_conn < 2:
         raise SystemExit("rates, deadlines, bounds and connection capacity must be positive")
+    if cfg.connect_timeout_seconds > cfg.timeout:
+        raise SystemExit("connection deadline cannot exceed the whole-request deadline")
     if min(cfg.warmup, cfg.measured, cfg.overload, cfg.recovery, cfg.slow_pause_ms,
            cfg.sync_abort_ms, cfg.large_words) < 0:
         raise SystemExit("durations and sizes must be nonnegative")
@@ -386,7 +420,7 @@ async def main():
     for letter in ("A", "B"):
         urls = [u.strip() for u in env["INGRESS_" + letter].split(",") if u.strip()]
         per = max(1, cfg.max_conn // (2 * len(urls)))
-        eps.extend(Endpoint(u, letter, per) for u in urls)
+        eps.extend(Endpoint(u, letter, per, cfg.connect_timeout_seconds) for u in urls)
     os.makedirs(cfg.evidence, exist_ok=True)
     outcomes_path = os.path.join(cfg.evidence, "client-outcomes.csv")
     phases_path = os.path.join(cfg.evidence, "ingress-phases.csv")
@@ -434,7 +468,7 @@ async def main():
     with open(os.path.join(cfg.evidence, "ingress-profile.json"), "w") as f:
         json.dump({"plan": plan, "shares": cfg.shares, "p99_ms": cfg.p99_ms,
                    "slow_p99_ms": cfg.slow_p99_ms, "max_lag_p99_ms": cfg.max_lag_p99_ms,
-                   "timeout_seconds": cfg.timeout,
+                   "timeout_seconds": cfg.timeout, "connect_timeout_seconds": cfg.connect_timeout_seconds,
                    "replica_column": "client target group; balanced ingress does not identify the serving replica",
                    "tls": "self-signed, certificate verification disabled; HTTP/1.1"}, f, indent=2)
     offered = {}

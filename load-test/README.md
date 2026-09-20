@@ -39,6 +39,22 @@ the overhead scenario additionally tracks the population of scheduled offers.
 The churn rebuild probe alternates between both gateway instances and requests `no-cache`,
 so its provider marker proves a rebuilt client served rather than a response-cache replay.
 
+## Direct ingress connection diagnostics
+
+`ingress-generator.py` records TCP and TLS establishment separately when a connection
+fails before any HTTP bytes are sent. `--connect-timeout-seconds` defaults to 30 and
+bounds **both stages together**; it must not exceed the whole-request `--timeout`
+(default 60 seconds). It does not add retries or change the traffic pass thresholds.
+The JSONL diagnostic includes `connection_phase`, the original exception type/message
+and, when TCP connected, the local and peer socket addresses. A partial transport is
+closed and its pool slot returned on failure or cancellation. The generator requires
+an active TLS transport before it can send an HTTP request.
+
+These are generator observations, not proof that a failed request reached nginx or
+the gateway. Correlate them with the retained access logs and a bounded server-side
+capture when diagnosing the public path. A pre-HTTP failure still fails the strict
+traffic gate; it cannot be silently retried or counted as a successful gateway request.
+
 ## What scenario 1 measures and asserts
 
 - **Latency** p50/p99/p99.9 from an **open-loop** fixed-arrival-rate generator (ticks fire on

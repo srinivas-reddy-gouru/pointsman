@@ -3,11 +3,12 @@ import asyncio
 import csv
 import importlib.util
 import json
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 def module(name):
@@ -179,6 +180,90 @@ class RequestBoundaryTest(unittest.IsolatedAsyncioTestCase):
         row, kind = await generator.one_request(ep, 'syn', 1, 'measured', 'id', 'key', 'model', cfg, 0)
         self.assertEqual('saturated', kind)
         self.assertEqual('id', row.cid)
+
+
+class ConnectionStageTest(unittest.IsolatedAsyncioTestCase):
+    def writer(self, **kwargs):
+        return SimpleNamespace(start_tls=AsyncMock(**kwargs), close=Mock(), is_closing=lambda: False,
+                               get_extra_info=lambda k: ('127.0.0.1', 12345) if k == 'sockname'
+                               else ('192.0.2.1', 8443))
+
+    async def test_tcp_failure_is_attributed_without_losing_pool_capacity(self):
+        ep = generator.Endpoint('https://example.invalid:8443', 'A', 1)
+        with patch.object(asyncio, 'open_connection', AsyncMock(side_effect=ConnectionRefusedError(111, 'refused'))):
+            with self.assertRaises(Exception) as ctx:
+                await ep.acquire()
+        self.assertEqual('tcp', getattr(ctx.exception, 'phase', None))
+        self.assertEqual(0, ep.open_count)
+
+    async def test_tls_failure_retains_socket_endpoint_and_closes_partial_connection(self):
+        ep = generator.Endpoint('https://example.invalid:8443', 'A', 1)
+        writer = self.writer(side_effect=ssl.SSLError('handshake failed'))
+        with patch.object(asyncio, 'open_connection', AsyncMock(return_value=(object(), writer))):
+            with self.assertRaises(Exception) as ctx:
+                await ep.acquire()
+        self.assertEqual('tls', getattr(ctx.exception, 'phase', None))
+        self.assertEqual(('127.0.0.1', 12345), ctx.exception.local_address)
+        writer.close.assert_called_once()
+        self.assertEqual(0, ep.open_count)
+
+    async def test_successful_tls_connection_is_reused_without_another_handshake(self):
+        ep = generator.Endpoint('https://example.invalid:8443', 'A', 1)
+        reader, writer = object(), self.writer()
+        opened = AsyncMock(return_value=(reader, writer))
+        with patch.object(asyncio, 'open_connection', opened):
+            self.assertEqual((reader, writer), await ep.acquire())
+            ep.release(reader, writer, True)
+            self.assertEqual((reader, writer), await ep.acquire())
+        writer.start_tls.assert_awaited_once_with(ep.ctx, server_hostname=ep.host)
+        opened.assert_awaited_once_with(ep.host, ep.port)
+        self.assertEqual(1, ep.handshakes)
+        self.assertEqual(1, ep.open_count)
+
+    async def test_missing_tls_transport_cannot_be_returned_as_a_connection(self):
+        ep = generator.Endpoint('https://example.invalid:8443', 'A', 1)
+        writer = self.writer()
+        writer.get_extra_info = lambda k: None if k == 'ssl_object' else ('127.0.0.1', 12345)
+        with patch.object(asyncio, 'open_connection', AsyncMock(return_value=(object(), writer))):
+            with self.assertRaises(Exception) as ctx:
+                await ep.acquire()
+        self.assertEqual('tls', getattr(ctx.exception, 'phase', None))
+        writer.close.assert_called_once()
+        self.assertEqual(0, ep.open_count)
+
+    async def test_connection_deadline_also_bounds_tls(self):
+        ep = generator.Endpoint('https://example.invalid:8443', 'A', 1)
+        ep.connect_timeout = .01
+        async def stalled(*args, **kwargs):
+            await asyncio.Event().wait()
+        writer = self.writer(side_effect=stalled)
+        with patch.object(asyncio, 'open_connection', AsyncMock(return_value=(object(), writer))):
+            with self.assertRaises(Exception) as ctx:
+                await ep.acquire()
+        self.assertEqual('tls', getattr(ctx.exception, 'phase', None))
+        self.assertIsInstance(ctx.exception.original, TimeoutError)
+        writer.close.assert_called_once()
+        self.assertEqual(0, ep.open_count)
+
+    async def test_cancellation_during_tls_closes_the_partial_connection(self):
+        ep = generator.Endpoint('https://example.invalid:8443', 'A', 1)
+        entered = asyncio.Event()
+        async def stalled(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+        writer = self.writer(side_effect=stalled)
+        with patch.object(asyncio, 'open_connection', AsyncMock(return_value=(object(), writer))):
+            task = asyncio.create_task(ep.acquire())
+            try:
+                await asyncio.wait_for(entered.wait(), .5)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        writer.close.assert_called_once()
+        self.assertEqual(0, ep.open_count)
 
 
 if __name__ == '__main__':
