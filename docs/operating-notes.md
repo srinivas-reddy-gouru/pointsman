@@ -4,20 +4,19 @@
 > for every piece of state, whether it is shared and correct, per-instance by design, or
 > single-instance by invariant.
 
-## Upgrading across the rename (one-time, breaking)
+## Historical pre-release rename
 
-**`docker compose down -v` before the first boot on this version.** The Postgres database, user
-and password were all literally named `illg` and are now `pointsman`. An existing
-`postgres_data` volume still contains a database named `illg`, so the gateway connects to one
-that does not exist and refuses to start. The volume must go.
+An early, breaking rename changed the database/user names from `illg` to `pointsman`,
+configuration prefixes from `ILLG_*` / `illg.*` to `POINTSMAN_*` / `pointsman.*`, and
+issued-key prefixes to `pointsman_<env>_`. At that time there were no deployments and
+disposable development volumes were recreated.
 
-Everything else in that break is deliberate and has no shim: `ILLG_*` environment variables are
-now `POINTSMAN_*`, the `illg.*` property namespace is `pointsman.*`, and issued keys carry a
-`pointsman_<env>_` prefix, so **every key ever issued is void** — reissue them. There were no
-deployments when this landed, which is why it is a clean break rather than a migration.
-
-Two behaviours an operator meets on first boot or first outage, salvaged from the pre-launch
-README when it was replaced. Neither is discoverable from configuration reference alone.
+That historical reset is **not an upgrade procedure for a populated deployment**.
+Do not delete database, counter or journal volumes to make a newer gateway start.
+Preserve a backup, keep the pepper and journals, rehearse migrations on a restored
+copy, and verify database naming and issued-key compatibility before switching traffic.
+The current [deployment guide](how-to/deploy.md) and [readiness record](production-readiness.md)
+describe the supported operating scope.
 
 ## The embedding model is fetched at first boot
 
@@ -80,23 +79,27 @@ requests at 50 RPS:
 | OOM-killed | no | no |
 | p99 / p99.9 | 45.18 / 55.90 ms | 45.28 / 55.26 ms |
 
-The JVM picked exactly 25 percent of the limit, as documented. Latency at 2g is
-indistinguishable from 3g, so the smaller limit costs nothing.
+The JVM picked 25 percent of the limit in this profile. Its sampled latency was similar
+at 2g and 3g; that does not establish spare capacity or equal behavior under larger
+prompts, more concurrency, or a different native-embedding workload.
 
 ### Read `memory.peak` carefully
 
-At 2g it sits exactly on the limit, which looks alarming and is not. Page cache expands to fill
-whatever is available and is handed back on demand. The number that actually constrains a container
-is **anonymous** memory, which cannot be reclaimed. Measured at a 3g limit, mid-load:
+At 2g the measured peak reached the limit. Cgroup memory includes anonymous memory,
+file cache and kernel charges. File cache can often be reclaimed, but reclaim can cost
+latency; reaching the limit without an OOM is evidence of completion, not a headroom
+qualification. A separate 3g sample showed:
 
 ```
 anon  1378 MB     heap, native, direct buffers, metaspace, thread stacks
 file  1308 MB     page cache: the jar, the ONNX model, DJL native libraries
 ```
 
-So the real margin at a 2 GB limit is 2048 minus 1378, about **670 MB**, not the zero that
-`memory.peak` implies. Raising the limit is safe; lowering it is not. Below roughly 1.6 GB the
-anonymous floor stops fitting and the container is OOM-killed rather than merely slowed.
+The 3g sample cannot establish 670 MB of available headroom in a 2g deployment.
+Measure the assembled candidate at its actual limit, retaining cgroup pressure/reclaim,
+RSS, heap and native-memory series. No minimum safe memory size is established by
+subtracting this sample from a different limit; use the resource qualification and its
+workload boundaries in the [readiness record](production-readiness.md).
 
 ### Direct buffers are pinned, and it is a guard rather than a saving
 
@@ -115,15 +118,15 @@ It does not free memory on Linux. Measured direct-buffer USE plateaus and does n
 
 Adding a 256m cap at a 1024m heap moved total committed memory by 15 MB, which is noise. **512m
 rather than 256m** because measured peak use reached 213 MB at only 50 RPS - 83 percent of a 256m
-cap, too close to a hard `OutOfMemoryError: Direct buffer memory` for a ceiling that must hold at
-concurrencies nobody has measured. 512m leaves about 2.4x headroom and equals what the JVM already
-chooses at a 2 GB limit, so it changes nothing today and prevents drift tomorrow.
+cap. The 512m limit is about 2.4 times that observed direct-buffer peak; this ratio
+is not total-process headroom or a concurrency capacity estimate. Recheck it on the
+intended workload before reducing the bound.
 
 ### Leave MaxRAMPercentage alone
 
-The default 25 is correct once a limit exists, and it was confirmed under the cgroup above. It is
-the least valuable of the three settings to change, and the one most likely to be changed for the
-wrong reason.
+The measured profile used `MaxRAMPercentage=25`. Keep heap and total process limits
+explicit in the qualification record; change this setting only with measurements of
+GC behavior and the native/direct-memory needs of the intended workload.
 
 ### A warning about numbers measured on macOS
 
@@ -155,21 +158,25 @@ TTL bounds age; it does not replace capacity planning for either tier or the pro
 
 ## What to alert on when the counter store fails open
 
-Rate limits fail open when Redis is unreachable; budgets fail closed onto the ledger
-(`docs/gateway-controls.md`, "When Redis is down"). Two things exist to see it happen today,
-and one thing does not:
+Rate limits may fail open when Redis is unreachable. With the default
+`pointsman.budget.failure-mode=deny`, requests with an enforcing spend cap or unknown
+cap applicability refuse `503 budget_unverifiable` without querying the ledger.
+Uncapped requests can continue. Only the explicit `allow` mode can use historical
+ledger estimates, without atomic reservations. Counter-trust loss is a separate fence:
+`budget_recovering` refuses capped work in either mode.
 
+Use these signals together:
 - `pointsman_limits_engine_errors_total{stage="attempt"}` increments once per request that
-  reached the reservation and got no verdict from the store. Its rate is the fail-open rate.
-  The name says "errors", not "fail open", which is why it is easy to miss.
+  reached reservation and received a store error. It is not a count of successful
+  fail-open admissions: capped requests can instead be refused. Correlate it with
+  budget refusals and client outcomes.
 - The `counterStore` health indicator reports DEGRADED with `consequence: rate limits fail
   open`, and logs the transition once per state change. It probes only when `/actuator/health`
   is read.
 - There is NO gauge that says "failing open right now". The budget side's
-  `pointsman_budget_failclosed_active` is, despite its name, a counter of requests that REACHED
-  the ledger fallback - since the September 2026 review that is admissions under
-  `failure-mode=allow` plus refusals under `deny`, so it is neither a state nor an admission
-  count. `pointsman.budget.unverifiable_refusals` is the refusal half on its own. The clean signal would be a 0/1
+  `pointsman_budget_failclosed_active` is, despite its name, a counter of outage admission decisions, including uncapped
+  requests and denied capped requests. It does not mean the ledger was queried and is
+  neither a current-state gauge nor a count of successful admissions. `pointsman.budget.unverifiable_refusals` is the refusal half on its own. The clean signal would be a 0/1
   gauge on `RedisBreaker`'s open state, which is what actually decides fast-failing; it is
   proposed, not built, in `docs/project/record/launch-checklist.md` (A6). Until then, alert on
   the rate of the errors counter above.
@@ -179,19 +186,21 @@ and one thing does not:
 
 ## Run the counter Redis with AOF persistence
 
-The counter store holds rate and budget counters. Running it with **AOF persistence** bounds
-budget-counter exposure to deliberate flushes: a data-loss event forgives at most one budget
-window (default one day), because the usage ledger in Postgres keeps the durable record and the
-counters are a fast projection of it, not the source of truth.
+The counter store holds rate and budget counters. Use AOF persistence with a declared
+fsync/durability policy, `noeviction`, and the ACL restrictions verified by enforced
+store checks. Persistence reduces data-loss exposure; it does not reconstruct missing
+reservations or establish consistency with a separately restored database and journals.
 
-Without AOF, a Redis restart silently resets every counter — which reads to a tenant as a budget
-that refilled itself. The ledger would still show the spend, so the two surfaces would disagree,
-and the counter is the one that gates admission.
+A Redis restart changes its run ID. The trusted-epoch check refuses budgeted traffic
+with `budget_recovering` until recovery or operator attestation supplies a valid balance,
+even if the restart appears clean. An in-process rollback is why ACL and eviction-policy
+checks matter as well. Do not delete the fence or assume a PostgreSQL ledger sum alone
+can repopulate every counter safely.
 
-Related: when the counter store is unreachable entirely, rate limits fail open and budget
-enforces estimate-only against the ledger, with a check-then-act overshoot window that
-`pointsman_budget_failclosed_active` counts and `alert-rules.yml` alerts on. That is a different
-situation from a flushed store and is described at `CounterStoreHealthIndicator`.
+During an unreachable-store outage, the default `deny` policy refuses capped traffic
+without reading the ledger; `allow` is an explicit availability tradeoff with possible
+overspend. Neither setting silently authorizes a lost-trust epoch. See the manual
+procedure below and [gateway controls](gateway-controls.md#when-redis-is-down).
 
 ## Running against Redis Cluster
 
@@ -272,3 +281,65 @@ semantic tier issues RediSearch queries through a client whose cluster interface
 them, so it would dial one node and miss most of its data rather than failing. Either run the
 cache endpoint on a single Redis, or set `vector-backend=memory` - the L1 exact-match tier is
 unaffected and keeps working. The refusal names both ways out.
+
+
+## Recovering budget trust after counter-store loss
+
+This is the manual-attestation procedure for the documented default recovery scope.
+It is not automatic spend reconstruction, and the small retained restore drill does
+not establish a production-volume RTO/RPO. Rehearse on disposable restored stores
+before using it in an incident.
+
+1. Pause new ingress for the affected deployment and preserve incident evidence.
+   Drain what can finish; retain the database backup/WAL, counter-store persistence,
+   each replica's own durable journal, and provider request/usage records. Capture
+   the failure time and the last consistent backup boundary. Do not share one journal
+   between replicas or let one restore consume the only failure-point copy.
+2. Restore the intended database and store configuration with the same key pepper.
+   Keep gateway replicas attached to their own restored journal volumes. Verify the
+   enforcing counter/cache store checks and retained generation/fence state before
+   reopening traffic. Do not delete trust rows or disable the fence to suppress 503s.
+3. Read the trust inventory with a root-admin identity. `FENCED` or `RECOVERING` tags
+   require investigation. A database ledger total alone cannot supply their balances:
+   identify every applicable counter, bucket/window and rule dimension, post-backup
+   acknowledged spend, outstanding reservations, unresolved provider outcomes, and
+   pending journal/reconcile work. A counter-minus-ledger difference does not identify
+   which requests are missing. If the balances cannot be justified, leave the tag fenced.
+4. Prepare a reviewed attestation file containing `evidence_ref` and `balances`.
+   Values are integer **micro-dollars already charged/reserved to each cost counter**,
+   not remaining budget. Keys must be the exact counter keys belonging to the selected
+   tag. Do not copy a backup-time snapshot without accounting for the backup gap; the
+   retained drill explicitly measured spend that such a snapshot failed to recover.
+   An empty map is not evidence that spend was zero. Preserve the review, inputs and
+   checksums with the incident record.
+5. Submit the attestation once, retain its returned generation/recovery ID, and re-read
+   state if the response is uncertain before deciding whether to retry. The database
+   transaction and Redis epoch installation are separate steps. A successful response
+   is not a complete recovery test; confirm activation and all store checks on each replica.
+6. Admit a small identified verification cohort, including an exhausted-budget key.
+   Check that the exhausted key is refused without provider dispatch, admitted work
+   reconciles by request/attempt identity, and journal/backlog counters drain without
+   duplicates. Compare counters to the reviewed balances plus this cohort's charges.
+   Reopen gradually only after those checks. Keep unresolved work visible; manual
+   attestation does not create recovery inclusions for old owed operations.
+
+The current administrative endpoints are:
+
+```sh
+# ADMIN_CURL_CONFIG: private mode-600 curl config containing the admin credentials.
+# ADMIN_URL: the protected administrative origin; TAG_URI: URL-encoded inventory tag.
+curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
+  "$ADMIN_URL/admin/budget/trust" > trust-before.json
+
+curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
+  -H 'Content-Type: application/json' --data-binary @attestation-reviewed.json \
+  "$ADMIN_URL/admin/budget/trust/$TAG_URI/attest" > attestation-result.json
+```
+
+The endpoint requires a nonempty evidence reference, nonnegative balances, a known
+fenced/recovering tag, and counters with that tag's prefix. Those validations cannot
+prove the operator's balance reconstruction is complete. Its audit records the
+attestation; do not mistake an accepted API payload for proof that no budget was regranted.
+Record the measured restore duration and recoverable data window for the actual dataset.
+See the [budget recovery design](project/design/budget-recovery.md) and
+[restore evidence](project/record/backup-restore-validation-2026-09-14.md).

@@ -54,8 +54,11 @@ fragments. Once a stream has started, an error can arrive in-band on an HTTP 200
 clients must handle SSE error events as well as initial HTTP failures.
 
 Usage can come from the provider or an estimate when provider usage is absent.
-Tokenizer mode improves text counts using a declared encoding; chat framing and
-tool scaffolding still prevent a provider-exact accounting claim. See
+If a stream is cancelled or breaks before authoritative usage arrives, recorded usage
+and cost can be estimates of the prompt and received output, not the provider's final
+bill. Budget counters settle against those gateway accounting values; they are not a
+provider-invoice hard cap. Tokenizer mode improves text counts using a declared encoding;
+chat framing and tool scaffolding still prevent a provider-exact accounting claim. See
 [configuration](configuration.md), [response headers](response-headers.md), and
 [launch status](../launch-status.md).
 

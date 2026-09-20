@@ -530,6 +530,13 @@ write closure was `full`. Write availability was still poor, and it DECAYED:
 | 3 h | 69.6 % | 18.6 s |
 | 6 h (final) | 51.5 % on one replica, 49.9 % on the other | 25.4 s, 27.2 s |
 
+**Measurement correction (20 September):** the percentages above were derived from
+transition intervals, without complete measurement boundaries. Retain them as historical
+reported calculations, not whole-run availability figures. Recompute with initial state,
+window start/end and missing-sample coverage before using them in a launch claim. The
+reported one-hour confirmation of the index-count fix observed zero write closures; it
+does not establish six- or 24-hour availability on the corrected source.
+
 419 closure episodes on one replica and 404 on the other, measured by integrating the closed intervals between the
 admission gate's own OPEN and CLOSED transitions (`load-test/l2-window.py`). The gate spent half the run refusing
 writes to a store that was nearly empty, and got worse as the store got emptier - which is the shape that identified
@@ -567,3 +574,27 @@ and a run sized by memory alone would have read that closure as a cache problem.
 a saturated store, and a `full` closure as a cap below the steady state. The readiness item is closed by a run
 configured this way (evidence table).
 
+
+## KI-10 — Semantic cache verification could accept changed numeric details
+
+**20 September: repaired in `3d8bda39`; traffic qualification pending.** The direct TLS diagnostic found nominally
+unique prompts served from L2. A live pair probe reproduced two distinct prompts with
+cosine approximately 1 and an accepting lexical verifier. The old verifier compared
+word sets only, so changed amounts/identifiers could survive its overlap threshold.
+It also accepted entries without stored query text and treated different non-Latin or
+emoji-only prompts as identical when both token sets were empty.
+
+The repair preserves digit-bearing tokens literally, in order and with repetition;
+uses Unicode letter/number tokens; refuses missing source text; and requires literal
+identity when lexical evidence is empty. Nine regressions accompany it; both corrected
+full estates passed 2,949 tests with zero failures/errors and six declared skips. This improves
+precision and can reduce cache reuse, including legitimate paraphrases with different
+numeric punctuation. It does not prove semantic equivalence. Use exact caching or
+`X-Cache-Control: no-store` when approximate answer reuse is inappropriate.
+
+Separate unresolved observations: repeated-prompt cache misses clustered around
+708–711 seconds in both direct ingress runs, and the latest run had 22 connection
+failures before HTTP request bytes were sent. The numeric fix does not by itself
+explain those observations. See the [review record](project/record/qualification-review-2026-09-20.md)
+for failed evidence and subsequent validation. Never describe a later clean run as an
+explanation of missing historical transport evidence.

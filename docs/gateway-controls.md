@@ -109,19 +109,12 @@ The fast counters live in Redis, and the failure posture is split on purpose:
   so under `allow` several can be admitted against the last dollar at once. That overshoot is bounded
   by the length of the outage and the traffic that arrives during it.
 
-  **The two modes, and what each guarantees.** `deny` is the default: when the counter store
-  is down and an applicable cap cannot be read from the ledger, the request is refused with a
-  **503** and the error code `budget_unverifiable`. That is deliberately not the budget's 402 -
-  a 402 says you are over your cap, and this says the gateway cannot currently tell. It is a
-  distinct code so a caller can tell it from provider unavailability. `allow` restores the
-  behaviour described above, in which an unreadable cap is skipped and the request admitted.
-
-  **What `deny` does and does not buy.** It refuses what cannot be READ. It does not make the
-  answerable caps into reservations, so the concurrency overshoot in the paragraph above
-  survives in both modes: several requests at the boundary of a readable cap still see the same
-  committed sum. Closing that needs a lock taken during exactly the outage that removed the
-  counter store, and it is not in this release
-  ([known-issues.md](known-issues.md), KI-6).
+  **The two modes, and what each guarantees.** `deny` refuses every request with an
+  enforcing spend cap (or unresolved cap applicability) during a store outage, even if
+  the historical ledger could answer a balance query. The response is **503
+  budget_unverifiable**, not 402: no atomic reservation can be made. `allow` can admit
+  against historical estimates and skip unanswerable caps, so concurrent requests can
+  overspend. The former statement that this overshoot survives in both modes is obsolete.
 
   **A request that is already refusing reads no ledger at all (16 September 2026).** The bound above applies to reads
   that can still decide something. Two paths were reaching the ledger when they could not: a FENCED request - the store
@@ -167,12 +160,13 @@ The fast counters live in Redis, and the failure posture is split on purpose:
   the fence stays closed until the denials are genuinely read. If you see that string, the gateway is telling you it
   could not inspect the counter store - not that the store is misconfigured.
 
-  **Why `deny` is the default, given that rate limits above fail open.** The asymmetry is the
-  point. Over-admitting on a rate limit is bounded - one window, per instance - and repairs
-  itself when the store returns. Over-admitting on a spend cap is unbounded and cannot be
-  repaid. The same split is shipped by Envoy as opposite defaults in one codebase, and by
-  Helicone inside one worker. `deny` bites only when a cap actually applies and cannot be
-  proved, so a deployment with no cost caps configured is never refused by it.
+  **Why `deny` is the default while rate limits fail open.** Without atomic reservation,
+  the gateway cannot enforce a concurrent spend cap. Historical ledger totals do not
+  repair that property. Rate-limit fail-open favors availability and can permit
+  unmetered bursts for as long as the outage lasts; it is not a one-window bound.
+  `deny` refuses when an enforcing cap applies or applicability is unknown. Requests
+  confirmed to have no enforcing cost cap pass this outage gate; authentication,
+  policy and other admission checks still apply.
 
 ## The context window
 
@@ -234,12 +228,12 @@ a client switching on `length` read a truncated answer as a complete one. The tw
 yours and the window's, are indistinguishable to the caller by design; what that costs an
 operator is recorded in `known-issues.md`.
 
-**What this does NOT yet fix.** The count is still a `chars/4` estimate, and the change above is
-about consistency and arithmetic rather than accuracy. The estimate over-counts ordinary English
-and under-counts code, JSON and every non-Latin script, by a wide margin in the last case, and it
-does not count the provider's per-message framing or an image's own cost at all. So the admission
-arithmetic is now honest about a number that is not yet reliable. Treat context enforcement as a
-guard against obvious overflow, not as a guarantee, until the counter itself is replaced.
+**Counting accuracy is a separate choice.** Fast estimate mode remains approximate;
+character counts can substantially undercount code, JSON and non-Latin input. Optional
+TOKENIZER mode uses the model row's declared, warmed encoding and bounded tokenizer
+concurrency. It improves text counts but does not establish provider-exact chat framing,
+tool scaffolding or image accounting. Select the mode and encoding explicitly and test
+representative prompts; see [configuration](reference/configuration.md) for its boundaries.
 
 Running more than one gateway instance changes none of this but adds sharing questions -
 which counters are shared, which are per-instance, and what a Redis Cluster deployment can and

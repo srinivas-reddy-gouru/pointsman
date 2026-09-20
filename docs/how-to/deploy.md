@@ -39,6 +39,36 @@ PostgreSQL fails after provider dispatch. It also proves the first uncached key 
 retryable 503 in the configured database-connection budget while PostgreSQL is down, before any
 provider dispatch. It does not cover provider reconciliation or a backup-restore drill.
 
+## Select and record the operating profile
+
+The qualification runs use settings beyond the evaluation defaults. For the documented
+budget/accounting profile, configure these explicitly and verify their startup checks:
+
+```dotenv
+POINTSMAN_USAGE_JOURNAL_DIRECTORY=/data/usage
+POINTSMAN_BUDGET_FAILURE_MODE=deny
+POINTSMAN_BUDGET_FENCE_STORE_CHECKS=enforce
+POINTSMAN_CACHE_L2_STORE_CHECKS=enforce
+```
+
+Use separate counter and cache Redis instances: the counter store must preserve spend
+state, while the cache store has a memory limit and may evict. Follow the ACL and
+persistence requirements reported by the store checks; `enforce` is not a substitute
+for configuring Redis correctly. The evaluation defaults use `report` for those
+checks, and an empty journal directory selects best-effort usage recording. Those
+settings are not equivalent to the tested durable/enforcing profile.
+
+Leave reservation manifests, the reconcile applier and transaction-first delivery at
+their documented default-off settings unless qualifying that recovery mode separately.
+Loss of budget-counter trust deliberately refuses capped requests; manual attestation
+must account for unresolved spend and the backup gap before reopening. See the
+[readiness record](../production-readiness.md) for the tested recovery boundary.
+
+For literal text-request caching, set `pointsman.cache.modalities.text.enabled: false`
+in application configuration; L1 stays available. Semantic reuse is approximate even
+with its lexical verifier. `temperature-mode: exact-only` alone does not disable it at
+zero temperature. Use `X-Cache-Control: no-store` when a request must be recomputed.
+
 ## Capacity and observability
 
 Size total process memory, not only Java heap. The unconstrained native-JVM diagnostic
@@ -51,8 +81,9 @@ and test the actual container limits, providers and traffic shape before routing
 
 Choose intake, cache, stream-assembly and tokenizer limits from the
 [operational limits reference](../reference/operational-limits.md). The overload
-probe still misses its refusal-latency and heap-delta gates; do not assume a
-configured permit count alone proves fast shedding.
+follow-up met the refusal-latency gate after the TCP backlog fix; the original
+cold-process heap-delta gate and final ingress/resource envelope remain open. Do not
+assume a configured permit count alone proves fast shedding.
 
 Use INFO logging for an operational baseline. Keep tracing explicitly disabled
 or configure a working collector; do not compare an unavailable-collector run
