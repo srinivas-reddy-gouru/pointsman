@@ -32,6 +32,17 @@ def window(path):
               "carry them" % path)
         return
     start, end = events[0][0], events[-1][0]
+    # THE ALL-OPEN CASE, which this script reported as its exact opposite. A gate that opens once at
+    # boot and never closes again produces a single transition: first and last are the same instant,
+    # the span is zero, and "open percentage" was computed as 0 of 0 and printed as 0.0 percent - the
+    # best possible result rendered as the worst. It showed up the first time the fix worked.
+    closures = sum(1 for _, kind, _ in events if kind == "CLOSED")
+    if closures == 0:
+        print("%s" % path)
+        print("  %d transition(s), NO CLOSURES: writes were open for the whole run" % len(events))
+        print("  WRITES OPEN 100%% (the gate opened at %s and never closed)"
+              % start.strftime("%H:%M:%S"))
+        return
     closed, opened_at, reasons, episodes = datetime.timedelta(), None, {}, 0
     for when, kind, reason in events:
         if kind == "CLOSED":
