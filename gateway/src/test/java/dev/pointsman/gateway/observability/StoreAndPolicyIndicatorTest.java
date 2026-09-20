@@ -49,7 +49,7 @@ class StoreAndPolicyIndicatorTest {
     }
 
     @Test
-    @DisplayName("a store that dies later: DEGRADED naming the overshoot window, checked by a real ping, transition logged once")
+    @DisplayName("a store that dies later: DEGRADED naming both budget modes, checked by a real ping, transition logged once")
     void deadStoreReadsDegradedAndLogsTransitionOnce() {
         capture(CounterStoreHealthIndicator.class);
         LettuceConnectionFactory dead = mock(LettuceConnectionFactory.class);
@@ -58,10 +58,14 @@ class StoreAndPolicyIndicatorTest {
 
         Health first = indicator.health();
         assertThat(first.getStatus().getCode())
-                .as("serving continues on the ledger - degraded, never DOWN, never UP")
+                .as("uncapped traffic may continue - degraded, never DOWN, never UP")
                 .isEqualTo("DEGRADED");
         assertThat(String.valueOf(first.getDetails().get("consequence")))
-                .contains("check-then-act").contains("pointsman_budget_failclosed_active");
+                .contains("failure-mode=deny refuses requests with enforcing spend caps")
+                .contains("without reading the ledger")
+                .contains("failure-mode=allow uses ledger estimates")
+                .contains("check-then-act").contains("pointsman_budget_failclosed_active")
+                .contains("budget_recovering in both modes");
         indicator.health();
 
         long transitions = appender.list.stream()
