@@ -138,6 +138,42 @@ be allowed to *add* more than 50ms on a bad day. If you see `error` steadily rat
 load spikes, your Redis is undersized or far away - raising the budget hides that rather than
 fixing it.
 
+## When the cache stops accepting writes
+
+The section above is the READ path. Writes have their own gate, and it fails differently: lookups
+keep working, hits keep being served, and the hit rate slowly decays as the stored answers age out
+and nothing replaces them. Nothing errors. You find it by looking.
+
+The gate admits or refuses new L2 writes every `POINTSMAN_CACHE_L2_SIZE_CHECK_MS` (10s), and the
+decision carries a reason you can read in the gateway log:
+
+| Reason | What it means | What to do |
+|---|---|---|
+| `open` | Writes are being accepted. | Nothing. |
+| `full` | The index reached `POINTSMAN_CACHE_L2_MAX_DOCUMENTS`. | Raise the cap, or give entries a lifetime so the store stops growing. |
+| `size_unknown` | The document count could not be read. | Usually a timed-out `FT.SEARCH`; see below. |
+| `store_checks` | The cache Redis has no memory bound or no allkeys eviction policy, or its configuration could not be read. | Set `maxmemory` and an `allkeys-*` policy on the server. |
+| `*_tolerated` | A reading did not arrive and the gate is waiting for the next one. | Nothing, unless it persists. |
+
+**Give entries a lifetime, then size for it.** Without `POINTSMAN_CACHE_L2_TTL_HOURS` the default is
+24 hours, which never expires anything inside a shorter run, so the index grows until it hits a
+bound. With a lifetime set, the steady-state document count is roughly `miss rate x TTL` and stops
+growing. Size both bounds above that number and neither binds: the cap clear above `rate x TTL`,
+and the store's memory above `rate x TTL x 5.8 KB` with headroom. Get this backwards and the
+symptom misleads you - a cap set at the steady state closes writes with `full` while the store
+holds a fifth of its memory, and a run sized by memory alone reads that as a cache problem.
+
+**A closure of exactly one check interval is a timeout, not a limit.** Both readings the gate
+depends on are Redis commands, and both can exceed `POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` when the
+cache store is busy - the document count is an `FT.SEARCH`, and the store check is a `CONFIG GET`.
+Measured over six hours with the store at a third of its cap and a seventh of its memory: 136
+closures on one replica, every one a command timeout, none of them `full`, and not one store-check
+closure reporting an actual misconfiguration. A bounded run of unreadable readings is now tolerated
+(`POINTSMAN_CACHE_L2_SIZE_UNKNOWN_TOLERANCE`, default 3) rather than closing writes each time, but
+that is the gate's reaction, not the cause. If you see this steadily, the cache store needs more
+CPU or a higher op budget - the same diagnosis as a steady `X-Cache-Semantic: error` above, and the
+same warning: raising the budget hides an undersized store rather than fixing it.
+
 ## The honest loop
 
 Change one thing, then read `hit_rate_pct` and your sampled hits again after real traffic has
