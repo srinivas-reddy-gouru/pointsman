@@ -4,14 +4,13 @@
 docs/reference/compatibility.md is a launch contract: it says which Chat Completions controls are supported,
 which are refused, and which are tolerated and dropped. Until now it was prose. This checks it.
 
-TWO PHASES, SEPARATED BY WHAT THEY COST.
+TWO PHASES, BOTH WITH POSSIBLE PROVIDER CALLS.
 
-  CONTRACT  the refusals and validations the GATEWAY performs before any provider is called. They cost nothing,
-            so they are exhaustive: every refusal the document promises is asserted, and a refusal that arrives
-            as a 200 is a broken promise whether or not a provider would have accepted it.
+  CONTRACT  pre-dispatch refusals plus paid positive controls that must succeed. A refusal that arrives
+            as a 200 is a broken promise; an outage cannot pass an accepted-control case.
   LIVE      behaviour that only a real vendor can establish - streaming to completion, tool pass-through, output
             caps, cancellation mid-stream, fallback between arms - run per provider, with the spend tracked from
-            the gateway's OWN ledger and a hard ceiling that stops the run rather than overrunning it.
+            the gateway's OWN ledger and a gateway-accounted ceiling, not a guaranteed provider invoice cap.
 
 WHAT A PASS MEANS. A CONTRACT case passes when the gateway answers as the document says. A LIVE case checks the returned wire behaviour. The run writes client outcomes; this alone does NOT
 establish ledger exactly-once or provider-invoice agreement. Those require a separately retained join.
@@ -149,7 +148,7 @@ class Run:
 
 
 def contract_cases(gw, run, model):
-    """Every refusal docs/reference/compatibility.md promises. No provider is called, so this is exhaustive.
+    """Documented refusals plus accepted controls. The accepted-control cases call a provider.
 
     Each case asserts the STATUS and the TYPED CODE, because "refused" and "refused for the stated reason"
     are different promises and only the second is useful to a caller deciding what to change."""
@@ -218,17 +217,17 @@ def contract_cases(gw, run, model):
     # NEGATIVE CONTROLS. These must NOT be refused: the same cap under both names, and the
     # controls the document says are tolerated and dropped. A gateway that refuses everything
     # would pass every case above, so these are what make the phase mean something. They are
-    # checked for "not a control refusal" rather than 200, because reaching a provider costs.
+    # required to succeed: a 503 or provider error cannot demonstrate accepted controls.
     def not_refused(name, body):
         cid = run.cid("accept")
         t = time.time()
         st, hd, _, got = gw.chat(body, cid)
         ms = int((time.time() - t) * 1000)
-        ok = got not in ("unsupported_request_control", "unknown_role")
+        ok = st == 200 and got is None
         # These reach a provider, so they are recorded as client outcomes: a ledger row with no
         # client request behind it is exactly what the reconciler is there to catch.
-        run.record(name, "contract", ok, "not refused as a control (status %s)" % st if ok
-                   else "REFUSED as %s, but the contract says it is accepted" % got,
+        run.record(name, "contract", ok, "accepted (status 200)" if ok
+                   else "got %s / %s; the accepted-control case did not succeed" % (st, got),
                    cid=cid, status=st, latency=ms, error=got or "(none)",
                    cache=hd.get("x-cache", "(absent)"),
                    echoed="yes" if hd.get("x-request-id") == cid else "no", prompt_chars=5)
@@ -333,7 +332,7 @@ def live_cases(gw, run, provider, model, spend, args):
                                   "tool_choice": "required", "temperature": 0,
                                   "messages": [{"role": "user", "content": "Weather in Helsinki?"}]}, cid)
     if provider == "anthropic":
-        ok = st >= 400
+        ok = st == 400 and code == "no_capable_model_allowed"
         detail = "refused with %s as the contract states" % st if ok else "ACCEPTED a tool request the contract says is refused (status %s)" % st
     else:
         ok = st == 200
@@ -406,7 +405,7 @@ def main():
     p.add_argument("--evidence", required=True)
     p.add_argument("--ceiling-usd", type=float, default=5.0)
     p.add_argument("--max-tokens", type=int, default=64)
-    p.add_argument("--contract-model", required=True, help="a registered model for the free contract cases")
+    p.add_argument("--contract-model", required=True, help="a registered model for contract cases, including paid positive controls")
     p.add_argument("--live", default="", help="provider=model pairs, comma separated")
     p.add_argument("--spend", default="", help="a file the driver refreshes with the ledger's spend in USD")
     p.add_argument("--meter-max-age-seconds", type=float, default=15)
@@ -428,7 +427,7 @@ def main():
             run.record("spend_unverifiable", "live", False, str(exc))
             return False
 
-    print("CONTRACT cases (no provider is called):", flush=True)
+    print("CONTRACT cases (accepted controls call a provider):", flush=True)
     contract_cases(gw, run, args.contract_model)
 
     if args.live:

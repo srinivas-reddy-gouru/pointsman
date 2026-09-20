@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -35,6 +36,9 @@ def judge(root):
         if dict(actual) != offered:
             failures.append('offered/completed phase populations differ')
         planned = {name for name, _, seconds in profile['plan'] if seconds > 0}
+        for name, rate, seconds in profile['plan']:
+            if seconds > 0 and offered.get(name, 0) < max(1, math.floor(rate * seconds * .99)):
+                failures.append(name + ': offered load below 99 percent of declared target')
         if set(offered) != planned or any(n <= 0 for n in offered.values()):
             failures.append('planned phases missing or empty')
         if not {'measured', 'recovery'} <= planned:
@@ -72,6 +76,11 @@ def judge(root):
                 continue
             if status != 200 or row['id_echoed'] != 'yes':
                 failures.append('unexpected status or missing echoed identity')
+            if peer['phase'] in ('measured', 'recovery'):
+                if cohort == 'hit' and row['cache_header'] not in ('HIT-L1', 'HIT-L2'):
+                    failures.append('cache-hit cohort did not hit the cache')
+                if cohort in ('syn', 'big') and row['cache_header'] != 'MISS':
+                    failures.append('cache-miss cohort did not exercise the miss path')
             if row['error_code'] != '(none)':
                 failures.append('response contains an error')
             if cohort == 'ssc':

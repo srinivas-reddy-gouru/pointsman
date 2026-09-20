@@ -5,14 +5,15 @@
 # tolerated, and README/launch-status name the vendors. Every other harness here runs against WireMock,
 # which can only ever confirm that we talk to ourselves consistently. This one calls the real thing.
 #
-# COST. Two phases, and only the second can spend anything:
-#   CONTRACT  refusals the gateway performs before a provider is reached. Free, so exhaustive.
+# COST. Refusal cases should not dispatch; accepted controls, onboarding probes and live/SDK cases can spend.
+# The main matrix has two phases:
+#   CONTRACT  documented refusals plus four accepted-control provider calls.
 #   LIVE      per vendor: non-streaming, streaming to [DONE], cancellation mid-stream, tools, an
-#             omitted output cap. Every call is capped at LIVE_MAX_TOKENS (default 64), and the driver
-#             re-reads OUR OWN LEDGER between vendors and stops when the ceiling is reached.
-# The ceiling is enforced in three independent places, because one arithmetic slip should not become a
-# bill: the per-call token cap, the ledger-derived running total, and a pre-flight refusal if the
-# ledger already holds spend above the ceiling before the live phase starts.
+#             omitted output cap. Explicit caps use LIVE_MAX_TOKENS (default 64); the omitted-cap
+#             case exercises the gateway default. The driver reads OUR OWN LEDGER between cases.
+# Token limits, the ledger meter and the gateway budget bound gateway-accounted usage. Probe calls,
+# asynchronous accounting and configured prices mean this is NOT a provider-invoice spending cap.
+# Use provider-account controls as well; final ledger/export errors fail the qualification.
 #
 # SECRETS. Provider keys are read from SECRETS_FILE (default /srv/pointsman-testing/secrets/providers.env,
 # mode 600) into the GATEWAY's environment only. Rows carry an `env:NAME` reference, so no key is written to
@@ -78,9 +79,9 @@ GROK_MODEL=${GROK_MODEL:-grok-4.5}
 
 # PRICES ARE DELIBERATELY ROUNDED UP where the published rate is not known to this harness, because
 # the ceiling is computed FROM our ledger: overestimating stops the run early, underestimating would
-# let it run past the cap. Where a price is a guess it is a HIGH guess, and the vendor-balance check
-# below is what turns these into measured numbers - a large gap between the account's movement and
-# our ledger's charge is itself a finding about our pricing rows, which is half the point of the run.
+# let it run past the intended ceiling. A guessed price is NOT a proved upper bound. Review these
+# rows before running; the available vendor-balance observations are diagnostic, not a complete
+# invoice reconciliation. A discrepancy remains a finding, not a certified billing result.
 
 # ---- stores -----------------------------------------------------------------------------------
 say "STORES"
@@ -160,23 +161,53 @@ say "org $ORG, one service key, budget capped at \$$CEILING (the gateway's own b
 
 # ---- onboard the five vendors -----------------------------------------------------------------
 # create DISABLED -> bind model -> probe -> enable, the flow scripts/onboard-providers.sh established.
-# A probe failure is recorded and the vendor is SKIPPED from the live phase rather than silently enabled:
-# a matrix that lists a vendor it could not reach is the dishonest outcome this run exists to prevent.
+# All five named providers are required for this profile. A failed applicable probe keeps
+# that provider disabled AND makes the matrix incomplete. Code-backed adapters have no admin
+# probe: their required live cases establish reachability. A smaller subset is not a pass.
 ONBOARDED=""
 onboard() { # name create_payload enable_payload model_payload model_id
-  local name=$1 id status
-  id=$(curl -sf -X POST "$API/providers" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$2" | jq -r .id) \
-    || { say "  $name: create FAILED"; return 0; }
-  curl -sf -X POST "$API/models" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$4" > /dev/null \
-    || { say "  $name: model bind FAILED"; return 0; }
-  status=$(curl -sf -X POST "$API/providers/$id/probe" "${ADMIN[@]}" | jq -r .probe_status 2>/dev/null || echo error)
-  if [ "$status" != "ok" ] && [ "$status" != "OK" ]; then
-    say "  $name: probe $status - NOT enabled, excluded from the live phase"
+  local name=$1 id status model_row adapter
+  # V7 seeds the code-backed providers; model migrations also seed launch models.
+  # Update those rows explicitly instead of treating their expected 409 as an unavailable vendor.
+  id=$(curl -sf "$API/providers" "${ADMIN[@]}" | jq -r --arg name "$name" \
+       '[.[] | select(.name == $name)][0].id // empty') \
+    || { say "  $name: catalogue read FAILED"; return 0; }
+  if [ -n "$id" ]; then
+    curl -sf -X PUT "$API/providers/$id" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$2" > /dev/null \
+      || { say "  $name: configure existing provider FAILED"; return 0; }
+  else
+    id=$(curl -sf -X POST "$API/providers" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$2" | jq -er .id) \
+      || { say "  $name: create FAILED"; return 0; }
+  fi
+  model_row=$(curl -sf "$API/models" "${ADMIN[@]}" | jq -r --arg provider "$name" --arg model "$5" \
+       '[.[] | select(.provider_name == $provider and .model_id == $model)][0].id // empty') \
+    || { say "  $name: model catalogue read FAILED"; return 0; }
+  if [ -n "$model_row" ]; then
+    curl -sf -X PUT "$API/models/$model_row" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$4" > /dev/null \
+      || { say "  $name: configure existing model FAILED"; return 0; }
+  else
+    curl -sf -X POST "$API/models" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$4" > /dev/null \
+      || { say "  $name: model bind FAILED"; return 0; }
+  fi
+  adapter=$(printf '%s' "$2" | jq -er .adapter_type) || { say "  $name: missing adapter type"; return 0; }
+  if [ "$adapter" = openai_compatible ]; then
+    # The admin probe only implements openai_compatible. Probe the declared matrix
+    # model, not an arbitrary older enabled seed row.
+    status=$(curl -sf -X POST "$API/providers/$id/probe?model=$(jq -nr --arg model "$5" '$model|@uri')" "${ADMIN[@]}" | jq -r .probe_status 2>/dev/null || echo error)
+    if [ "$status" != "ok" ] && [ "$status" != "OK" ]; then
+      say "  $name: probe $status - NOT enabled, excluded from the live phase"
+      return 0
+    fi
+  elif [ "$adapter" = openai ] || [ "$adapter" = anthropic ]; then
+    status=not_applicable
+    say "  $name: code-backed adapter has no admin probe; required live cases will verify it"
+  else
+    say "  $name: unsupported matrix adapter $adapter"
     return 0
   fi
   curl -sf -X PUT "$API/providers/$id" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$3" > /dev/null \
     || { say "  $name: enable FAILED"; return 0; }
-  say "  $name: probe ok, enabled, model $5"
+  say "  $name: probe=$status, enabled, model $5"
   ONBOARDED="$ONBOARDED$name=$5,"
 }
 
@@ -212,7 +243,12 @@ onboard grok \
   "$GROK_MODEL"
 
 curl -s "$API/providers" "${ADMIN[@]}" | jq '[.[] | {name, enabled, probe_status}]' > "$EVIDENCE/catalogue.json"
-[ -n "$ONBOARDED" ] || fail "no vendor reached its probe; nothing live to measure (see catalogue.json)"
+for required_provider in openai anthropic deepseek kimi grok; do
+  case ",$ONBOARDED" in
+    *",$required_provider="*) ;;
+    *) fail "required provider $required_provider did not onboard; the five-provider matrix is incomplete (see catalogue.json)" ;;
+  esac
+done
 
 # ---- the ledger-derived spend meter ------------------------------------------------------------
 # OUR figure, from usage_events, refreshed by a background loop the driver reads between vendors.
@@ -300,7 +336,11 @@ for v in deepseek kimi; do
   before=$(awk -v v="$v" '$1==v && $2=="before" {print $3}' "$EVIDENCE/vendor-balance.txt")
   if [ -n "$b" ]; then
     echo "$v after $b" >> "$EVIDENCE/vendor-balance.txt"
-    ours=$(pg "select coalesce(sum(cost_usd),0) from usage_events where provider = '$v'" || echo 0)
+    ours=$(pg "select coalesce(sum(cost_usd),0) from usage_events where provider = '$v'") || {
+      echo "$v ledger unavailable" >> "$EVIDENCE/vendor-balance.txt"
+      say "  $v: ledger unavailable; no balance comparison claimed"
+      continue
+    }
     awk -v b="$before" -v a="$b" -v o="${ours:-0}" -v n="$v" \
       'BEGIN{ d=b-a; printf "%s vendor_delta %.6f our_ledger %.6f difference %.6f\n", n, d, o, d-o }' \
       >> "$EVIDENCE/vendor-balance.txt"

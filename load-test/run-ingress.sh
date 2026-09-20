@@ -182,7 +182,19 @@ NGINX
   step FIREWALL
   firewall_rules -I || { say "firewall installation failed; no TLS listener started"; firewall_rules -D; exit 14; }
   say "firewall: $(firewall_state)"
-  trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker rm -f "$NGINX_NAME" >/dev/null 2>&1; firewall_rules -D; say "TERMINAL ERROR rc=$rc setup failed; stores retained"; fi' EXIT
+  cleanup_failed_setup() {
+    local rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    if docker rm -f "$NGINX_NAME" > /dev/null 2>&1; then
+      firewall_rules -D
+      say "TERMINAL ERROR rc=$rc setup failed; stores retained"
+    else
+      # A failed stop does not establish that the listener is gone. Keep protection,
+      # including when Docker itself is unavailable; the operator can inspect safely.
+      say "TERMINAL ERROR rc=$rc setup failed; listener stop unconfirmed, firewall and stores retained"
+    fi
+  }
+  trap cleanup_failed_setup EXIT
   docker rm -f "$NGINX_NAME" > /dev/null 2>&1
   docker run -d --name "$NGINX_NAME" --network host --cpuset-cpus "${CPUS_TLS:-0-2}" \
     -v "$CERT_DIR/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$CERT_DIR:/tls:ro" \

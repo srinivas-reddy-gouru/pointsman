@@ -34,6 +34,7 @@ elif cmd=='iptables':
         if row not in rows: sys.exit(1)
         rows.remove(row); path.write_text(json.dumps(rows))
 elif cmd=='curl':
+    if os.environ.get('REFUSE_HEALTH')=='yes' and any('/actuator/health' in a for a in args): sys.exit(22)
     if '-o' in args: Path(args[args.index('-o')+1]).write_text('{"status":"UP"}')
     elif any('ipify' in arg for arg in args): print('198.51.100.10')
     else: print('{"id":"org-id","key":"test-key"}')
@@ -95,3 +96,11 @@ apply_evidence_verdict() { :; }
         result=self.run_mode('down',{**self.env,'REFUSE_NGINX_STOP':'yes'})
         self.assertEqual(16,result.returncode)
         self.assertTrue(json.loads((self.root/'rules').read_text()))
+
+    def test_failed_setup_retains_allowlist_if_listener_stop_fails(self):
+        result=self.run_mode('up',{**self.env,'REFUSE_HEALTH':'yes','REFUSE_NGINX_STOP':'yes'})
+        self.assertEqual(14,result.returncode,result.stdout+result.stderr)
+        self.assertTrue(json.loads((self.root/'rules').read_text()))
+        self.assertTrue((self.root/'nginx').exists())
+        self.assertIn('listener stop unconfirmed, firewall and stores retained',
+                      (self.evidence/'status').read_text())

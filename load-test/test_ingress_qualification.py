@@ -75,6 +75,26 @@ class TrafficVerdictTest(unittest.TestCase):
         self.summary['offered_by_phase']['measured'] += 1
         self.assertEqual('FAIL', self.judge())
 
+    def test_under_offered_profile_fails_despite_complete_accounting(self):
+        self.profile['plan'][1][1] = 200
+        self.assertEqual('FAIL', self.judge())
+
+    def test_a_nominal_hit_cohort_must_really_hit(self):
+        self.profile['shares'] = {'hit': 100}
+        for a, b in zip(self.rows, self.phases):
+            a['cohort'] = b['cohort'] = 'hit'
+        self.assertEqual('FAIL', self.judge())
+
+    def test_real_cache_hit_header_values_pass(self):
+        self.profile['shares'] = {'hit': 100}
+        for a, b in zip(self.rows, self.phases):
+            a['cohort'] = b['cohort'] = 'hit'
+            a['cache_header'] = 'HIT-L1'
+        self.assertEqual('PASS', self.judge())
+        for row in self.rows:
+            row['cache_header'] = 'HIT-L2'
+        self.assertEqual('PASS', self.judge())
+
     def test_missing_identity_echo_fails(self):
         self.rows[1]['id_echoed'] = 'no'
         self.assertEqual('FAIL', self.judge())
