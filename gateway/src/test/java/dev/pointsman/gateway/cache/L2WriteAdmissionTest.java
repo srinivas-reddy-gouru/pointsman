@@ -184,4 +184,89 @@ class L2WriteAdmissionTest {
         assertThatThrownBy(() -> tolerating(count, -1, 1000))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("size-unknown-tolerance");
     }
+
+    // ---- an UNREADABLE configuration is not a FAILING configuration -------------------------------
+    // Every store_checks closure in the 20 September six-hour run was a RedisCommandTimeoutException on the
+    // CONFIG GET, and not one reported an actual misconfiguration. The gate was closing writes on the absence
+    // of evidence. These pin the distinction, including the cases that must still close at once.
+
+    private static L2WriteAdmission.Tolerance after(int unreadableConfigs, boolean lastPassed) {
+        return new L2WriteAdmission.Tolerance(0, 3, 1_000L, unreadableConfigs, lastPassed);
+    }
+
+    @Test
+    void aConfigurationThatCouldNotBeReadIsToleratedWhileTheLastOneReadPassed() {
+        var decision = L2WriteAdmission.decide(500, 200_000,
+                L2WriteAdmission.StoreCheck.unreadable("RedisCommandTimeoutException"),
+                L2WriteAdmission.Mode.ENFORCE, 1L, after(1, true));
+
+        assertThat(decision.admits()).isTrue();
+        assertThat(decision.reason()).isEqualTo("store_checks_unreadable_tolerated");
+    }
+
+    @Test
+    void anUnreadableConfigurationClosesWritesOnceTheToleranceIsSpent() {
+        var decision = L2WriteAdmission.decide(500, 200_000,
+                L2WriteAdmission.StoreCheck.unreadable("RedisCommandTimeoutException"),
+                L2WriteAdmission.Mode.ENFORCE, 1L, after(4, true));
+
+        assertThat(decision.admits()).isFalse();
+        assertThat(decision.reason()).isEqualTo("store_checks");
+    }
+
+    @Test
+    void aConfigurationThatWasReadAndFailedClosesWritesImmediately() {
+        // maxmemory 0 and noeviction: read successfully, and genuinely wrong. No tolerance applies.
+        var failing = L2WriteAdmission.storeCheck("0", "noeviction");
+        assertThat(failing.readable()).isTrue();
+
+        var decision = L2WriteAdmission.decide(500, 200_000, failing,
+                L2WriteAdmission.Mode.ENFORCE, 1L, after(0, true));
+
+        assertThat(decision.admits()).isFalse();
+        assertThat(decision.reason()).isEqualTo("store_checks");
+    }
+
+    @Test
+    void anUnreadableConfigurationClosesWritesWhenNoConfigurationHasEverPassed() {
+        // Nothing has been read successfully yet, so there is no good state to presume has continued.
+        var decision = L2WriteAdmission.decide(500, 200_000,
+                L2WriteAdmission.StoreCheck.unreadable("RedisCommandTimeoutException"),
+                L2WriteAdmission.Mode.ENFORCE, 1L, after(1, false));
+
+        assertThat(decision.admits()).isFalse();
+        assertThat(decision.reason()).isEqualTo("store_checks");
+    }
+
+    @Test
+    void anUnreadableConfigurationStillClosesWritesWhenTheStoreIsAlsoFull() {
+        // Tolerating the configuration must not tolerate the document cap as well.
+        var decision = L2WriteAdmission.decide(200_000, 200_000,
+                L2WriteAdmission.StoreCheck.unreadable("RedisCommandTimeoutException"),
+                L2WriteAdmission.Mode.ENFORCE, 1L, after(1, true));
+
+        assertThat(decision.admits()).isFalse();
+        assertThat(decision.reason()).isEqualTo("full");
+    }
+
+    @Test
+    void reportModeIsUnaffectedByAnUnreadableConfiguration() {
+        var decision = L2WriteAdmission.decide(500, 200_000,
+                L2WriteAdmission.StoreCheck.unreadable("RedisCommandTimeoutException"),
+                L2WriteAdmission.Mode.REPORT, 1L, after(9, false));
+
+        assertThat(decision.admits()).isTrue();
+        assertThat(decision.reason()).isEqualTo("open");
+    }
+
+    @Test
+    void theEightArgumentOverloadStillClosesOnAnUnreadableConfiguration() {
+        // The older signature tolerates nothing on the configuration, so existing callers keep their behaviour.
+        var decision = L2WriteAdmission.decide(500, 200_000,
+                L2WriteAdmission.StoreCheck.unreadable("RedisCommandTimeoutException"),
+                L2WriteAdmission.Mode.ENFORCE, 1L, 0, 3, 1_000L);
+
+        assertThat(decision.admits()).isFalse();
+        assertThat(decision.reason()).isEqualTo("store_checks");
+    }
 }

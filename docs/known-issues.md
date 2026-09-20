@@ -520,26 +520,30 @@ the steady-state document count is `miss rate x TTL` and does not grow with the 
 3. set `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` clear ABOVE `rate x TTL`, and below what the memory holds.
 
 **The residual, once the store is sized correctly (20 September, `l2-ttl-20260920T010659Z`, RUN IN FLIGHT).** With
-the time-to-live holding the store off both bounds - about 551,000 documents against a 1,500,000 cap, and 3.2 GB
-falling to 2.0 GB as entries expire, against 14 GB - L2 writes were open **78.4 percent** of the first 7,038 seconds,
-measured by integrating the closed intervals between the admission gate's own OPEN and CLOSED transitions. There were
-92 closure episodes on one replica and 94 on the other, mean 16 seconds each; none was `full`. About 60 percent were
-`size_unknown` and the rest `store_checks`. The final figure for the full six hours replaces this one when the run
-ends; it is quoted here as an interim measurement, not a result.
+the time-to-live holding the store off both bounds - about 551,000 documents against a 1,500,000 cap, and memory
+falling from 3.2 GB to 2.0 GB as entries expire, against 14 GB - L2 writes were open **75.7 percent** of the first
+9,060 seconds, measured by integrating the closed intervals between the admission gate's own OPEN and CLOSED
+transitions. 136 closure episodes on one replica and 143 on the other, mean 16 seconds, which is one check interval.
+None was `full`. The final figure for the full six hours replaces this one when the run ends; it is an interim
+measurement, not a result.
 
-The mechanism, which does not depend on the final number: `RedisVectorIndex.documentCount()` reads the count with
-`FT.SEARCH <index> * LIMIT 0 0`, and while the cache store serves vector searches on a single pinned core that query
-occasionally exceeds `pointsman.cache.l2.op-timeout-ms` (50 ms by default). A SINGLE unreadable sample then closed
-writes until the next successful check, so one timed-out read cost a whole check interval of write availability.
+**One cause, two expressions.** Every closure was a cache Redis command timing out while that store served vector
+searches on a single pinned core. 82 were the document count, read with `FT.SEARCH <index> * LIMIT 0 0`; 54 were the
+configuration read behind the store checks, and all 54 carried `RedisCommandTimeoutException` rather than an actual
+misconfiguration. The gate was closing writes on the ABSENCE of a reading in both cases, which is not the same as a
+reading that came back bad. A store whose memory bound could not be read is not a store without a memory bound.
 
-Two consequences worth separating. The SIZING problem above is solved by the time-to-live: with a TTL set, the
-steady-state document count stops growing and neither bound binds. What remained was a robustness gap in the
-admission gate rather than a cache-capacity problem, and it is now closed by
-`pointsman.cache.l2.size-unknown-tolerance` (default 3): a few consecutive unreadable counts are tolerated, bounded
-both by that count and by requiring the last count that WAS read to sit below 90 percent of the cap, so a store
-genuinely approaching its limit still closes on the first uncertain sample. Setting it to zero restores the previous
-behaviour. Raising `op-timeout-ms` or giving the cache store more than one core address the same gap from the other
-side.
+**What changed.** Both readings now tolerate a bounded run of failures, and both bounds are chosen so the gate still
+closes when it should. The document count tolerates `pointsman.cache.l2.size-unknown-tolerance` consecutive misses
+(default 3) and only while the last count actually read sits below ninety percent of the cap. The configuration
+tolerates the same number and only while the last configuration actually read PASSED: a store that was already
+misconfigured, or whose configuration has never been read at all, still closes writes on the spot. Setting the
+tolerance to zero restores the previous behaviour. This is the same exposure the gate accepts by design between
+checks, now bounded explicitly rather than paid for at every timeout.
+
+**What it does not fix.** The timeouts themselves. Raising `pointsman.cache.l2.op-timeout-ms` above its 50 ms
+default, or giving the cache store more than one core, addresses the cause rather than the gate's reaction to it;
+the sizing guidance above remains the first thing to get right.
 
 Step 3 is not theoretical: a first attempt set the cap at 600,000 against a steady state of about 600,000, and
 writes began closing with `reason=full` while the store held 3.25 GB of its 14 GB - the CAP bound, not the memory,

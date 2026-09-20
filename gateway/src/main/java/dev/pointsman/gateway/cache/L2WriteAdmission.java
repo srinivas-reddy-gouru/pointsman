@@ -49,7 +49,35 @@ public class L2WriteAdmission implements HealthIndicator {
     /** Policies that evict any key under memory pressure. */
     static final Set<String> EVICTING_POLICIES = Set.of("allkeys-lru", "allkeys-lfu", "allkeys-random");
 
-    record StoreCheck(boolean passing, List<String> failures) { }
+    /**
+     * The cache Redis store check. {@code readable} separates two things the gate used to collapse into one
+     * failing state: a configuration that WAS read and is wrong, and a configuration that could not be read at
+     * all. The first is evidence; the second is the absence of evidence, and answering them the same way is what
+     * made a command timeout close writes for a whole check interval.
+     */
+    record StoreCheck(boolean passing, boolean readable, List<String> failures) {
+        StoreCheck(boolean passing, List<String> failures) {
+            this(passing, true, failures);
+        }
+
+        /** The configuration could not be read: not passing, and not evidence of anything. */
+        static StoreCheck unreadable(String cause) {
+            return new StoreCheck(false, false, List.of("cache Redis configuration unreadable: " + cause));
+        }
+    }
+
+    /**
+     * The bounded-tolerance state, for both readings the gate depends on. Grouped because they are one idea
+     * applied twice: a reading that failed to arrive is not a reading that came back bad.
+     *
+     * @param consecutiveUnknowns  unreadable document counts so far, this one included
+     * @param tolerance            how many consecutive unreadable readings are tolerated, of either kind
+     * @param lastKnown            the last document count actually read, or negative if none has been
+     * @param consecutiveUnreadableConfigs unreadable configuration reads so far, this one included
+     * @param lastConfigPassed     whether the last configuration that WAS read passed its checks
+     */
+    record Tolerance(int consecutiveUnknowns, int tolerance, long lastKnown,
+                     int consecutiveUnreadableConfigs, boolean lastConfigPassed) { }
 
     record Decision(boolean admits, String reason, long documents, StoreCheck storeCheck, long checkedAtMillis) { }
 
@@ -57,6 +85,9 @@ public class L2WriteAdmission implements HealthIndicator {
     /** Consecutive unreadable counts, and the last one that was readable: the bounded-tolerance state. */
     private int consecutiveUnknowns;
     private long lastKnownDocuments = -1;
+    /** The same bounded tolerance for the configuration read, which times out for the same reason. */
+    private int consecutiveUnreadableConfigs;
+    private boolean lastConfigPassed;
     private int unknownTolerance;
     private final Supplier<Map<String, String>> redisConfig;
     private final long maxDocuments;
@@ -153,12 +184,38 @@ public class L2WriteAdmission implements HealthIndicator {
      */
     static Decision decide(long documents, long maxDocuments, StoreCheck check, Mode mode, long checkedAtMillis,
                            int consecutiveUnknowns, int unknownTolerance, long lastKnown) {
+        // Configuration tolerance OFF: lastConfigPassed false means an unreadable configuration still closes.
+        return decide(documents, maxDocuments, check, mode, checkedAtMillis,
+                new Tolerance(consecutiveUnknowns, unknownTolerance, lastKnown, 0, false));
+    }
+
+    /**
+     * The decision, with bounded tolerance for BOTH readings.
+     *
+     * <p>The 20 September six-hour run closed writes 136 times on one replica while the store sat at a third of
+     * its cap and a seventh of its memory. Every one of those closures was a Redis command timing out: 82 on the
+     * {@code FT.SEARCH} that counts documents, and 54 on the {@code CONFIG GET} that reads the memory bound - and
+     * not one of the 54 reported an actual misconfiguration. One cause, two expressions, so one answer: a reading
+     * that failed to ARRIVE is not a reading that came back bad, and the gate waits for the next one.
+     *
+     * <p>Bounded in both cases, because the gate must still close when it should. The document count tolerates a
+     * run only while the last count read sits below ninety percent of the cap. The configuration tolerates a run
+     * only while the last configuration read PASSED - a store that was already misconfigured, or was never read
+     * at all, closes writes on the spot.
+     */
+    static Decision decide(long documents, long maxDocuments, StoreCheck check, Mode mode, long checkedAtMillis,
+                           Tolerance t) {
+        boolean configTolerated = false;
         if (mode == Mode.ENFORCE && !check.passing()) {
-            return new Decision(false, "store_checks", documents, check, checkedAtMillis);
+            configTolerated = !check.readable() && t.lastConfigPassed()
+                    && t.consecutiveUnreadableConfigs() <= t.tolerance();
+            if (!configTolerated) {
+                return new Decision(false, "store_checks", documents, check, checkedAtMillis);
+            }
         }
         if (documents < 0) {
-            boolean headroom = lastKnown >= 0 && lastKnown < maxDocuments - maxDocuments / 10;
-            if (consecutiveUnknowns <= unknownTolerance && headroom) {
+            boolean headroom = t.lastKnown() >= 0 && t.lastKnown() < maxDocuments - maxDocuments / 10;
+            if (t.consecutiveUnknowns() <= t.tolerance() && headroom) {
                 return new Decision(true, "size_unknown_tolerated", documents, check, checkedAtMillis);
             }
             return new Decision(false, "size_unknown", documents, check, checkedAtMillis);
@@ -166,7 +223,8 @@ public class L2WriteAdmission implements HealthIndicator {
         if (documents >= maxDocuments) {
             return new Decision(false, "full", documents, check, checkedAtMillis);
         }
-        return new Decision(true, "open", documents, check, checkedAtMillis);
+        return new Decision(true, configTolerated ? "store_checks_unreadable_tolerated" : "open",
+                documents, check, checkedAtMillis);
     }
 
     @Scheduled(initialDelayString = "0", fixedDelayString = "${pointsman.cache.l2.size-check-ms:10000}")
@@ -182,8 +240,7 @@ public class L2WriteAdmission implements HealthIndicator {
             Map<String, String> config = redisConfig.get();
             storeCheck = storeCheck(config.get("maxmemory"), config.get("maxmemory-policy"));
         } catch (RuntimeException e) {
-            storeCheck = new StoreCheck(false,
-                    List.of("cache Redis configuration unreadable: " + e.getClass().getSimpleName()));
+            storeCheck = StoreCheck.unreadable(e.getClass().getSimpleName());
         }
         if (documents < 0) {
             consecutiveUnknowns++;
@@ -191,8 +248,15 @@ public class L2WriteAdmission implements HealthIndicator {
             consecutiveUnknowns = 0;
             lastKnownDocuments = documents;
         }
+        if (storeCheck.readable()) {
+            consecutiveUnreadableConfigs = 0;
+            lastConfigPassed = storeCheck.passing();
+        } else {
+            consecutiveUnreadableConfigs++;
+        }
         Decision decision = decide(documents, maxDocuments, storeCheck, mode, clock.getAsLong(),
-                consecutiveUnknowns, unknownTolerance, lastKnownDocuments);
+                new Tolerance(consecutiveUnknowns, unknownTolerance, lastKnownDocuments,
+                        consecutiveUnreadableConfigs, lastConfigPassed));
         Decision previous = last.getAndSet(decision);
         if (previous.admits() != decision.admits()) {
             if (decision.admits()) {
