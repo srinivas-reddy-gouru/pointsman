@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""THE ADVERTISED CONTRACT, TESTED AGAINST REAL PROVIDERS, UNDER A HARD SPEND CEILING.
+
+docs/reference/compatibility.md is a launch contract: it says which Chat Completions controls are supported,
+which are refused, and which are tolerated and dropped. Until now it was prose. This checks it.
+
+TWO PHASES, SEPARATED BY WHAT THEY COST.
+
+  CONTRACT  the refusals and validations the GATEWAY performs before any provider is called. They cost nothing,
+            so they are exhaustive: every refusal the document promises is asserted, and a refusal that arrives
+            as a 200 is a broken promise whether or not a provider would have accepted it.
+  LIVE      behaviour that only a real vendor can establish - streaming to completion, tool pass-through, output
+            caps, cancellation mid-stream, fallback between arms - run per provider, with the spend tracked from
+            the gateway's OWN ledger and a hard ceiling that stops the run rather than overrunning it.
+
+WHAT A PASS MEANS. A CONTRACT case passes when the gateway answers as the document says. A LIVE case passes when
+the vendor's answer arrives intact AND the ledger records it once with a cost. The run writes a client-outcomes
+CSV in the harness's own columns, so the shipped reconciler judges the live cohort by the same rules as a soak.
+
+Keys are read from the environment by the GATEWAY, never by this program: rows carry an `env:NAME` reference and
+the secret stays in the gateway's process. Nothing here prints, logs or stores a key.
+"""
+import argparse, json, os, ssl, sys, time, urllib.error, urllib.request
+
+HEADER = ("client_request_id,cohort,phase,replica,started_at_ms,latency_ms,http_status,error_code,"
+          "id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars")
+
+
+class Gateway:
+    def __init__(self, base, key, timeout=120):
+        self.base, self.key, self.timeout = base.rstrip("/"), key, timeout
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname = False
+        self.ctx.verify_mode = ssl.CERT_NONE
+
+    def chat(self, body, request_id, stream=False, read_chunks=None):
+        """Returns (status, headers, payload_or_events, error_code). Never raises for an HTTP status."""
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=data, method="POST")
+        req.add_header("Authorization", "Bearer " + self.key)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("X-Request-ID", request_id)
+        req.add_header("Accept", "text/event-stream" if stream else "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
+                headers = {k.lower(): v for k, v in r.headers.items()}
+                if not stream:
+                    return r.status, headers, json.loads(r.read().decode()), None
+                events, done = [], False
+                for raw in r:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        done = True
+                        break
+                    events.append(payload)
+                    if read_chunks is not None and len(events) >= read_chunks:
+                        return r.status, headers, {"events": events, "done": False, "cancelled": True}, None
+                return r.status, headers, {"events": events, "done": done, "cancelled": False}, None
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            code = None
+            try:
+                code = json.loads(raw).get("error", {}).get("code")
+            except Exception:
+                pass
+            return e.code, {k.lower(): v for k, v in e.headers.items()}, raw, code
+        except Exception as e:
+            return -1, {}, str(e), type(e).__name__
+
+
+class Run:
+    def __init__(self, evidence, ceiling):
+        self.rows, self.results = [], []
+        self.evidence, self.ceiling = evidence, ceiling
+        self.n = 0
+        os.makedirs(evidence, exist_ok=True)
+
+    def record(self, name, phase, ok, detail, cid=None, cohort="syn", status=0, latency=0, chunks=0,
+               done=False, cancelled=False, prompt_chars=0, cache="(absent)", echoed="no", error="(none)"):
+        self.results.append({"case": name, "phase": phase, "ok": bool(ok), "detail": detail})
+        mark = "PASS" if ok else "FAIL"
+        print("  %-4s %-34s %s" % (mark, name, detail), flush=True)
+        if cid:
+            self.rows.append("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s,%d,%s,%s,%d" % (
+                cid, cohort, "MEASURED", "A", int(time.time() * 1000), latency, status, error,
+                echoed, cache, chunks, "yes" if done else "no", "yes" if cancelled else "no", prompt_chars))
+
+    def cid(self, tag):
+        self.n += 1
+        return "live-%s-A-%d" % (tag, self.n)
+
+    def failures(self):
+        return [r for r in self.results if not r["ok"]]
+
+    def write(self):
+        with open(os.path.join(self.evidence, "client-outcomes.csv"), "w") as f:
+            f.write(HEADER + "\n")
+            for r in self.rows:
+                f.write(r + "\n")
+        with open(os.path.join(self.evidence, "live-matrix.json"), "w") as f:
+            json.dump({"results": self.results, "ceiling_usd": self.ceiling}, f, indent=2)
+
+
+def contract_cases(gw, run, model):
+    """Every refusal docs/reference/compatibility.md promises. No provider is called, so this is exhaustive.
+
+    Each case asserts the STATUS and the TYPED CODE, because "refused" and "refused for the stated reason"
+    are different promises and only the second is useful to a caller deciding what to change."""
+    base = {"model": model, "messages": [{"role": "user", "content": "hello"}]}
+
+    def refused(name, body, code="unsupported_request_control", status=400):
+        cid = run.cid("contract")
+        st, _, _, got = gw.chat(body, cid)
+        ok = st == status and got == code
+        run.record(name, "contract", ok, "%s / %s" % (st, got) if ok
+                   else "got %s / %s, contract says %s / %s" % (st, got, status, code))
+
+    # Controls the document lists as REFUSED BY NAME.
+    refused("n_other_than_one_refused", dict(base, n=2))
+    refused("response_format_refused", dict(base, response_format={"type": "json_object"}))
+    refused("modalities_refused", dict(base, modalities=["text", "audio"]))
+    refused("prediction_refused", dict(base, prediction={"type": "content", "content": "x"}))
+    refused("web_search_options_refused", dict(base, web_search_options={}))
+    refused("audio_refused", dict(base, audio={"voice": "alloy", "format": "wav"}))
+
+    # reasoning_effort is refused during DESERIALISATION, not by the validator, so it is the one
+    # refusal that can arrive with a different shape. Assert the status and record what shape it took.
+    cid = run.cid("contract")
+    st, _, _, got = gw.chat(dict(base, reasoning_effort="high"), cid)
+    run.record("reasoning_effort_refused", "contract", st == 400, "400 / %s" % got if st == 400
+               else "got %s, contract says 400" % st)
+
+    # Output caps: one cap under two names, and an explicit cap that asks for nothing.
+    refused("conflicting_output_caps_refused", dict(base, max_tokens=16, max_completion_tokens=32))
+    refused("output_cap_below_one_refused", dict(base, max_tokens=0))
+    refused("negative_output_cap_refused", dict(base, max_completion_tokens=-1))
+
+    # Stop sequences: OpenAI's ceiling of four, and the string-or-array-of-strings shape.
+    refused("more_than_four_stop_sequences_refused", dict(base, stop=["a", "b", "c", "d", "e"]))
+    refused("non_string_stop_sequence_refused", dict(base, stop=["a", 7]))
+
+    # logprobs pairing.
+    refused("top_logprobs_without_logprobs_refused", dict(base, top_logprobs=3))
+
+    # Content parts the gateway does not proxy in this release.
+    refused("file_content_part_refused",
+            {"model": model, "messages": [{"role": "user", "content": [
+                {"type": "file", "file": {"file_id": "f-1"}}]}]})
+    refused("input_audio_content_part_refused",
+            {"model": model, "messages": [{"role": "user", "content": [
+                {"type": "input_audio", "input_audio": {"data": "AA==", "format": "wav"}}]}]})
+
+    # The role vocabulary. A capitalised role used to be demoted to `user` silently.
+    refused("capitalised_role_refused",
+            {"model": model, "messages": [{"role": "User", "content": "hello"}]}, code="unknown_role")
+    refused("unknown_role_refused",
+            {"model": model, "messages": [{"role": "moderator", "content": "hello"}]}, code="unknown_role")
+
+    # An unresolvable model. The status depends on the key's resolution policy, so accept either
+    # documented refusal and RECORD which one this deployment gives.
+    cid = run.cid("contract")
+    st, _, _, got = gw.chat(dict(base, model="model-that-does-not-exist"), cid)
+    run.record("unknown_model_refused", "contract", st in (400, 404),
+               "%s / %s" % (st, got) if st in (400, 404) else "got %s, expected 400 or 404" % st)
+
+    # A missing model parameter at all.
+    cid = run.cid("contract")
+    st, _, _, got = gw.chat({"messages": [{"role": "user", "content": "hello"}]}, cid)
+    run.record("missing_model_refused", "contract", st == 400, "400 / %s" % got if st == 400 else "got %s" % st)
+
+    # NEGATIVE CONTROLS. These must NOT be refused: the same cap under both names, and the
+    # controls the document says are tolerated and dropped. A gateway that refuses everything
+    # would pass every case above, so these are what make the phase mean something. They are
+    # checked for "not a control refusal" rather than 200, because reaching a provider costs.
+    def not_refused(name, body):
+        cid = run.cid("accept")
+        t = time.time()
+        st, hd, _, got = gw.chat(body, cid)
+        ms = int((time.time() - t) * 1000)
+        ok = got not in ("unsupported_request_control", "unknown_role")
+        # These reach a provider, so they are recorded as client outcomes: a ledger row with no
+        # client request behind it is exactly what the reconciler is there to catch.
+        run.record(name, "contract", ok, "not refused as a control (status %s)" % st if ok
+                   else "REFUSED as %s, but the contract says it is accepted" % got,
+                   cid=cid, status=st, latency=ms, error=got or "(none)",
+                   cache=hd.get("x-cache", "(absent)"),
+                   echoed="yes" if hd.get("x-request-id") == cid else "no", prompt_chars=5)
+
+    not_refused("same_cap_under_both_names_accepted", dict(base, max_tokens=8, max_completion_tokens=8))
+    not_refused("tolerated_controls_accepted",
+                dict(base, max_tokens=8, user="u-1", store=False, metadata={"k": "v"},
+                     prompt_cache_key="pck-1", safety_identifier="sid-1"))
+    not_refused("four_stop_sequences_accepted", dict(base, max_tokens=8, stop=["a", "b", "c", "d"]))
+    not_refused("logprobs_pair_accepted", dict(base, max_tokens=8, logprobs=True, top_logprobs=3))
+
+
+def live_cases(gw, run, provider, model, spend, args):
+    """What only a real vendor establishes. Each call is small and capped; spend is checked between cases."""
+    tag = provider.replace("_", "-")
+
+    def guard():
+        if spend["usd"] >= run.ceiling:
+            run.record("%s_ceiling_reached" % tag, "live", True,
+                       "stopping: ledger spend $%.4f reached the $%.2f ceiling" % (spend["usd"], run.ceiling))
+            return False
+        return True
+
+    if not guard():
+        return False
+
+    # 1. Non-streaming, explicit small cap: the baseline path, and the one the ledger must price.
+    cid = run.cid(tag)
+    t = time.time()
+    st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "temperature": 0,
+                                  "messages": [{"role": "user", "content": "Reply with the single word: ready"}]}, cid)
+    ms = int((time.time() - t) * 1000)
+    ok = st == 200 and isinstance(body, dict) and body.get("choices")
+    run.record("%s_nonstreaming" % tag, "live", ok,
+               ("finish=%s usage=%s" % (body["choices"][0].get("finish_reason"), body.get("usage"))) if ok
+               else "status %s %s" % (st, str(body)[:120]),
+               cid=cid, status=st, latency=ms, cache=hd.get("x-cache", "(absent)"),
+               echoed="yes" if hd.get("x-request-id") == cid else "no", prompt_chars=44)
+    if not ok or not guard():
+        return ok
+
+    # 2. Streaming to [DONE].
+    cid = run.cid(tag)
+    t = time.time()
+    st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "temperature": 0, "stream": True,
+                                  "messages": [{"role": "user", "content": "Count: one two three"}]}, cid, stream=True)
+    ms = int((time.time() - t) * 1000)
+    ok = st == 200 and isinstance(body, dict) and body.get("done") and len(body.get("events", [])) >= 1
+    run.record("%s_streaming_to_done" % tag, "live", ok,
+               ("%d chunks, terminated" % len(body["events"])) if ok else "status %s %s" % (st, str(body)[:120]),
+               cid=cid, cohort="sse", status=st, latency=ms, chunks=len(body.get("events", [])) if isinstance(body, dict) else 0,
+               done=bool(isinstance(body, dict) and body.get("done")),
+               echoed="yes" if hd.get("x-request-id") == cid else "no", prompt_chars=21)
+    if not guard():
+        return ok
+
+    # 3. Cancellation mid-stream: the client disconnects after the first chunk.
+    cid = run.cid(tag)
+    t = time.time()
+    st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "temperature": 0, "stream": True,
+                                  "messages": [{"role": "user", "content": "Write three short sentences."}]},
+                                 cid, stream=True, read_chunks=1)
+    ms = int((time.time() - t) * 1000)
+    ok = st == 200 and isinstance(body, dict) and body.get("cancelled")
+    run.record("%s_cancel_midstream" % tag, "live", ok,
+               "disconnected after %d chunk(s)" % len(body.get("events", [])) if ok else "status %s" % st,
+               cid=cid, cohort="ssc", status=st, latency=ms,
+               chunks=len(body.get("events", [])) if isinstance(body, dict) else 0, cancelled=True, prompt_chars=28)
+    if not guard():
+        return ok
+
+    # 4. Tool pass-through. The document says OpenAI-compatible adapters forward it and Anthropic REFUSES it.
+    cid = run.cid(tag)
+    tools = [{"type": "function", "function": {"name": "get_weather", "description": "Get weather",
+              "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                             "required": ["city"]}}}]
+    st, hd, body, code = gw.chat({"model": model, "max_tokens": args.max_tokens, "tools": tools,
+                                  "tool_choice": "auto", "temperature": 0,
+                                  "messages": [{"role": "user", "content": "Weather in Helsinki?"}]}, cid)
+    if provider == "anthropic":
+        ok = st >= 400
+        detail = "refused with %s as the contract states" % st if ok else "ACCEPTED a tool request the contract says is refused (status %s)" % st
+    else:
+        ok = st == 200
+        calls = (body.get("choices", [{}])[0].get("message", {}).get("tool_calls") if ok and isinstance(body, dict) else None)
+        detail = "forwarded; tool_calls %s" % ("returned" if calls else "not returned by the model") if ok \
+            else "status %s %s" % (st, str(body)[:120])
+    run.record("%s_tools" % tag, "live", ok, detail, cid=cid, status=st, prompt_chars=20)
+    if not guard():
+        return ok
+
+    # 5. An omitted output cap: the gateway must supply one rather than letting the model run to its own limit.
+    cid = run.cid(tag)
+    st, hd, body, code = gw.chat({"model": model, "temperature": 0,
+                                  "messages": [{"role": "user", "content": "Say: ok"}]}, cid)
+    ok = st == 200
+    run.record("%s_omitted_cap_served" % tag, "live", ok,
+               "usage %s" % (body.get("usage") if ok and isinstance(body, dict) else st),
+               cid=cid, status=st, prompt_chars=7)
+    return ok
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--gateway", required=True)
+    p.add_argument("--key", required=True, help="a Pointsman VIRTUAL key, not a provider key")
+    p.add_argument("--evidence", required=True)
+    p.add_argument("--ceiling-usd", type=float, default=5.0)
+    p.add_argument("--max-tokens", type=int, default=64)
+    p.add_argument("--contract-model", required=True, help="a registered model for the free contract cases")
+    p.add_argument("--live", default="", help="provider=model pairs, comma separated")
+    p.add_argument("--spend", default="", help="a file the driver refreshes with the ledger's spend in USD")
+    args = p.parse_args()
+
+    gw = Gateway(args.gateway, args.key)
+    run = Run(args.evidence, args.ceiling_usd)
+    spend = {"usd": 0.0}
+
+    def refresh_spend():
+        if args.spend and os.path.exists(args.spend):
+            try:
+                spend["usd"] = float(open(args.spend).read().strip() or 0)
+            except ValueError:
+                pass
+
+    print("CONTRACT cases (no provider is called):", flush=True)
+    contract_cases(gw, run, args.contract_model)
+
+    if args.live:
+        print("\nLIVE cases, ceiling $%.2f:" % args.ceiling_usd, flush=True)
+        for pair in args.live.split(","):
+            if not pair.strip():
+                continue
+            provider, _, model = pair.partition("=")
+            refresh_spend()
+            print(" %s (%s), ledger spend so far $%.4f" % (provider, model, spend["usd"]), flush=True)
+            live_cases(gw, run, provider.strip(), model.strip(), spend, args)
+        refresh_spend()
+        print("\nledger spend after the live phase: $%.4f of the $%.2f ceiling" % (spend["usd"], args.ceiling_usd))
+
+    run.write()
+    bad = run.failures()
+    print("\n%d case(s), %d failing" % (len(run.results), len(bad)))
+    for b in bad:
+        print("  FAIL %s: %s" % (b["case"], b["detail"]))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

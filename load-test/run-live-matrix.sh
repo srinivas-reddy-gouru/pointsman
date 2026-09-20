@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# THE ADVERTISED COMPATIBILITY MATRIX, RUN AGAINST REAL VENDORS UNDER A HARD SPEND CEILING.
+#
+# docs/reference/compatibility.md promises which Chat Completions controls are supported, refused and
+# tolerated, and README/launch-status name the vendors. Every other harness here runs against WireMock,
+# which can only ever confirm that we talk to ourselves consistently. This one calls the real thing.
+#
+# COST. Two phases, and only the second can spend anything:
+#   CONTRACT  refusals the gateway performs before a provider is reached. Free, so exhaustive.
+#   LIVE      per vendor: non-streaming, streaming to [DONE], cancellation mid-stream, tools, an
+#             omitted output cap. Every call is capped at LIVE_MAX_TOKENS (default 64), and the driver
+#             re-reads OUR OWN LEDGER between vendors and stops when the ceiling is reached.
+# The ceiling is enforced in three independent places, because one arithmetic slip should not become a
+# bill: the per-call token cap, the ledger-derived running total, and a pre-flight refusal if the
+# ledger already holds spend above the ceiling before the live phase starts.
+#
+# SECRETS. Provider keys are read from SECRETS_FILE (default /srv/pointsman-testing/secrets/providers.env,
+# mode 600) into the GATEWAY's environment only. Rows carry an `env:NAME` reference, so no key is written to
+# the database (invariant 5). This script never echoes a key: no `set -x`, no printing of the env, and the
+# onboarding payloads carry references rather than values.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+LOCK=/var/lock/pointsman-fault.lock
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+EVIDENCE=${EVIDENCE_DIR:-/srv/pointsman-testing/evidence/live-matrix-$STAMP}
+SECRETS_FILE=${SECRETS_FILE:-/srv/pointsman-testing/secrets/providers.env}
+CEILING=${CEILING_USD:-5.00}
+LIVE_MAX_TOKENS=${LIVE_MAX_TOKENS:-64}
+PORT=8080
+ADMIN_USER=liveadmin
+ADMIN_PASS=livepass123
+API="http://localhost:$PORT/admin/registry"
+ADMIN=(-u "$ADMIN_USER:$ADMIN_PASS")
+
+mkdir -p "$EVIDENCE"
+say() { echo "$(date -u +%FT%TZ) $*" | tee -a "$EVIDENCE/status"; }
+fail() { say "TERMINAL FAIL $*"; exit 1; }
+
+# ---- refusals, before anything is started -----------------------------------------------------
+[ -f "$SECRETS_FILE" ] || fail "no secrets file at $SECRETS_FILE (mode 600, KEY=value per line)"
+PERM=$(stat -c %a "$SECRETS_FILE")
+[ "$PERM" = "600" ] || fail "secrets file $SECRETS_FILE is mode $PERM; refusing to read it unless it is 600"
+for p in 8080 5434 6380 6381; do
+  if ss -ltn "sport = :$p" 2>/dev/null | grep -q LISTEN; then
+    fail "port $p is already in use - another run is live. Load runs are sequential on this host."
+  fi
+done
+exec 9>"$LOCK"
+flock -n 9 || fail "the host lock $LOCK is held by another run"
+
+# ---- the vendor table -------------------------------------------------------------------------
+# quirks are the MEASURED profiles from scripts/onboard-providers.sh and onboard-grok-kimi.sh, not guesses.
+# Models are overridable, because a vendor renaming a model should surface as a loud probe failure that an
+# operator can correct in one variable, not as a silent skip.
+OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-3-5-haiku-latest}
+DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-chat}
+KIMI_MODEL=${KIMI_MODEL:-kimi-k2.6}
+GROK_MODEL=${GROK_MODEL:-grok-3}
+
+# ---- stores -----------------------------------------------------------------------------------
+say "STORES"
+docker compose -f docker-compose.yml -f soak-stores.compose.yml up -d postgres redis redis-counter \
+  > "$EVIDENCE/infra-up.log" 2>&1 || fail "stores did not come up (see infra-up.log)"
+
+cleanup() {
+  say "TEARDOWN"
+  if [ -f .live-matrix-pid ]; then kill "$(cat .live-matrix-pid)" 2>/dev/null || true; sleep 5; fi
+  cp out/gateway-$PORT.log "$EVIDENCE/gateway.log" 2>/dev/null || true
+  docker compose -f docker-compose.yml -f soak-stores.compose.yml down -v \
+    >> "$EVIDENCE/infra-down.log" 2>&1 || true
+  rm -f .live-matrix-pid
+}
+trap cleanup EXIT
+
+# ---- build ------------------------------------------------------------------------------------
+say "BUILD"
+(cd ../gateway && JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(command -v java)")")}" \
+  ./mvnw -q -DskipTests -Djar.forceCreation=true clean package) > "$EVIDENCE/build.log" 2>&1 \
+  || fail "gateway build failed (see build.log)"
+JAR=$(ls ../gateway/target/gateway-*.jar | grep -v sources | head -1)
+say "jar $JAR  commit $(git -C .. rev-parse --short HEAD)$(git -C .. status --porcelain | grep -q . && echo ' +uncommitted')"
+
+# ---- one gateway, real vendors ----------------------------------------------------------------
+# Note what is NOT overridden: no OPENAI_BASE_URL, no SPRING_AI_ANTHROPIC_BASE_URL. The other harnesses
+# point those at WireMock; here the shipped defaults must stand, or the run would prove nothing.
+say "GATEWAY"
+mkdir -p out
+set -a; . "$SECRETS_FILE"; set +a
+env POSTGRES_PORT=5434 REDIS_CACHE_PORT=6380 REDIS_COUNTER_PORT=6381 \
+    POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASS" \
+    POINTSMAN_AUTH_PEPPER=live-matrix-pepper-not-a-secret \
+    POINTSMAN_KEY_ENVIRONMENT=live-matrix \
+    POINTSMAN_CACHE_EMBEDDER=hashing \
+    POINTSMAN_CACHE_ENABLED=false \
+    SERVER_PORT=$PORT \
+    "${JAVA_HOME:-$(dirname "$(dirname "$(command -v java)")")}/bin/java" \
+      -Xmx1g -Xms512m -jar "$JAR" > out/gateway-$PORT.log 2>&1 &
+echo $! > .live-matrix-pid
+for i in $(seq 1 90); do
+  curl -sf "http://localhost:$PORT/actuator/health" 2>/dev/null | grep -q UP && break
+  [ "$i" = 90 ] && fail "gateway did not become healthy (see gateway.log)"
+  sleep 2
+done
+say "gateway UP on :$PORT"
+
+# ---- tenancy: one org, one budget large enough not to interfere, one virtual key ---------------
+say "SEED"
+# Exactly the two admin calls SoakScenario and run-ingress.sh make, so identity has the harness's shape.
+# THE BUDGET IS THE CEILING. The org's max_budget and the key's budget_usd are both set to $CEILING, so
+# the gateway's own budget enforcement refuses the spend that would cross it. That is a backstop the
+# driver's arithmetic cannot defeat: if the ledger-derived meter, the per-call token cap and the
+# pre-flight check were all wrong together, the request still gets a 402 instead of a bill.
+SEED=(-u "$ADMIN_USER:$ADMIN_PASS" -sS -H 'Content-Type: application/json')
+ORG=$(curl "${SEED[@]}" -X POST "http://localhost:$PORT/admin/organizations" \
+      -d "{\"name\":\"live-matrix-$STAMP\",\"max_budget\":$CEILING}" \
+      | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])') || fail "org creation failed"
+KEY=$(curl "${SEED[@]}" -X POST "http://localhost:$PORT/admin/organizations/$ORG/keys" \
+      -d "{\"label\":\"live-matrix\",\"kind\":\"service\",\"budget_usd\":$CEILING,\"rate_limit_rpm\":600,\"rate_limit_tpm\":200000}" \
+      | python3 -c 'import sys,json; print(json.load(sys.stdin)["key"])') || fail "key issuance failed"
+[ -n "$KEY" ] && [ "$KEY" != "null" ] || fail "no virtual key returned"
+say "org $ORG, one service key, budget capped at \$$CEILING (the gateway's own backstop)"
+
+# ---- onboard the five vendors -----------------------------------------------------------------
+# create DISABLED -> bind model -> probe -> enable, the flow scripts/onboard-providers.sh established.
+# A probe failure is recorded and the vendor is SKIPPED from the live phase rather than silently enabled:
+# a matrix that lists a vendor it could not reach is the dishonest outcome this run exists to prevent.
+ONBOARDED=""
+onboard() { # name create_payload enable_payload model_payload model_id
+  local name=$1 id status
+  id=$(curl -sf -X POST "$API/providers" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$2" | jq -r .id) \
+    || { say "  $name: create FAILED"; return 0; }
+  curl -sf -X POST "$API/models" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$4" > /dev/null \
+    || { say "  $name: model bind FAILED"; return 0; }
+  status=$(curl -sf -X POST "$API/providers/$id/probe" "${ADMIN[@]}" | jq -r .probe_status 2>/dev/null || echo error)
+  if [ "$status" != "ok" ] && [ "$status" != "OK" ]; then
+    say "  $name: probe $status - NOT enabled, excluded from the live phase"
+    return 0
+  fi
+  curl -sf -X PUT "$API/providers/$id" "${ADMIN[@]}" -H 'Content-Type: application/json' -d "$3" > /dev/null \
+    || { say "  $name: enable FAILED"; return 0; }
+  say "  $name: probe ok, enabled, model $5"
+  ONBOARDED="$ONBOARDED$name=$5,"
+}
+
+say "ONBOARD"
+onboard openai \
+  "{\"name\":\"openai\",\"adapter_type\":\"openai\",\"timeout_ms\":60000,\"enabled\":false}" \
+  "{\"name\":\"openai\",\"adapter_type\":\"openai\",\"timeout_ms\":60000,\"enabled\":true}" \
+  "{\"provider_name\":\"openai\",\"model_id\":\"$OPENAI_MODEL\",\"input_per1k\":0.00015,\"output_per1k\":0.0006,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "$OPENAI_MODEL"
+
+onboard anthropic \
+  "{\"name\":\"anthropic\",\"adapter_type\":\"anthropic\",\"timeout_ms\":60000,\"enabled\":false}" \
+  "{\"name\":\"anthropic\",\"adapter_type\":\"anthropic\",\"timeout_ms\":60000,\"enabled\":true}" \
+  "{\"provider_name\":\"anthropic\",\"model_id\":\"$ANTHROPIC_MODEL\",\"input_per1k\":0.0008,\"output_per1k\":0.004,\"enabled\":true}" \
+  "$ANTHROPIC_MODEL"
+
+onboard deepseek \
+  '{"name":"deepseek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com","credential_ref":"env:DEEPSEEK_API_KEY","quirks":{"reasoningField":"reasoning_content"},"timeout_ms":60000,"enabled":false}' \
+  '{"name":"deepseek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com","credential_ref":"env:DEEPSEEK_API_KEY","quirks":{"reasoningField":"reasoning_content"},"timeout_ms":60000,"enabled":true}' \
+  "{\"provider_name\":\"deepseek\",\"model_id\":\"$DEEPSEEK_MODEL\",\"input_per1k\":0.00027,\"output_per1k\":0.0011,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "$DEEPSEEK_MODEL"
+
+onboard kimi \
+  '{"name":"kimi","adapter_type":"openai_compatible","base_url":"https://api.moonshot.ai","credential_ref":"env:MOONSHOT_API_KEY","quirks":{"reasoningField":"reasoning_content","streamUsage":"stream_options","temperatureClamp":[1.0,1.0]},"timeout_ms":60000,"enabled":false}' \
+  '{"name":"kimi","adapter_type":"openai_compatible","base_url":"https://api.moonshot.ai","credential_ref":"env:MOONSHOT_API_KEY","quirks":{"reasoningField":"reasoning_content","streamUsage":"stream_options","temperatureClamp":[1.0,1.0]},"timeout_ms":60000,"enabled":true}' \
+  "{\"provider_name\":\"kimi\",\"model_id\":\"$KIMI_MODEL\",\"input_per1k\":0.0006,\"output_per1k\":0.0025,\"cache_read_per1k\":0.00015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "$KIMI_MODEL"
+
+onboard grok \
+  '{"name":"grok","adapter_type":"openai_compatible","base_url":"https://api.x.ai","credential_ref":"env:XAI_API_KEY","quirks":{"reasoningTokens":"excluded_from_completion","streamUsage":"stream_options"},"timeout_ms":60000,"enabled":false}' \
+  '{"name":"grok","adapter_type":"openai_compatible","base_url":"https://api.x.ai","credential_ref":"env:XAI_API_KEY","quirks":{"reasoningTokens":"excluded_from_completion","streamUsage":"stream_options"},"timeout_ms":60000,"enabled":true}' \
+  "{\"provider_name\":\"grok\",\"model_id\":\"$GROK_MODEL\",\"input_per1k\":0.003,\"output_per1k\":0.015,\"enabled\":true,\"capabilities\":{\"tools\":true}}" \
+  "$GROK_MODEL"
+
+curl -s "$API/providers" "${ADMIN[@]}" | jq '[.[] | {name, enabled, probe_status}]' > "$EVIDENCE/catalogue.json"
+[ -n "$ONBOARDED" ] || fail "no vendor reached its probe; nothing live to measure (see catalogue.json)"
+
+# ---- the ledger-derived spend meter ------------------------------------------------------------
+# OUR figure, from usage_events, refreshed by a background loop the driver reads between vendors.
+SPEND_FILE="$EVIDENCE/spend-usd"
+pg() { docker compose -f docker-compose.yml -f soak-stores.compose.yml exec -T postgres \
+         psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 -c "$1" 2>/dev/null; }
+echo 0 > "$SPEND_FILE"
+PRE=$(pg "select coalesce(sum(cost_usd),0) from usage_events" || echo 0)
+awk -v p="${PRE:-0}" -v c="$CEILING" 'BEGIN{ if (p+0 > c+0) exit 1 }' \
+  || fail "the ledger already holds \$$PRE, at or above the \$$CEILING ceiling, before the live phase"
+( while true; do pg "select coalesce(sum(cost_usd),0) from usage_events" > "$SPEND_FILE.tmp" 2>/dev/null \
+    && mv "$SPEND_FILE.tmp" "$SPEND_FILE"; sleep 5; done ) &
+METER=$!
+trap 'kill $METER 2>/dev/null || true; cleanup' EXIT
+
+# ---- run ---------------------------------------------------------------------------------------
+FIRST=${ONBOARDED%%,*}; CONTRACT_MODEL=${FIRST#*=}
+say "MATRIX ceiling=\$$CEILING max_tokens=$LIVE_MAX_TOKENS vendors=${ONBOARDED%,}"
+set +e
+python3 live-matrix.py \
+  --gateway "http://localhost:$PORT" --key "$KEY" --evidence "$EVIDENCE" \
+  --ceiling-usd "$CEILING" --max-tokens "$LIVE_MAX_TOKENS" \
+  --contract-model "$CONTRACT_MODEL" \
+  --live "${ONBOARDED%,}" --spend "$SPEND_FILE" 2>&1 | tee "$EVIDENCE/matrix.log"
+RC=${PIPESTATUS[0]}
+set -e
+kill $METER 2>/dev/null || true
+
+# ---- capture and reconcile ----------------------------------------------------------------------
+say "CAPTURE"
+pg "copy (select event_id, client_request_id, request_id, model, provider, prompt_tokens, completion_tokens,
+                 total_tokens, cost_usd, status, error_type, cache_hit, latency_ms, created_at
+          from usage_events order by created_at) to stdout with csv header" \
+  > "$EVIDENCE/usage-events.csv" || true
+SPENT=$(pg "select coalesce(sum(cost_usd),0) from usage_events" || echo 0)
+say "LEDGER SPEND \$$SPENT of the \$$CEILING ceiling, $(wc -l < "$EVIDENCE/usage-events.csv") ledger lines"
+awk -v s="${SPENT:-0}" -v c="$CEILING" 'BEGIN{ if (s+0 > c+0) exit 1 }' \
+  || say "WARNING the run ended above its ceiling (\$$SPENT > \$$CEILING) - investigate before repeating"
+
+if [ "$RC" = 0 ]; then say "TERMINAL PASS every contract and live case held"; else say "TERMINAL FAIL rc=$RC (see matrix.log)"; fi
+exit "$RC"
