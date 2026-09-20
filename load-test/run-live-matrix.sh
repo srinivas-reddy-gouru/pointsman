@@ -308,13 +308,22 @@ for v in deepseek kimi; do
 done
 
 FIRST=${ONBOARDED%%,*}; CONTRACT_MODEL=${FIRST#*=}
+# Independently specified authorization fixture: only the contract model is granted.
+RESTRICTED_KEY=$(curl "${SEED[@]}" -X POST "http://localhost:$PORT/admin/organizations/$ORG/keys" \
+  -d "$(jq -nc --arg model "$CONTRACT_MODEL" --argjson ceiling "$CEILING" \
+      '{label:"restricted-matrix",kind:"service",allowed_models:[$model],budget_usd:$ceiling,rate_limit_rpm:600,rate_limit_tpm:200000}')" \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["key"])') || fail "restricted key issuance failed"
+[ -n "$RESTRICTED_KEY" ] && [ "$RESTRICTED_KEY" != null ] || fail "no restricted key returned"
+export RESTRICTED_KEY
+jq -n --arg allowed "$CONTRACT_MODEL" --arg denied "$DEEPSEEK_MODEL" \
+  '{allowed:[$allowed],denied_existing_model:$denied}' > "$EVIDENCE/authorization-profile.json"
 say "MATRIX ceiling=\$$CEILING max_tokens=$LIVE_MAX_TOKENS tool_choice=$TOOL_CHOICE tool_max_tokens=$TOOL_MAX_TOKENS vendors=${ONBOARDED%,}"
 set +e
 python3 live-matrix.py \
   --gateway "http://localhost:$PORT" --key "$KEY" --evidence "$EVIDENCE" \
   --ceiling-usd "$CEILING" --max-tokens "$LIVE_MAX_TOKENS" \
   --tool-max-tokens "$TOOL_MAX_TOKENS" --tool-choice "$TOOL_CHOICE" \
-  --contract-model "$CONTRACT_MODEL" \
+  --contract-model "$CONTRACT_MODEL" --restricted-allowed "$CONTRACT_MODEL" --restricted-denied "$DEEPSEEK_MODEL" \
   --live "${ONBOARDED%,}" --spend "$SPEND_FILE" 2>&1 | tee "$EVIDENCE/matrix.log"
 RC=${PIPESTATUS[0]}
 set -e
@@ -332,9 +341,11 @@ if [ "$RC" != 0 ]; then
 else
 set +e
 docker run --rm --network host -e GATEWAY_URL="http://localhost:$PORT" -e POINTSMAN_KEY="$KEY" \
+  -e RESTRICTED_KEY -e RESTRICTED_ALLOWED="$CONTRACT_MODEL" -e RESTRICTED_DENIED="$DEEPSEEK_MODEL" \
   -e MODEL="$CONTRACT_MODEL" -e MAX_TOKENS="$LIVE_MAX_TOKENS" \
   -e TOOL_MAX_TOKENS="$TOOL_MAX_TOKENS" -e TOOL_CHOICE="$TOOL_CHOICE" \
-  -v "$(pwd)/live-matrix-sdk.py:/work/live-matrix-sdk.py:ro" -w /work \
+  -v "$(pwd)/live-matrix-sdk.py:/work/live-matrix-sdk.py:ro" \
+  -v "$(pwd)/live-matrix.py:/work/live-matrix.py:ro" -w /work \
   python:3.12-slim sh -c 'pip install --quiet --disable-pip-version-check openai && python3 live-matrix-sdk.py' \
   2>&1 | tee "$EVIDENCE/sdk.log"
 SDK_RC=${PIPESTATUS[0]}

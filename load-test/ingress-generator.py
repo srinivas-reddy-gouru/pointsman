@@ -65,7 +65,7 @@ def prompt_for(cohort, n, large_words, run_id):
 
 class Outcome:
     __slots__ = ("cid", "cohort", "phase", "replica", "started_ms", "latency_ms", "status", "error",
-                 "id_echoed", "cache", "chunks", "done", "cancelled", "prompt_chars", "lag_ms")
+                 "id_echoed", "cache", "chunks", "done", "cancelled", "prompt_chars", "lag_ms", "diagnostic")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -236,6 +236,9 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
         out["status"] = status
         out["id_echoed"] = "yes" if headers.get("x-request-id") == cid else "no"
         out["cache"] = headers.get("x-cache", "(absent)")
+        out["diagnostic"] = {k: headers.get(k) for k in
+            ('content-type', 'x-cache-semantic', 'x-cache-similarity', 'x-cache-threshold')}
+
         chunked = headers.get("transfer-encoding", "").lower() == "chunked"
         length = int(headers.get("content-length", 0) or 0)
 
@@ -264,7 +267,8 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
             payload = await asyncio.wait_for(read_body_fixed(reader, length) if not chunked
                                              else _drain_chunked(reader), timeout=cfg.timeout)
             if status != 200:
-                out["error"] = _error_code(payload)
+                out["error"] = _error_code(payload, headers.get('content-type', ''))
+                out["diagnostic"]["error_body"] = payload[:8192].decode('utf-8', 'replace')
             reusable = True
         out["latency_ms"] = int((time.time() - started) * 1000)
         return Outcome(**out), ("gateway" if status == 200 else "refused")
@@ -283,11 +287,22 @@ async def _drain_chunked(reader):
     return "\n".join(parts).encode()
 
 
-def _error_code(payload):
+def _error_code(payload, content_type='application/json'):
+    """Before first content the gateway can return a non-200 SSE error envelope."""
     try:
-        return json.loads(payload.decode("utf-8", "replace")).get("error", {}).get("code") or "(none)"
-    except Exception:
-        return "(none)"
+        raw = payload.decode('utf-8', 'replace')
+        if content_type.split(';')[0].strip().lower() == 'text/event-stream':
+            for block in raw.replace('\r\n', '\n').split('\n\n'):
+                data = '\n'.join(line[5:].lstrip() for line in block.splitlines() if line.startswith('data:'))
+                if not data or data == '[DONE]': continue
+                event = json.loads(data)
+                code = event.get('error', {}).get('code')
+                if isinstance(code, str) and code: return code
+            return '(none)'
+        code = json.loads(raw).get('error', {}).get('code')
+        return code if isinstance(code, str) and code else '(none)'
+    except (ValueError, AttributeError, TypeError):
+        return '(none)'
 
 
 async def run_phase(name, rate, seconds, eps, key, model, cfg, counter, sink, stats):
@@ -372,6 +387,7 @@ async def main():
     oc = open(outcomes_path, "w"); oc.write(HEADER + "\n")
     ph = open(phases_path, "w"); ph.write("client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
                                           "http_status,error_code,outcome_class,lag_ms\n")
+    diagnostics = open(os.path.join(cfg.evidence, 'ingress-diagnostics.jsonl'), 'w')
     tally = {}
     stats = {}
     errors = {}
@@ -395,6 +411,9 @@ async def main():
         # cohort gates keep their meaning. (The first ingress run omitted overload and recovery and reconciled as
         # RULES BROKEN for exactly that reason.)
         oc.write(outcome.csv_row() + "\n")
+        # Retain cache decisions for every request; error bodies only for synthetic non-200s.
+        diagnostics.write(json.dumps(dict(client_request_id=outcome.cid,
+                            phase=outcome.phase, **(outcome.diagnostic or {}))) + '\n')
         ph.write("%s,%s,%s,%s,%d,%d,%d,%s,%s,%d\n" % (
             outcome.cid, outcome.cohort, outcome.phase, outcome.replica, outcome.started_ms,
             outcome.latency_ms if outcome.latency_ms is not None else -1, outcome.status, outcome.error, klass, outcome.lag_ms))
@@ -429,7 +448,7 @@ async def main():
                  lat[len(lat) // 2] if lat else 0, lat[int(len(lat) * 0.99)] if lat else 0), flush=True)
     for ep in eps:
         await ep.close_all()
-    oc.close(); ph.close()
+    oc.close(); ph.close(); diagnostics.close()
 
     summary = {"run_id": cfg.run_id, "target": env["INGRESS_A"], "rate": cfg.rate,
                "offered_by_phase": offered,

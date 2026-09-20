@@ -286,6 +286,30 @@ def contract_cases(gw, run, model):
                    "%s" % st if st in (404, 405) else "got %s, and the document says not implemented" % st)
 
 
+def restricted_cases(gw, run, allowed, denied):
+    """Expected rights come from the issued policy, never from the API being tested."""
+    st, listing = gw.get('/v1/models')
+    entries = listing.get('data', []) if isinstance(listing, dict) else []
+    concrete = {m.get('id') for m in entries if m.get('object') == 'model' and not m.get('deprecated')}
+    run.record('restricted_discovery_matches_policy', 'authorization',
+               st == 200 and concrete == allowed and all(m.get('id') != denied for m in entries),
+               'expected=%s concrete=%s' % (sorted(allowed), sorted(concrete)))
+    for name, model in [('unknown', 'model-that-does-not-exist'), ('omitted', None)]:
+        cid = run.cid('restricted')
+        body = {'messages': [{'role': 'user', 'content': 'Say ok'}], 'max_tokens': 8}
+        if model is not None: body['model'] = model
+        st, hd, response, code = gw.chat(body, cid)
+        ok = (st == 200 and isinstance(response, dict) and response.get('model') in allowed
+              and bool(response.get('choices')) and code is None and hd.get('x-request-id') == cid)
+        run.record('restricted_' + name + '_fallback', 'authorization', ok,
+                   'status=%s served=%s' % (st, response.get('model') if isinstance(response, dict) else None),
+                   cid=cid, status=st, echoed='yes' if hd.get('x-request-id') == cid else 'no')
+    st, _, _, code = gw.chat({'model': denied, 'messages': [{'role':'user','content':'Say ok'}],
+                              'max_tokens':8}, run.cid('denied'))
+    run.record('restricted_known_model_denied', 'authorization', st == 403 and code == 'model_not_allowed',
+               'status=%s code=%s' % (st, code))
+
+
 def live_cases(gw, run, provider, model, spend, args):
     """What only a real vendor establishes. Each call is small and capped; spend is checked between cases."""
     tag = provider.replace("_", "-")
@@ -454,15 +478,20 @@ def main():
     p.add_argument("--tool-choice", default="auto", choices=["auto", "required", "none"],
                    help="the tool_choice sent by the tool cases (default auto, the portable value)")
     p.add_argument("--contract-model", required=True, help="a registered model for contract cases, including paid positive controls")
+    p.add_argument("--restricted-key", default=os.environ.get("RESTRICTED_KEY", ""))
+    p.add_argument("--restricted-allowed", required=True)
+    p.add_argument("--restricted-denied", required=True)
     p.add_argument("--live", default="", help="provider=model pairs, comma separated")
     p.add_argument("--spend", default="", help="a file the driver refreshes with the ledger's spend in USD")
     p.add_argument("--meter-max-age-seconds", type=float, default=15)
     args = p.parse_args()
-    if not math.isfinite(args.ceiling_usd) or args.ceiling_usd <= 0 or args.max_tokens <= 0:
+    if not math.isfinite(args.ceiling_usd) or args.ceiling_usd <= 0 or min(args.max_tokens, args.tool_max_tokens) <= 0:
         p.error("a positive finite ceiling and positive output cap are required")
     if args.live and not args.spend:
         p.error("live calls require a spend meter")
 
+    if not args.restricted_key or args.restricted_allowed == args.restricted_denied:
+        p.error("a restricted key and distinct allowed/denied models are required")
     gw = Gateway(args.gateway, args.key)
     run = Run(args.evidence, args.ceiling_usd)
     # The profile the tool cases were actually asked with, recorded in the structured evidence and
@@ -485,6 +514,8 @@ def main():
 
     print("CONTRACT cases (accepted controls call a provider):", flush=True)
     contract_cases(gw, run, args.contract_model)
+    restricted_cases(Gateway(args.gateway, args.restricted_key), run,
+                     {args.restricted_allowed}, args.restricted_denied)
 
     if args.live:
         print("\nLIVE cases, ceiling $%.2f:" % args.ceiling_usd, flush=True)

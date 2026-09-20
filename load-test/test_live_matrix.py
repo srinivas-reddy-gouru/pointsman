@@ -295,7 +295,7 @@ elif method=='PUT': print('{}')
 else: sys.exit(22)
 ''')
             stub.chmod(0o755)
-            code='set -euo pipefail\nAPI=http://fixture/admin/registry\nADMIN=()\nONBOARDED=""\nsay() { :; }\n'
+            code='set -euo pipefail\nAPI=http://fixture/admin/registry\nADMIN=(-u fixture:fixture)\nONBOARDED=""\nsay() { :; }\n'
             code+=function+f'''\nonboard openai '{{"adapter_type":"{adapter}"}}' '{{}}' '{{}}' gpt-test\n[ "$ONBOARDED" = "openai=gpt-test," ]\n'''
             result=subprocess.run(['bash','-c',code],capture_output=True,text=True,
                                   env={**os.environ,'PATH':root+os.pathsep+os.environ['PATH'],
@@ -308,3 +308,24 @@ else: sys.exit(22)
     def test_unseeded_provider_and_model_are_created(self): self.exercise(False)
 
     def test_compatible_adapter_probes_the_declared_model(self): self.exercise(False,'openai_compatible')
+
+
+class RestrictedAuthorizationTest(unittest.TestCase):
+    def exercise(self, served='permitted', listed='permitted', deny=True):
+        class Gateway:
+            def get(self, path): return 200, {'data':[{'id':listed,'object':'model'}]}
+            def chat(self, body, cid):
+                if body.get('model') == 'forbidden' and deny:
+                    return 403, {}, {}, 'model_not_allowed'
+                return 200, {'x-request-id':cid}, {'model':served,'choices':[{}]}, None
+        with tempfile.TemporaryDirectory() as root:
+            run=live.Run(root,5)
+            live.restricted_cases(Gateway(),run,{'permitted'},'forbidden')
+            return run.results
+
+    def test_shared_listing_and_routing_bug_does_not_define_its_own_expectation(self):
+        results=self.exercise(served='forbidden',listed='forbidden',deny=False)
+        self.assertTrue(all(not r['ok'] for r in results))
+
+    def test_restricted_discovery_fallbacks_and_denial_pass(self):
+        self.assertTrue(all(r['ok'] for r in self.exercise()))

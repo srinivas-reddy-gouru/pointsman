@@ -44,7 +44,7 @@ elif cmd=='curl':
 class LifecycleTest(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.root=Path(self.tmp.name); self.tree=self.root/'load-test'; self.tree.mkdir()
+        self.root=Path(self.tmp.name); self.tree=self.root/'repo'/'load-test'; self.tree.mkdir(parents=True)
         self.bin=self.root/'bin'; self.bin.mkdir()
         self.evidence=self.root/'evidence'; self.evidence.mkdir()
         for name in ('run-ingress.sh','ingress-verdict.py','provenance-guard.sh'):
@@ -52,10 +52,7 @@ class LifecycleTest(unittest.TestCase):
         # The runner now refuses to start traffic from a tree that cannot identify itself, so the
         # staged tree is a real commit rather than loose files. That is the condition under test
         # everywhere else; weakening it here would test a runner nobody deploys.
-        subprocess.run(['git','init','-q',str(self.root)],check=True)
-        subprocess.run(['git','-C',str(self.root),'add','-A'],check=True)
-        subprocess.run(['git','-C',str(self.root),'-c','user.email=t@t','-c','user.name=t',
-                        '-c','commit.gpgsign=false','commit','-qm','staged'],check=True)
+        subprocess.run(['git','init','-q',str(self.tree.parent)],check=True)
         for name in ('docker','iptables','curl','openssl','flock','sleep'):
             path=self.bin/name; path.write_text(STUB); path.chmod(0o755)
         for name in ('run-gateways.sh','stop-gateways.sh'):
@@ -66,6 +63,9 @@ teardown_allowed() { return 0; }
 preserve_stores() { :; }
 apply_evidence_verdict() { :; }
 ''')
+        subprocess.run(['git','-C',str(self.tree.parent),'add','-A'],check=True)
+        subprocess.run(['git','-C',str(self.tree.parent),'-c','user.email=t@t','-c','user.name=t',
+                        '-c','commit.gpgsign=false','commit','-qm','staged'],check=True)
         self.env={**os.environ,'PATH':str(self.bin)+os.pathsep+os.environ['PATH'],
                   'STUB_STATE':str(self.root),'EVIDENCE':str(self.evidence),
                   'INGRESS_ALLOW_IP':'203.0.113.7'}
@@ -111,3 +111,37 @@ apply_evidence_verdict() { :; }
         self.assertTrue((self.root/'nginx').exists())
         self.assertIn('listener stop unconfirmed, firewall and stores retained',
                       (self.evidence/'status').read_text())
+
+    def test_dirty_tree_cannot_prevent_cleanup_or_rewrite_startup_identity(self):
+        self.assertEqual(0, self.run_mode('up').returncode)
+        original = (self.evidence/'PROVENANCE.json').read_bytes()
+        with (self.tree/'ingress-verdict.py').open('a') as f: f.write('\n# changed after up\n')
+        down = self.run_mode('down')
+        self.assertEqual(21, down.returncode, down.stdout+down.stderr)
+        self.assertFalse((self.root/'nginx').exists())
+        self.assertEqual([], json.loads((self.root/'rules').read_text()))
+        self.assertEqual(original, (self.evidence/'PROVENANCE.json').read_bytes())
+        self.assertTrue(json.loads((self.evidence/'PROVENANCE-END.json').read_text())['problems'])
+
+    def test_second_up_preserves_original_provenance(self):
+        self.assertEqual(0, self.run_mode('up').returncode)
+        original = (self.evidence/'PROVENANCE.json').read_bytes()
+        self.assertNotEqual(0, self.run_mode('up').returncode)
+        self.assertEqual(original, (self.evidence/'PROVENANCE.json').read_bytes())
+
+    def test_untracked_source_refuses_startup(self):
+        (self.tree/'untracked.py').write_text('print("unreviewed")')
+        result = self.run_mode('up')
+        self.assertEqual(2, result.returncode)
+        self.assertIn('unexpected untracked inputs', result.stderr)
+        self.assertFalse((self.root/'nginx').exists())
+
+    def test_ignored_source_refuses_startup(self):
+        (self.tree.parent/'.git/info/exclude').write_text('untracked.py\n')
+        (self.tree.parent/'untracked.py').write_text('print("unreviewed")')
+        self.assertEqual(2, self.run_mode('up').returncode)
+
+    def test_known_build_output_is_allowed(self):
+        target = self.tree.parent/'gateway/target'; target.mkdir(parents=True)
+        (target/'built.jar').write_text('generated')
+        self.assertEqual(0, self.run_mode('up').returncode)

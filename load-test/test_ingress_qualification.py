@@ -123,6 +123,13 @@ class TrafficVerdictTest(unittest.TestCase):
 
 
 class RequestBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_sse_refusal_code_is_preserved(self):
+        body = b'event: error\ndata: {"error":{"code":"budget_recovering"}}\n\ndata: [DONE]\n\n'
+        self.assertEqual('budget_recovering', generator._error_code(body, 'text/event-stream;charset=UTF-8'))
+        self.assertEqual('(none)', generator._error_code(b'', 'text/event-stream'))
+        self.assertEqual('(none)', generator._error_code(b'data: not-json\n\n', 'text/event-stream'))
+        self.assertEqual('budget_recovering', generator._error_code(b'{"error":{"code":"budget_recovering"}}'))
+
     async def test_chunked_json_without_newline_is_retained(self):
         reader = asyncio.StreamReader()
         reader.feed_data(b'2\r\n{}\r\n0\r\nX-Trailer: yes\r\n\r\n')

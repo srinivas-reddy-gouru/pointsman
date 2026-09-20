@@ -15,6 +15,9 @@ Exits non-zero if any case fails. Costs a handful of small completions.
 import json
 import os
 import sys
+import runpy
+from pathlib import Path
+valid_tool_calls = runpy.run_path(str(Path(__file__).with_name("live-matrix.py")))["valid_tool_calls"]
 
 try:
     import openai
@@ -94,6 +97,8 @@ def main():
         calls = r.choices[0].message.tool_calls
         if not calls:
             return False, "no tool call returned; pass-through not exercised"
+        if not valid_tool_calls([call.model_dump() for call in calls]):
+            return False, "malformed tool call structure"
         args = calls[0].function.arguments
         try:
             json.loads(args)
@@ -130,6 +135,27 @@ def main():
         return False, ("served by %s, which is NOT in the allow set %s - resolution substituted "
                        "a model nobody granted" % (r.model, sorted(allowed)))
 
+    def restricted_authorization():
+        allowed = {os.environ['RESTRICTED_ALLOWED']}
+        denied = os.environ['RESTRICTED_DENIED']
+        restricted = openai.OpenAI(base_url=base, api_key=os.environ['RESTRICTED_KEY'], max_retries=0, timeout=120)
+        entries = restricted.models.list().data
+        concrete = {m.id for m in entries if m.object == 'model' and not getattr(m, 'deprecated', False)}
+        if concrete != allowed or any(m.id == denied for m in entries):
+            return False, 'model discovery disagrees with the issued policy'
+        for explicit in (True, False):
+            kw = {'model': 'model-that-does-not-exist' if explicit else openai.NOT_GIVEN}
+            r = restricted.chat.completions.create(**kw, max_tokens=8,
+                    messages=[{'role':'user','content':'Say ok'}])
+            if r.model not in allowed or not r.choices:
+                return False, 'restricted fallback violated the policy or returned no choices'
+        try:
+            restricted.chat.completions.create(model=denied, max_tokens=8,
+                    messages=[{'role':'user','content':'Say ok'}])
+            return False, 'an existing disallowed model was accepted'
+        except openai.PermissionDeniedError as exc:
+            return exc.code == 'model_not_allowed', 'known disallowed model refused with code %s' % exc.code
+
     def models_list():
         ids = [m.id for m in client.models.list().data]
         return len(ids) > 0, "%d model(s) listed through the SDK" % len(ids)
@@ -141,6 +167,7 @@ def main():
     case("sdk_refused_control_is_typed_error", refusal_is_typed)
     case("sdk_unknown_model_falls_back", unknown_model_falls_back)
     case("sdk_models_list", models_list)
+    case("sdk_restricted_authorization", restricted_authorization)
 
     bad = [r for r in RESULTS if not r[1]]
     print("\n%d SDK case(s), %d failing" % (len(RESULTS), len(bad)))

@@ -88,11 +88,11 @@ firewall_state() { iptables -S INPUT | grep -F -- "$RULE_TAG" | tr '\n' ';'; }
 # Provenance before traffic: a run from an unidentifiable tree is not evidence (see
 # provenance-guard.sh). This refuses rather than warns, and writes what it verified into the run.
 . "$(dirname "$0")/provenance-guard.sh"
-provenance_guard "$(cd "$(dirname "$0")/.." && pwd)" "$EVIDENCE" || exit 2
 
 if [ "$MODE" = up ]; then
   : "${INGRESS_ALLOW_IP:?set INGRESS_ALLOW_IP to the ONE address allowed to reach the TLS ports}"
   [ ! -e "$STATE" ] || { echo "run state already exists; choose a fresh evidence directory" >&2; exit 2; }
+  provenance_guard "$(cd .. && pwd)" "$EVIDENCE" || exit 2
   python3 - "$INGRESS_ALLOW_IP" "$PROJECT" "$TLS_PORT_A" "$TLS_PORT_B" "$INGRESS_UPSTREAM_MODE" <<'PY_VALIDATE'
 import ipaddress,re,sys
 ipaddress.IPv4Address(sys.argv[1])
@@ -229,6 +229,9 @@ if [ "$MODE" = down ]; then
   say "INGRESS down"
   verdict_word=""; verdict_rc=""; verdict_reason=""
   set_verdict() { [ -n "$verdict_word" ] || { verdict_word="$1"; verdict_rc="$2"; verdict_reason="$3"; }; }
+  if ! provenance_verify "$(cd .. && pwd)" "$EVIDENCE" > "$EVIDENCE/provenance-end.log" 2>&1; then
+    set_verdict FAIL 21 "source provenance changed; cleanup and capture still required"
+  fi
   # Stop the listener while its allowlist still protects it, THEN remove our tagged rules.
   if ! docker rm -f "$NGINX_NAME" > /dev/null 2>&1; then
     echo "TERMINAL ERROR rc=16 TLS listener could not be removed; firewall retained" | tee -a "$STATUS"
