@@ -232,6 +232,37 @@ class OnboardingPayloadSchemaTest(unittest.TestCase):
                                  'the Anthropic row must not declare TOOLS; the door refuses it')
 
 
+class ToolProfileRecordedTest(unittest.TestCase):
+    """The tool profile must reach the structured evidence, not only the console.
+
+    It did not, the first time: the assignment was written against a line of console text that
+    had since changed, so live-matrix.json carried an empty profile while the status line looked
+    correct. A tool result cannot be interpreted without the profile that produced it - the same
+    vendor returns a call with tool_choice auto and is refused outright with required - so an
+    empty one is a silently unusable result rather than a cosmetic gap."""
+
+    def test_the_profile_is_written_into_the_evidence(self):
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            run = live.Run(root, 5)
+            run.tool_profile = {'tool_choice': 'auto', 'tool_max_tokens': 256,
+                                'general_max_tokens': 64}
+            run.write()
+            written = json.loads(Path(root, 'live-matrix.json').read_text())
+            self.assertEqual(run.tool_profile, written.get('tool_profile'))
+
+    def test_main_sets_the_profile_from_the_arguments(self):
+        # Guards the wiring itself: the console print and the recorded value must come from the
+        # same arguments, which is exactly what drifted apart.
+        source = Path(live.__file__).read_text()
+        after_run = source[source.index('run = Run(args.evidence'):]
+        self.assertIn('run.tool_profile', after_run.split('contract_cases')[0],
+                      'main() must set run.tool_profile before any case runs')
+        for field in ('args.tool_choice', 'args.tool_max_tokens', 'args.max_tokens'):
+            self.assertIn(field, after_run.split('contract_cases')[0],
+                          'the recorded profile must come from %s' % field)
+
+
 class OnboardingTest(unittest.TestCase):
     def exercise(self, seeded, adapter='openai'):
         import os

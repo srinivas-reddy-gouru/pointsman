@@ -465,6 +465,14 @@ def main():
 
     gw = Gateway(args.gateway, args.key)
     run = Run(args.evidence, args.ceiling_usd)
+    # The profile the tool cases were actually asked with, recorded in the structured evidence and
+    # not only in the console. A tool result is not interpretable without it: the same vendor
+    # returns a call with auto and is refused outright with required.
+    run.tool_profile = {"tool_choice": args.tool_choice,
+                        "tool_max_tokens": args.tool_max_tokens,
+                        "general_max_tokens": args.max_tokens}
+    print("tool profile: tool_choice=%s tool_max_tokens=%d (general cap %d)"
+          % (args.tool_choice, args.tool_max_tokens, args.max_tokens), flush=True)
     spend = {"usd": 0.0}
 
     def refresh_spend():
