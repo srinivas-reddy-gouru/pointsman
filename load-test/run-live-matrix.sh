@@ -248,6 +248,21 @@ set -e
 kill $METER 2>/dev/null || true
 
 # ---- capture and reconcile ----------------------------------------------------------------------
+# ---- the official SDK, in a pinned container -----------------------------------------------------
+# A real client sends fields no hand-built request sends and PARSES what we return, so a response
+# field in the wrong shape fails here even when the JSON looked fine. Pinned image and a recorded SDK
+# version, because "works with the OpenAI SDK" is a claim about a version, not about a library.
+say "SDK"
+set +e
+docker run --rm --network host -e GATEWAY_URL="http://localhost:$PORT" -e POINTSMAN_KEY="$KEY" \
+  -e MODEL="$CONTRACT_MODEL" -e MAX_TOKENS="$LIVE_MAX_TOKENS" \
+  -v "$(pwd)/live-matrix-sdk.py:/work/live-matrix-sdk.py:ro" -w /work \
+  python:3.12-slim sh -c 'pip install --quiet --disable-pip-version-check openai && python3 live-matrix-sdk.py' \
+  2>&1 | tee "$EVIDENCE/sdk.log"
+SDK_RC=${PIPESTATUS[0]}
+set -e
+[ "$SDK_RC" = 0 ] || say "  SDK phase reported failures (see sdk.log)"
+
 say "BALANCE AFTER"
 for v in deepseek kimi; do
   grep -q "^$v before [0-9]" "$EVIDENCE/vendor-balance.txt" 2>/dev/null || continue
@@ -275,5 +290,10 @@ say "LEDGER SPEND \$$SPENT of the \$$CEILING ceiling, $(wc -l < "$EVIDENCE/usage
 awk -v s="${SPENT:-0}" -v c="$CEILING" 'BEGIN{ if (s+0 > c+0) exit 1 }' \
   || say "WARNING the run ended above its ceiling (\$$SPENT > \$$CEILING) - investigate before repeating"
 
-if [ "$RC" = 0 ]; then say "TERMINAL PASS every contract and live case held"; else say "TERMINAL FAIL rc=$RC (see matrix.log)"; fi
-exit "$RC"
+if [ "$RC" = 0 ] && [ "${SDK_RC:-0}" = 0 ]; then
+  say "TERMINAL PASS every contract, live and SDK case held"
+else
+  say "TERMINAL FAIL matrix rc=$RC sdk rc=${SDK_RC:-0} (see matrix.log, sdk.log)"
+fi
+[ "$RC" = 0 ] || exit "$RC"
+exit "${SDK_RC:-0}"
