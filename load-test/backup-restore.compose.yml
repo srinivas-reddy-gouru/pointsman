@@ -8,7 +8,12 @@ services:
   redis-stack:
     volumes:
       - "${RESTORE_REDIS_VOLUME:-redis_data}:/data"
+  # The disposable drill supplies its own settings; it must neither require nor import
+  # an operator's docker/.env (which can contain real provider/admin credentials).
+  policy-service:
+    env_file: !reset []
   gateway:
+    env_file: !reset []
     environment:
       OPENAI_BASE_URL: http://wiremock:8080
       OPENAI_API_KEY: sk-backup-restore-dummy

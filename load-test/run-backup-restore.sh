@@ -24,10 +24,21 @@ GATEWAY_PORT="${RESTORE_GATEWAY_PORT:-28183}"
 WIREMOCK_PORT="${RESTORE_WIREMOCK_PORT:-28190}"
 EVIDENCE_DIR="${RESTORE_EVIDENCE_DIR:-$ROOT/load-test/out/backup-restore-$(date -u +%Y%m%dT%H%M%SZ)}"
 KEEP_STACK="${RESTORE_KEEP_STACK:-0}"
+[[ "$KEEP_STACK" = 0 || "$KEEP_STACK" = 1 ]] || { echo "RESTORE_KEEP_STACK must be 0 or 1" >&2; exit 2; }
 ADMIN_USER="${RESTORE_ADMIN_USER:-restoreadmin}"
 ADMIN_PASSWORD="${RESTORE_ADMIN_PASSWORD:-restorepass123}"
 AUTH_PEPPER="${RESTORE_AUTH_PEPPER:-backup-restore-pepper-not-a-secret}"
 POST_BACKUP_REQUESTS="${RESTORE_POST_BACKUP_REQUESTS:-3}"
+# Optional storage-volume profile. Zero preserves the original small functional drill.
+SEED_ROWS="${RESTORE_SEED_ROWS:-0}"
+SEED_BATCH_ROWS="${RESTORE_SEED_BATCH_ROWS:-100000}"
+SEED_MARKER=pointsman-restore-storage-seed
+for n in "$SEED_ROWS" "$SEED_BATCH_ROWS" "$POST_BACKUP_REQUESTS"; do
+  [[ "$n" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "row/request counts must be canonical nonnegative integers" >&2; exit 2; }
+done
+[ "$SEED_BATCH_ROWS" -gt 0 ] && [ "$POST_BACKUP_REQUESTS" -gt 0 ] \
+  || { echo "batch and post-backup request counts must be positive" >&2; exit 2; }
+
 MARKER="backup-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 PG_VOLUME=postgres_data
 REDIS_VOLUME=redis_data
@@ -35,9 +46,20 @@ REDIS_VOLUME=redis_data
 for command in docker curl jq sha256sum awk comm; do
   command -v "$command" >/dev/null || { echo "missing required command: $command" >&2; exit 2; }
 done
+# A reused project can contain somebody else's retained failure state. Never erase it
+# as an implicit preflight cleanup, even if this drill normally owns that project name.
+existing_containers="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" || exit 2
+existing_volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" || exit 2
+[ -z "$existing_containers" ] && [ -z "$existing_volumes" ] \
+  || { echo "restore project is occupied; choose a fresh RESTORE_PROJECT" >&2; exit 2; }
+if [ -d "$EVIDENCE_DIR" ] && [ -n "$(ls -A "$EVIDENCE_DIR")" ]; then
+  echo "evidence directory must be absent or empty" >&2; exit 2
+fi
 mkdir -p "$EVIDENCE_DIR"
+chmod 700 "$EVIDENCE_DIR"
 : >"$EVIDENCE_DIR/verdicts.tsv"
 failures=0
+completed=0
 
 compose() {
   RESTORE_PG_VOLUME="$PG_VOLUME" RESTORE_REDIS_VOLUME="$REDIS_VOLUME" RESTORE_WIREMOCK_PORT="$WIREMOCK_PORT" \
@@ -49,15 +71,30 @@ compose() {
 }
 
 cleanup() {
-  compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || true
-  compose logs --no-color gateway postgres redis-stack >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || true
+  local run_rc=$? cleanup_rc=0 remaining_containers remaining_volumes
+  trap - EXIT
+  set +e
+  compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || cleanup_rc=15
+  compose logs --no-color gateway postgres redis-stack >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
   if [ "$KEEP_STACK" != 1 ]; then
-    compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || true
-    # down --volumes removes only volumes the CURRENT service config mounts; the swapped-out source
-    # and scenario-A volumes survive it, so remove everything carrying this project's label.
+    compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || cleanup_rc=15
+    # Swapped-out source and scenario-A volumes are not in the current service config.
     docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker volume rm \
-      >>"$EVIDENCE_DIR/cleanup.log" 2>&1 || true
+      >>"$EVIDENCE_DIR/cleanup.log" 2>&1 || cleanup_rc=15
+    remaining_containers="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" || cleanup_rc=15
+    remaining_volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" || cleanup_rc=15
+    [ -z "$remaining_containers$remaining_volumes" ] || cleanup_rc=15
   fi
+  [ "$completed" = 1 ] || { [ "$run_rc" -ne 0 ] || run_rc=2; }
+  jq -n --argjson run_exit "$run_rc" --argjson cleanup_exit "$cleanup_rc" \
+    --argjson completed "$completed" --argjson stack_retained "$KEEP_STACK" \
+    '{run_exit:$run_exit,cleanup_exit:$cleanup_exit,completed:$completed,stack_retained:$stack_retained}' \
+    >"$EVIDENCE_DIR/terminal.json" || cleanup_rc=15
+  [ "$cleanup_rc" = 0 ] || run_rc="$cleanup_rc"
+  # Publish terminal status only after capture and verified cleanup, including on setup failure.
+  if [ "$run_rc" = 0 ]; then printf 'PASS\n' >"$EVIDENCE_DIR/status"; else printf 'FAIL\n' >"$EVIDENCE_DIR/status"; fi
+  echo "backup/restore terminal exit=$run_rc cleanup=$cleanup_rc; evidence in $EVIDENCE_DIR"
+  exit "$run_rc"
 }
 
 now() { date +%s.%N; }
@@ -141,18 +178,31 @@ restore_journal() {
   cp -a "$JOURNAL_FAILURE_COPY"/. "$JOURNAL_DIR"/
 }
 
-TABLES="flyway_schema_history admin_accounts admin_audit_events api_keys apps budget_rollup cache_hit_samples
-control_version decision_log grants guardrail_events guardrail_settings guardrail_tenant_settings limit_rules
-models organizations pepper_fingerprint policy_value principals provider_credentials provider_dispatches providers registry_version
-scopes usage_events users workspace_memberships"
-
-# One line per table: name|rows|md5 of the ordered row texts. Equal files mean equal table contents.
+# One line per table: name|rows|SHA-256 of sorted row-MD5 lines. Duplicate lines
+# retain multiplicity. Streaming avoids string_agg's single database-sized SQL value;
+# PostgreSQL may spill the digest sort to disk according to its work_mem setting.
+# The digest is a restore-consistency check, not an adversarial integrity guarantee.
 fingerprint() {
-  local sql="" table
-  for table in $TABLES; do
-    sql="$sql${sql:+ union all }select '$table', count(*), coalesce(md5(string_agg(x::text, E'\n' order by x::text)), '') from $table x"
+  local table rows digest row_file tables
+  tables="$(psql_q "select tablename from pg_tables where schemaname='public' order by tablename")" || return 1
+  [ -n "$tables" ] || { echo "no public tables to fingerprint" >&2; return 1; }
+  row_file="$(mktemp "$EVIDENCE_DIR/fingerprint-rows.XXXXXX")"
+  : >"$EVIDENCE_DIR/$1"
+  for table in $tables; do
+    [[ "$table" =~ ^[a-z_][a-z0-9_]*$ ]] \
+      || { echo "unsupported table identifier in fingerprint: $table" >&2; rm -f "$row_file"; return 1; }
+    # -q suppresses COPY status output; ON_ERROR_STOP and the explicit return prevent
+    # a failed export from becoming the valid digest of an empty table.
+    if ! compose exec -T postgres psql -U pointsman -d pointsman -qAt -v ON_ERROR_STOP=1 \
+      -c "copy (select md5(x::text) from public.\"$table\" x order by md5(x::text)) to stdout" >"$row_file"; then
+      rm -f "$row_file"; return 1
+    fi
+    rows="$(wc -l <"$row_file" | tr -d ' ')"
+    digest="$(sha256sum <"$row_file" | cut -d' ' -f1)"
+    printf '%s|%s|%s\n' "$table" "$rows" "$digest" >>"$EVIDENCE_DIR/$1"
   done
-  psql_q "$sql order by 1" >"$EVIDENCE_DIR/$1"
+  rm -f "$row_file"
+  LC_ALL=C sort -o "$EVIDENCE_DIR/$1" "$EVIDENCE_DIR/$1"
 }
 
 schema_version() { psql_q "select version from flyway_schema_history where success order by installed_rank desc limit 1"; }
@@ -296,7 +346,6 @@ printf 'RUNNING\n' >"$EVIDENCE_DIR/status"
 git -C "$ROOT" rev-parse HEAD >"$EVIDENCE_DIR/source-commit.txt" 2>/dev/null \
   || cp "$ROOT/../source-commit.txt" "$EVIDENCE_DIR/source-commit.txt" 2>/dev/null || true
 compose config >"$EVIDENCE_DIR/effective-compose.yml"
-compose down --volumes --remove-orphans >"$EVIDENCE_DIR/pre-clean.log" 2>&1 || true
 
 # ---- 1. Seed -----------------------------------------------------------------------------------
 # Build the gateway from THIS tree. `compose up` reuses an existing image of the project's name, and on the test host that
@@ -315,6 +364,10 @@ if [ "$(schema_version)" != "$EXPECTED_SCHEMA" ]; then
   exit 1
 fi
 record seed.schema_version_is_this_tree "$EXPECTED_SCHEMA"
+for container_id in $(compose ps -q); do
+  docker inspect --format '{{.Name}} {{.Image}}' "$container_id"
+done >"$EVIDENCE_DIR/service-image-identities.txt"
+psql_q "select version()" >"$EVIDENCE_DIR/postgres-version.txt"
 JOURNAL_DIR="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -q gateway)")"
 test -n "$JOURNAL_DIR" || { echo "usage journal is not mounted" >&2; exit 1; }
 
@@ -348,6 +401,7 @@ budget="$(issue "$ORG_A_ID" restore-budget gpt-restore 0.00009)"
 BUDGET_KEY="$(jq -er '.key' <<<"$budget")"; BUDGET_KEY_ID="$(jq -er '.id' <<<"$budget")"
 tenant_b="$(issue "$ORG_B_ID" restore-tenant-b gpt-restore-other 5)"
 TENANT_B_KEY="$(jq -er '.key' <<<"$tenant_b")"
+TENANT_B_KEY_ID="$(jq -er '.id' <<<"$tenant_b")"
 curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "http://127.0.0.1:$GATEWAY_PORT/admin/keys/$REVOKED_KEY_ID" \
   -o "$EVIDENCE_DIR/seed-revoke.json" -w '%{http_code}\n' >"$EVIDENCE_DIR/seed-revoke-status.txt"
 curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -X PUT -H 'Content-Type: application/json' \
@@ -374,6 +428,30 @@ wait_journal_drained
 # ---- 2. Stopped-write consistent backup ---------------------------------------------------------
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/backup-gateway-stop.log" 2>&1
 check backup.journal_pending_at_backup 0 "$(journal_pending)"
+# Synthetic historical storage rows, explicitly marked and outside the current billing
+# month. They never enter the live org-A budget-loss arithmetic or stand in for provider
+# traffic. Generate them with the gateway stopped so the failure window stays unchanged.
+record seed.storage_rows_requested "$SEED_ROWS"
+if [ "$SEED_ROWS" -gt 0 ]; then
+  SEED_STARTED_AT="$(now)"
+  for ((start=1; start<=SEED_ROWS; start+=SEED_BATCH_ROWS)); do
+    end=$((start + SEED_BATCH_ROWS - 1)); [ "$end" -le "$SEED_ROWS" ] || end="$SEED_ROWS"
+    psql_q "insert into usage_events (org_id, api_key_id, model, provider, prompt_tokens,
+      completion_tokens, total_tokens, cost_usd, cache_hit, created_at, origin, usage_provenance, trace_id)
+      select '$ORG_B_ID'::uuid, '$TENANT_B_KEY_ID'::uuid, 'gpt-restore-other', 'openai',
+      25, 50, 75, 0.000035, false,
+      date_trunc('month', now()) - ((n % 2592000) + 1) * interval '1 second',
+      'UPSTREAM', 'OBSERVED', '$SEED_MARKER' from generate_series($start, $end) n" \
+      >>"$EVIDENCE_DIR/storage-seed.log"
+  done
+  check seed.storage_rows_exact "$SEED_ROWS" "$(psql_q "select count(*) from usage_events where trace_id='$SEED_MARKER'")"
+  check seed.storage_rows_outside_current_month 0 "$(psql_q "select count(*) from usage_events where trace_id='$SEED_MARKER' and created_at >= date_trunc('month', now())")"
+  record seed.storage_seconds "$(elapsed "$SEED_STARTED_AT" "$(now)")"
+  psql_q "select pg_database_size(current_database()),pg_total_relation_size('usage_events')" \
+    >"$EVIDENCE_DIR/storage-size-bytes.psv"
+  psql_q "select count(*),min(created_at),max(created_at),min(id),max(id) from usage_events where trace_id='$SEED_MARKER'" \
+    >"$EVIDENCE_DIR/storage-seed-manifest.psv"
+fi
 fingerprint snapshot-fingerprint.psv
 psql_q "select id || '|' || status from api_keys order by id" >"$EVIDENCE_DIR/snapshot-key-status.psv"
 SNAPSHOT_SCHEMA="$(schema_version)"
@@ -558,6 +636,6 @@ jq -n --arg marker "$MARKER" --arg commit "$(cat "$EVIDENCE_DIR/source-commit.tx
   --argjson failures "$failures" --rawfile verdicts "$EVIDENCE_DIR/verdicts.tsv" \
   '{run:$marker, source_commit:$commit, failed_checks:$failures,
     verdicts:($verdicts | split("\n") | map(select(length > 0) | split("\t")))}' >"$EVIDENCE_DIR/summary.json"
-if [ "$failures" = 0 ]; then printf 'PASS\n' >"$EVIDENCE_DIR/status"; else printf 'FAIL\n' >"$EVIDENCE_DIR/status"; fi
-echo "backup/restore drill finished: $failures failed checks; evidence in $EVIDENCE_DIR"
+completed=1
+echo "backup/restore assertions finished: $failures failed checks; verifying cleanup"
 test "$failures" = 0

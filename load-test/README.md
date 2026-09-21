@@ -487,3 +487,36 @@ Session rows record their own nonempty-workload, 99% completed-turn and 1% non-2
 they do not inherit the overhead scenario's 99.9% success or cache-composition thresholds.
 Linux host labels distinguish the presence of a container marker without asserting bare metal;
 record VM type separately in the run manifest.
+
+
+## Backup/restore storage-volume profile
+
+`run-backup-restore.sh` requires an unused Compose project and an absent or empty
+evidence directory. It refuses to erase an occupied project or overwrite retained
+results. Its terminal `status` is written after cleanup; `terminal.json` distinguishes
+assertion/setup exit from cleanup exit. `RESTORE_KEEP_STACK=1` deliberately preserves
+the fixture for inspection.
+
+The default remains the small functional drill (`RESTORE_SEED_ROWS=0`). For a declared
+storage-volume check, set `RESTORE_SEED_ROWS=5000000` and optionally
+`RESTORE_SEED_BATCH_ROWS` (default 100000). The driver inserts explicitly marked
+synthetic ledger history for the secondary tenant, distributed over the 30 days before
+the current month, with the gateway stopped. It records the inserted count, timestamp
+range, database/table sizes and seed time. These rows test backup storage volume;
+they are not provider traffic, tenant-diversity coverage or evidence of live spending.
+Do not run across a billing-month boundary without a separate boundary profile.
+
+Fingerprints enumerate all current public tables, including recovery tables added by
+new migrations. Each is a row count plus SHA-256 over sorted per-row MD5 lines,
+preserving duplicate multiplicity without building one large SQL string. This is a
+restore-consistency check, not an adversarial integrity guarantee. An export failure
+fails the fingerprint. Historical reports using the earlier MD5/full-row scheme keep
+their original evidence and table coverage.
+
+Run on an otherwise quiet qualification host, with enough disk for the original and
+two restored databases, the compressed dump, fingerprints and retained evidence. The
+fixture overlay supplies its own environment and does not import `docker/.env` or
+`learner.env`. Its gateway is built from the current source. Separate safe refusal,
+manual reopening from attested balances, and complete spend recovery when interpreting
+results: a larger successful database restore does not recover spend absent from the
+backup or justify reopening on incomplete balances.
