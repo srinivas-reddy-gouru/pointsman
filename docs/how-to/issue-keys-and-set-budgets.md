@@ -146,7 +146,8 @@ curl -u admin:... https://gateway.example/admin/budget/trust
 ```
 
 ```bash
-curl -u admin:... -H 'Content-Type: application/json' https://gateway.example/admin/budget/trust/<tag>/attest --data '{"evidence_ref":"usage_events export 2026-09-14","balances":{"{<tag>}:limitrule:<rule>:<bucket>":100000}}'
+# Replace expected_generation: 1 with the generation from the inventory you reviewed.
+curl -u admin:... -H 'Content-Type: application/json' https://gateway.example/admin/budget/trust/<tag>/attest --data '{"expected_generation":1,"evidence_ref":"reviewed spend including backup gap and unresolved attempts","balances":{"{<tag>}:limitrule:<rule>:<bucket>":100000}}'
 ```
 
 The first command lists each tenant slot (its tag) with its state. The second opens a new generation where each named

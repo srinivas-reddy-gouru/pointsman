@@ -305,7 +305,10 @@ before using it in an incident.
    acknowledged spend, outstanding reservations, unresolved provider outcomes, and
    pending journal/reconcile work. A counter-minus-ledger difference does not identify
    which requests are missing. If the balances cannot be justified, leave the tag fenced.
-4. Prepare a reviewed attestation file containing `evidence_ref` and `balances`.
+4. Prepare a reviewed attestation file containing `expected_generation`, `evidence_ref` and `balances`.
+   Copy the generation from the trust inventory whose incident evidence you reviewed.
+   A 409 generation mismatch requires a new review, not replacing the number and
+   resubmitting the old balances. Missing/invalid generation is a 400.
    Values are integer **micro-dollars already charged/reserved to each cost counter**,
    not remaining budget. Keys must be the exact counter keys belonging to the selected
    tag. Do not copy a backup-time snapshot without accounting for the backup gap; the
@@ -336,9 +339,11 @@ curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
   "$ADMIN_URL/admin/budget/trust/$TAG_URI/attest" > attestation-result.json
 ```
 
-The endpoint requires a nonempty evidence reference, nonnegative balances, a known
+The endpoint requires a positive matching `expected_generation`, a nonempty evidence
+reference, nonnegative balances, a known
 fenced/recovering tag, and counters with that tag's prefix. Those validations cannot
-prove the operator's balance reconstruction is complete. Its audit records the
+prove the operator's balance reconstruction is complete or detect a database rollback
+that restores both balances and generation. Its audit records the
 attestation; do not mistake an accepted API payload for proof that no budget was regranted.
 Record the measured restore duration and recoverable data window for the actual dataset.
 See the [budget recovery design](project/design/budget-recovery.md) and

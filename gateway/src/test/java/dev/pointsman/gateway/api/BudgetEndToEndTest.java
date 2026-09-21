@@ -341,7 +341,7 @@ class BudgetEndToEndTest {
      * budget at the attested number, not at zero.
      */
     @Test
-    void aLostTenantCounterRefusesUntilAttestedThenEnforcesTheAttestedBalance() {
+    void aLostTenantCounterRefusesUntilAttestedThenEnforcesTheAttestedBalance() throws Exception {
         UUID orgId = UUID.randomUUID();
         UUID keyId = UUID.randomUUID();
         String tag = dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId).toString();
@@ -397,9 +397,22 @@ class BudgetEndToEndTest {
             assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(listed.getBody()).contains(tag).contains("FENCED");
 
+            String attestUrl = "http://localhost:" + port + "/admin/budget/trust/" + tag + "/attest";
+            ResponseEntity<String> missingGeneration = admin.postForEntity(attestUrl,
+                    java.util.Map.of("evidence_ref", "reviewed current evidence",
+                            "balances", java.util.Map.of(counterKey, 100_000L)), String.class);
+            assertThat(missingGeneration.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(redis.hasKey(counterKey)).as("an invalid recovery cannot recreate a counter").isFalse();
+            for (long invalidGeneration : new long[] {0, -1}) {
+                var invalid = admin.postForEntity(attestUrl,
+                        java.util.Map.of("expected_generation", invalidGeneration, "evidence_ref", "invalid generation",
+                                "balances", java.util.Map.of(counterKey, 100_000L)), String.class);
+                assertThat(invalid.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            }
+
             ResponseEntity<String> attested = admin.postForEntity(
                     "http://localhost:" + port + "/admin/budget/trust/" + tag + "/attest",
-                    java.util.Map.of("evidence_ref", "usage_events for org " + orgId,
+                    java.util.Map.of("expected_generation", 1, "evidence_ref", "reviewed spend and reservations for org " + orgId,
                             "balances", java.util.Map.of(counterKey, 100_000L)), String.class);
             assertThat(attested.getStatusCode()).as(attested.getBody()).isEqualTo(HttpStatus.OK);
             assertThat(attested.getBody()).contains("\"generation\":2");
@@ -409,6 +422,32 @@ class BudgetEndToEndTest {
             ResponseEntity<String> overCap = chat("gpt-e2e-a", "fence-4", 50);
             assertThat(overCap.getStatusCode())
                     .as("0.20 + 0.10 > 0.25: the attested spend counts, the budget did not restart at zero")
+                    .isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+
+            // A second incident occurs AFTER the first attestation and another successful request.
+            // Reusing generation 1's payload (or two competing operators' copies) must not reopen
+            // generation 2 with stale spend, even though its state is once again FENCED.
+            redis.delete(java.util.List.of(counterKey, "{" + tag + "}:budget:epoch", "{" + tag + "}:budget:counters"));
+            assertThat(chat("gpt-e2e-a", "fence-second-loss", 50).getStatusCode())
+                    .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            ResponseEntity<String> stale = admin.postForEntity(attestUrl,
+                    java.util.Map.of("expected_generation", 1, "evidence_ref", "first incident",
+                            "balances", java.util.Map.of(counterKey, 100_000L)), String.class);
+            assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(redis.hasKey(counterKey)).as("stale evidence cannot regrant spent budget").isFalse();
+            var stillFenced = admin.getForEntity("http://localhost:" + port + "/admin/budget/trust", String.class);
+            var slot = new com.fasterxml.jackson.databind.ObjectMapper().readTree(stillFenced.getBody());
+            var current = java.util.stream.StreamSupport.stream(slot.spliterator(), false)
+                    .filter(row -> tag.equals(row.path("tag").asText())).findFirst().orElseThrow();
+            assertThat(current.path("generation").asLong()).isEqualTo(2);
+            assertThat(current.path("state").asText()).isEqualTo("FENCED");
+            ResponseEntity<String> reviewed = admin.postForEntity(attestUrl,
+                    java.util.Map.of("expected_generation", 2, "evidence_ref", "second incident reviewed",
+                            "balances", java.util.Map.of(counterKey, 200_000L)), String.class);
+            assertThat(reviewed.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(reviewed.getBody()).contains("\"generation\":3");
+            assertThat(chat("gpt-e2e-a", "fence-after-second-attestation", 50).getStatusCode())
+                    .as("the second attestation includes both successful requests")
                     .isEqualTo(HttpStatus.PAYMENT_REQUIRED);
         } finally {
             f.destroy();

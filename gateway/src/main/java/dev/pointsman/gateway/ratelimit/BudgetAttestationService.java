@@ -14,7 +14,10 @@ import java.util.UUID;
 /**
  * THE PHASE-1 WAY OUT OF A FENCE: an operator attests a tag's balances with an evidence reference (budget recovery
  * design section 7, phase 1; decision D6's audited endpoint). Until automatic recovery exists (phase 4) nothing else
- * reopens a fenced tag, so a fence is never lifted silently.
+ * reopens a fenced tag, so a fence is never lifted silently. An attestation names the generation
+ * reviewed by the operator. A changed generation is refused under the trust-row lock; the operator must
+ * review new evidence rather than retry a stale payload. This does not prove balance completeness,
+ * or detect a database rollback that also rolls back the generation.
  *
  * <h2>Order, and why</h2>
  * One PostgreSQL transaction: lock the trust row, require it FENCED or RECOVERING, open generation + 1, write one
@@ -22,7 +25,7 @@ import java.util.UUID;
  * the attestation does. Then, after commit, replace the Redis epoch with the new generation. A crash between the two
  * leaves PostgreSQL trusting a generation whose epoch is not written; the engine's first reservation sees the old
  * epoch's generation, and the replace is retried by re-running the attestation's second half on the next call
- * ({@link #installEpoch}). It never re-grants: until the new epoch exists, reservations fence.
+ * ({@link #activate}). It never re-grants: until the new epoch exists, reservations fence.
  */
 @Service
 public class BudgetAttestationService {
@@ -56,7 +59,11 @@ public class BudgetAttestationService {
                 (rs, i) -> new TrustRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4)));
     }
 
-    public Attested attest(String tag, String evidenceRef, Map<String, Long> balances) {
+    public Attested attest(String tag, Long expectedGeneration, String evidenceRef, Map<String, Long> balances) {
+        if (expectedGeneration == null || expectedGeneration < 1) {
+            throw new IllegalArgumentException("expected_generation is required and must be positive: "
+                    + "use the generation reviewed in the budget trust inventory");
+        }
         if (evidenceRef == null || evidenceRef.isBlank()) {
             throw new IllegalArgumentException("evidence_ref is required: an attestation names what it rests on");
         }
@@ -76,11 +83,18 @@ public class BudgetAttestationService {
             if (rows.isEmpty()) {
                 throw new java.util.NoSuchElementException("no budget trust for tag " + tag);
             }
+            long currentGeneration = ((Number) rows.get(0).get("generation")).longValue();
+            // Check under the same row lock as the transition. A payload reviewed before an earlier
+            // recovery must not reopen a later fence using the earlier incident's balances.
+            if (currentGeneration != expectedGeneration) {
+                throw new IllegalStateException("tag " + tag + " generation changed from " + expectedGeneration
+                        + " to " + currentGeneration + "; re-read trust and review the recovery evidence");
+            }
             String state = (String) rows.get(0).get("state");
             if (!"FENCED".equals(state) && !"RECOVERING".equals(state)) {
                 throw new IllegalStateException("tag " + tag + " is " + state + "; only a fenced tag is attested");
             }
-            long generation = ((Number) rows.get(0).get("generation")).longValue() + 1;
+            long generation = Math.addExact(currentGeneration, 1);
             for (Map.Entry<String, Long> balance : balances.entrySet()) {
                 String key = balance.getKey();
                 jdbc.update("insert into budget_counter_init (counter_key, generation, tag, bucket_id, recovery_id, "
@@ -96,7 +110,8 @@ public class BudgetAttestationService {
             // this tag is PRESERVED by the applier (never re-applied, never voided) until a recovery that derives
             // its balances from the charges includes it, or an operator resolves it with the evidence in hand.
             auditor.record("budget.attest", "budget_tag", tag, Map.of(
-                    "generation", generation, "counters", balances.size(), "evidence_ref", evidenceRef,
+                    "generation", generation, "previous_generation", currentGeneration,
+                    "counters", balances.size(), "evidence_ref", evidenceRef,
                     "recovery_id", recoveryId.toString(), "inclusions", 0,
                     "owed_older_generation", "preserved: an attestation covers no reservation"));
             return new Attested(tag, generation, recoveryId, balances.size());

@@ -35,7 +35,8 @@ public class BudgetTrustController {
     }
 
     /** The attestation body: what the balances rest on, and one balance in micros per cost counter key. */
-    public record AttestRequest(@JsonProperty("evidence_ref") String evidenceRef,
+    public record AttestRequest(@JsonProperty("expected_generation") Long expectedGeneration,
+                                @JsonProperty("evidence_ref") String evidenceRef,
                                 @JsonProperty("balances") Map<String, Long> balances) { }
 
     @GetMapping
@@ -48,7 +49,7 @@ public class BudgetTrustController {
     public BudgetAttestationService.Attested attest(@PathVariable String tag, @RequestBody AttestRequest request) {
         authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         try {
-            return attestation.attest(tag, request.evidenceRef(),
+            return attestation.attest(tag, request.expectedGeneration(), request.evidenceRef(),
                     request.balances() == null ? Map.of() : request.balances());
         } catch (IllegalArgumentException invalid) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage());

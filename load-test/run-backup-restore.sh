@@ -248,18 +248,19 @@ restore_into() {
 # The evidence is the snapshot taken with the gateway stopped at backup; spend after the backup is the RPO window,
 # recorded separately. A slot whose snapshot holds no cost counter is attested with none.
 attest_from_snapshot() {
-  local label="$1" tags tag balances status evidence attested=0
+  local label="$1" tags tag generation balances status evidence attested=0
   curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust" \
     >"$EVIDENCE_DIR/$label-trust-before-attest.json"
   tags="$(jq -r '.[] | select(.state == "FENCED") | .tag' "$EVIDENCE_DIR/$label-trust-before-attest.json")"
   check "$label.fenced_budget_slots" 2 "$(printf '%s\n' "$tags" | grep -c . || true)"
   evidence="snapshot-redis-counters.tsv sha256 $(sha256sum <"$EVIDENCE_DIR/snapshot-redis-counters.tsv" | cut -d' ' -f1)"
   for tag in $tags; do
+    generation="$(jq -er --arg tag "$tag" '.[] | select(.tag == $tag) | .generation' "$EVIDENCE_DIR/$label-trust-before-attest.json")"
     balances="$(awk -F '\t' -v prefix="{$tag}:limitrule:" 'index($1, prefix) == 1 && $2 == "string" { print $1 "\t" $4 }' \
       "$EVIDENCE_DIR/snapshot-redis-counters.tsv" | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}')"
     status="$(curl -sS -o "$EVIDENCE_DIR/$label-attest-$tag.json" -w '%{http_code}' -u "$ADMIN_USER:$ADMIN_PASSWORD" \
       -H 'Content-Type: application/json' \
-      --data "$(jq -nc --arg evidence "$evidence" --argjson balances "$balances" '{evidence_ref:$evidence,balances:$balances}')" \
+      --data "$(jq -nc --arg evidence "$evidence" --argjson generation "$generation" --argjson balances "$balances" '{expected_generation:$generation,evidence_ref:$evidence,balances:$balances}')" \
       "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust/$tag/attest" || true)"
     check "$label.attest_$tag" 200 "$status"
     attested=$((attested + 1))
@@ -445,7 +446,7 @@ if [ "$SEED_ROWS" -gt 0 ]; then
       >>"$EVIDENCE_DIR/storage-seed.log"
   done
   check seed.storage_rows_exact "$SEED_ROWS" "$(psql_q "select count(*) from usage_events where trace_id='$SEED_MARKER'")"
-  check seed.storage_rows_outside_current_month 0 "$(psql_q "select count(*) from usage_events where trace_id='$SEED_MARKER' and created_at >= date_trunc('month', now())")"
+  check seed.storage_rows_in_current_month 0 "$(psql_q "select count(*) from usage_events where trace_id='$SEED_MARKER' and created_at >= date_trunc('month', now())")"
   record seed.storage_seconds "$(elapsed "$SEED_STARTED_AT" "$(now)")"
   psql_q "select pg_database_size(current_database()),pg_total_relation_size('usage_events')" \
     >"$EVIDENCE_DIR/storage-size-bytes.psv"
