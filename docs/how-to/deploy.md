@@ -51,6 +51,14 @@ POINTSMAN_BUDGET_FENCE_STORE_CHECKS=enforce
 POINTSMAN_CACHE_L2_STORE_CHECKS=enforce
 ```
 
+Run Compose with `--env-file docker/.env`. `REDIS_COUNTER_HOST`, `REDIS_CACHE_HOST`,
+`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` and
+`POLICY_SERVICE_URL` override the bundled endpoint defaults. Passwords and other
+settings in the environment file remain supported. An external endpoint does not
+remove the bundled service or its dependency checks; use a deployment-specific Compose
+overlay/topology for that. Changing PostgreSQL database/user settings does not migrate
+an existing database volume.
+
 Use separate counter and cache Redis instances: the counter store must preserve spend
 state, while the cache store has a memory limit and may evict. Follow the ACL and
 persistence requirements reported by the store checks; `enforce` is not a substitute
@@ -71,7 +79,9 @@ zero temperature. Use `X-Cache-Control: no-store` when a request must be recompu
 
 ## Capacity and observability
 
-Size total process memory, not only Java heap. The unconstrained native-JVM diagnostic
+Size total process memory, not only Java heap. `POINTSMAN_GATEWAY_MEMORY_LIMIT` selects
+the Compose cgroup limit (evaluation default `2g`); increasing it also affects JVM heap
+ergonomics and requires a matching workload qualification. The unconstrained native-JVM diagnostic
 observed 2,227 MiB peak RSS with a 512-MiB heap. A separate normal-Compose qualification
 completed 15,001 measured cache misses at 50 RPS under the shipped 2-GiB cgroup limit,
 with exact usage/cost/budget reconciliation and no OOM kill. That run reached the cgroup

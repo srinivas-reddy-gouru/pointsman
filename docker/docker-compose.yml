@@ -5,8 +5,8 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: pointsman
-      POSTGRES_USER: pointsman
+      POSTGRES_DB: ${POSTGRES_DB:-pointsman}
+      POSTGRES_USER: ${POSTGRES_USER:-pointsman}
       # A SAMPLE, and a knob: set POSTGRES_PASSWORD in docker/.env before this stack sits
       # anywhere with an address other people can reach. The gateway reads the same variable
       # below, so the two cannot drift apart.
@@ -25,7 +25,7 @@ services:
     #   docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
     # POINTSMAN_PG_HOST_PORT still chooses the host port there.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pointsman -d pointsman"]
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 5s
       retries: 5
@@ -122,27 +122,14 @@ services:
       context: ..
       dockerfile: docker/gateway.Dockerfile
     restart: unless-stopped
-    # WITHOUT THIS LINE THE HEAP FLAGS MEAN NOTHING. The image sets no -Xmx, so the JVM uses
-    # MaxRAMPercentage=25 against whatever memory it can SEE - and with no limit that is the whole
-    # host. On an 8 GB machine that is a 2 GB heap chosen by accident; the estate's test fork ran
-    # at exactly that default and spent 11,014 of 12,000 seconds in stop-the-world collection
-    # across 3,359 Full GCs. The flag was never the hazard. The absent limit was.
-    #
-    # 2 GB is measured, not guessed. On Ubuntu 24.04 under cgroup v2, this image's configuration
-    # (ZGC, MiniLM embedder) at a 2g limit: the JVM chose a 512 MB heap exactly as 25 percent
-    # predicts, served 15,000 cache-miss requests with zero errors, and was NOT OOM-killed.
-    # Latency was indistinguishable from the same run at a 3g limit (p99 45.18 ms against
-    # 45.28 ms), so the smaller limit costs nothing.
-    #
-    # Read memory.peak at 2g carefully if you go looking: it sits at the limit. That is page cache
-    # expanding to fill what is available, not distress. The number that constrains is ANONYMOUS
-    # memory, which cannot be reclaimed, and that measured 1378 MB - heap, native, direct buffers,
-    # metaspace. The other 1308 MB was file cache the kernel gives back on demand. So the real
-    # margin here is 2048 minus 1378, about 670 MB, not the 0 MB that memory.peak implies.
-    #
-    # Raising this is safe; lowering it is not. Below roughly 1.6 GB the anonymous floor stops
-    # fitting and the container will be OOM-killed rather than merely slowed.
-    mem_limit: 2g
+    # Bound the container so the image's MaxRAMPercentage heap sizing uses an explicit
+    # memory budget rather than the whole host. Override through docker/.env.
+    # The historical five-minute 2-GiB profile completed with exact accounting and no
+    # OOM, but reached its cgroup limit and triggered reclaim. It establishes neither
+    # spare capacity nor a long-run memory bound. Changing the limit also changes heap
+    # ergonomics; qualify the chosen limit with the intended workload and embedder.
+    # Evidence: docs/project/record/resource-validation-2026-09-14.md.
+    mem_limit: ${POINTSMAN_GATEWAY_MEMORY_LIMIT:-2g}
     # THE DOOR. Everything in docker/.env reaches the container, which is what
     # makes docker/.env.example an actual configuration interface rather than a
     # list of names. Before this line, compose read .env only to interpolate
@@ -153,8 +140,9 @@ services:
     # .env file. The two settings that genuinely cannot be defaulted (the pepper
     # and the key environment) still refuse below, by name, with a message.
     #
-    # The entries under `environment:` win over anything in .env: those are the
-    # in-network addresses this stack owns, not operator choices.
+    # Entries under `environment:` win over env_file. Use interpolation for operator
+    # settings so docker/.env remains effective when supplied with --env-file. The
+    # defaults address the bundled services; custom endpoints do not remove those services.
     #
     # policy-service has its OWN env_file (learner.env) since 2026-09-02, never
     # this one: this file carries the provider keys. An env file was withheld
@@ -192,10 +180,10 @@ services:
       MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"   # the yml's default is the DEV port 5433 - in-network it is 5432
-      POSTGRES_DB: pointsman
-      POSTGRES_USER: pointsman
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}   # bundled service uses its in-network port
+      POSTGRES_DB: ${POSTGRES_DB:-pointsman}
+      POSTGRES_USER: ${POSTGRES_USER:-pointsman}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pointsman}
       POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS: ${POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS:-2000}
       POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS: ${POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS:-10000}
@@ -204,8 +192,8 @@ services:
       # TWO connections by design (cache + counters, splittable to two hosts for memory
       # isolation) - the old compose's REDIS_HOST matched nothing and the gateway dialed
       # localhost; found by running the image.
-      REDIS_CACHE_HOST: redis-stack
-      REDIS_COUNTER_HOST: redis-stack
+      REDIS_CACHE_HOST: ${REDIS_CACHE_HOST:-redis-stack}
+      REDIS_COUNTER_HOST: ${REDIS_COUNTER_HOST:-redis-stack}
       # Tracing exports default OFF here: without the collector (the opt-in tracing profile)
       # the exporter dials an absent localhost:4318 and fills the logs with export errors -
       # a fresh install's first docker logs should not read as broken. Set true alongside
@@ -226,7 +214,7 @@ services:
       POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE: ${POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE:-0.3}
       POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE_BY_TASK: ${POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE_BY_TASK:-}
       POINTSMAN_BANDIT_EXPLORATION_FLOOR: ${POINTSMAN_BANDIT_EXPLORATION_FLOOR:-0.05}
-      POLICY_SERVICE_URL: http://policy-service:8081
+      POLICY_SERVICE_URL: ${POLICY_SERVICE_URL:-http://policy-service:8081}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       POINTSMAN_BANDIT_COMPOSITION_ACTIVE: ${POINTSMAN_BANDIT_COMPOSITION_ACTIVE:-additive}
       # The allow-set shadow (tree composition counted beside the four-level chain; counts only,
