@@ -591,11 +591,17 @@ precision and can reduce cache reuse, including legitimate paraphrases with diff
 numeric punctuation. It does not prove semantic equivalence. Use exact caching or
 `X-Cache-Control: no-store` when approximate answer reuse is inappropriate.
 
-Separate unresolved observation: repeated-prompt misses recur around 708 seconds;
-the repaired-candidate run observed 16 during measurement (707.5–720.4 seconds).
-All 63,004 requests in that run reconciled without network failures. That does not
-explain the earlier run's 22 pre-send connection failures. Source inspection also
-found Redis search-command exceptions being swallowed as empty results; its separate
-repair must be qualified before error counters can exclude that failure class. See
-the [review record](project/record/qualification-review-2026-09-20.md) for failed evidence
-and subsequent validation. A clean run cannot explain missing historical evidence.
+Repeated-prompt misses recurred around 708 seconds: 16 measured misses at `ceffd08e`,
+then nine at `8e4721b4`. The latter's aligned Redis packet capture locates distant
+approximate-search candidates where earlier queries returned an exact match; rejection
+was correct. Redis search-command errors no longer masquerade as healthy empty results
+(`22f9cfd2`, two passing 2,950-test estates), but that defect did not cause this captured
+miss cluster. Exact replay warming is under qualification; cold approximate recall
+remains best effort.
+
+All 63,004 requests at `ceffd08e` reconciled without network failures. The later run
+recorded 21 pre-HTTP connection timeouts, all matching its 21 missing client-to-ledger
+identities. Neither run explains the earlier diagnostic's 22 connection failures.
+Connection-stage diagnostics distinguish TCP and TLS without retry or weaker gates.
+See the [review record](project/record/qualification-review-2026-09-20.md) for failed
+evidence and subsequent validation. A clean run cannot explain missing historical evidence.
