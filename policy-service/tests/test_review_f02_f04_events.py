@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from policy_service import main
@@ -206,3 +207,38 @@ def test_history_capacity_preserves_deduplication_and_rolls_back_new_learning(tm
     assert client.post("/policy/reward", json=body(decision_id="new")).status_code == 503
     assert r.parameters_doc() == before
     assert client.post("/policy/reward", json=body()).json() == first.json()
+
+
+@pytest.mark.parametrize("weight", [0, 1])
+def test_superseded_revision_keeps_its_original_ack_across_restart(tmp_path, monkeypatch, weight):
+    registry = fresh(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", registry)
+    client = TestClient(main.app)
+    first = body(signal_kind="feedback", revision=1, weight=weight)
+    ack = client.post("/policy/reward", json=first).json()
+    assert ack["applied"] is True
+    assert client.post("/policy/reward", json=body(
+        signal_kind="feedback", revision=2, reward=0, weight=weight)).status_code == 202
+    state = registry.parameters_doc()
+    assert client.post("/policy/reward", json=first).json() == ack
+    assert registry.parameters_doc() == state
+    restarted = fresh(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", restarted)
+    assert client.post("/policy/reward", json=first).json() == ack
+    assert restarted.parameters_doc() == state
+
+
+def test_first_arrival_of_old_revision_keeps_unapplied_ack_across_restart(tmp_path, monkeypatch):
+    registry = fresh(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", registry)
+    client = TestClient(main.app)
+    assert client.post("/policy/reward", json=body(signal_kind="feedback", revision=2)).status_code == 202
+    state = registry.parameters_doc()
+    old = body(signal_kind="feedback", revision=1, reward=0)
+    ack = client.post("/policy/reward", json=old).json()
+    assert ack["applied"] is False
+    assert registry.parameters_doc() == state
+    restarted = fresh(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", restarted)
+    assert client.post("/policy/reward", json=old).json() == ack
+    assert restarted.parameters_doc() == state

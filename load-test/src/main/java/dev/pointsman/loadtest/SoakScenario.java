@@ -656,14 +656,32 @@ public final class SoakScenario {
             if (pid.isBlank()) continue;
             for (int i = 0; i < 2; i++) {
                 Process jcmd = new ProcessBuilder("jcmd", pid.trim(), "GC.run").inheritIO().start();
-                if (!jcmd.waitFor(30, TimeUnit.SECONDS)) {   // an unresponsive JVM must not hang main
-                    jcmd.destroyForcibly();
-                    log("jcmd GC.run timed out for pid " + pid + " — target JVM unresponsive");
-                }
+                requireCompletedGc(jcmd, pid.trim(), Duration.ofSeconds(30));
             }
         }
         Thread.sleep(5_000);
         return heapUsed(base);
+    }
+
+    /** A failed attach is not a measured post-GC floor. */
+    static void requireCompletedGc(Process process, String pid, Duration timeout)
+            throws IOException, InterruptedException {
+        try {
+            if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+                throw new IOException("jcmd GC.run timed out for pid " + pid
+                        + "; post-GC floor is unverified");
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("jcmd GC.run failed for pid " + pid + " with exit "
+                        + process.exitValue() + "; post-GC floor is unverified");
+            }
+        } catch (InterruptedException interrupted) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        }
     }
 
     /** A scraped metric, or the string NA when this scrape did not contain it. Never a default that reads as

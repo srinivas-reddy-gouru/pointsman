@@ -59,6 +59,18 @@ class RewardEventRow:
     ack_version: int
     applied: bool
 
+    @property
+    def ack_applied(self) -> bool:
+        """Whether the original event was applied, independent of later supersession.
+
+        The immutable delta records one pull for every applied event, including a
+        zero-weight event, and zero for an older revision first received too late.
+        `applied` instead marks the currently active contribution and is cleared
+        on supersession. Existing ledgers already preserve this distinction, so
+        returning the original acknowledgment requires no migration or reseeding.
+        """
+        return self.delta_pulls > 0
+
 
 class BanditStore:
     """Thread-safe SQLite store.  Writes are infrequent - one transaction per reward update

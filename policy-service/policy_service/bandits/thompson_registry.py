@@ -236,7 +236,7 @@ class ThompsonRegistry:
                             f"event {identity} was already applied with a different payload")
                     # The ORIGINAL acknowledgement, verbatim: `applied` says whether the event
                     # ever moved the state, not whether this particular post did.
-                    return {"accepted": True, "applied": existing.applied, "version": existing.ack_version}
+                    return {"accepted": True, "applied": existing.ack_applied, "version": existing.ack_version}
 
                 prior = self._store.latest_applied_event(decision_id, signal_kind, conn)
                 if prior is not None and prior.revision > revision:

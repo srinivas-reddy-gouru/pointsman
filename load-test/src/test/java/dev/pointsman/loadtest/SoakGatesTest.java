@@ -457,4 +457,32 @@ class SoakGatesTest {
         assertThat(starved.telemetryProblem).isNull();
         assertThat(starved.outcomeProblem).isNull();
     }
+    @Test
+    void failedGcAttachCannotProduceAQualifiedHeapFloor() throws Exception {
+        Process process = new ProcessBuilder("sh", "-c", "exit 7").start();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> SoakScenario.requireCompletedGc(
+                process, "fixture", java.time.Duration.ofSeconds(2)))
+                .isInstanceOf(IOException.class).hasMessageContaining("exit 7");
+    }
+
+    @Test
+    void successfulGcAttachIsAccepted() throws Exception {
+        Process process = new ProcessBuilder("sh", "-c", "exit 0").start();
+        SoakScenario.requireCompletedGc(process, "fixture", java.time.Duration.ofSeconds(2));
+        assertThat(process.exitValue()).isZero();
+    }
+
+    @Test
+    void timedOutGcIsStoppedAndCannotProduceAQualifiedHeapFloor() throws Exception {
+        Process process = new ProcessBuilder("sh", "-c", "exec sleep 30").start();
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> SoakScenario.requireCompletedGc(
+                    process, "fixture", java.time.Duration.ofMillis(50)))
+                    .isInstanceOf(IOException.class).hasMessageContaining("timed out");
+            assertThat(process.isAlive()).isFalse();
+        } finally {
+            process.destroyForcibly();
+            process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
 }
