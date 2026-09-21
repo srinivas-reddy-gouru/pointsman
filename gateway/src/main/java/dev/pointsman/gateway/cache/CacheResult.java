@@ -17,6 +17,8 @@ import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
  * @param threshold  the semantic cosine threshold in force for this request's modality
  *                   ({@code NaN} when no semantic tier is configured) - always on the wire, so
  *                   a suspicious hit or a missing one can be judged against the bar it faced
+ * @param exactRequestKey internal exact-cache fingerprint from the selected entry; absent on legacy
+ *                   entries. Promotion still requires equality and current replay authorization.
  * @param response   the cached response on a hit; {@code null} on miss
  */
 public record CacheResult(
@@ -26,11 +28,23 @@ public record CacheResult(
         double similarity,
         SemanticOutcome semantic,
         double threshold,
-        ChatCompletionResponse response) {
+        ChatCompletionResponse response,
+        @com.fasterxml.jackson.annotation.JsonIgnore String exactRequestKey) {
+
+    /** Source-compatible constructor for callers without exact-request provenance. */
+    public CacheResult(boolean hit, String source, Modality modality, double similarity,
+                       SemanticOutcome semantic, double threshold, ChatCompletionResponse response) {
+        this(hit, source, modality, similarity, semantic, threshold, response, null);
+    }
+
+    /** Internal fingerprint of the request that originally produced this entry, never an authorization token. */
+    public CacheResult withExactRequestKey(String key) {
+        return new CacheResult(hit, source, modality, similarity, semantic, threshold, response, key);
+    }
 
     /** The same result carrying the threshold in force (applied once by CacheService). */
     public CacheResult withThreshold(double thresholdInForce) {
-        return new CacheResult(hit, source, modality, similarity, semantic, thresholdInForce, response);
+        return new CacheResult(hit, source, modality, similarity, semantic, thresholdInForce, response, exactRequestKey);
     }
 
     /**

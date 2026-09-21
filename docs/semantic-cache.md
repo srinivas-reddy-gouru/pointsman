@@ -10,10 +10,11 @@ is preserved at [project/design/semantic-cache-design.md](project/design/semanti
 
 ## Two tiers, two questions
 
-- **L1** is exact: an in-process map (10,000 entries, not bytes, so its heap cost is entries
-  times your average response size; sized in `docs/operating-notes.md`; 15 minutes) answering "has *this tenant*
-  sent *these bytes* before?" It is consulted first, costs microseconds, and its hits read
-  `X-Cache: HIT-L1`.
+- **L1** is exact: an in-process cache answering "has *this tenant* sent the same
+  content and answer contract before?" Its configured entry-equivalent and payload-weight
+  bounds limit retention; the default TTL is 15 minutes. Estimated payload weight is not
+  a measurement of JVM heap. See [configuration](reference/configuration.md). It is
+  consulted first, and its hits read `X-Cache: HIT-L1`.
 - **L2** is semantic: a Redis vector index answering "has this tenant asked *this question in
   other words*?" The prompt is embedded (MiniLM, locally, 384 dimensions), the index searched,
   and a stored entry whose cosine similarity clears the threshold (`0.92` by default,
@@ -22,6 +23,18 @@ is preserved at [project/design/semantic-cache-design.md](project/design/semanti
 L2 is where the money is: users rarely phrase things identically twice, and a hit costs zero
 provider tokens. It is also where the risk is, which is why the rest of this page is mostly
 about what *refuses* to hit.
+
+An approximate index can omit an existing exact vector. In the 20 September diagnostic,
+repeated inputs received distant Redis candidates below the configured threshold;
+the gateway correctly fell back to the provider. A shared store does not guarantee recall.
+
+A successful L2 replay can warm the serving replica's L1 only when its stored exact-cache
+fingerprint matches the current request. The controller first checks the current caller's
+allowed model/output cap and applies output guardrails; it then stores the guarded response
+in L1. Paraphrases and older entries without that fingerprint are not promoted. The first
+response still reports `HIT-L2`; subsequent identical requests can report `HIT-L1`, under
+L1's normal TTL, weight and invalidation policy. This avoids repeated approximate searches
+for already-validated exact requests; it does not guarantee a hit on a cold replica.
 
 ## The guards against serving the wrong answer
 
@@ -48,8 +61,9 @@ exists: `X-Cache-Context-Mode`), each with its trade stated in the design docume
 **Sameness gates.** Prompts under 20 characters skip the semantic tier (`skipped-short` -
 "hello" and "help" embed too close for a match to mean anything); the exact L1 tier still
 serves them. Requests that are not
-deterministic-enough (the temperature gate, overridable per request via
-`X-Cache-Temperature-Mode`) are not cached. The model identity is part of the key, and the
+deterministic-enough for the default semantic policy (an explicit temperature of zero)
+stay off L2. L1 can still reuse identical requests; `X-Cache-Temperature-Mode` changes
+the documented read/semantic policy. The model identity is part of the key, and the
 tool set is too - in the strongest form: **a request carrying tools never touches the
 semantic tier at all**, L1 or nothing, because "semantically similar" is not defined over
 tool sets and a similarity score says nothing about whether two callers offered the model
@@ -66,8 +80,9 @@ turns off exactly that: the lookup and the write-through. The stream is still as
 the ledger, the counters and the reward, which it was not before 2026-09-04 (review finding 8.1).
 
 Every failure path fails **open to the provider, never closed**: a sick Redis is a miss, not
-an error, and L2 operations carry a hard 50ms budget so a slow Redis cannot tax the requests
-it exists to speed up. Observed live under deliberate host load: `X-Cache: MISS`,
+an error. Redis commands have a configured timeout (50 ms by default), and a circuit
+breaker skips further L2 work when failures open it. That timeout is per command,
+not a bound on embedding plus the entire multi-command lookup. Observed live under deliberate host load: `X-Cache: MISS`,
 `X-Cache-Semantic: error`, request served normally, cause named in the log. Concurrent
 identical misses collapse to a single provider call (single-flight); a follower that waits
 too long gives up and calls the provider itself.

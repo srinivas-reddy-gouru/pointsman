@@ -314,6 +314,29 @@ public class CacheService {
         }
     }
 
+    /**
+     * Remember an exact L2 replay only AFTER the controller has checked the current caller's
+     * allow set/output cap and applied output guardrails. Does not write or refresh L2.
+     */
+    public void promoteReplay(ChatCompletionRequest request, String tenantId, CacheControl control,
+                              CacheResult cached, ChatCompletionResponse guarded) {
+        if (!props.enabled() || control != CacheControl.DEFAULT || !cached.hit()
+                || !"HIT-L2".equals(cached.source()) || cached.exactRequestKey() == null
+                || guarded == null || !isCacheable(guarded)
+                || ContentExtractor.hasMutableImage(request) || Boolean.TRUE.equals(request.logprobs())) {
+            return;
+        }
+        try {
+            String key = compositeKey(request, tenantId, extractor.extract(request));
+            if (key.equals(cached.exactRequestKey())) {
+                l1.put(key, guarded);
+            }
+        } catch (RuntimeException e) {
+            metrics.counter("gateway.cache.errors", "stage", "store").increment();
+            log.debug("cache replay promotion failed (ignored): {}", e.toString());
+        }
+    }
+
     // ── Write path ────────────────────────────────────────────────────────────────
 
     /** {@link #store} with no per-request overrides. */
@@ -347,7 +370,8 @@ public class CacheService {
             List<ContentPart> parts = extractor.extract(request);
 
             // L1 — always (even for temperature > 0: an identical retry should still hit).
-            l1.put(compositeKey(request, tenantId, parts), response);
+            String exactKey = compositeKey(request, tenantId, parts);
+            l1.put(exactKey, response);
 
             // L2 — only when the temperature mode allows it and the prompt is long enough. The context
             // mode decides the embed text + prior-context scope key (matching the read), and the
@@ -377,7 +401,7 @@ public class CacheService {
                     }
                     try {
                         l2Guarded("store", () -> {
-                            l2.store(queryParts, tenantId, scope, ttl, response);
+                            l2.store(queryParts, tenantId, scope, ttl, response, exactKey);
                             return null;
                         }, null);
                     } catch (RuntimeException e) {

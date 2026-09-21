@@ -94,6 +94,9 @@ class CacheHitBudgetRefundTest {
     @MockBean
     CacheService cacheService;
 
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    dev.pointsman.gateway.guardrail.GuardrailService guardrailService;
+
     @org.springframework.beans.factory.annotation.Autowired
     dev.pointsman.gateway.core.store.LimitRuleRepository ruleRepo;
     @org.springframework.beans.factory.annotation.Autowired
@@ -122,7 +125,7 @@ class CacheHitBudgetRefundTest {
 
         // Force every lookup to hit with a $0.10-worth response — no provider is called on this path.
         ChatCompletionResponse cached = objectMapper.readValue(CACHED_RESPONSE, ChatCompletionResponse.class);
-        when(cacheService.lookup(any(), any(), any(), any(), any())).thenReturn(CacheResult.l1(cached));
+        when(cacheService.lookup(any(), any(), any(), any(), any())).thenReturn(CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached));
 
         // Four sync hits against a $0.25 cap. A hit is served before the ladder's per-attempt reserve, so it
         // charges nothing and the counter never climbs — all admit. Were a hit to reserve like a miss, two
@@ -130,7 +133,7 @@ class CacheHitBudgetRefundTest {
         for (int i = 1; i <= 4; i++) {
             ResponseEntity<String> r = chat(false);
             assertThat(r.getStatusCode()).as("request " + i + " (cache hit) admitted").isEqualTo(HttpStatus.OK);
-            assertThat(r.getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L1");
+            assertThat(r.getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L2");
         }
 
         // The STREAMING-replay exit (cached response replayed as SSE) takes the same pre-ladder cache path —
@@ -138,8 +141,11 @@ class CacheHitBudgetRefundTest {
         for (int i = 5; i <= 6; i++) {
             ResponseEntity<String> r = chat(true);
             assertThat(r.getStatusCode()).as("request " + i + " (streaming cache hit) admitted").isEqualTo(HttpStatus.OK);
-            assertThat(r.getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L1");
+            assertThat(r.getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L2");
         }
+
+        org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.times(6))
+                .promoteReplay(any(), anyString(), any(), any(), any());
 
         // The ledger holds only zero-cost rows — a hit incurs no spend, on the counter and in the ledger alike.
         awaitApiKeySpendSettled();
@@ -197,6 +203,29 @@ class CacheHitBudgetRefundTest {
         assertThat(r.getHeaders().getFirst("X-Cache")).as("a refused replay is a miss").isEqualTo("MISS");
         assertThat(r.getHeaders().getFirst("X-Cache-Semantic")).isEqualTo("replay-refused");
         org.mockito.Mockito.verify(cacheService).computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
+                .promoteReplay(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void outputGuardrailRefusalCannotPromoteSyncOrStreamingReplay() throws Exception {
+        IdentityBundle bundle = dev.pointsman.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, List.of("gpt-4o-mini"));
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        var cached = objectMapper.readValue(CACHED_RESPONSE, ChatCompletionResponse.class);
+        when(cacheService.lookup(any(), any(), any(), any(), any()))
+                .thenReturn(CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached));
+        org.mockito.Mockito.doThrow(new dev.pointsman.gateway.guardrail.GuardrailViolationException(
+                "test-output", "refuse cached output"))
+                .when(guardrailService).applyOutput(any(), any(), anyString(), any(), any(), any());
+        for (boolean streaming : new boolean[]{false, true}) {
+            var response = chat(streaming);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("guardrail_violation");
+        }
+        org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
+                .promoteReplay(any(), anyString(), any(), any(), any());
     }
 
     // ---- M-7: the anti-poisoning bound is fleet-wide ------------------------------------

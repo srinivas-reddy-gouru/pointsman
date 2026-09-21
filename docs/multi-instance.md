@@ -84,6 +84,11 @@ L2. Each replica owns its own entries and eviction history.
   an entry may have expired, or approximate lookup/verification may yield no candidate.
   The other replica then calls the provider. Request/tenant scoping and verification
   govern safe reuse; a shared store alone does not guarantee either correctness or a hit.
+  Once an L2 replay with the same exact-cache fingerprint passes the caller's model/output
+  checks and output guardrails, that replica warms its L1 with the guarded answer.
+  A paraphrase or legacy entry without the fingerprint is not promoted. Subsequent exact
+  requests can use L1 until eviction, expiry or invalidation; cold-replica recall remains
+  best effort.
 - **After an invalidation it is not that simple.** `DELETE /internal/cache` reaches one instance.
   Until multi-instance slice B (finding M-3) that instance cleared its own L1 and the shared L2 and
   the other N-1 kept serving their L1 entries for up to fifteen minutes - and an L1 hit after an

@@ -107,7 +107,7 @@ class CacheL2ArmorTest {
         Mockito.doAnswer(inv -> {
             storeBlocked.await(10, TimeUnit.SECONDS);             // a wedged Redis write
             return null;
-        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any());
+        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any(), anyString());
 
         long start = System.nanoTime();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", CacheService.CacheControl.DEFAULT);
@@ -124,7 +124,7 @@ class CacheL2ArmorTest {
         Mockito.doAnswer(inv -> {
             storeBlocked.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any());
+        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any(), anyString());
 
         svc.store(req(LONG_PROMPT + " one"), resp("A."), "_anon", CacheService.CacheControl.DEFAULT);   // occupies the writer
         svc.store(req(LONG_PROMPT + " two"), resp("B."), "_anon", CacheService.CacheControl.DEFAULT);   // fills the queue
@@ -147,7 +147,7 @@ class CacheL2ArmorTest {
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", CacheService.CacheControl.DEFAULT);
         svc.awaitStores();
 
-        Mockito.verify(l2, Mockito.never()).store(any(), anyString(), anyString(), any(Duration.class), any());
+        Mockito.verify(l2, Mockito.never()).store(any(), anyString(), anyString(), any(Duration.class), any(), anyString());
         assertThat(metrics.counter("gateway.cache.store.skipped", "reason", "full").count()).isEqualTo(1.0);
     }
 
@@ -169,7 +169,7 @@ class CacheL2ArmorTest {
             writerBusy.countDown();
             release.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any());
+        }).when(l2).store(any(), anyString(), anyString(), any(Duration.class), any(), anyString());
 
         svc.store(req(LONG_PROMPT + " first"), resp("A."), "_anon", CacheService.CacheControl.DEFAULT);
         assertThat(writerBusy.await(5, TimeUnit.SECONDS)).as("the first write is in progress").isTrue();

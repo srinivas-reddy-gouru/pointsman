@@ -287,6 +287,8 @@ public class SemanticCache {
         // Per-part candidate maps: id → similarity (only parts with an enabled embedder count).
         List<Map<String, Double>> perPart = new ArrayList<>(parts.size());
         Map<String, Long> bornById = new HashMap<>(); // id → first-write time, for the max-age cap
+        Map<String, String> exactKeysById = new HashMap<>();
+        Set<String> missingExactKeys = new HashSet<>();
         Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
 
         // Embed every part first, then memoise, so the write-through of this same miss can
@@ -322,6 +324,14 @@ public class SemanticCache {
                 }
                 byId.merge(h.id(), h.similarity(), Math::max);
                 rememberBorn(bornById, h);
+                String exactKey = h.metadata().get("exact_key");
+                if (exactKey == null) {
+                    missingExactKeys.add(h.id());
+                } else {
+                    // Every participating part must name the same full request. A vector or
+                    // condensed-text match alone is not an exact-request match.
+                    exactKeysById.merge(h.id(), exactKey, (a, b) -> a.equals(b) ? a : "");
+                }
             }
             if (byId.isEmpty()) {
                 return Optional.empty(); // nothing survived threshold + verification for this part
@@ -360,7 +370,9 @@ public class SemanticCache {
             // sliding TTL: a served entry stays warm — but never past its max-age (see capRefresh)
             refresh(parts, tenantId, scope, bestId, ttl, bornById.getOrDefault(bestId, 0L));
         }
-        return Optional.of(CacheResult.l2(singleModality, bestScore, response));
+        String exactKey = missingExactKeys.contains(bestId) ? null : exactKeysById.get(bestId);
+        return Optional.of(CacheResult.l2(singleModality, bestScore, response)
+                .withExactRequestKey(exactKey == null || exactKey.isEmpty() ? null : exactKey));
     }
 
     // ── Write ─────────────────────────────────────────────────────────────────────
@@ -378,6 +390,12 @@ public class SemanticCache {
      */
     public void store(List<ContentPart> parts, String tenantId, String scope,
                       Duration ttl, ChatCompletionResponse response) {
+        store(parts, tenantId, scope, ttl, response, null);
+    }
+
+    /** Store the full exact-request fingerprint when the facade supplies one. */
+    public void store(List<ContentPart> parts, String tenantId, String scope,
+                      Duration ttl, ChatCompletionResponse response, String exactRequestKey) {
         String responseId = UUID.randomUUID().toString();
         boolean storedAny = false;
 
@@ -403,6 +421,7 @@ public class SemanticCache {
             Map<String, String> metadata = new HashMap<>();
             metadata.put("modality", m.token());
             metadata.put("version", props.version());
+            if (exactRequestKey != null) metadata.put("exact_key", exactRequestKey);
             metadata.put("born", Long.toString(System.currentTimeMillis())); // first-write time → max-age cap
             // Persist the query text only when a verifier needs it — keeps prompts out of the
             // index unless verification is explicitly enabled.

@@ -533,6 +533,7 @@ public class ChatCompletionsController {
                         // re-applies them and this one now does too, before the first byte.
                         ChatCompletionResponse guarded = guardrailService.applyOutput(
                                 cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
+                        cacheService.promoteReplay(req, tenantId, cc, cached, guarded);
                         emitGuardrailDisclosure(servletResponse, gOutcome);
                         auditLogger.logResponse(req, guarded, 0);
                         // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
@@ -685,6 +686,7 @@ public class ChatCompletionsController {
             setCacheHeaders(servletResponse, cached);
             ChatCompletionResponse guarded = guardrailService.applyOutput(
                     cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
+            cacheService.promoteReplay(req, tenantId, cc, cached, guarded);
             return new Execution(guarded, ExecutionResult.cache(guarded.model(), guarded.usage()));
         }
         setCacheHeaders(servletResponse, cached);

@@ -191,6 +191,75 @@ class CacheServiceTest {
         assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).isFalse();
     }
 
+    private record ReplayFixture(CacheService reader, VectorIndex index,
+                                 ChatCompletionRequest request, CacheResult hit) { }
+
+    private ReplayFixture replayFromAnotherReplica() {
+        var index = org.mockito.Mockito.spy(new InMemoryVectorIndex());
+        var store = new CaffeineResponseStore(10_000, Duration.ofHours(24));
+        var writer = serviceWithEmbedder(new HashingTextEmbedder(), index, store);
+        var reader = serviceWithEmbedder(new HashingTextEmbedder(), index, store);
+        var request = req(LONG_PROMPT);
+        writer.store(request, resp("Paris."), "org", DEFAULT);
+        writer.awaitStores();
+        var hit = reader.lookup(request, "org", DEFAULT);
+        assertThat(hit.source()).isEqualTo("HIT-L2");
+        return new ReplayFixture(reader, index, request, hit);
+    }
+
+    private void simulateApproximateSearchMiss(VectorIndex index) {
+        org.mockito.Mockito.doReturn(List.of()).when(index).query(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyDouble());
+    }
+
+    @Test
+    void anAuthorizedExactReplayKeepsTheGuardedAnswerWhenApproximateSearchLaterMisses() {
+        var f = replayFromAnotherReplica();
+        f.reader().promoteReplay(f.request(), "org", DEFAULT, f.hit(), resp("guarded Paris."));
+        simulateApproximateSearchMiss(f.index());
+        var next = f.reader().lookup(f.request(), "org", DEFAULT);
+        assertThat(next.source()).isEqualTo("HIT-L1");
+        assertThat(next.response().choices().getFirst().message().content()).isEqualTo("guarded Paris.");
+    }
+
+    @Test
+    void aSemanticParaphraseCannotBePromotedAsAnExactRequest() {
+        var f = replayFromAnotherReplica();
+        var paraphrase = req(PARAPHRASE_PUNCT);
+        var semantic = f.reader().lookup(paraphrase, "org", DEFAULT);
+        assertThat(semantic.source()).isEqualTo("HIT-L2");
+        f.reader().promoteReplay(paraphrase, "org", DEFAULT, semantic, semantic.response());
+        simulateApproximateSearchMiss(f.index());
+        assertThat(f.reader().lookup(paraphrase, "org", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void noStorePreventsExactReplayPromotion() {
+        var f = replayFromAnotherReplica();
+        f.reader().promoteReplay(f.request(), "org", CacheService.CacheControl.NO_STORE,
+                f.hit(), f.hit().response());
+        simulateApproximateSearchMiss(f.index());
+        assertThat(f.reader().lookup(f.request(), "org", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void exactReplayFingerprintCannotCrossTenants() {
+        var f = replayFromAnotherReplica();
+        f.reader().promoteReplay(f.request(), "other", DEFAULT, f.hit(), f.hit().response());
+        simulateApproximateSearchMiss(f.index());
+        assertThat(f.reader().lookup(f.request(), "other", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void legacyReplayWithoutFullRequestFingerprintIsNotPromoted() {
+        var f = replayFromAnotherReplica();
+        var legacy = CacheResult.l2(Modality.TEXT, 1.0, f.hit().response());
+        f.reader().promoteReplay(f.request(), "org", DEFAULT, legacy, legacy.response());
+        simulateApproximateSearchMiss(f.index());
+        assertThat(f.reader().lookup(f.request(), "org", DEFAULT).hit()).isFalse();
+    }
+
     // ── L2 semantic ────────────────────────────────────────────────────────────────
 
     @Test
