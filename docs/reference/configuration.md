@@ -66,6 +66,12 @@ First-boot admin. Seeds ONLY into an empty admin table; blank seeds no admin and
 - `POINTSMAN_ADMIN_USERNAME` - no default; you supply this.
 - `POINTSMAN_ADMIN_PASSWORD` - no default; you supply this.
 
+Gateway cgroup memory limit (not Java heap). The evaluation default is 2g; select a limit from the qualified workload profile, not from heap size alone. A larger value changes JVM heap ergonomics; it is not a demonstrated capacity gain.
+
+- `POINTSMAN_GATEWAY_MEMORY_LIMIT` - defaults to `2g`.
+
+These endpoint settings are honored by Compose when this file is passed with --env-file docker/.env. Defaults address the bundled services. External endpoints do not remove the bundled services or their dependency checks. POSTGRES_DB/USER also initialize the bundled database on FIRST BOOT; changing them does not migrate an existing data volume or create a new role in it.
+
 - `POSTGRES_HOST` - defaults to `postgres`.
 - `POSTGRES_PORT` - defaults to `5432`.
 - `POSTGRES_DB` - defaults to `pointsman`.
