@@ -23,7 +23,7 @@ import dev.pointsman.gateway.cache.verify.AcceptingHitVerifier;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import org.springframework.ai.transformers.TransformersEmbeddingModel;
+import dev.pointsman.gateway.cache.embed.SessionConfiguredEmbeddingModel;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.nio.file.Path;
@@ -86,7 +86,7 @@ class CacheReplayBenchmarkTest {
     }
 
     private static MiniLmTextEmbedder miniLm() throws Exception {
-        TransformersEmbeddingModel model = new TransformersEmbeddingModel();
+        SessionConfiguredEmbeddingModel model = new SessionConfiguredEmbeddingModel(false);
         model.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
         model.afterPropertiesSet();
         MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model);

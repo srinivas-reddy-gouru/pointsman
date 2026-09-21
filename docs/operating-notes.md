@@ -348,3 +348,34 @@ attestation; do not mistake an accepted API payload for proof that no budget was
 Record the measured restore duration and recoverable data window for the actual dataset.
 See the [budget recovery design](project/design/budget-recovery.md) and
 [restore evidence](project/record/backup-restore-validation-2026-09-14.md).
+
+
+## Local embedding CPU
+
+`pointsman.cache.minilm.allow-spinning` (environment variable
+`POINTSMAN_CACHE_MINILM_ALLOW_SPINNING`) defaults to `false`. It sets ONNX Runtime's
+`session.intra_op.allow_spinning` and `session.inter_op.allow_spinning` before
+creating the local embedding session. Workers block when no job is available.
+`true` restores the upstream spin-wait policy for controlled comparison or rollback;
+changing it requires restarting the gateway. It applies to both `auto` and forced
+`minilm` embedding, not hosted or hashing embedders.
+
+Pool sizes, execution mode, model/tokenizer resources, mean pooling, normalization
+and the semantic-cache namespace are unchanged. CPU and latency depend on the
+workload; this setting alone is not a capacity or production-readiness guarantee.
+Do not combine a worker-policy experiment with allocator tuning or new heap limits.
+
+Implementation note: Spring AI 1.1.8 creates private SessionOptions without a public
+customization hook. `SessionConfiguredEmbeddingModel` is an Apache-2.0 adaptation
+of that release's `TransformersEmbeddingModel`. Its functional change is confined
+to the two session entries above; the existing tokenization, ONNX execution, DJL
+pooling and observation code is retained. No reflection or dependency upgrade is
+used. The real-MiniLM test compares vectors against the pinned upstream class and
+the spinning-enabled control. Keep this adaptation aligned when upgrading Spring
+AI; remove it once an equivalent public customization hook is available. It does
+not resolve the upstream model's independent resource-lifecycle limitations.
+
+Upstream source: [Spring AI 1.1.8 source archive](https://repo.maven.apache.org/maven2/org/springframework/ai/spring-ai-transformers/1.1.8/spring-ai-transformers-1.1.8-sources.jar).
+Original `TransformersEmbeddingModel.java` SHA256:
+`e18f8e56cc29ed3451554e8101b38cdabf01b0a0fd6f98df9b29f8b9ef00b74e`.
+ONNX option semantics: [ONNX Runtime 1.20.0](https://github.com/microsoft/onnxruntime/blob/v1.20.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h).

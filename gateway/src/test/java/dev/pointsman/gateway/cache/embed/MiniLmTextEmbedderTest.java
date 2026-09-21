@@ -23,6 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MiniLmTextEmbedderTest {
 
     private static MiniLmTextEmbedder embedder;
+    private static MiniLmTextEmbedder upstream;
+    private static MiniLmTextEmbedder spinningControl;
 
     @BeforeAll
     static void loadModel() throws Exception {
@@ -32,7 +34,15 @@ class MiniLmTextEmbedderTest {
         model.setTokenizerResource(
                 dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
         model.afterPropertiesSet();
-        embedder = new MiniLmTextEmbedder(model);
+        upstream = new MiniLmTextEmbedder(model);
+        SessionConfiguredEmbeddingModel blocking = new SessionConfiguredEmbeddingModel(false);
+        blocking.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
+        blocking.afterPropertiesSet();
+        embedder = new MiniLmTextEmbedder(blocking);
+        SessionConfiguredEmbeddingModel spinning = new SessionConfiguredEmbeddingModel(true);
+        spinning.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
+        spinning.afterPropertiesSet();
+        spinningControl = new MiniLmTextEmbedder(spinning);
     }
 
     private static String words(String seed, int count) {
@@ -83,6 +93,24 @@ class MiniLmTextEmbedderTest {
 
         double norm = Math.sqrt(cosine(v, v));
         assertThat(norm).isCloseTo(1.0, org.assertj.core.api.Assertions.within(1e-4));
+        // Session scheduling must not change the existing semantic-cache vector space.
+        // Compare to the pinned upstream implementation, not two calls through our copy.
+        for (String text : new String[] {
+                "What is the capital of France?", "", "東京での天気を教えてください。",
+                "Explain Java virtual threads and structured concurrency.",
+                "{\"amount\":12345,\"currency\":\"USD\"}",
+                words("the quarterly report discusses revenue and expenses", 600)}) {
+            ContentPart.TextPart part = new ContentPart.TextPart(text);
+            float[] expected = upstream.embed(part);
+            for (MiniLmTextEmbedder candidate : new MiniLmTextEmbedder[] {embedder, spinningControl}) {
+                float[] actual = candidate.embed(part);
+                assertThat(actual).hasSize(expected.length);
+                for (int i = 0; i < actual.length; i++) {
+                    assertThat((double) actual[i]).as("vector component %s for %s", i, text)
+                            .isCloseTo((double) expected[i], org.assertj.core.api.Assertions.within(1e-6));
+                }
+            }
+        }
     }
 
     @Test

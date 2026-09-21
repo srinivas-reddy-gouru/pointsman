@@ -526,6 +526,10 @@ pointsman:
     enabled: true
     vector-backend: redis              # memory | redis  (L2 vector store)
     embedder: auto                     # auto (MiniLM, loud hashing fallback) | minilm | hashing
+    minilm:
+      # Block idle ONNX workers instead of spending CPU polling for their next job.
+      # True restores the upstream spin-wait policy; qualify either setting on your workload.
+      allow-spinning: false
     model-key: exact                    # exact | family
     version: v1                         # key salt — bump to invalidate everything
     # False-positive observability: this fraction of cache hits is durably sampled to

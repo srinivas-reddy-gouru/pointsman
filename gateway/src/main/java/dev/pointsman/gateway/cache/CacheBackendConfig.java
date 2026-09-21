@@ -16,6 +16,7 @@ import dev.pointsman.gateway.cache.verify.LexicalOverlapHitVerifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.transformers.TransformersEmbeddingModel;
+import dev.pointsman.gateway.cache.embed.SessionConfiguredEmbeddingModel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -207,8 +208,9 @@ public class CacheBackendConfig {
             io.micrometer.core.instrument.MeterRegistry metrics,
             @Value("${pointsman.cache.require-semantic:false}") boolean requireSemantic,
             @Value("${pointsman.cache.minilm.model-uri:}") String modelUri,
-            @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri) {
-        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri), requireSemantic);
+            @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri,
+            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning) {
+        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri, allowSpinning), requireSemantic);
         registerSemanticGauge(metrics, embedder);
         return embedder;
     }
@@ -218,10 +220,11 @@ public class CacheBackendConfig {
     ContentEmbedder forcedMiniLmTextEmbedder(
             io.micrometer.core.instrument.MeterRegistry metrics,
             @Value("${pointsman.cache.minilm.model-uri:}") String modelUri,
-            @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri) {
+            @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri,
+            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning) {
         // Explicitly chosen → no fallback: a MiniLM that can't load fails the boot with the
         // actionable message (falling back silently would resurrect the lexical false-hit default).
-        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri);
+        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri, allowSpinning);
         registerSemanticGauge(metrics, embedder);
         return embedder;
     }
@@ -327,12 +330,13 @@ public class CacheBackendConfig {
     public static final String BAKED_MINILM_TOKENIZER = "classpath:/onnx/all-MiniLM-L6-v2/tokenizer.json";
 
     /** Loads MiniLM; throws an actionable IllegalStateException on any failure (network, artifact, init). */
-    private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri) {
+    private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri, boolean allowSpinning) {
         log.info("L2 text embedder: all-MiniLM-L6-v2 ONNX — loading (source: {}; cache: "
                 + "${java.io.tmpdir}/spring-ai-onnx-generative, ~90 MB downloaded once when remote)…",
                 StringUtils.hasText(modelUri) ? modelUri : "Spring AI default (GitHub raw)");
         try {
-            TransformersEmbeddingModel model = new TransformersEmbeddingModel();
+            SessionConfiguredEmbeddingModel model = new SessionConfiguredEmbeddingModel(allowSpinning);
+            log.info("MiniLM ONNX intra/inter-op worker spinning: {}", allowSpinning);
             if (StringUtils.hasText(modelUri)) {
                 model.setModelResource(modelUri.trim());
             }

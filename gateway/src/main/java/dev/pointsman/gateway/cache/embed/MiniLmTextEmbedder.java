@@ -3,12 +3,14 @@ package dev.pointsman.gateway.cache.embed;
 import dev.pointsman.gateway.cache.Modality;
 import dev.pointsman.gateway.cache.content.ContentPart;
 import org.springframework.ai.transformers.TransformersEmbeddingModel;
+import org.springframework.ai.embedding.EmbeddingModel;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Production text embedder: <strong>all-MiniLM-L6-v2</strong> (384-d) run locally via
- * Spring AI's {@link TransformersEmbeddingModel} (ONNX Runtime + DJL tokenizer). Unlike
+ * {@link SessionConfiguredEmbeddingModel}, adapted from Spring AI's
+ * {@link TransformersEmbeddingModel} (ONNX Runtime + DJL tokenizer). Unlike
  * {@link HashingTextEmbedder}, this captures <em>semantic</em> similarity — "What is Java?"
  * and "Tell me about the Java language" land close in vector space — which is what lifts the
  * L2 hit rate toward the Week 2 ≥30% target.
@@ -30,7 +32,7 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
     /** all-MiniLM-L6-v2 embedding width. Matches {@link HashingTextEmbedder} so the index is shared. */
     private static final int DIM = 384;
 
-    private final TransformersEmbeddingModel model;
+    private final EmbeddingModel model;
 
     /** Flipped only by {@link #warmUp()} — loaded is not proven. */
     private final AtomicBoolean ready = new AtomicBoolean(false);
@@ -42,7 +44,7 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
     private final ai.djl.huggingface.tokenizers.HuggingFaceTokenizer counting;
 
     /** Uses the BAKED tokenizer artifact (the production default) for window derivation. */
-    public MiniLmTextEmbedder(TransformersEmbeddingModel model) {
+    public MiniLmTextEmbedder(EmbeddingModel model) {
         this(model, new org.springframework.core.io.DefaultResourceLoader().getResource(
                 "classpath:/onnx/all-MiniLM-L6-v2/tokenizer.json"));
     }
@@ -58,7 +60,7 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
      *        position ONNX session) or unreadable; {@code loadMiniLm}'s posture then applies
      *        (auto mode falls back to hashing with a WARN, forced mode refuses boot).
      */
-    public MiniLmTextEmbedder(TransformersEmbeddingModel model,
+    public MiniLmTextEmbedder(EmbeddingModel model,
                               org.springframework.core.io.Resource tokenizerResource) {
         this.model = model;
         String probe = "word ".repeat(3000);
