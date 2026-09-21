@@ -4,6 +4,7 @@
 # Profile knobs:
 #   CAPTURE_RECEIPTS      required | off   provider receipts are mandatory evidence (the fault profile, fixture v3)
 #   CAPTURE_JOURNALS      required | off   per-replica journal directories must be copied (JOURNAL=on)
+#   CAPTURE_GATEWAY_PORTS space-separated journal identities (default "8080 8081"); required mode records them
 #   CAPTURE_COUNTER_KEYS  required | off   the dedicated counter Redis exists (STORES_OVERRIDE != none)
 #
 # WHY ONE LIBRARY. The two drivers had grown two copies of this, and they had already diverged: the soak's never
@@ -46,6 +47,44 @@ psql_csv() {   # psql_csv <snapshot id or ""> <table>
   else
     compose exec -T postgres psql -U postgres -d pointsman -qAt -v ON_ERROR_STOP=1 \
       -c "copy (select * from $2) to stdout with (format csv, header true)"
+  fi
+}
+
+# Independently testable journal capture. The declaration is part of the retained input contract.
+capture_journals() {
+  local d="$1" failed="" port jd
+  # Per-replica journals: CONTENTS, because filenames cannot establish settlement. Copy errors are evidence of an
+  # incomplete capture and are kept, not sent to /dev/null.
+  local ports="${CAPTURE_GATEWAY_PORTS-8080 8081}" seen=" " valid_ports=1
+  [ -n "$ports" ] || valid_ports=0
+  for port in $ports; do
+    if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
+      valid_ports=0
+    fi
+    case "$seen" in *" $port "*) valid_ports=0 ;; esac
+    seen="$seen$port "
+  done
+  if [ "$valid_ports" != 1 ] || [ "$seen" = " " ]; then
+    failed="$failed journal-replica-declaration;"
+    ports=""  # malformed identities must never become filesystem paths
+  elif [ "${CAPTURE_JOURNALS:-required}" = required ]; then
+    echo "  required journal replicas: $ports" >> "$d/manifest.txt"
+    printf '%s\n' $ports > "$d/journal-replicas.txt" || failed="$failed journal-replica-declaration-write;"
+  fi
+  for port in $ports; do
+    jd="out/journal-$port"
+    if [ -d "$jd" ]; then
+      { echo "journal-$port: $(ls -A "$jd" | wc -l) entries"; ls -la "$jd"; } > "$d/journal-$port.manifest" 2>&1
+      cp -a "$jd" "$d/journal-$port" 2>> "$d/journal-copy.err" || failed="$failed journal-$port-copy;"
+    elif [ "${CAPTURE_JOURNALS:-required}" = required ]; then
+      echo "journal-$port: ABSENT" > "$d/journal-$port.manifest"
+      failed="$failed journal-$port-absent;"
+    fi
+  done
+
+  if [ -n "$failed" ]; then
+    echo "journal capture INCOMPLETE:$failed" >> "$d/manifest.txt"
+    return 1
   fi
 }
 
@@ -131,18 +170,7 @@ HOLDER
     "select pg_cancel_backend(pid) from pg_stat_activity where query like '%pg_sleep(900)%' and pid <> pg_backend_pid()" \
     > /dev/null 2>&1
 
-  # Per-replica journals: CONTENTS, because filenames cannot establish settlement. Copy errors are evidence of an
-  # incomplete capture and are kept, not sent to /dev/null.
-  for port in 8080 8081; do
-    jd="out/journal-$port"
-    if [ -d "$jd" ]; then
-      { echo "journal-$port: $(ls -A "$jd" | wc -l) entries"; ls -la "$jd"; } > "$d/journal-$port.manifest" 2>&1
-      cp -a "$jd" "$d/journal-$port" 2>> "$d/journal-copy.err" || failed="$failed journal-$port-copy;"
-    elif [ "${CAPTURE_JOURNALS:-required}" = required ]; then
-      echo "journal-$port: ABSENT" > "$d/journal-$port.manifest"
-      failed="$failed journal-$port-absent;"
-    fi
-  done
+  capture_journals "$d" || failed="$failed journals;"
 
   if [ "${CAPTURE_COUNTER_KEYS:-required}" = required ]; then
     docker exec "$PROJECT-redis-counter-1" redis-cli --scan --pattern 'pointsman*' > "$d/counter-keys.txt" 2>&1 \

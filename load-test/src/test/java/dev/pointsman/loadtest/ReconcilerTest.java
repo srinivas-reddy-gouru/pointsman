@@ -255,6 +255,60 @@ class ReconcilerTest {
     }
 
     @Test
+    void declaredSingleReplicaCanExplainAnEarlyAbort(@TempDir Path dir) throws IOException {
+        singleReplicaAbort(dir);
+        Reconciler.Report report = reconcileMixed(dir);
+        assertThat(report.qualifies()).isTrue();
+        assertThat(report.count("journal_not_captured")).isZero();
+        assertThat(report.count("sync_cancel_aborted_before_gateway_work")).isEqualTo(1);
+    }
+
+    @Test
+    void missingDeclaredReplicaFailsEvenWithNoClientGap(@TempDir Path dir) throws IOException {
+        mixedEvidence(dir, List.of(), List.of(), List.of());
+        Files.writeString(dir.resolve("capture/journal-replicas.txt"), "8080\n");
+        assertThat(reconcileMixed(dir).qualifies()).isFalse();
+    }
+
+    @Test
+    void secondDeclaredJournalCannotBeOmitted(@TempDir Path dir) throws IOException {
+        singleReplicaAbort(dir);
+        Files.writeString(dir.resolve("capture/journal-replicas.txt"), "8080\n8081\n");
+        assertThat(reconcileMixed(dir).qualifies()).isFalse();
+    }
+
+    @Test
+    void invalidDeclarationsNeverTurnZeroJournalsIntoCompleteEvidence(@TempDir Path dir) throws IOException {
+        singleReplicaAbort(dir);
+        for (String invalid : List.of("", "8080\n8080\n", "../8080\n", "0\n", "65536\n", "8080\n\n")) {
+            Files.writeString(dir.resolve("capture/journal-replicas.txt"), invalid);
+            assertThat(reconcileMixed(dir).qualifies()).as(invalid).isFalse();
+        }
+    }
+
+    @Test
+    void declarationCannotHideAnotherRetainedReplica(@TempDir Path dir) throws IOException {
+        singleReplicaAbort(dir);
+        Files.createDirectories(dir.resolve("capture/journal-8081"));
+        assertThat(reconcileMixed(dir).qualifies()).isFalse();
+    }
+
+    @Test
+    void requiredDeclarationCannotDisappearFromCapture(@TempDir Path dir) throws IOException {
+        singleReplicaAbort(dir);
+        Files.writeString(dir.resolve("capture/manifest.txt"), "required journal replicas: 8080\n");
+        Files.delete(dir.resolve("capture/journal-replicas.txt"));
+        assertThat(reconcileMixed(dir).qualifies()).isFalse();
+    }
+
+    private static void singleReplicaAbort(Path dir) throws IOException {
+        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+                List.of(), List.of());
+        Files.createDirectories(dir.resolve("capture/journal-8080"));
+        Files.writeString(dir.resolve("capture/journal-replicas.txt"), "8080\n");
+    }
+
+    @Test
     @DisplayName("MIXED: the same abort WITHOUT journal contents cannot be told from a lost settlement, so stays UNEXPLAINED")
     void aSyncAbortWithoutJournalEvidenceStaysUnexplained(@TempDir Path dir) throws IOException {
         mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),

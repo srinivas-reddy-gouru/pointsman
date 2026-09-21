@@ -520,3 +520,18 @@ fixture overlay supplies its own environment and does not import `docker/.env` o
 manual reopening from attested balances, and complete spend recovery when interpreting
 results: a larger successful database restore does not recover spend absent from the
 backup or justify reopening on incomplete balances.
+
+## Declared journal topology in retained evidence
+
+`evidence-capture.sh` accepts `CAPTURE_GATEWAY_PORTS` as space-separated journal
+identities (default `8080 8081`). With `CAPTURE_JOURNALS=required`, it retains
+`capture/journal-replicas.txt`, one port per line, and requires the contents of every
+listed journal. A single-container driver uses `CAPTURE_GATEWAY_PORTS=8080`; it must
+copy the stopped gateway's journal into `out/journal-8080` before capture.
+
+The reconciler refuses malformed, duplicate, missing required or unexpected retained
+journals. Cancellation classification requires every declared journal to have been
+read. Older captures without a declaration retain the historical two-replica
+expectation; do not manufacture declarations for old runs to change their verdict.
+The declaration names journal identities, not proof of an independently verified
+running topology: the deployment driver must match it to its actual replicas.

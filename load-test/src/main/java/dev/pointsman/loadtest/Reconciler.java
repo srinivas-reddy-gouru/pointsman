@@ -827,7 +827,7 @@ public final class Reconciler {
                 } else if (status.equals("503") && options.preAdmissionCodes().contains(code)) {
                     report.add("refused_before_admission", NOTE, id + " error=" + code);
                 } else if (status.equals("-1") && val(c, "cohort").equals(MixedWorkload.Cohort.SYNC_CANCEL.code)
-                        && val(c, "cancelled").equals("yes") && journal.replicasRead == 2) {
+                        && val(c, "cancelled").equals("yes") && journal.expectedReplicas > 0 && journal.replicasRead == journal.expectedReplicas) {
                     // The client aborted before any response, and neither the ledger nor either journal holds anything
                     // for it. An admitted request leaves one or the other, so the gateway did no work for this one.
                     report.add("sync_cancel_aborted_before_gateway_work", NOTE, id);
@@ -1024,7 +1024,8 @@ public final class Reconciler {
         /** The pending settlements as rows shaped like their committed counterparts, one per identity, marked PENDING. */
         final List<Map<String, String>> pendingRows = new ArrayList<>();
         final List<Map<String, String>> pendingDispatches = new ArrayList<>();
-        /** Replica journals whose CONTENTS were read. Only with both is "no row and no pending record" evidence. */
+        /** Every declared replica journal must be read before absence can explain an early cancellation. */
+        int expectedReplicas;
         int replicasRead;
     }
 
@@ -1064,15 +1065,21 @@ public final class Reconciler {
         Map<String, Map<String, String>> pendingByEvent = new LinkedHashMap<>();
         Map<String, Map<String, String>> pendingByDispatch = new LinkedHashMap<>();
 
-        for (String replica : List.of("8080", "8081")) {
+        List<String> replicas = expectedJournalReplicas(capture, report);
+        state.expectedReplicas = replicas.size();
+        boolean explicit = Files.exists(capture.resolve("journal-replicas.txt"));
+        for (String replica : replicas) {
             Path copied = capture.resolve("journal-" + replica);
             if (Files.isDirectory(copied)) {
                 if (readJournalContents(copied, replica, committedByEvent, committedByDispatch, requestIds,
                         pendingByEvent, pendingByDispatch, state, report)) {
                     state.replicasRead++;
+                } else if (explicit) {
+                    report.inputProblems.add("required journal-" + replica + " could not be read");
                 }
                 continue;
             }
+            if (explicit) report.inputProblems.add("required journal-" + replica + " contents absent");
             List<String> names = manifestNames(capture, replica);
             if (names == null) {
                 report.add("journal_not_captured", NOTE,
@@ -1090,6 +1097,47 @@ public final class Reconciler {
         report.populations.put("journal_pending_dispatches", (long) state.pendingDispatches.size());
         report.populations.put("journal_intents", (long) (state.intentRequestIds.size() + state.intentDispatchIds.size()));
         return state;
+    }
+
+    /** Old captures retain the two-replica contract; new profiles declare required journals explicitly. */
+    private static List<String> expectedJournalReplicas(Path capture, Report report) {
+        Path declaration = capture.resolve("journal-replicas.txt");
+        if (!Files.exists(declaration)) {
+            try {
+                Path manifest = capture.resolve("manifest.txt");
+                if (Files.exists(manifest) && Files.readString(manifest).contains("required journal replicas:")) {
+                    report.inputProblems.add("required journal-replicas.txt declaration missing");
+                    return List.of();
+                }
+            } catch (IOException e) {
+                report.inputProblems.add("journal capture manifest unreadable: " + e);
+                return List.of();
+            }
+            return List.of("8080", "8081");
+        }
+        try {
+            List<String> replicas = Files.readAllLines(declaration);
+            if (replicas.isEmpty() || new HashSet<>(replicas).size() != replicas.size()
+                    || replicas.stream().anyMatch(r -> !r.matches("[1-9][0-9]{0,4}")
+                        || Integer.parseInt(r) > 65535)) {
+                report.inputProblems.add("journal-replicas.txt must name distinct valid ports, one per line");
+                return List.of();
+            }
+            // A declaration must not hide a retained journal from another replica.
+            try (var paths = Files.list(capture)) {
+                for (Path path : paths.toList()) {
+                    String name = path.getFileName().toString();
+                    if (Files.isDirectory(path) && name.startsWith("journal-")
+                            && !replicas.contains(name.substring("journal-".length()))) {
+                        report.inputProblems.add("undeclared journal directory: " + name);
+                    }
+                }
+            }
+            return replicas;
+        } catch (IOException e) {
+            report.inputProblems.add("journal-replicas.txt unreadable: " + e);
+            return List.of();
+        }
     }
 
     private static boolean readJournalContents(Path dir, String replica,
