@@ -602,6 +602,8 @@ public class CacheService {
             // semantic tier is skipped entirely - matching a fragment against whole documents is
             // how a 30k-token document was served another's answer at cosine 1.0000. Counted here
             // (the "tools" precedent) and disclosed on the wire via the returned outcome.
+            // MiniLM also refuses this optional check when its character/concurrency
+            // resource bound is reached; window eligibility is then unproven.
             metrics.counter("gateway.cache.l2_skipped", "reason", "window").increment();
             return CacheResult.SemanticOutcome.SKIPPED_WINDOW;
         }

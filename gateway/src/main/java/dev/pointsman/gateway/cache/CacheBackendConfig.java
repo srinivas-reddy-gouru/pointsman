@@ -209,8 +209,11 @@ public class CacheBackendConfig {
             @Value("${pointsman.cache.require-semantic:false}") boolean requireSemantic,
             @Value("${pointsman.cache.minilm.model-uri:}") String modelUri,
             @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri,
-            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning) {
-        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri, allowSpinning), requireSemantic);
+            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning,
+            @Value("${pointsman.cache.minilm.max-check-characters:16384}") int maxCheckCharacters,
+            @Value("${pointsman.cache.minilm.max-concurrent-window-checks:2}") int maxConcurrentWindowChecks) {
+        MiniLmTextEmbedder.validateWindowCheckLimits(maxCheckCharacters, maxConcurrentWindowChecks);
+        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri, allowSpinning, maxCheckCharacters, maxConcurrentWindowChecks), requireSemantic);
         registerSemanticGauge(metrics, embedder);
         return embedder;
     }
@@ -221,10 +224,13 @@ public class CacheBackendConfig {
             io.micrometer.core.instrument.MeterRegistry metrics,
             @Value("${pointsman.cache.minilm.model-uri:}") String modelUri,
             @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri,
-            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning) {
+            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning,
+            @Value("${pointsman.cache.minilm.max-check-characters:16384}") int maxCheckCharacters,
+            @Value("${pointsman.cache.minilm.max-concurrent-window-checks:2}") int maxConcurrentWindowChecks) {
+        MiniLmTextEmbedder.validateWindowCheckLimits(maxCheckCharacters, maxConcurrentWindowChecks);
         // Explicitly chosen → no fallback: a MiniLM that can't load fails the boot with the
         // actionable message (falling back silently would resurrect the lexical false-hit default).
-        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri, allowSpinning);
+        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri, allowSpinning, maxCheckCharacters, maxConcurrentWindowChecks);
         registerSemanticGauge(metrics, embedder);
         return embedder;
     }
@@ -330,7 +336,10 @@ public class CacheBackendConfig {
     public static final String BAKED_MINILM_TOKENIZER = "classpath:/onnx/all-MiniLM-L6-v2/tokenizer.json";
 
     /** Loads MiniLM; throws an actionable IllegalStateException on any failure (network, artifact, init). */
-    private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri, boolean allowSpinning) {
+    private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri, boolean allowSpinning,
+                                             int maxCheckCharacters, int maxConcurrentWindowChecks) {
+        log.info("MiniLM window check limits: max-check-characters={}, max-concurrent-window-checks={}",
+                maxCheckCharacters, maxConcurrentWindowChecks);
         log.info("L2 text embedder: all-MiniLM-L6-v2 ONNX — loading (source: {}; cache: "
                 + "${java.io.tmpdir}/spring-ai-onnx-generative, ~90 MB downloaded once when remote)…",
                 StringUtils.hasText(modelUri) ? modelUri : "Spring AI default (GitHub raw)");
@@ -348,7 +357,8 @@ public class CacheBackendConfig {
             // The SAME artifact goes to the embedder for behavioural window derivation (fix 2):
             // the skip guard's number comes from the pipeline itself, never from config.
             MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model,
-                    new org.springframework.core.io.DefaultResourceLoader().getResource(tokenizer));
+                    new org.springframework.core.io.DefaultResourceLoader().getResource(tokenizer),
+                    maxCheckCharacters, maxConcurrentWindowChecks);
             embedder.warmUp();          // readiness probe: loaded ≠ proven — one real embed flips ready()
             log.info("all-MiniLM-L6-v2 model ready (probe passed) — semantic matching ACTIVE "
                     + "(gateway.cache.embedder.semantic=1)");

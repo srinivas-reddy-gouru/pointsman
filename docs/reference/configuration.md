@@ -317,6 +317,11 @@ ONNX worker wait policy; false blocks between jobs, true restores upstream spinn
 
 - `POINTSMAN_CACHE_MINILM_ALLOW_SPINNING` - shipped as `false`.
 
+Optional native window checks: UTF-16 input ceiling and concurrent calls per embedder. Positive integers. Oversized/busy checks bypass semantic caching, not provider requests.
+
+- `POINTSMAN_CACHE_MINILM_MAX_CHECK_CHARACTERS` - shipped as `16384`.
+- `POINTSMAN_CACHE_MINILM_MAX_CONCURRENT_WINDOW_CHECKS` - shipped as `2`.
+
 A hosted embedder instead of the local MiniLM, for an operator running a larger embedding model behind an OpenAI-compatible /v1/embeddings endpoint. Selected with POINTSMAN_CACHE_EMBEDDER=hosted. Three settings are then REQUIRED and the gateway refuses to start without any of them: base-url, model and max-input-tokens. api-key-env is optional; it names the variable holding the key, never the key itself, and a named-but-empty variable only warns (calls go out unauthenticated). timeout-ms has a real default. max-input-tokens has no safe default because no embeddings API discloses its context window: declare the provider's real input limit and the cache skips prompts longer than it. Declaring MORE than the real limit lets the provider truncate silently, which is worse than skipping. The window is part of the L2 fingerprint, so changing it starts the semantic tier cold. Details: docs/semantic-cache.md, "Hosting your own embedding model".
 
 - `POINTSMAN_CACHE_HOSTED_BASE_URL` - no default; required once the feature above is selected, and the gateway refuses to start without it. Ignored otherwise.

@@ -43,6 +43,20 @@ class MiniLmTokenizerArtifactTest {
         }
     }
 
+    @Test
+    void actualEmbedderHonorsConfiguredCharacterBoundWithoutChangingItsTokenWindow() {
+        var artifact = new org.springframework.core.io.ClassPathResource("onnx/all-MiniLM-L6-v2/tokenizer.json");
+        var limited = new MiniLmTextEmbedder(null, artifact, 32, 1);
+        var defaults = new MiniLmTextEmbedder(null, artifact);
+        var whitespaceRich = new dev.pointsman.gateway.cache.content.ContentPart.TextPart("hello" + " ".repeat(40));
+        assertThat(limited.fits(whitespaceRich)).isFalse();
+        assertThat(defaults.fits(whitespaceRich)).isTrue();
+        assertThat(defaults.fits(new dev.pointsman.gateway.cache.content.ContentPart.TextPart(" ".repeat(16_385)))).isFalse();
+        assertThat(defaults.fits(new dev.pointsman.gateway.cache.content.ContentPart.TextPart("word ".repeat(600)))).isFalse();
+        assertThat(limited.maxInputTokens()).isEqualTo(defaults.maxInputTokens());
+        assertThat(limited.id()).isEqualTo(defaults.id());
+    }
+
     private static String words(String seed, int count) {
         String[] w = seed.split(" ");
         StringBuilder sb = new StringBuilder();

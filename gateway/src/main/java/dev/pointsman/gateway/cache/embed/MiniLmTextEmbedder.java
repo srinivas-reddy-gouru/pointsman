@@ -42,6 +42,7 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
 
     /** Truncation-OFF twin of the production tokenizer - exact token counts for {@link #fits}. */
     private final ai.djl.huggingface.tokenizers.HuggingFaceTokenizer counting;
+    private final MiniLmWindowCheck windowCheck;
 
     /** Uses the BAKED tokenizer artifact (the production default) for window derivation. */
     public MiniLmTextEmbedder(EmbeddingModel model) {
@@ -62,6 +63,13 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
      */
     public MiniLmTextEmbedder(EmbeddingModel model,
                               org.springframework.core.io.Resource tokenizerResource) {
+        this(model, tokenizerResource, MiniLmWindowCheck.DEFAULT_MAX_CHARACTERS,
+                MiniLmWindowCheck.DEFAULT_MAX_CONCURRENT);
+    }
+
+    public MiniLmTextEmbedder(EmbeddingModel model, org.springframework.core.io.Resource tokenizerResource,
+                              int maxCheckCharacters, int maxConcurrentWindowChecks) {
+        validateWindowCheckLimits(maxCheckCharacters, maxConcurrentWindowChecks);
         this.model = model;
         String probe = "word ".repeat(3000);
         try (var in = tokenizerResource.getInputStream();
@@ -78,6 +86,8 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
             this.counting = ai.djl.huggingface.tokenizers.HuggingFaceTokenizer
                     .newInstance(tokenizerResource.getInputStream(),
                             java.util.Map.of("truncation", "false"));
+            this.windowCheck = new MiniLmWindowCheck(maxCheckCharacters, maxConcurrentWindowChecks,
+                    derived, text -> counting.encode(text).getIds().length);
         } catch (java.io.IOException e) {
             throw new IllegalStateException(
                     "cannot read the MiniLM tokenizer artifact for window derivation: "
@@ -110,11 +120,16 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
         return maxInputTokens;
     }
 
-    /** Exact count under this model's OWN tokenizer (truncation off), against the derived window. */
+    /** Validate before auto-detection so invalid resource limits cannot silently select a fallback. */
+    public static void validateWindowCheckLimits(int maxCharacters, int maxConcurrent) {
+        MiniLmWindowCheck.validateLimits(maxCharacters, maxConcurrent);
+    }
+
+    /** Exact count within a bounded native check; oversized/busy checks safely bypass semantic reuse. */
     @Override
     public boolean fits(ContentPart part) {
         return part instanceof ContentPart.TextPart(String text)
-                && counting.encode(text).getIds().length <= maxInputTokens;
+                && windowCheck.fits(text);
     }
 
     /** Ready only after {@link #warmUp()} proves an embed end-to-end — see {@link ContentEmbedder#ready()}. */

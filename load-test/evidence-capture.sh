@@ -21,6 +21,13 @@
 capture_problem=""
 reconcile_problem=""
 
+# Dedicated counter store: keys use {hash-tag}:limitrule:... and rl:..., not pointsman*.
+# This is an inventory, not an atomic snapshot or a dump of counter values. SCAN
+# may repeat keys and live TTL expiry may change the inventory while it is read.
+capture_counter_keys() {
+  docker exec "$PROJECT-redis-counter-1" redis-cli --scan > "$1/counter-keys.txt" 2> "$1/counter-keys.err"
+}
+
 # A first line that is a real CSV header naming $2. psql without -q prints BEGIN / SET ahead of COPY output, and
 # a reader handed that file takes "BEGIN" as its header - which is precisely what the snapshot exporter produced.
 csv_header_ok() {   # csv_header_ok <file> <a column the header must name>
@@ -173,8 +180,7 @@ HOLDER
   capture_journals "$d" || failed="$failed journals;"
 
   if [ "${CAPTURE_COUNTER_KEYS:-required}" = required ]; then
-    docker exec "$PROJECT-redis-counter-1" redis-cli --scan --pattern 'pointsman*' > "$d/counter-keys.txt" 2>&1 \
-      || failed="$failed counter-keys;"
+    capture_counter_keys "$d" || failed="$failed counter-keys;"
   else
     echo "  counter keys: NOT CAPTURED (no separate counter Redis in this profile)" >> "$d/manifest.txt"
   fi

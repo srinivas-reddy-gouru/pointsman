@@ -530,6 +530,9 @@ pointsman:
       # Block idle ONNX workers instead of spending CPU polling for their next job.
       # True restores the upstream spin-wait policy; qualify either setting on your workload.
       allow-spinning: false
+      # Bound optional native token counting; exceeding either limit bypasses L2 only.
+      max-check-characters: 16384       # UTF-16 code units, before native allocation
+      max-concurrent-window-checks: 2  # per embedder; busy checks bypass without waiting
     model-key: exact                    # exact | family
     version: v1                         # key salt — bump to invalidate everything
     # False-positive observability: this fraction of cache hits is durably sampled to

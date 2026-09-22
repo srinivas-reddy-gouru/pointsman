@@ -71,6 +71,17 @@ class EmbedderAutoDetectTest {
         assertThat(gaugeValue(reg)).isEqualTo(0.0);   // born ready, but lexical is never semantic=1
     }
 
+    @Test
+    void invalidWindowCheckLimitsFailBeforeAutoFallbackOrModelLoad() {
+        var config = new CacheBackendConfig();
+        var registry = new SimpleMeterRegistry();
+        assertThatThrownBy(() -> config.autoDetectedTextEmbedder(
+                new org.springframework.mock.env.MockEnvironment(), registry, false, "", "", false, 0, 2))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must be positive");
+        assertThatThrownBy(() -> config.forcedMiniLmTextEmbedder(registry, "", "", false, 32, 0))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must be positive");
+    }
+
     private static double gaugeValue(SimpleMeterRegistry reg) {
         return reg.get("gateway.cache.embedder.semantic").gauge().value();
     }

@@ -379,3 +379,25 @@ Upstream source: [Spring AI 1.1.8 source archive](https://repo.maven.apache.org/
 Original `TransformersEmbeddingModel.java` SHA256:
 `e18f8e56cc29ed3451554e8101b38cdabf01b0a0fd6f98df9b29f8b9ef00b74e`.
 ONNX option semantics: [ONNX Runtime 1.20.0](https://github.com/microsoft/onnxruntime/blob/v1.20.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h).
+
+### Bound MiniLM eligibility work
+
+Before MiniLM counts tokens to check its actual embedding window,
+`pointsman.cache.minilm.max-check-characters` limits the input to 16,384 UTF-16
+code units and `pointsman.cache.minilm.max-concurrent-window-checks` allows two
+checks at once per embedder. Both are configurable positive integers; invalid
+values fail startup for auto/MiniLM selection. These are resource limits for
+optional cache work, separate from the model's derived token window. Raising
+them increases possible native allocation and must be qualified under load.
+
+An oversized input or busy check bypasses semantic caching immediately. It does
+not reject the provider request or change provider context accounting; exact L1
+reuse remains available. Inputs within these limits still require the full,
+untruncated native token count to fit the model window. This can conservatively
+skip a whitespace-heavy prompt that would fit in tokens, and contention can
+reduce the semantic hit rate. The existing `gateway.cache.l2_skipped{reason="window"}`
+metric and `SKIPPED_WINDOW` outcome include this inability to establish window
+eligibility; they do not mean every skipped input has too many tokens.
+
+The limits bound an identified optional-work path. They are not proof that the
+mixed-workload memory failure is fixed; resource qualification remains required.
