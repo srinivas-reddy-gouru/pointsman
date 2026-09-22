@@ -67,6 +67,17 @@ class CacheL2ArmorTest {
     }
 
     @Test
+    void malformedSearchReplyFailsOpenAndIncrementsTheLookupErrorCounter() {
+        CacheService svc = service(100);
+        when(l2.lookup(any(), anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new io.lettuce.core.RedisException("Malformed FT.SEARCH reply: expected map"));
+        CacheResult result = svc.lookup(req(LONG_PROMPT), "_anon", CacheService.CacheControl.DEFAULT);
+        assertThat(result.hit()).isFalse();
+        assertThat(result.semantic()).isEqualTo(CacheResult.SemanticOutcome.ERROR);
+        assertThat(metrics.counter("gateway.cache.errors", "stage", "lookup").count()).isEqualTo(1);
+    }
+
+    @Test
     void consecutiveL2FailuresOpenTheBreakerAndStopTouchingRedis() {
         CacheService svc = service(100);
         AtomicInteger l2Calls = new AtomicInteger();

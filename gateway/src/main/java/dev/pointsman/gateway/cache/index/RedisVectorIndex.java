@@ -11,7 +11,6 @@ import io.lettuce.core.codec.StringCodec;
 import io.lettuce.core.output.NestedMultiOutput;
 import io.lettuce.core.protocol.CommandArgs;
 import io.lettuce.core.protocol.ProtocolKeyword;
-import io.lettuce.core.search.SearchReply;
 import io.lettuce.core.search.arguments.CreateArgs;
 import io.lettuce.core.search.arguments.FieldArgs;
 import io.lettuce.core.search.arguments.QueryDialects;
@@ -59,8 +58,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>{@code meta} — JSON of the caller's metadata map (stored, not indexed).</li>
  * </ul>
  * A single index {@value #INDEX} (prefix {@value #PREFIX}) covers all namespaces; the {@code ns}
- * TAG filter scopes each query. Per-entry TTL is a native key {@code PEXPIRE}, so expiry is the
- * server's job and {@link #query} never sees a stale entry.
+ * TAG filter scopes each query. Per-entry TTL is a native key {@code PEXPIRE}. A document may
+ * expire while Redis loads a search result; {@link #query} skips its null payload and keeps
+ * the other results.
  *
  * <h2>Querying</h2>
  * <p>KNN returns the {@code topK} nearest by cosine <em>distance</em>; similarity is
@@ -155,20 +155,16 @@ public class RedisVectorIndex implements VectorIndex {
         // Let CacheService's guarded L2 operation observe command errors. Returning an empty
         // result here would report a healthy miss, suppress the error metric and keep the
         // breaker probing a failed index. The orchestrator still fails open to the provider.
-        SearchReply<String, byte[]> reply = cmd().ftSearch(INDEX, utf8(q), args);
+        RedisSearchReply reply = search(q, args);
 
         List<VectorHit> hits = new ArrayList<>();
-        for (SearchReply.SearchResult<String, byte[]> doc : reply.getResults()) {
-            String distStr = str(doc.getFields().get(SCORE));
-            if (distStr == null) {
-                continue;
-            }
-            double similarity = 1.0 - Double.parseDouble(distStr);
+        for (RedisSearchReply.Document doc : reply.documents()) {
+            double similarity = 1.0 - doc.distance();
             if (similarity < threshold) {
                 continue; // RediSearch returns topK regardless of threshold; enforce it here
             }
-            String id = stripKey(namespace, doc.getId());
-            hits.add(new VectorHit(id, similarity, readMeta(str(doc.getFields().get(F_META)))));
+            String id = stripKey(namespace, doc.id());
+            hits.add(new VectorHit(id, similarity, readMeta(doc.metadata())));
         }
         // Already nearest-first from sortBy; keep that order after threshold filtering.
         return hits;
@@ -246,7 +242,14 @@ public class RedisVectorIndex implements VectorIndex {
 
     /** The original count, kept as the fallback and as the thing FT.INFO's answer is checked against in tests. */
     long documentCountByFullQuery() {
-        return cmd().ftSearch(INDEX, utf8("*"), SearchArgs.<String, byte[]>builder().limit(0, 0).build()).getCount();
+        return search("*", SearchArgs.<String, byte[]>builder().limit(0, 0).build()).count();
+    }
+
+    private RedisSearchReply search(String query, SearchArgs<String, byte[]> options) {
+        CommandArgs<String, byte[]> arguments = new CommandArgs<>(CODEC).addKey(INDEX).addValue(utf8(query));
+        options.build(arguments);
+        return RedisSearchReply.parse(cmd().dispatch(SearchCommand.FT_SEARCH,
+                RedisSearchReply.output(CODEC), arguments));
     }
 
     private static String asText(Object value) {
@@ -256,9 +259,9 @@ public class RedisVectorIndex implements VectorIndex {
         return value instanceof String text ? text : null;
     }
 
-    /** FT.INFO, which Lettuce 6.8 does not expose on its RediSearch interface. */
+    /** FT.INFO is unavailable in Lettuce 6.8; FT.SEARCH needs null-preserving reply decoding. */
     private enum SearchCommand implements ProtocolKeyword {
-        FT_INFO("FT.INFO");
+        FT_INFO("FT.INFO"), FT_SEARCH("FT.SEARCH");
 
         private final byte[] bytes;
 
@@ -383,18 +386,13 @@ public class RedisVectorIndex implements VectorIndex {
     }
 
     private static Map<String, String> readMeta(String json) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
         try {
-            return JSON.readValue(json, new TypeReference<Map<String, String>>() { });
+            Map<String, String> metadata = JSON.readValue(json, new TypeReference<Map<String, String>>() { });
+            if (metadata == null) throw new IllegalArgumentException("null metadata");
+            return metadata;
         } catch (Exception e) {
-            return Map.of();
+            throw new RedisException("Malformed FT.SEARCH reply: invalid metadata");
         }
-    }
-
-    private static String str(byte[] bytes) {
-        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static byte[] utf8(String s) {

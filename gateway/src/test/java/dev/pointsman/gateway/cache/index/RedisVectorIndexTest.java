@@ -153,6 +153,18 @@ class RedisVectorIndexTest {
     }
 
     @Test
+    void malformedMetadataIsAnErrorRatherThanAnEmptyMetadataHit() {
+        index.upsert("t:sem:text", "id1", basis(0), Map.of(), TTL);
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> index.query("t:sem:text", basis(0), 5, 0.92), h -> !h.isEmpty());
+        redis.sync().hset("pointsmancache:t:sem:text:id1", "meta",
+                "{".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> index.query("t:sem:text", basis(0), 5, 0.92))
+                .isInstanceOf(io.lettuce.core.RedisException.class).hasMessageContaining("invalid metadata");
+    }
+
+    @Test
     void exactVectorMatchesAboveThreshold() {
         float[] a = basis(0);
         index.upsert("t:sem:text", "id1", a, Map.of("k", "v"), TTL);
@@ -185,6 +197,26 @@ class RedisVectorIndexTest {
     void expiredEntryIsNotReturned() {
         index.upsert("t:sem:text", "id1", basis(0), Map.of(), Duration.ZERO); // PEXPIRE 0 → deleted
         assertThat(queryEventually("t:sem:text", basis(0), 5, 0.0)).isEmpty();
+    }
+
+    @Test
+    void nonexpiringNearestNeighbourSurvivesSiblingExpiry() throws Exception {
+        String ns = "expiry:sem:text";
+        index.upsert(ns, "neighbour", basis(0), Map.of(), TTL);
+        for (int i = 0; i < 3; i++) index.upsert(ns, "exp" + i, nudged(0, i), Map.of(), TTL);
+        index.upsert("other:sem:text", "other-tenant", basis(0), Map.of(), TTL);
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> index.query(ns, basis(0), 4, 0.9), h -> h.size() == 4);
+        for (int i = 0; i < 3; i++) redis.sync().pexpire("pointsmancache:" + ns + ":exp" + i, 300);
+        long deadline = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+        do {
+            List<VectorIndex.VectorHit> hits = index.query(ns, basis(0), 4, 0.9);
+            assertThat(hits).extracting(VectorIndex.VectorHit::id).contains("neighbour").doesNotContain("other-tenant");
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(index.query(ns, basis(0), 4, 0.9))
+                        .extracting(VectorIndex.VectorHit::id).containsExactly("neighbour"));
     }
 
     @Test
