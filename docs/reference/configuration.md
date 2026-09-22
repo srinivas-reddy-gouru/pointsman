@@ -640,9 +640,14 @@ Maximum distinct tool-call indices assembled in one stream; overflow aborts the 
 
 - `POINTSMAN_STREAMING_ASSEMBLY_MAX_TOOL_CALLS` - defaults to `128`.
 
-Concurrent tokenizer-mode requests per instance; excess work receives 503 without queuing.
+Concurrent tokenizer-mode requests per instance; CPU concurrency remains bounded.
 
 - `POINTSMAN_TOKENS_MAX_CONCURRENT_TOKENIZATIONS` - defaults to `2`.
+
+Maximum waiting tokenizer requests and wait budget in ms; either zero restores immediate refusal. Queue full/expired/interrupted returns 503 tokenizer_busy; no heuristic fallback.
+
+- `POINTSMAN_TOKENS_MAX_WAITING_TOKENIZATIONS` - defaults to `16`.
+- `POINTSMAN_TOKENS_ADMISSION_WAIT_MS` - defaults to `25`.
 
 Maximum terminal journal records delivered per replay pass.
 

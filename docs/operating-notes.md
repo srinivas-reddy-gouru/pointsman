@@ -401,3 +401,20 @@ eligibility; they do not mean every skipped input has too many tokens.
 
 The limits bound an identified optional-work path. They are not proof that the
 mixed-workload memory failure is fixed; resource qualification remains required.
+
+### Tokenizer admission under short bursts
+
+Provider tokenizer mode keeps `pointsman.tokens.max-concurrent-tokenizations=2`
+active requests per instance. Up to `pointsman.tokens.max-waiting-tokenizations=16`
+additional requests may wait at most `pointsman.tokens.admission-wait-ms=25` ms
+for an active slot. These defaults absorb brief overlap without raising tokenizer
+CPU concurrency. Both new limits are nonnegative; either zero restores immediate
+refusal. A full queue, expired wait or interruption returns retryable 503 with
+`error.code=tokenizer_busy`. Interrupted threads retain their interrupt status.
+There is no fallback to heuristic counting. The wait budget excludes execution
+and scheduling delay and is additional request latency, not a response deadline.
+
+These defaults are a candidate operating policy, pending mixed-workload validation.
+They do not guarantee admission under sustained overload. Keep the zero-unexpected-
+failure qualification gate for the declared supported workload; do not waive it
+merely because overload refusal is intentional.

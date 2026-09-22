@@ -48,6 +48,8 @@ public final class ErrorCodes {
     public static final String MODEL_ACCESS_DENIED         = "model_access_denied";
     /** The gateway's global intake ceiling shed this request before any work was done. */
     public static final String OVERLOADED                  = "overloaded";
+    /** Local tokenizer concurrency or bounded waiting capacity exhausted. */
+    public static final String TOKENIZER_BUSY              = "tokenizer_busy";
 
     // ââ Pipeline Spine â  (S2/S3) â the spec's error identifiers, carried in `code` ââ
     /** Evident intent outside A\*: the name resolves to a real catalog model the key may not use. */

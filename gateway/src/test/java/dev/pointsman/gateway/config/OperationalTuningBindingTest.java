@@ -28,7 +28,8 @@ import static org.assertj.core.api.Assertions.*;
         "pointsman.bandit.breaker.window-size=13", "pointsman.bandit.breaker.half-open-calls=2",
         "pointsman.bandit.feedback-window-max-entries=19", "pointsman.auth.login-throttle.max-entries=23",
         "pointsman.cache.context.memo-max-size=29", "pointsman.cache.context.memo-ttl-ms=31000",
-        "pointsman.tokens.max-concurrent-tokenizations=3", "pointsman.streaming.assembly-max-chars=12345",
+        "pointsman.tokens.max-concurrent-tokenizations=3", "pointsman.tokens.max-waiting-tokenizations=5",
+        "pointsman.tokens.admission-wait-ms=17", "pointsman.streaming.assembly-max-chars=12345",
         "pointsman.streaming.assembly-max-tool-calls=7", "pointsman.usage.journal-replay-batch-size=11",
         "pointsman.usage.journal-replay-interval-ms=123456", "pointsman.providers.model-cache-max-entries=31",
         "pointsman.providers.close-queue-capacity=37", "pointsman.routing.affinity.max-entries=41",
@@ -41,6 +42,9 @@ class OperationalTuningBindingTest {
     }
     @Test void capacitiesReachTheConstructedConsumers() {
         assertThat(((Semaphore) field(TokenEstimator.class, "tokenizerSlots")).availablePermits()).isEqualTo(3);
+        var admission = field(TokenEstimator.class, "tokenizerAdmission");
+        assertThat(((Semaphore) ReflectionTestUtils.getField(admission, "waiting")).availablePermits()).isEqualTo(5);
+        assertThat(ReflectionTestUtils.getField(admission, "waitMillis")).isEqualTo(17L);
         assertThat(field(ChatCompletionsController.class, "streamAssemblyMaxChars")).isEqualTo(12345);
         assertThat(field(ChatCompletionsController.class, "streamAssemblyMaxToolCalls")).isEqualTo(7);
         assertThat(field(UsageJournal.class, "replayBatchSize")).isEqualTo(11);

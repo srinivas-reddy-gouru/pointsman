@@ -15,10 +15,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class TokenEstimator {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TokenEstimator.class);
     private final int defaultOutputTokens;
     private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry;
     private com.knuddels.jtokkit.api.EncodingRegistry encodings;
     private java.util.concurrent.Semaphore tokenizerSlots;
+    private TokenizerAdmission tokenizerAdmission;
     private static final int ESTIMATED_CHAT_FRAMING_TOKENS = 3;
 
     public TokenEstimator(int defaultOutputTokens, String mode,
@@ -26,14 +28,24 @@ public class TokenEstimator {
         this(defaultOutputTokens, mode, registry, 2);
     }
 
+    public TokenEstimator(int defaultOutputTokens, String mode,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry,
+            int maxConcurrent) {
+        this(defaultOutputTokens, mode, registry, maxConcurrent, 16, 25);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public TokenEstimator(@Value("${pointsman.ratelimit.tpm.default-output-estimate:4096}") int defaultOutputTokens,
                           @Value("${pointsman.tokens.mode:estimate}") String mode,
                           org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry,
-                          @Value("${pointsman.tokens.max-concurrent-tokenizations:2}") int maxConcurrent) {
+                          @Value("${pointsman.tokens.max-concurrent-tokenizations:2}") int maxConcurrent,
+                          @Value("${pointsman.tokens.max-waiting-tokenizations:16}") int maxWaiting,
+                          @Value("${pointsman.tokens.admission-wait-ms:25}") long waitMillis) {
         this(defaultOutputTokens);
         if (maxConcurrent < 1) throw new IllegalArgumentException("pointsman.tokens.max-concurrent-tokenizations must be positive");
-        this.tokenizerSlots = new java.util.concurrent.Semaphore(maxConcurrent);
+        this.tokenizerSlots = new java.util.concurrent.Semaphore(maxConcurrent, true);
+        this.tokenizerAdmission = new TokenizerAdmission(tokenizerSlots, maxWaiting, waitMillis);
+        log.info("Tokenizer admission limits: active={}, waiting={}, wait-ms={}", maxConcurrent, maxWaiting, waitMillis);
         this.registry = registry;
         if (!"estimate".equals(mode) && !"tokenizer".equals(mode))
             throw new IllegalArgumentException("pointsman.tokens.mode must be estimate or tokenizer");
@@ -128,8 +140,7 @@ public class TokenEstimator {
         if (!(declared instanceof String name) || !(name.equals("cl100k_base") || name.equals("o200k_base")))
             throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
                     "tokenizer mode requires a concrete model row with token_encoding=cl100k_base or o200k_base");
-        if (!tokenizerSlots.tryAcquire())
-            throw new dev.pointsman.gateway.exception.TokenizerBusyException();
+        tokenizerAdmission.acquire();
         try {
             var encoding = encodings.getEncoding(name).orElseThrow();
             long count = ESTIMATED_CHAT_FRAMING_TOKENS; // estimated assistant priming; provider chat framing is not public/stable

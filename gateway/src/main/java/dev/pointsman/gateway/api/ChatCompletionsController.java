@@ -1307,7 +1307,13 @@ public class ChatCompletionsController {
         // row, no settled dispatch and their budget reservation still held). Pinned by StreamSettlementResponseGuardTest.
         final java.util.concurrent.atomic.AtomicInteger clientStatusSet =
                 new java.util.concurrent.atomic.AtomicInteger(servletResponse.getStatus());
-        Disposable subscription = streamFlux
+        Disposable.Swap subscription = reactor.core.Disposables.swap();
+        // Install lifecycle disposal before subscribing: a synchronous producer can finish
+        // or lose the client before subscribe returns its Disposable.
+        emitter.onCompletion(subscription::dispose);
+        emitter.onTimeout(subscription::dispose);
+        emitter.onError(ex -> subscription.dispose());
+        subscription.update(streamFlux
                 .doOnNext(accumulator::add)
                 .doOnError(streamError::set)
                 // The settlement runs on its own thread and doFinally waits for it: the client's disconnect disposes the
@@ -1484,12 +1490,13 @@ public class ChatCompletionsController {
                                             .record(ttftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 }
                                 chunkCount.incrementAndGet();
-                                emitter.send(SseEmitter.event()
+                                SseEmitterWrites.send(emitter, SseEmitter.event()
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
                                 log.error("JSON serialisation error during SSE stream", e);
                                 sendInBandErrorAndComplete(emitter, request, e);
                             } catch (IOException e) {
+                                subscription.dispose();
                                 log.debug("SSE write failed (client likely disconnected): {}",
                                         e.getMessage());
                                 completeAfterClientLeft(emitter, e);
@@ -1538,7 +1545,7 @@ public class ChatCompletionsController {
                                     resultOnComplete.set(result);
                                     tagServing(serverSpan, routing.get(), result.cost());
                                 }
-                                emitter.send(SseEmitter.event().data("[DONE]"));
+                                SseEmitterWrites.send(emitter, SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
                                 if (assembledOnComplete.get() != null) {
@@ -1571,17 +1578,14 @@ public class ChatCompletionsController {
                                     reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle);
                                 }
                             } catch (IOException e) {
+                                subscription.dispose();
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());
                                 completeAfterClientLeft(emitter, e);
                             } finally {
                                 MDC.clear();
                             }
                         }
-                );
-
-        emitter.onCompletion(subscription::dispose);
-        emitter.onTimeout(subscription::dispose);
-        emitter.onError(ex -> subscription.dispose());
+                ));
 
         return emitter;
     }
