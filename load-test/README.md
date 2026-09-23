@@ -535,3 +535,31 @@ read. Older captures without a declaration retain the historical two-replica
 expectation; do not manufacture declarations for old runs to change their verdict.
 The declaration names journal identities, not proof of an independently verified
 running topology: the deployment driver must match it to its actual replicas.
+
+### Prospective workload timing (observation protocol v1)
+
+SoakScenario writes `workload-timing.json` beside `client-outcomes.csv` in EVIDENCE
+(default `out`). A fresh run refuses an existing receipt. STARTED records the
+planned wall interval anchored to a monotonic clock. The ticker admits no work at
+or beyond that monotonic deadline. TICKER_STOPPED and CLIENTS_DRAINED remain
+unsuccessful partial receipts; SEALED names the exact CSV hash and ledger-drain
+result. A missing or unfinished receipt cannot qualify a prospective run.
+
+The CSV appends `scheduled_at_ms`, `scheduled_elapsed_ns`, `started_elapsed_ns`.
+Schedule wall time is start-wall plus monotonic elapsed milliseconds, not a second
+wall-clock reading. Actual starts retain `started_at_ms`; latency still measures
+HTTP execution. Warmup carries -1 in the three new fields. Measured work is tied
+to its accepted tick, including a request whose actual start is after planned end.
+No such row is truncated or silently excluded. Readers must use column names.
+
+`SOAK_OBSERVATION_POLICY_SHA256` records the driver's frozen policy hash (empty
+means no externally declared policy); `SOAK_RUN_ID` binds receipt and request IDs.
+`SOAK_CLIENT_DRAIN_SECONDS` defaults to 60 and waits for submitted, completed and
+in-flight populations together. `SOAK_TICKER_STOP_SECONDS` defaults to 5. Failure
+or timeout stops the run; it does not extend the measured interval. These receipts
+are test evidence, not a crash-durable accounting journal or release qualification.
+
+The initial observation diagnostic attributes service windows to admitted tick time
+and preserves actual start and HTTP latency separately. Its declared dispatch-lag
+bound is checked independently; classification by schedule does not excuse a late
+or dropped task. Existing reconciliation still joins all outcomes by request ID.

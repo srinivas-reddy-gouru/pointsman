@@ -60,6 +60,9 @@ public final class SoakScenario {
     static final String GATEWAY_B = env("GATEWAY_B", "http://localhost:8081");
     static final int    RPS         = Integer.parseInt(env("RPS", "100"));
     static final int    WARMUP_MIN  = Integer.parseInt(env("WARMUP_MIN", "2"));
+    static volatile WorkloadTiming measuredTiming;
+    static final int CLIENT_DRAIN_SECONDS = Integer.parseInt(env("SOAK_CLIENT_DRAIN_SECONDS", "60"));
+    static final int TICKER_STOP_SECONDS = Integer.parseInt(env("SOAK_TICKER_STOP_SECONDS", "5"));
     static final int    SOAK_MIN    = Integer.parseInt(env("SOAK_MIN", "13"));
     static final int    REPEAT_PCT  = Integer.parseInt(env("REPEAT_PCT", "0"));   // 0 → exactness stays exact
     /** Unset = the original single-cohort soak, gates unchanged. Set = the mixed workload (see MixedWorkload). */
@@ -342,7 +345,9 @@ public final class SoakScenario {
         synchronized (latencies) { latencies.reset(); }
         statusCounts.clear(); cacheHeaderCounts.clear(); cohortCounts.clear(); nonCancelFailures.set(0);
         cohortLatencies.clear();
-        Instant soakStart = Instant.now();
+        measuredTiming = new WorkloadTiming(Path.of(env("EVIDENCE", "out"), "workload-timing.json"),
+                RUN_ID, Duration.ofMinutes(SOAK_MIN).toMillis(), env("SOAK_OBSERVATION_POLICY_SHA256", ""));
+        Instant soakStart = Instant.ofEpochMilli(measuredTiming.startWallMs());
         log("soak %d min…".formatted(SOAK_MIN));
         ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-ticker"));
         executors.add(soakTicker);
@@ -351,13 +356,19 @@ public final class SoakScenario {
         // the same population; a wall-clock recording flag leaks the in-flight tail.
         loadScheduled.set(true);
         soakTicker.scheduleAtFixedRate(() -> {
+                    WorkloadTiming.Tick tick = measuredTiming.tick();
+                    if (tick == null) return;
                     scheduled.incrementAndGet();
-                    vthreads.submit(() -> fire(sent.incrementAndGet(), true));
+                    vthreads.submit(() -> fire(sent.incrementAndGet(), true, tick));
                 }, 0, periodNanos, TimeUnit.NANOSECONDS);
         Thread.sleep(Duration.ofMinutes(SOAK_MIN));
         soakTicker.shutdownNow();
+        if (!soakTicker.awaitTermination(TICKER_STOP_SECONDS, TimeUnit.SECONDS))
+            throw new IllegalStateException("Measured ticker did not stop");
+        measuredTiming.tickerStopped(scheduled.get());
         loadScheduled.set(false);
-        quiesceInFlight();
+        quiesceMeasuredClients();
+        measuredTiming.clientsDrained(started.get(), completed.get(), inFlight.get());
         watchdog.shutdownNow();
         poller.shutdownNow();
 
@@ -371,13 +382,15 @@ public final class SoakScenario {
         long endFloorB = settledPostGcHeap(GATEWAY_B);
 
         OutcomeLog.close();   // flush and close BEFORE the report reads problem(), so a close failure is counted
+        boolean timingComplete = measuredTiming.finish(drain.converged(), OutcomeLog.problem(),
+                Path.of(env("EVIDENCE", "out"), "client-outcomes.csv"));
         Report r = new Report(soakStart, total2xx, drain, baseline, warmupFloorA, warmupFloorB, endFloorA, endFloorB,
                 new LoadCounts((long) RPS * SOAK_MIN * 60, scheduled.get(), started.get(), completed.get()));
         r.print();
         // The baseline table records single-cohort counter exactness; a mixed run has no such number to put in it.
         if (MIX == null) r.appendBaselineMd();
         Files.write(Path.of("out/prom-series.csv"), promSeries, StandardCharsets.UTF_8);
-        return r.pass;
+        return r.pass && timingComplete;
     }
 
     /** What the generator attempted in the measured phase, kept apart from what succeeded and what the ledger holds. */
@@ -390,9 +403,11 @@ public final class SoakScenario {
     }
 
     // ── load ──
-    static void fire(long n, boolean record) {
+    static void fire(long n, boolean record) { fire(n, record, null); }
+
+    static void fire(long n, boolean record, WorkloadTiming.Tick tick) {
         if (MIX != null) {
-            fireMixed(n, record);
+            fireMixed(n, record, tick);
             return;
         }
         boolean repeat = REPEAT_PCT > 0 && (n % 100) < REPEAT_PCT;
@@ -466,7 +481,7 @@ public final class SoakScenario {
             OutcomeLog.record("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s,0,no,no,%d".formatted(
                     clientRequestId, cohort, record ? "MEASURED" : "WARMUP", replica, startedAt,
                     (System.nanoTime() - start) / 1_000_000, status, code.replace(',', ';'),
-                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';'), content.length()));
+                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';'), content.length()) + (record ? measuredTiming.columns(tick, start) : ",-1,-1,-1"));
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
@@ -477,7 +492,7 @@ public final class SoakScenario {
      * cuts it short; the outcome row records what was OBSERVED (chunks, terminator, disconnect, abort) so the cohort
      * gate and the reconciliation judge behaviour that happened rather than behaviour that was configured.
      */
-    static void fireMixed(long n, boolean record) {
+    static void fireMixed(long n, boolean record, WorkloadTiming.Tick tick) {
         MixedWorkload.Cohort cohort = MixedWorkload.pick(MIX, n);
         String body = MixedWorkload.body(cohort, n);
         int promptChars = MixedWorkload.prompt(cohort, n).length();
@@ -573,7 +588,8 @@ public final class SoakScenario {
                     clientRequestId, cohort.code, record ? "MEASURED" : "WARMUP", replica, startedAt, micros / 1_000,
                     status, code.replace(',', ';'), echoed.equals(clientRequestId) ? "yes" : "no",
                     xCache.replace(',', ';'), stream.chunks(), stream.done() ? "yes" : "no",
-                    stream.cancelled() || aborted ? "yes" : "no", promptChars));
+                    stream.cancelled() || aborted ? "yes" : "no", promptChars)
+                    + (record ? measuredTiming.columns(tick, start) : ",-1,-1,-1"));
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
@@ -599,6 +615,16 @@ public final class SoakScenario {
     static void quiesceInFlight() throws InterruptedException {
         long deadline = System.currentTimeMillis() + 60_000;
         while (inFlight.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(200);
+    }
+
+    /** Submitted tasks can exist before inFlight increments; include that queued tail. */
+    static void quiesceMeasuredClients() throws InterruptedException {
+        if (CLIENT_DRAIN_SECONDS <= 0) throw new IllegalArgumentException("Invalid client drain deadline");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLIENT_DRAIN_SECONDS);
+        while (completed.get() != scheduled.get() || inFlight.get() != 0) {
+            if (System.nanoTime() >= deadline) throw new IllegalStateException("Measured client drain timed out");
+            Thread.sleep(20);
+        }
     }
 
     /** Idempotent setup entry the sibling scenarios reuse. */
@@ -1516,7 +1542,7 @@ public final class SoakScenario {
      */
     static final class OutcomeLog {
         static final String HEADER = "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
-                + "http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars";
+                + "http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars,scheduled_at_ms,scheduled_elapsed_ns,started_elapsed_ns";
         static final int FLUSH_EVERY = Integer.parseInt(env("SOAK_OUTCOME_FLUSH_EVERY", "1000"));
         static final boolean ENABLED = !env("SOAK_CLIENT_OUTCOMES", "on").equals("off");
 

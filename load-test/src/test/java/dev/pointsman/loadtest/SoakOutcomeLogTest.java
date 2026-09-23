@@ -35,7 +35,8 @@ class SoakOutcomeLogTest {
         assertThat(SoakScenario.OutcomeLog.HEADER.split(",", -1))
                 .containsExactly("client_request_id", "cohort", "phase", "replica", "started_at_ms",
                         "latency_ms", "http_status", "error_code", "id_echoed", "cache_header",
-                        "stream_chunks", "stream_done", "cancelled", "prompt_chars");
+                        "stream_chunks", "stream_done", "cancelled", "prompt_chars",
+                        "scheduled_at_ms", "scheduled_elapsed_ns", "started_elapsed_ns");
     }
 
     @Test
@@ -67,8 +68,8 @@ class SoakOutcomeLogTest {
     void rowsAreWrittenAndCounted(@TempDir Path dir) throws Exception {
         Path target = dir.resolve("nested").resolve("client-outcomes.csv");
         SoakScenario.OutcomeLog.openAt(target);
-        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,MEASURED,A,1700000000000,42,200,(none),yes,MISS,0,no,no,60");
-        SoakScenario.OutcomeLog.record("lts-r-rep-B-2,rep,MEASURED,B,1700000000001,7,200,(none),yes,HIT,0,no,no,60");
+        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,MEASURED,A,1700000000000,42,200,(none),yes,MISS,0,no,no,60,1700000000000,0,0");
+        SoakScenario.OutcomeLog.record("lts-r-rep-B-2,rep,MEASURED,B,1700000000001,7,200,(none),yes,HIT,0,no,no,60,1700000000001,1000000,1000000");
         SoakScenario.OutcomeLog.close();
 
         List<String> lines = Files.readAllLines(target);
@@ -84,7 +85,7 @@ class SoakOutcomeLogTest {
         int expected = SoakScenario.OutcomeLog.HEADER.split(",", -1).length;
         Path target = dir.resolve("client-outcomes.csv");
         SoakScenario.OutcomeLog.openAt(target);
-        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,WARMUP,A,1700000000000,42,-1,HttpTimeoutException,no,(absent),0,no,no,60");
+        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,WARMUP,A,1700000000000,42,-1,HttpTimeoutException,no,(absent),0,no,no,60,-1,-1,-1");
         SoakScenario.OutcomeLog.close();
 
         assertThat(Files.readAllLines(target).get(1).split(",", -1)).hasSize(expected);
@@ -95,7 +96,7 @@ class SoakOutcomeLogTest {
     void abandonedRequestsAreRetained(@TempDir Path dir) throws Exception {
         Path target = dir.resolve("client-outcomes.csv");
         SoakScenario.OutcomeLog.openAt(target);
-        SoakScenario.OutcomeLog.record("lts-r-new-A-9,new,MEASURED,A,1700000000000,30001,-1,HttpTimeoutException,no,(absent),0,no,no,60");
+        SoakScenario.OutcomeLog.record("lts-r-new-A-9,new,MEASURED,A,1700000000000,30001,-1,HttpTimeoutException,no,(absent),0,no,no,60,-1,-1,-1");
         SoakScenario.OutcomeLog.close();
 
         assertThat(Files.readAllLines(target).get(1)).contains(",-1,").contains("HttpTimeoutException");
@@ -121,7 +122,7 @@ class SoakOutcomeLogTest {
     @Test
     @DisplayName("records written before the log is opened are not silently counted as retained")
     void neverOpenedIsItsOwnProblem() {
-        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,MEASURED,A,1,1,200,(none),yes,MISS,0,no,no,60");
+        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,MEASURED,A,1,1,200,(none),yes,MISS,0,no,no,60,1700000000000,0,0");
 
         assertThat(SoakScenario.OutcomeLog.written()).isZero();
         assertThat(SoakScenario.OutcomeLog.problem()).isEqualTo("client outcomes were never opened");

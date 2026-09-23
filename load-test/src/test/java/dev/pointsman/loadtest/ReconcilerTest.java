@@ -63,7 +63,7 @@ class ReconcilerTest {
         Path capture = dir.resolve("capture");
         Files.createDirectories(capture);
         write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER,
-                List.of("lts-r1-new-A-1,new,MEASURED,A,1700000000000,300,200,(none),yes,MISS,0,no,no,60"));
+                List.of("lts-r1-new-A-1,new,MEASURED,A,1700000000000,300,200,(none),yes,MISS,0,no,no,60,1700000000000,0,0"));
         write(capture.resolve("usage_events.csv"), LEDGER_HEADER,
                 List.of("E1,R1,lts-r1-new-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"));
         write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, List.of(DISPATCH_OK));
@@ -73,6 +73,24 @@ class ReconcilerTest {
         assertThat(report.inputProblems()).isEmpty();
         assertThat(report.verdict()).isEqualTo("RECONCILED");
         assertThat(report.population("settled_pairs_matching")).isEqualTo(1);
+
+        // Retained pre-observation captures still use this exact fourteen-column schema.
+        // Keep it literal: deriving it from the current header would hide schema drift.
+        String legacyHeader = "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
+                + "http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars";
+        String legacyRow = "lts-r1-new-A-1,new,MEASURED,A,1700000000000,300,200,(none),yes,MISS,0,no,no,60";
+        write(dir.resolve("client-outcomes.csv"), legacyHeader, List.of(legacyRow));
+        Reconciler.Report legacy = Reconciler.reconcile(dir);
+        assertThat(legacy.inputProblems()).isEmpty();
+        assertThat(legacy.verdict()).isEqualTo("RECONCILED");
+        assertThat(legacy.population("settled_pairs_matching")).isEqualTo(1);
+
+        // Neither backward compatibility nor fixture repair permits padding a short row.
+        write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER, List.of(legacyRow));
+        Reconciler.Report mismatched = Reconciler.reconcile(dir);
+        assertThat(mismatched.inputProblems()).anyMatch(p -> p.contains("14 fields, header has 17"));
+        assertThat(mismatched.verdict()).isEqualTo("INCOMPLETE");
+        assertThat(mismatched.qualifies()).isFalse();
     }
 
     @Test
@@ -124,13 +142,13 @@ class ReconcilerTest {
         Path capture = dir.resolve("capture");
         Files.createDirectories(capture);
         List<String> clients = new java.util.ArrayList<>(List.of(
-                "lts-m-syn-A-1,syn,MEASURED,A,1,300,200,(none),yes,MISS,0,no,no,60",
-                "lts-m-hit-B-2,hit,MEASURED,B,2,5,200,(none),yes,HIT-L1,0,no,no,60",
-                "lts-m-sse-A-3,sse,MEASURED,A,3,320,200,(none),yes,(absent),6,yes,no,60",
-                "lts-m-ssl-B-4,ssl,MEASURED,B,4,900,200,(none),yes,(absent),6,yes,no,60",
-                "lts-m-ssc-A-5,ssc,MEASURED,A,5,90,200,(none),yes,(absent),2,no,yes,60",
-                "lts-m-syc-B-6,syc,MEASURED,B,6,100,-1,client_abort,no,(absent),0,no,yes,60",
-                "lts-m-big-A-7,big,MEASURED,A,7,310,200,(none),yes,MISS,0,no,no,8400"));
+                "lts-m-syn-A-1,syn,MEASURED,A,1,300,200,(none),yes,MISS,0,no,no,60,1,0,0",
+                "lts-m-hit-B-2,hit,MEASURED,B,2,5,200,(none),yes,HIT-L1,0,no,no,60,2,0,0",
+                "lts-m-sse-A-3,sse,MEASURED,A,3,320,200,(none),yes,(absent),6,yes,no,60,3,0,0",
+                "lts-m-ssl-B-4,ssl,MEASURED,B,4,900,200,(none),yes,(absent),6,yes,no,60,4,0,0",
+                "lts-m-ssc-A-5,ssc,MEASURED,A,5,90,200,(none),yes,(absent),2,no,yes,60,5,0,0",
+                "lts-m-syc-B-6,syc,MEASURED,B,6,100,-1,client_abort,no,(absent),0,no,yes,60,6,0,0",
+                "lts-m-big-A-7,big,MEASURED,A,7,310,200,(none),yes,MISS,0,no,no,8400,7,0,0"));
         clients.addAll(extraClients);
         java.util.Map<String, String> ledger = new java.util.LinkedHashMap<>();
         ledger.put("E1", "E1,R1,lts-m-syn-A-1,D1,UPSTREAM,OBSERVED,200,," + CALL + ",75,false");
@@ -244,7 +262,7 @@ class ReconcilerTest {
         // Two-hour mixed soak: one call aborted at 100 ms, three seconds into warmup, has no row - and the gateway logs
         // hold no line for its id at all: it never reached the controller. With both journals read, an admitted request
         // leaves a row or a pending record, so neither means nothing was admitted.
-        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60,-1,-1,-1"),
                 List.of(), List.of());
         Files.createDirectories(dir.resolve("capture").resolve("journal-8080"));
         Files.createDirectories(dir.resolve("capture").resolve("journal-8081"));
@@ -302,7 +320,7 @@ class ReconcilerTest {
     }
 
     private static void singleReplicaAbort(Path dir) throws IOException {
-        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60,-1,-1,-1"),
                 List.of(), List.of());
         Files.createDirectories(dir.resolve("capture/journal-8080"));
         Files.writeString(dir.resolve("capture/journal-replicas.txt"), "8080\n");
@@ -311,7 +329,7 @@ class ReconcilerTest {
     @Test
     @DisplayName("MIXED: the same abort WITHOUT journal contents cannot be told from a lost settlement, so stays UNEXPLAINED")
     void aSyncAbortWithoutJournalEvidenceStaysUnexplained(@TempDir Path dir) throws IOException {
-        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+        mixedEvidence(dir, List.of("lts-m-syc-A-8,syc,WARMUP,A,8,100,-1,client_abort,no,(absent),0,no,yes,60,-1,-1,-1"),
                 List.of(), List.of());
         Reconciler.Report report = reconcileMixed(dir);
 
@@ -340,7 +358,7 @@ class ReconcilerTest {
         Path capture = dir.resolve("capture");
         Files.createDirectories(capture);
         write(dir.resolve("client-outcomes.csv"), SOAK_HEADER,
-                List.of("lts-r-rep-A-1,rep,MEASURED,A,1,5,200,(none),yes,HIT-L1,0,no,no,60"));
+                List.of("lts-r-rep-A-1,rep,MEASURED,A,1,5,200,(none),yes,HIT-L1,0,no,no,60,1,0,0"));
         write(capture.resolve("usage_events.csv"), LEDGER_HEADER,
                 List.of("E1,R1,lts-r-rep-A-1,,CACHE,OBSERVED,200,,0.000000,75,true"));
         write(capture.resolve("provider_dispatches.csv"), DISPATCH_HEADER, List.of());
@@ -1505,7 +1523,7 @@ class ReconcilerTest {
         // The client aborted before reading any header, so it reports no X-Cache, while the gateway had already
         // served it from cache and wrote the free row. The 19 September ingress run lost this race once in 81,004
         // requests and the run was judged RULES BROKEN for it.
-        mixedEvidence(dir, List.of("lts-m-syc-B-8,syc,MEASURED,B,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+        mixedEvidence(dir, List.of("lts-m-syc-B-8,syc,MEASURED,B,8,100,-1,client_abort,no,(absent),0,no,yes,60,8,0,0"),
                 List.of("E8,R8,lts-m-syc-B-8,,CACHE,OBSERVED,200,,0.000000,75,true"), List.of());
         Reconciler.Report report = reconcileMixed(dir);
 
@@ -1517,7 +1535,7 @@ class ReconcilerTest {
     @Test
     @DisplayName("MIXED: a CANCELLED client whose cache row is CHARGED is still a violation")
     void aCancelledClientChargedForACacheRowFails(@TempDir Path dir) throws IOException {
-        mixedEvidence(dir, List.of("lts-m-syc-B-8,syc,MEASURED,B,8,100,-1,client_abort,no,(absent),0,no,yes,60"),
+        mixedEvidence(dir, List.of("lts-m-syc-B-8,syc,MEASURED,B,8,100,-1,client_abort,no,(absent),0,no,yes,60,8,0,0"),
                 List.of("E8,R8,lts-m-syc-B-8,,CACHE,OBSERVED,200,,0.000100,75,true"), List.of());
         Reconciler.Report report = reconcileMixed(dir);
 
@@ -1528,7 +1546,7 @@ class ReconcilerTest {
     @Test
     @DisplayName("a cache row for a client that did NOT cancel and did NOT hit is still a violation")
     void aCacheRowForAnUnexplainedClientStillFails(@TempDir Path dir) throws IOException {
-        mixedEvidence(dir, List.of("lts-m-syn-B-9,syn,MEASURED,B,9,300,200,(none),yes,MISS,0,no,no,60"),
+        mixedEvidence(dir, List.of("lts-m-syn-B-9,syn,MEASURED,B,9,300,200,(none),yes,MISS,0,no,no,60,9,0,0"),
                 List.of("E9,R9,lts-m-syn-B-9,,CACHE,OBSERVED,200,,0.000000,75,true"), List.of());
         Reconciler.Report report = reconcileMixed(dir);
 
