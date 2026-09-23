@@ -84,6 +84,29 @@ pointsman:
   #       modality: [text]          # text-only → filtered out of image requests
   #       context: 128000
 
+  # Optional external classification; no client is created unless enabled.
+  # See docs/how-to/jev-routing.md for data export, costs, limits and mappings.
+  jev:
+    enabled: ${POINTSMAN_JEV_ENABLED:false}
+    endpoint: ${POINTSMAN_JEV_ENDPOINT:https://api.typesafe.ai/v1/systemone}
+    model: ${POINTSMAN_JEV_MODEL:jev-1.13.0}
+    api-key: ${POINTSMAN_JEV_API_KEY:}
+    timeout-ms: ${POINTSMAN_JEV_TIMEOUT_MS:750}
+    connect-timeout-ms: ${POINTSMAN_JEV_CONNECT_TIMEOUT_MS:250}
+    max-concurrent: ${POINTSMAN_JEV_MAX_CONCURRENT:4}
+    requests-per-minute: ${POINTSMAN_JEV_REQUESTS_PER_MINUTE:600}
+    max-calls-per-process: ${POINTSMAN_JEV_MAX_CALLS_PER_PROCESS:10000}
+    breaker-failures: ${POINTSMAN_JEV_BREAKER_FAILURES:5}
+    breaker-open-ms: ${POINTSMAN_JEV_BREAKER_OPEN_MS:10000}
+    max-input-characters: ${POINTSMAN_JEV_MAX_INPUT_CHARACTERS:8000}
+    max-messages: ${POINTSMAN_JEV_MAX_MESSAGES:32}
+    max-request-bytes: ${POINTSMAN_JEV_MAX_REQUEST_BYTES:16384}
+    max-response-bytes: ${POINTSMAN_JEV_MAX_RESPONSE_BYTES:16384}
+    minimum-confidence: ${POINTSMAN_JEV_MINIMUM_CONFIDENCE:0.8}
+    probability-tolerance: ${POINTSMAN_JEV_PROBABILITY_TOLERANCE:0.000001}
+    allowed-tenants: ${POINTSMAN_JEV_ALLOWED_TENANTS:}
+    task-models: {} # Operator-supplied ordered model IDs per task, in an additional YAML file.
+
   routing:
     # Provider used when no rule matches the requested model name
     default-provider: openai
@@ -108,6 +131,8 @@ pointsman:
     #                                                             usage are aliases of the bean
     #                                                             names latency-based, cost-based
     #                                                             and rate-limit-aware)
+    #   strategy-names: jev
+    #     (external task classification; explicit tenant opt-in, off by default)
     #   strategy-names: bandit | lints
     #                                                             (adaptive - the wedge, opt-in.
     #                                                             FLAG-GATED on

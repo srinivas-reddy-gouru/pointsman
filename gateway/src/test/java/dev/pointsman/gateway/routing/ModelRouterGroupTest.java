@@ -95,6 +95,10 @@ class ModelRouterGroupTest {
 
     /** Builds a router whose {@code chat-smart} group has the given strategy + two candidates. */
     private ModelRouter groupRouter(String strategy) {
+        return groupRouter(strategy, STRATEGY_REGISTRY);
+    }
+
+    private ModelRouter groupRouter(String strategy, RoutingStrategyRegistry strategies) {
         RoutingProperties.ModelGroup group = new RoutingProperties.ModelGroup(strategy, List.of(
                 new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1),
                 new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)));
@@ -107,8 +111,32 @@ class ModelRouterGroupTest {
                 List.of(constraintFilter, new HealthFilter(breakers, cooldown, ProviderCredentialPool.deploymentOnly(cooldown))), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider),
                 breakers, NO_WAIT_RETRY,
-                resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, cooldown,
+                resolver, strategies, registry, chain, NO_OP_HEALTH, cooldown,
                 null, null, null, TestLadders.ladder(resolver, cooldown));
+    }
+
+    @Test
+    void jevStrategyReceivesFilteredCandidatesAndRequestOwnedMemo() {
+        var seen = new java.util.ArrayList<dev.pointsman.gateway.routing.strategy.RoutingContext>();
+        var jev = new dev.pointsman.gateway.routing.strategy.RoutingStrategy() {
+            public String name() { return "jev"; }
+            public dev.pointsman.gateway.routing.strategy.RoutingDecision select(
+                    dev.pointsman.gateway.routing.strategy.RoutingContext context, List<RouteCandidate> candidates) {
+                seen.add(context);
+                assertThat(candidates).extracting(RouteCandidate::providerName).containsExactly("openai");
+                return dev.pointsman.gateway.routing.strategy.RoutingDecision.of(candidates.getFirst(), "jev");
+            }
+        };
+        breakers.circuitBreaker("anthropic").transitionToOpenState();
+        for (String configured : java.util.Arrays.asList("jev", null)) {
+            ModelRouter router = groupRouter(configured, new RoutingStrategyRegistry(List.of(new PriorityStrategy(), jev), "jev"));
+            when(openAiProvider.complete(request("gpt-4o-mini"))).thenReturn(dummyResponse("gpt-4o-mini"));
+            var capture = new RoutingOutcome.Capture();
+            router.complete(request("chat-smart"), Map.of(), capture);
+            assertThat(seen.getLast().jevMemo()).isSameAs(capture.jevMemo());
+            assertThat(seen.getLast().groupName()).isEqualTo("chat-smart");
+        }
+        assertThat(seen).hasSize(2);
     }
 
     @Test

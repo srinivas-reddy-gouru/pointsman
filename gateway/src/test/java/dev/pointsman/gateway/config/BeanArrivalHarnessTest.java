@@ -106,6 +106,7 @@ class BeanArrivalHarnessTest {
     static final Map<String, String> UNPROVEN_HERE = new TreeMap<>(Map.of(
             "pointsman.cache.embedder=auto", "THE SHIPPED DEFAULT, and no context test reaches it: the test profile pins embedder=hashing everywhere, and auto tries the 90MB MiniLM model with a loud hashing fallback - filed 2026-09-03",
             "pointsman.cache.verification=none", "proven by VerifierDefaultTest",
+            "pointsman.jev.enabled=true", "proven by JevConfigurationTest: absent by default, refuses missing opt-ins, wired with explicit opt-ins; fake key, no inference",
             "pointsman.observability.otel.enabled=true", "proven by OtelFlagMatrixTest and WithOtelTracing contexts",
             "pointsman.observability.otel.capture-content=true", "content capture is a nested config under the otel gate; OtelFlagMatrixTest covers the gate, nobody the nested flag",
             "pointsman.redis.enabled=true", "needs a live Redis: BootWithoutRedisTest boots the flag against an unreachable one; the Testcontainers tier proves the store",

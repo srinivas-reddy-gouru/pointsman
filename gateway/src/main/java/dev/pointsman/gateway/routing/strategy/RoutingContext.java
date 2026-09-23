@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.routing.strategy;
 
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.routing.jev.JevAssessment;
 
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ import java.util.Map;
  *                         named. A strategy that keeps per-group state must key on THIS. Defaults
  *                         to {@code requestedModel} when null, so every pre-existing factory keeps
  *                         meaning exactly what it meant
+ * @param jevMemo          optional request-owned Jev assessment shared across tier decisions
  */
 public record RoutingContext(
         String requestedModel,
@@ -35,10 +37,17 @@ public record RoutingContext(
         Map<String, String> requestHeaders,
         List<ChatMessage> messages,
         String taskType,
-        String groupName) {
+        String groupName,
+        JevAssessment.Memo jevMemo) {
 
     public RoutingContext {
         groupName = groupName == null ? requestedModel : groupName;
+    }
+
+    /** Compatibility constructor for callers that do not share remote assessments across tiers. */
+    public RoutingContext(String requestedModel, String tenantId, Map<String, String> requestHeaders,
+                          List<ChatMessage> messages, String taskType, String groupName) {
+        this(requestedModel, tenantId, requestHeaders, messages, taskType, groupName, null);
     }
 
     /** Pre-group shape: the group is the requested model, which is true on the ordinary path. */
@@ -76,12 +85,18 @@ public record RoutingContext(
      *  model and a strategy holding per-group state needs the real one. */
     public static RoutingContext of(String requestedModel, String tenantId,
                                     List<ChatMessage> messages, String taskType, String groupName) {
+        return of(requestedModel, tenantId, messages, taskType, groupName, null);
+    }
+
+    public static RoutingContext of(String requestedModel, String tenantId,
+                                    List<ChatMessage> messages, String taskType, String groupName,
+                                    JevAssessment.Memo memo) {
         return new RoutingContext(
                 requestedModel,
                 tenantId == null ? "_anon" : tenantId,
                 Map.of(),
                 messages == null ? null : List.copyOf(messages),
                 taskType,
-                groupName);
+                groupName, memo);
     }
 }

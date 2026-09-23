@@ -62,7 +62,8 @@ public final class RoutingStrategies {
             LeastBusyStrategy.NAME,
             RateLimitAwareStrategy.NAME,
             "bandit",
-            "lints");
+            "lints",
+            "jev");
 
     /** Canonical names plus aliases - everything a group may legally be configured with. */
     public static Set<String> known() {

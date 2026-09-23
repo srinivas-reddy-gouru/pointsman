@@ -721,6 +721,25 @@ Queued retired clients awaiting closure; saturation runs the close on the caller
 
 - `POINTSMAN_PROVIDERS_CLOSE_QUEUE_CAPACITY` - defaults to `100`.
 
+- `POINTSMAN_JEV_ENABLED` - defaults to `false`.
+- `POINTSMAN_JEV_ENDPOINT` - defaults to `https://api.typesafe.ai/v1/systemone`.
+- `POINTSMAN_JEV_MODEL` - defaults to `jev-1.13.0`.
+- `POINTSMAN_JEV_API_KEY` - defaults to empty.
+- `POINTSMAN_JEV_TIMEOUT_MS` - defaults to `750`.
+- `POINTSMAN_JEV_CONNECT_TIMEOUT_MS` - defaults to `250`.
+- `POINTSMAN_JEV_MAX_CONCURRENT` - defaults to `4`.
+- `POINTSMAN_JEV_REQUESTS_PER_MINUTE` - defaults to `600`.
+- `POINTSMAN_JEV_MAX_CALLS_PER_PROCESS` - defaults to `10000`.
+- `POINTSMAN_JEV_BREAKER_FAILURES` - defaults to `5`.
+- `POINTSMAN_JEV_BREAKER_OPEN_MS` - defaults to `10000`.
+- `POINTSMAN_JEV_MAX_INPUT_CHARACTERS` - defaults to `8000`.
+- `POINTSMAN_JEV_MAX_MESSAGES` - defaults to `32`.
+- `POINTSMAN_JEV_MAX_REQUEST_BYTES` - defaults to `16384`.
+- `POINTSMAN_JEV_MAX_RESPONSE_BYTES` - defaults to `16384`.
+- `POINTSMAN_JEV_MINIMUM_CONFIDENCE` - defaults to `0.8`.
+- `POINTSMAN_JEV_PROBABILITY_TOLERANCE` - defaults to `0.000001`.
+- `POINTSMAN_JEV_ALLOWED_TENANTS` - defaults to empty.
+
 
 ---
 

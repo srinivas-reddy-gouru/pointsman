@@ -82,6 +82,18 @@ say "ESTATE: fork heap MaxRAMPercentage=$MAX_RAM_PERCENT"
 ./mvnw clean test -Destate.expected-tests="$EXPECTED" \
   -Dsurefire.extraJvmArgs="-XX:MaxRAMPercentage=$MAX_RAM_PERCENT -Dspring.test.context.cache.maxSize=10 -Xlog:gc:file=$GCLOG:time,uptime" > "$LOG" 2>&1
 RC=$?
+# Preserve the PRIMARY XML before isolation can overwrite target/surefire-reports.
+# Keep the original exit separate: an isolation pass can never qualify the estate.
+PRIMARY_REPORTS="$LOGDIR/pointsman-estate-$STAMP.primary-surefire"
+if ! mkdir "$PRIMARY_REPORTS"; then
+  say "ESTATE RED: cannot create fresh primary-report snapshot: $PRIMARY_REPORTS"
+  exit 1
+fi
+if [ ! -d target/surefire-reports ] || ! cp -a target/surefire-reports/. "$PRIMARY_REPORTS/"; then
+  say "ESTATE RED: cannot preserve primary reports; isolation will NOT run"
+  exit 1
+fi
+say "ESTATE primary reports: $PRIMARY_REPORTS (Maven exit $RC)"
 LOAD_AFTER="$(load)"
 SUMMARY="$(grep -E 'Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+$' "$LOG" | tail -1 | sed 's/^\[[A-Z]*\] //')"
 

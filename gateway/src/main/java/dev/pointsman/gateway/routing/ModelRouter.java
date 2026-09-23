@@ -1346,9 +1346,14 @@ public class ModelRouter {
                 meters.counter("pointsman.affinity.yielded", "group", group.name()).increment();
             }
         }
-        return strategyRegistry.get(group.strategyName())
-                .select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
-                        MDC.get(TASK_TYPE), group.name()), candidates);
+        var strategy = strategyRegistry.get(group.strategyName());
+        boolean usesJev = "jev".equals(strategy.name());
+        // The first Jev question does not include tool definitions; avoid classifying partial context.
+        var classificationMessages = usesJev
+                && request.tools() != null && !request.tools().isEmpty() ? null : request.messages();
+        return strategy.select(RoutingContext.of(request.model(), currentTenant(), classificationMessages,
+                        MDC.get(TASK_TYPE), group.name(),
+                        usesJev && outcome != null ? outcome.jevMemo() : null), candidates);
     }
 
     /** The label a pinned decision carries. Not a registered strategy and deliberately not in the

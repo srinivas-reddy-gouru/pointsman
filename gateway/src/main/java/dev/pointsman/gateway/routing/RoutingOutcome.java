@@ -101,6 +101,14 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
     public static final class Capture {
 
         private volatile RoutingOutcome value;
+        private dev.pointsman.gateway.routing.jev.JevAssessment.Memo jevMemo;
+
+        /** One external assessment, including abstention, across this request's tier decisions. */
+        public synchronized dev.pointsman.gateway.routing.jev.JevAssessment.Memo jevMemo() {
+            if (jevMemo == null) jevMemo = new dev.pointsman.gateway.routing.jev.JevAssessment.Memo();
+            return jevMemo;
+        }
+
         /** REQ-S9-07: the arms that FAILED on this request's ladder walk, as per-attempt outcome
          *  snapshots ({@code withArm(failedArm)}). The controller reports each with the error
          *  penalty; only the serving arm (in {@link #get()}) receives the outcome reward. The
