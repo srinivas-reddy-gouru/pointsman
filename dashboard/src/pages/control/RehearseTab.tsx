@@ -3,6 +3,7 @@ import { Plus, RotateCcw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ConfigEntry, GroupValue } from "@/lib/control";
 import { parseGroups, probeableHeaders, type SimRequest } from "@/pages/control/routeSim";
+import { EXTERNAL_STRATEGIES, TASK_TYPES, canonicalStrategy } from "@/pages/control/strategyCatalog";
 import {
   applyDraft, defaultProbes, diffProbes, isDraftEmpty, probeLabel, rowSeverity, strategyOptions,
   type Draft,
@@ -41,7 +42,16 @@ export default function RehearseTab({ entries }: { entries: ConfigEntry[] }) {
     ? (applyDraft(entries, draft).find((e) => e.key === `pointsman.routing.groups.${editing}`)
         ?.value as GroupValue)
     : null;
-  const probeOptions = useMemo(() => probeableHeaders(groups), [groups]);
+  const probeOptions = useMemo(() => {
+    const fromConditions = probeableHeaders(groups);
+    // An external-classifier group is steered by X-Task-Type whether or not any `when:` tests it,
+    // so its hint values are offered as probe headers too (S5).
+    const external = groups.some((g) => g.value.strategy != null && EXTERNAL_STRATEGIES.has(canonicalStrategy(g.value.strategy)));
+    return external
+      ? [...fromConditions, ...TASK_TYPES.filter((t) => !fromConditions.some((c) => c.header === "X-Task-Type" && c.equals === t))
+          .map((t) => ({ header: "X-Task-Type", equals: t }))]
+      : fromConditions;
+  }, [groups]);
 
   const set = (patch: Partial<Draft[string]>) =>
     setDraft((d) => ({ ...d, [editing]: { ...d[editing], ...patch } }));

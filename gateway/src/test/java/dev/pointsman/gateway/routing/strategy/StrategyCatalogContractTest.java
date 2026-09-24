@@ -61,6 +61,18 @@ class StrategyCatalogContractTest {
         assertThat(tasks).containsExactlyInAnyOrderElementsOf(expected);
     }
 
+    @Test
+    @DisplayName("the catalog's yaml aliases are exactly RoutingStrategies.aliases()")
+    void aliasMapMatchesTheBackend() throws IOException {
+        String ts = Files.readString(CATALOG);
+        Matcher block = Pattern.compile("export const STRATEGY_ALIASES[^=]*=\\s*\\{([^}]*)\\}").matcher(ts);
+        assertThat(block.find()).as("STRATEGY_ALIASES is exported from the catalog").isTrue();
+        Matcher pair = Pattern.compile("([a-z]+):\\s*\"([a-z-]+)\"").matcher(block.group(1));
+        java.util.Map<String, String> aliases = new java.util.LinkedHashMap<>();
+        while (pair.find()) aliases.put(pair.group(1), pair.group(2));
+        assertThat(aliases).containsExactlyInAnyOrderEntriesOf(RoutingStrategies.aliases());
+    }
+
     private static Set<String> quoted(String text, String regex) {
         Matcher m = Pattern.compile(regex).matcher(text);
         Set<String> out = new LinkedHashSet<>();

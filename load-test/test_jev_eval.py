@@ -66,6 +66,9 @@ class FakeRunTest(unittest.TestCase):
         self.assertTrue(r['synthetic']); self.assertEqual('synthetic-fake-transport', r['evidence_class'])
         self.assertEqual(0, r['calls']['live_calls']); self.assertEqual(0, r['calls']['paid_calls'])
         self.assertEqual(0, r['calls']['hint_arm_classifier_calls'])
+        # two populations, like the gateway: every entry vs. what would reach the wire (skips excluded)
+        self.assertEqual(8, r['calls']['fake_classifier_invocations'])
+        self.assertEqual(6, r['calls']['fake_classifier_admitted_calls'])   # ex-004 tools, ex-005 unsupported
         self.assertIsNone(r['classification_cost']['usd'])
         self.assertIn('NONE', r['claim'])
         self.assertTrue(any('Java routing implementation' in l for l in r['limits']))

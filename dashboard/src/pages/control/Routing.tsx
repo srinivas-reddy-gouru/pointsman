@@ -16,7 +16,7 @@ import {
 import {
   parseGroups, probeableHeaders, simulate, type SimRequest, type SimStep,
 } from "@/pages/control/routeSim";
-import { EXTERNAL_STRATEGIES } from "@/pages/control/strategyCatalog";
+import { EXTERNAL_STRATEGIES, TASK_TYPES, canonicalStrategy } from "@/pages/control/strategyCatalog";
 import { RouteFlow } from "@/pages/control/RouteFlow";
 
 /**
@@ -171,13 +171,20 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
   // Only meaningful when a group asks an outside classifier: the real strategy checks the tenant's
   // opt-in before any hint, and this page cannot see who the tenant is. Unknown by default, so the
   // walkthrough previews conditionally instead of naming a winner it cannot know.
-  const usesExternal = useMemo(() => groups.some((g) => g.value.strategy != null && EXTERNAL_STRATEGIES.has(g.value.strategy)), [groups]);
+  const usesExternal = useMemo(() => groups.some((g) => g.value.strategy != null && EXTERNAL_STRATEGIES.has(canonicalStrategy(g.value.strategy))), [groups]);
   const [eligibility, setEligibility] = useState<NonNullable<SimRequest["tenantEligibility"]>>("unknown");
+  // A task hint is a header the caller sends (X-Task-Type); the header toggles below are derived
+  // from `when:` conditions, which need not mention it, so an external-classifier group gets its
+  // own way of saying "with this hint". "" = no hint.
+  const [taskHintValue, setTaskHintValue] = useState("");
 
   const headers = useMemo(
-    () => Object.fromEntries(probes.filter((p) => on[`${p.header}=${p.equals}`])
-      .map((p) => [p.header, p.equals])),
-    [probes, on]);
+    () => ({
+      ...Object.fromEntries(probes.filter((p) => on[`${p.header}=${p.equals}`])
+        .map((p) => [p.header, p.equals])),
+      ...(usesExternal && taskHintValue !== "" ? { "X-Task-Type": taskHintValue } : {}),
+    }),
+    [probes, on, usesExternal, taskHintValue]);
   // The walkthrough re-runs on the request, not on the object identity: `headers` is rebuilt on
   // every toggle, so it is keyed by its content. Hoisted out of the dependency array because an
   // expression in there cannot be checked statically, and the array had also lost `req`.
@@ -240,6 +247,20 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
               <option value="unknown">not known here</option>
               <option value="allowed">yes - on the allowlist</option>
               <option value="denied">no - not opted in</option>
+            </select>
+          </label>
+        )}
+
+        {usesExternal && (
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-ink-faint">
+              with a task hint (X-Task-Type)
+            </span>
+            <select value={taskHintValue} data-testid="sim-task-hint"
+              onChange={(e) => { setTaskHintValue(e.target.value); setRan(true); setSelected(1); }}
+              className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+              <option value="">none - the classifier would be asked</option>
+              {TASK_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           </label>
         )}

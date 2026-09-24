@@ -206,6 +206,19 @@ describe("the strategy dropdown is the catalog, and it never rewrites what was s
     expect(screen.queryByText(/was jev/)).toBeNull();
   });
 
+  it("an external-classifier group adds the X-Task-Type hint values to the probe header options (S5)", () => {
+    render(<RehearseTab entries={[group("ext", { strategy: "jev" }), ...ENTRIES.slice(3)]} />);
+    const options = [...(screen.getByTestId("rehearse-new-header") as HTMLSelectElement).options].map((o) => o.value);
+    expect(options).toContain("X-Task-Type=code");
+    expect(options).toContain("X-Task-Type=summarize");
+  });
+
+  it("without an external-classifier group the probe header options stay the configured conditions (S5)", () => {
+    render(<RehearseTab entries={ENTRIES} />);
+    const options = [...(screen.getByTestId("rehearse-new-header") as HTMLSelectElement).options].map((o) => o.value);
+    expect(options.some((o) => o.startsWith("X-Task-Type="))).toBe(false);
+  });
+
   it("choosing the default-rule option is a change to null, not to an empty name", () => {
     const drafted = applyDraft(ENTRIES, { "priority-chat": { strategy: null } });
     expect((drafted.find((e) => e.key.endsWith("priority-chat"))!.value as GroupValue).strategy).toBeNull();

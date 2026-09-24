@@ -81,8 +81,25 @@ export const STRATEGY_CATALOG: StrategyDoc[] = [
 export const STRATEGY_NAMES: readonly string[] = STRATEGY_CATALOG.map((s) => s.name);
 export const KNOWN_STRATEGIES: ReadonlySet<string> = new Set(STRATEGY_NAMES);
 
+/**
+ * The yaml aliases routing.yml documents, and the bean name each resolves to. Legal config - a
+ * group configured `strategy: cost` runs cost-based - and the effective read projects the alias as
+ * written, so every consumer canonicalizes before it looks a name up. Mirrors
+ * RoutingStrategies.ALIASES, pinned by StrategyCatalogContractTest.
+ */
+export const STRATEGY_ALIASES: Readonly<Record<string, string>> = {
+  cost: "cost-based",
+  latency: "latency-based",
+  usage: "rate-limit-aware",
+};
+
+/** The bean name for a configured name: the alias's target, or the name unchanged. */
+export function canonicalStrategy(name: string): string {
+  return STRATEGY_ALIASES[name] ?? name;
+}
+
 export function strategyDoc(name: string | null | undefined): StrategyDoc | undefined {
-  return name == null ? undefined : STRATEGY_CATALOG.find((s) => s.name === name);
+  return name == null ? undefined : STRATEGY_CATALOG.find((s) => s.name === canonicalStrategy(name));
 }
 
 export function strategiesOfKind(kind: StrategyKind): ReadonlySet<string> {
@@ -124,9 +141,10 @@ export function availabilityFrom(entries: ConfigEntry[]): StrategyAvailability |
 export type StrategyStatus = "registered" | "unregistered" | "unknown-name" | "availability-unknown";
 
 export function strategyStatus(name: string, availability: StrategyAvailability | null): StrategyStatus {
-  if (!KNOWN_STRATEGIES.has(name)) return "unknown-name";
+  const canonical = canonicalStrategy(name);
+  if (!KNOWN_STRATEGIES.has(canonical)) return "unknown-name";
   if (availability === null) return "availability-unknown";
-  return availability[name] ?? "availability-unknown";
+  return availability[canonical] ?? "availability-unknown";
 }
 
 /** The operator's task-to-model ranking, when the gateway projects it (Jev enabled). */

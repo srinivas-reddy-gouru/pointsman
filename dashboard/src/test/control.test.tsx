@@ -374,7 +374,7 @@ describe("the four pages", () => {
           entry("pointsman.routing.strategy-availability", { jev: "registered", priority: "registered" }, "boot"),
           entry("pointsman.jev.task-models", { code: ["claude-haiku-4-5", "gpt-4o-mini"] }, "boot"),
           entry("pointsman.routing.groups.jev-chat", {
-            strategy: "jev", downgrade_to: null, when: "#headers['X-Task-Type'] == 'code'", description: null, learned_weights: false,
+            strategy: "jev", downgrade_to: null, when: null, description: null, learned_weights: false,
             candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 },
                          { provider: "anthropic", model: "claude-haiku-4-5", weight: 1 }],
           }, "boot")] }))
@@ -382,7 +382,8 @@ describe("the four pages", () => {
     flow();
     await screen.findByTestId("routing-primer");
     await userEvent.selectOptions(screen.getByTestId("sim-model"), "jev-chat");
-    await userEvent.click(screen.getByTestId("sim-header-X-Task-Type"));
+    // no `when:` mentions X-Task-Type, so the hint comes from the external group's own control (S5)
+    await userEvent.selectOptions(screen.getByTestId("sim-task-hint"), "code");
     // unknown by default: a conditional sentence, no winner
     expect(screen.getByText(/If this tenant has opted in to Jev/i)).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByTestId("sim-tenant-eligibility"), "allowed");
@@ -397,6 +398,7 @@ describe("the four pages", () => {
     flow();
     await screen.findByTestId("routing-primer");
     expect(screen.queryByTestId("sim-tenant-eligibility")).toBeNull();
+    expect(screen.queryByTestId("sim-task-hint")).toBeNull();
   });
 
   it("Routing: inspecting a jev group reads the configuration and nothing else - no classifier is called", async () => {

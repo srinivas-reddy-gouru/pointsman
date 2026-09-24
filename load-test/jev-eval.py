@@ -77,14 +77,16 @@ class FakeClassifier:
         self.tasks = [t for t in spec["classifier"]["tasks"]]
         self.minimum_confidence = float(spec["classifier"]["minimum_confidence"])
         self.seed = seed
-        self.calls = 0
+        self.invocations = 0      # every entry, like pointsman.jev.invocations
+        self.admitted_calls = 0   # entries that would reach the wire, like pointsman.jev.calls
 
     def classify(self, case):
-        self.calls += 1
+        self.invocations += 1
         if case.get("tools"):
             return {"outcome": "skipped", "reason": "tools_declared", "task": None, "confidence": None, "synthetic": True}
         if case.get("supported") is False:
             return {"outcome": "skipped", "reason": "unsupported_context", "task": None, "confidence": None, "synthetic": True}
+        self.admitted_calls += 1
         digest = hashlib.sha256(f"{self.seed}:{case['id']}".encode()).digest()
         roll, conf_byte = digest[0] / 255.0, digest[1] / 255.0
         label = case["label"]
@@ -190,7 +192,7 @@ def evaluate(spec, cases, seed):
             "arms": arms,
             "strata": split["strata"],
         }
-    return report, classifier.calls, hint_calls
+    return report, (classifier.invocations, classifier.admitted_calls), hint_calls
 
 
 def main(argv=None):
@@ -208,7 +210,7 @@ def main(argv=None):
         return 2
     spec = load_spec(args.spec)
     cases = load_cases(args.cases, spec["classifier"]["tasks"])
-    report, classifier_calls, hint_calls = evaluate(spec, cases, args.seed)
+    report, (invocations, admitted_calls), hint_calls = evaluate(spec, cases, args.seed)
     os.makedirs(args.out, exist_ok=True)
     result = {
         "evidence_class": "synthetic-fake-transport",
@@ -225,8 +227,8 @@ def main(argv=None):
         "classifier": {"model": spec["classifier"]["model"], "question_version": spec["classifier"]["question_version"],
                        "minimum_confidence": spec["classifier"]["minimum_confidence"], "transport": "fake"},
         "dataset": {k: spec["dataset"][k] for k in REQUIRED_DATASET_FIELDS},
-        "calls": {"fake_classifier_calls": classifier_calls, "hint_arm_classifier_calls": hint_calls,
-                  "live_calls": 0, "paid_calls": 0},
+        "calls": {"fake_classifier_invocations": invocations, "fake_classifier_admitted_calls": admitted_calls,
+                  "hint_arm_classifier_calls": hint_calls, "live_calls": 0, "paid_calls": 0},
         "classification_cost": {"input_tokens": FAKE_INPUT_TOKENS, "usd": None,
                                 "note": "fake transport reports no usage; unknown is reported as unknown, never as zero"},
         "unknown_usage_calls": 0,
@@ -237,7 +239,7 @@ def main(argv=None):
     with open(os.path.join(args.out, "results.json"), "w") as f:
         json.dump(result, f, indent=2, sort_keys=True)
     print(json.dumps({"evidence_class": result["evidence_class"], "splits": {k: v["cases"] for k, v in report.items()},
-                      "fake_classifier_calls": classifier_calls}, sort_keys=True))
+                      "fake_classifier_invocations": invocations, "fake_classifier_admitted_calls": admitted_calls}, sort_keys=True))
     return 0
 
 

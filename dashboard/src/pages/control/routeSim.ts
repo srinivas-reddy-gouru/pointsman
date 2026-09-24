@@ -1,7 +1,7 @@
 import type { ConfigEntry, GroupValue } from "@/lib/control";
 import {
-  EXTERNAL_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, availabilityFrom, strategyStatus,
-  taskHint, taskModelsFrom,
+  EXTERNAL_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, availabilityFrom, canonicalStrategy,
+  strategyStatus, taskHint, taskModelsFrom,
 } from "@/pages/control/strategyCatalog";
 
 /**
@@ -324,7 +324,9 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
   }
 
   // ── stage 3: who serves it? ──────────────────────────────────────────────────
-  const strategy = chosen?.value.strategy ?? defaultStrategy;
+  // Canonical (bean) name: a group configured with a yaml alias such as `cost` runs cost-based,
+  // and every branch below is keyed on bean names. The alias is legal config, not a typo.
+  const strategy = canonicalStrategy(chosen?.value.strategy ?? defaultStrategy);
   const candidates = chosen?.value.candidates ?? [];
   path.choiceMade = !!chosen && candidates.length > 1;
   if (path.choiceMade) resolution.strategy = strategy;

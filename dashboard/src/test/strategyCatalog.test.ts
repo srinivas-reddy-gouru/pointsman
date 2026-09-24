@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  EXTERNAL_STRATEGIES, KNOWN_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, STRATEGY_CATALOG,
-  STRATEGY_KIND_COPY, STRATEGY_NAMES, TASK_TYPES, availabilityFrom, strategyDoc, strategyStatus, taskHint,
-  taskModelsFrom,
+  EXTERNAL_STRATEGIES, KNOWN_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, STRATEGY_ALIASES,
+  STRATEGY_CATALOG, STRATEGY_KIND_COPY, STRATEGY_NAMES, TASK_TYPES, availabilityFrom, canonicalStrategy,
+  strategyDoc, strategyStatus, taskHint, taskModelsFrom,
 } from "@/pages/control/strategyCatalog";
 import { STRATEGIES as COPY } from "@/pages/control/routingCopy";
 import { STRATEGIES as REHEARSE, strategyOptions } from "@/pages/control/routeRehearse";
@@ -34,7 +34,17 @@ describe("one catalog, consumed everywhere", () => {
     expect(EXTERNAL_STRATEGIES.has("jev")).toBe(true);
     expect(LEARNING_STRATEGIES.has("lints")).toBe(true);
     expect(MEASURED_STRATEGIES).toEqual(new Set(["cost-based", "latency-based", "least-busy", "rate-limit-aware"]));
-    expect(strategyDoc("cost")).toBeUndefined();   // aliases are yaml spellings, never catalog entries
+    expect(STRATEGY_NAMES).not.toContain("cost");   // aliases are yaml spellings, never catalog entries
+  });
+
+  it("yaml aliases resolve to their bean names everywhere a name is looked up (S3)", () => {
+    expect(STRATEGY_ALIASES).toEqual({ cost: "cost-based", latency: "latency-based", usage: "rate-limit-aware" });
+    expect(canonicalStrategy("cost")).toBe("cost-based");
+    expect(canonicalStrategy("priority")).toBe("priority");
+    expect(strategyDoc("usage")?.name).toBe("rate-limit-aware");
+    expect(strategyStatus("cost", { "cost-based": "registered" })).toBe("registered");
+    expect(strategyStatus("cost", null)).toBe("availability-unknown");
+    expect(strategyOptions("cost").at(-1)).toEqual({ value: "cost", label: "cost (= cost-based)" });
   });
 
   it("the count is derived from the array, never typed", () => {

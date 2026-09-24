@@ -28,13 +28,14 @@
           runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
 
       # This instance is refusing its own attempts: bulkhead, rolling RPM, lifetime cap or an open
-      # breaker - over ALL of its invocations, so the ratio says how much of what asked was turned
-      # away here rather than upstream.
+      # breaker - over the invocations that REACHED admission (every outcome but "skipped": a skip
+      # is decided by the protocol before admission and could never have been refused, so counting
+      # it in the denominator let an image-heavy workload hide an exhausted lifetime cap).
       - alert: JevAdmissionRefusing
         expr: >
           (sum by (instance) (increase(pointsman_jev_invocations_total{outcome="refused"}[${JEV_ALERT_WINDOW}]))
-            / clamp_min(sum by (instance) (increase(pointsman_jev_invocations_total[${JEV_ALERT_WINDOW}])), 1)) > ${JEV_ALERT_REFUSED_RATIO}
-          and on (instance) sum by (instance) (increase(pointsman_jev_invocations_total[${JEV_ALERT_WINDOW}])) >= ${JEV_ALERT_MIN_EVENTS}
+            / clamp_min(sum by (instance) (increase(pointsman_jev_invocations_total{outcome!="skipped"}[${JEV_ALERT_WINDOW}])), 1)) > ${JEV_ALERT_REFUSED_RATIO}
+          and on (instance) sum by (instance) (increase(pointsman_jev_invocations_total{outcome!="skipped"}[${JEV_ALERT_WINDOW}])) >= ${JEV_ALERT_MIN_EVENTS}
         for: ${JEV_ALERT_FOR}
         labels:
           severity: warning
@@ -44,11 +45,14 @@
           description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
           runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
 
-      # The gateway target is not being scraped. Every Jev series from it - and everything else -
-      # is UNOBSERVABLE, which is not health. This is what a stale enabled gauge cannot say for
-      # itself: once the scrape is gone the gauge is gone too, so absence has to be read from `up`.
+      # The gateway target is not being scraped, on an instance that had Jev enabled within the
+      # last hour. Every Jev series from it is UNOBSERVABLE, which is not health. A stale enabled
+      # gauge cannot say this itself - once the scrape is gone the gauge is gone too - but a range
+      # vector still sees its last samples, which is what scopes this to Jev deployments: a gateway
+      # that never enabled Jev has its own target-down alerting to answer for, not this rule. After
+      # an hour of absence this rule stops speaking for the instance.
       - alert: JevTargetDown
-        expr: up{job="gateway"} == 0
+        expr: up{job="gateway"} == 0 and on (instance) max_over_time(pointsman_jev_enabled[1h]) == 1
         for: ${JEV_TARGET_DOWN_FOR}
         labels:
           severity: warning

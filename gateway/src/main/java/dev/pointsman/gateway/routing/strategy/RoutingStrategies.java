@@ -72,6 +72,13 @@ public final class RoutingStrategies {
         return CANONICAL;
     }
 
+    /** The yaml aliases and the bean name each resolves to - what the dashboard catalog must
+     *  mirror (pinned by {@code StrategyCatalogContractTest}), so a group configured
+     *  {@code strategy: cost} is explained as cost-based rather than called a typo. */
+    public static Map<String, String> aliases() {
+        return ALIASES;
+    }
+
     /** Canonical names plus aliases - everything a group may legally be configured with. */
     public static Set<String> known() {
         Set<String> all = new LinkedHashSet<>(CANONICAL);

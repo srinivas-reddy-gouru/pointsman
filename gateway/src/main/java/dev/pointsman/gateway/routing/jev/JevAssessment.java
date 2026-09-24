@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.routing.jev;
 
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
@@ -34,15 +35,24 @@ public record JevAssessment(String task, JevReason code) {
      * request costs at most one remote call however many times the router decides for it.
      */
     public static final class Memo {
+        // A ReentrantLock, not synchronized: once() holds the lock across the remote call (that is
+        // the point - one call per request), and the gateway runs on virtual threads, where a
+        // thread blocked inside a monitor pins its carrier on JDK 21. A j.u.c lock parks instead.
+        private final ReentrantLock lock = new ReentrantLock();
         private JevAssessment value;
 
-        public synchronized JevAssessment once(Supplier<JevAssessment> classify) {
-            if (value == null) {
-                try { value = classify.get(); }
-                catch (RuntimeException ignored) { value = JevAssessment.fallback(JevReason.ASSESSMENT_FAILED); }
-                if (value == null) value = JevAssessment.fallback(JevReason.ASSESSMENT_FAILED);
+        public JevAssessment once(Supplier<JevAssessment> classify) {
+            lock.lock();
+            try {
+                if (value == null) {
+                    try { value = classify.get(); }
+                    catch (RuntimeException ignored) { value = JevAssessment.fallback(JevReason.ASSESSMENT_FAILED); }
+                    if (value == null) value = JevAssessment.fallback(JevReason.ASSESSMENT_FAILED);
+                }
+                return value;
+            } finally {
+                lock.unlock();
             }
-            return value;
         }
 
         /**
@@ -50,14 +60,22 @@ public record JevAssessment(String task, JevReason code) {
          * request declares tools; the strategy does not see the request). Idempotent: an earlier
          * value - including an earlier skip - stands, so a re-entered tier cannot flip it.
          */
-        public synchronized void resolveSkip(JevReason reason) {
+        public void resolveSkip(JevReason reason) {
             if (reason.category() != JevReason.Category.SKIPPED) {
                 throw new IllegalArgumentException("a pre-decided skip is a SKIPPED reason, not " + reason);
             }
-            if (value == null) value = JevAssessment.fallback(reason);
+            lock.lock();
+            try {
+                if (value == null) value = JevAssessment.fallback(reason);
+            } finally {
+                lock.unlock();
+            }
         }
 
         /** The settled assessment, or {@code null} while nothing has decided it. */
-        public synchronized JevAssessment settled() { return value; }
+        public JevAssessment settled() {
+            lock.lock();
+            try { return value; } finally { lock.unlock(); }
+        }
     }
 }

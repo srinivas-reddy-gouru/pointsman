@@ -92,6 +92,27 @@ tests:
               runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
       - { eval_time: 20m, alertname: JevDependencyFailing, exp_alerts: [] }
 
+  # 4b. (S1) An exhausted lifetime cap on an image-heavy workload: 3 refusals and 9 skips a minute,
+  #     never an admitted call. Over ALL invocations that is 25% and silent; over the invocations
+  #     that reached admission it is 100% - and fires. Skips alone stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="refused",reason="call_limit"}'
+        values: '0+3x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="skipped",reason="unsupported_context"}'
+        values: '0+9x40'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="skipped",reason="unsupported_context"}'
+        values: '0+9x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JevAdmissionRefusing
+        exp_alerts:
+          - exp_labels: { alertname: JevAdmissionRefusing, instance: a, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev admission refusing most classifications on a"
+              description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+
   # 5. Below the volume floor a total failure stays a dashboard signal, not a page: 1 call/min is
   #    ~10 in the window, under the 20-event minimum.
   - interval: 1m
@@ -124,14 +145,17 @@ tests:
               description: "This instance recorded routing decisions that can only come from a classifier call, but counted no classifier invocation in the same window. Either the invocation counter is not being exported or the two series are being scraped differently. The decisions themselves are sound; their telemetry is not."
               runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
 
-  # 7. Scrape loss: the target goes down at 10m. Its enabled gauge goes stale with it, so only `up`
-  #    can say so - JevTargetDown fires for that instance; the other instance stays quiet.
+  # 7. Scrape loss: target a goes down at 10m with Jev enabled; its gauge goes stale with it, so
+  #    only `up` plus the gauge's last hour can say so - JevTargetDown fires for a. Instance b stays
+  #    up; instance c is ALSO down but never enabled Jev (S2): not this rule's business, quiet.
   - interval: 1m
     input_series:
       - series: 'up{instance="a",job="gateway"}'
         values: '1x10 0x30'
       - series: 'up{instance="b",job="gateway"}'
         values: '1x40'
+      - series: 'up{instance="c",job="gateway"}'
+        values: '1x10 0x30'
       - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
         values: '1x10 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
     alert_rule_test:

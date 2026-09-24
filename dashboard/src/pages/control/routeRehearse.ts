@@ -2,7 +2,7 @@ import type { ConfigEntry, GroupValue } from "@/lib/control";
 import {
   parseGroups, probeableHeaders, simulate, type SimRequest,
 } from "@/pages/control/routeSim";
-import { KNOWN_STRATEGIES, STRATEGY_NAMES } from "@/pages/control/strategyCatalog";
+import { KNOWN_STRATEGIES, STRATEGY_ALIASES, STRATEGY_NAMES } from "@/pages/control/strategyCatalog";
 
 /**
  * The rehearse engine: try a routing change before you make it.
@@ -60,7 +60,9 @@ export function strategyOptions(current: string | null | undefined): { value: st
     { value: "", label: "(the default rule)" },
     ...STRATEGY_NAMES.map((name) => ({ value: name, label: name })),
   ];
-  if (current && !KNOWN_STRATEGIES.has(current)) {
+  if (current && STRATEGY_ALIASES[current]) {
+    options.push({ value: current, label: `${current} (= ${STRATEGY_ALIASES[current]})` });
+  } else if (current && !KNOWN_STRATEGIES.has(current)) {
     options.push({ value: current, label: `${current} (not a rule Pointsman has)` });
   }
   return options;

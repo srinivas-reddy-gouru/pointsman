@@ -55,9 +55,11 @@ and developer messages. Oversized conversations are skipped, never truncated
 skipped (`unsupported_context`); a conversation with no user turn is skipped
 (`no_context`). A request that declares tools is skipped with its own reason
 (`tools_declared`): the task-v1 question carries no tool definitions, so classifying
-the messages alone would read a partial conversation. The router decides that
-eligibility before the strategy runs and settles it on the request's memo, so no tier
-re-asks. An explicit, validated `X-Task-Type` hint still applies the ranking without a
+the messages alone would read a partial conversation. This applies whatever
+`tool_choice` says - a request that declares tools and forbids their use (`"none"`) is
+still skipped, deliberately: the declared tools are part of the conversation the classifier
+would not see. The router decides that eligibility before the strategy runs and settles it
+on the request's memo, so no tier re-asks. An explicit, validated `X-Task-Type` hint still applies the ranking without a
 remote call, tools or not.
 
 **Deadline.** Each exchange is bounded by `TIMEOUT_MS` (connection, headers and body
@@ -199,7 +201,10 @@ event volume, the two ratios and the `for` durations live in that one file, edit
 time and never in Java; `JevAlertRulesRenderedTest` refuses a committed block that was not
 rendered from the committed policy. Every rule is evaluated **per instance**, so one healthy
 replica cannot dilute another replica's total failure and one replica's decision series cannot
-hide missing telemetry elsewhere. The four rules keep four situations apart: `JevDependencyFailing`
+hide missing telemetry elsewhere. `JevAdmissionRefusing` divides refusals by the invocations
+that reached admission (every outcome but `skipped`), so an image-heavy workload cannot hide an
+exhausted lifetime cap; `JevTargetDown` speaks only for instances that had Jev enabled within
+the last hour - a gateway that never enabled Jev has its own target alerting to answer for. The four rules keep four situations apart: `JevDependencyFailing`
 (this instance's admitted attempts mostly failing), `JevAdmissionRefusing` (this instance's own
 bounds refusing most of what asked), `JevTargetDown` (the gateway target is not being scraped, so
 every series from it is unobservable - not quiet), and `JevInstrumentationInconsistent` (decisions

@@ -304,6 +304,15 @@ describe("external classification (jev): honest and offline", () => {
     expect(stage3.because).toMatch(/learns from how past answers turned out/i);
   });
 
+  it("a group configured with a yaml alias is explained as the rule it resolves to, not as a typo (S3)", () => {
+    for (const [alias, bean] of [["cost", "cost-based"], ["latency", "latency-based"], ["usage", "rate-limit-aware"]]) {
+      const stage3 = simulate([...BASE, group("g", { strategy: alias })], req("g")).steps.find((x) => x.stage === 3)!;
+      expect(stage3.status, alias).toBe("unknown");                          // measured: no invented winner
+      expect(stage3.because, alias).toMatch(new RegExp(`"${bean}" rule reads a live measurement`));
+      expect(stage3.outcome, alias).not.toMatch(/not a rule Pointsman has/);
+    }
+  });
+
   it("every catalog name is a rule the walkthrough explains; only a name outside it takes the typo path", () => {
     for (const s of STRATEGY_NAMES) {
       const stage3 = simulate([...BASE, group("g", { strategy: s })], req("g")).steps.find((x) => x.stage === 3)!;
