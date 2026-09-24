@@ -39,6 +39,8 @@ public class RoutingStrategyRegistry {
 
     private final Map<String, RoutingStrategy> byName;
     private final RoutingStrategy defaultStrategy;
+    /** Groups whose configured strategy is legal but not registered (feature flag off): group -> configured name. */
+    private final Map<String, String> degradedGroups;
 
     /** Pre-validation shape - fixtures that configure no groups. */
     public RoutingStrategyRegistry(List<RoutingStrategy> strategies, String defaultName) {
@@ -98,6 +100,22 @@ public class RoutingStrategyRegistry {
         }
         this.defaultStrategy = resolved;
         log.info("RoutingStrategyRegistry loaded {}; default='{}'", byName.keySet(), defaultStrategy.name());
+        // STARTUP says what each group will actually do (v1 qualification Q01.03, 24 September 2026): a group naming a
+        // legal strategy whose bean is flag-gated off routes with the default, and until now that was said only on
+        // its first request. The dashboard reads the same fact from the strategy-availability projection.
+        Map<String, String> degraded = new java.util.TreeMap<>();
+        if (routing != null && routing.groups() != null) {
+            routing.groups().forEach((groupName, group) -> {
+                String configured = group == null ? null : group.strategy();
+                if (configured != null && !configured.isBlank()
+                        && !byName.containsKey(RoutingStrategies.canonical(configured))) {
+                    degraded.put(groupName, configured);
+                    log.warn("Routing group '{}' names strategy '{}', which is not registered (its feature flag is "
+                            + "off); the group routes with the default '{}'", groupName, configured, defaultStrategy.name());
+                }
+            });
+        }
+        this.degradedGroups = java.util.Collections.unmodifiableMap(degraded);
     }
 
     /**
@@ -106,6 +124,11 @@ public class RoutingStrategyRegistry {
      * the constructor above, and a projection of this value must show what runs, not what was
      * asked for. This bean is {@code @RefreshScope}d, so the read is live.
      */
+    /** Groups that name a legal but unregistered strategy and therefore route with the default. */
+    public Map<String, String> degradedGroups() {
+        return degradedGroups;
+    }
+
     public String defaultStrategyName() {
         return defaultStrategy.name();
     }

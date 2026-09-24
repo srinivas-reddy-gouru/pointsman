@@ -131,4 +131,20 @@ class RoutingStrategyTest {
                 "weighted-random", reg.get("weighted-random").name());
         names.forEach((requested, resolved) -> assertThat(resolved).isEqualTo(requested));
     }
+
+    /** v1 qualification Q01.03 (24 September 2026): startup names each group that will route with the default because
+     *  its legal strategy is flag-gated off; a group whose strategy is registered is not reported. */
+    @Test
+    void registryReportsGroupsWhoseStrategyIsFlagGatedOff() {
+        var candidates = List.of(new dev.pointsman.gateway.config.RoutingProperties.Candidate("openai", "gpt-4o-mini", 1));
+        var routing = new dev.pointsman.gateway.config.RoutingProperties(List.of(), "openai", Map.of(
+                "arena", new dev.pointsman.gateway.config.RoutingProperties.ModelGroup("bandit", candidates),
+                "steady", new dev.pointsman.gateway.config.RoutingProperties.ModelGroup("priority", candidates),
+                "plain", new dev.pointsman.gateway.config.RoutingProperties.ModelGroup(null, candidates)));
+        RoutingStrategyRegistry reg = new RoutingStrategyRegistry(
+                List.of(new PriorityStrategy(), new WeightedRandomStrategy()), "weighted-random", routing);
+        assertThat(reg.degradedGroups()).containsExactly(Map.entry("arena", "bandit"));
+        assertThat(reg.get("bandit").name()).isEqualTo("weighted-random");
+        assertThat(registry("priority").degradedGroups()).isEmpty();
+    }
 }
