@@ -6,6 +6,8 @@ Route Chat Completions through one API, keep provider credentials behind virtual
 and control spending, caching and guardrails in one place. Built with Java 21 and
 Spring Boot. Apache 2.0 licensed. Preparing the v1.0 Chat Completions release;
 see [release qualification status](docs/launch-status.md) for completed and remaining gates.
+v1 qualification is in progress; the measurements below are historical and profile-specific.
+Adaptive routing is opt-in per model group; the shipped default strategy is weighted-random.
 
 [Quickstart](docs/tutorial/README.md) · [Documentation](docs/README.md) ·
 [API compatibility](docs/reference/compatibility.md) · [Benchmarks](docs/benchmarks.md) ·

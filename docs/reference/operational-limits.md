@@ -49,7 +49,7 @@ minimum entry weight cannot exceed its byte ceiling. Large values still require 
 | `POINTSMAN_CACHE_L1_ENTRYOVERHEADBYTES` | 1024 | Estimated metadata bytes added to key/text UTF-16 bytes; zero is allowed. |
 | `POINTSMAN_STREAMING_ASSEMBLY_MAX_CHARS` | 524288 | Maximum cumulative UTF-16 characters accepted while assembling one provider stream; overflow aborts the stream. |
 | `POINTSMAN_STREAMING_ASSEMBLY_MAX_TOOL_CALLS` | 128 | Maximum distinct tool-call indices assembled in one stream; overflow aborts the stream. |
-| `POINTSMAN_TOKENS_MAX_CONCURRENT_TOKENIZATIONS` | 2 | Concurrent tokenizer-mode requests per instance; excess work receives 503 without queuing. |
+| `POINTSMAN_TOKENS_MAX_CONCURRENT_TOKENIZATIONS` | 2 | Concurrent tokenizer-mode requests per instance. Up to `POINTSMAN_TOKENS_MAX_WAITING_TOKENIZATIONS` (16) further requests wait at most `POINTSMAN_TOKENS_ADMISSION_WAIT_MS` (25 ms) for a slot; beyond that, or after the wait, the request receives 503. |
 | `POINTSMAN_USAGE_JOURNAL_REPLAY_BATCH_SIZE` | 100 | Maximum terminal journal records delivered per replay pass. |
 | `POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS` | 1000 | Delay after each journal replay pass and before its first pass, milliseconds. |
 | `POINTSMAN_CACHE_CONTEXT_MEMO_MAX_SIZE` | 1000 | Maximum conversation summaries held per instance; eviction only causes recomputation. |
