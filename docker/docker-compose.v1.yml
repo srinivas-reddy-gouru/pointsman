@@ -1,0 +1,82 @@
+# THE v1.0 RELEASE PROFILE (owner decisions of 24 September 2026), as an overlay on the base stack:
+#
+#   docker compose --env-file docker/.env \
+#     -f docker/docker-compose.yml -f docker/docker-compose.v1.yml up -d
+#
+# What it changes relative to the evaluation defaults of docker-compose.yml, and why:
+#   * a SEPARATE counter Redis (redis-counter) holds rate-limit and budget counters: append-only
+#     persistence on its own volume, noeviction, and an ACL that denies the destructive admin
+#     commands the budget fence checks for. The cache Redis (redis-stack) keeps the semantic cache
+#     only, with a memory limit and an evicting policy. Spend state and a disposable cache must not
+#     share one eviction policy.
+#   * the durable usage journal, the reservation manifest, the reconcile applier and
+#     transaction-first settlement are ON (budget recovery slices S3-S6). Recovery after a
+#     counter-store loss remains a MANUAL ATTESTATION; nothing here reopens a budget by itself.
+#   * budget failure mode deny, fence and L2 store checks enforce, exact tokenizer mode (every
+#     model row needs capabilities.token_encoding), MiniLM required (the image carries the model;
+#     a load failure refuses startup instead of degrading to lexical hashing), L2 TTL one hour.
+#   * the learner beans are on (the base file already enables them); adaptive routing is OPT-IN per
+#     model group (strategy: bandit or lints). OpenTelemetry export stays off. Jev stays off.
+# Single gateway replica. Scaling the gateway needs one journal volume per replica and is outside
+# the v1 profile. Qualification status: docs/launch-status.md. Nothing here is published beyond
+# what the base file publishes; redis-counter has no host port.
+services:
+  redis-counter:
+    # Same Redis 7.4.7 engine as the cache image, without RedisInsight. Pinned by digest.
+    image: redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/redis-server"]
+    command:
+      - --dir
+      - /data
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction
+      - --aclfile
+      - /etc/redis/users.acl
+      - --protected-mode
+      - "no"
+    volumes:
+      - counter_data:/data
+      - ./redis-counter-users.acl:/etc/redis/users.acl:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-stack:
+    environment:
+      # Cache only: bounded and evicting. Size maxmemory for max-documents at your TTL and miss rate.
+      REDIS_ARGS: "--save 60 1 --loglevel warning --maxmemory ${POINTSMAN_CACHE_REDIS_MAXMEMORY:-3gb} --maxmemory-policy allkeys-lru"
+
+  gateway:
+    # These values DEFINE the v1 profile, so they are set here rather than interpolated: a copied
+    # .env.example (which sets POINTSMAN_TOKENS_MODE=estimate for the evaluation stack) must not
+    # silently turn the release profile into a different, unqualified one. Changing any of them in
+    # this file leaves the qualified profile; say so wherever the deployment is described.
+    environment:
+      REDIS_COUNTER_HOST: redis-counter
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
+      POINTSMAN_BUDGET_MANIFEST_ENABLED: "true"
+      POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED: "true"
+      POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST: "true"
+      POINTSMAN_BUDGET_FAILURE_MODE: deny
+      POINTSMAN_BUDGET_FENCE_STORE_CHECKS: enforce
+      POINTSMAN_CACHE_L2_STORE_CHECKS: enforce
+      # Canonical environment form of pointsman.cache.l2.ttl-hours (dash removed); pinned by CachePropertiesTest.
+      POINTSMAN_CACHE_L2_TTLHOURS: "1"
+      POINTSMAN_CACHE_EMBEDDER: minilm
+      POINTSMAN_CACHE_REQUIRE_SEMANTIC: "true"
+      POINTSMAN_TOKENS_MODE: tokenizer
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: "false"
+      POINTSMAN_JEV_ENABLED: "false"
+    depends_on:
+      redis-counter:
+        condition: service_healthy
+
+volumes:
+  counter_data:

@@ -545,7 +545,7 @@ How long a shutdown waits, AFTER the web server has drained and stopped, for the
 
 - `POINTSMAN_STREAMING_SETTLEMENT_SHUTDOWN_WAIT_MS` - defaults to `30000`.
 
-QUALIFICATION ONLY (slice S2 of the reconcile recovery design): when true, every cost reservation writes counter_reservation rows in line with admission (PREPARED before the reserve, ADMITTED or REFUSED after it) and usage_charges rows at settlement, so the request-path cost of the durable manifest is measured on the real path. The tables are created by the gateway on start-up. Nothing is recovered from them yet; keep this false outside a measurement. Requires the durable usage journal (POINTSMAN_USAGE_JOURNAL_DIRECTORY): with the manifest on, the journal's settled record is what replays a settlement whose transaction failed; the gateway refuses to boot with the manifest on and the journal off (slice S3).
+RESERVATION MANIFEST (recovery slices S2-S3): when true, every cost reservation writes counter_reservation rows in line with admission (PREPARED before the reserve, ADMITTED or REFUSED after it) and usage_charges rows at settlement. Off in the evaluation stack; ON in the v1 release profile (docker/docker-compose.v1.yml) together with the reconcile applier and transaction-first settlement below, which use these rows to apply each owed counter adjustment exactly once. The tables are created by the gateway on start-up. Recovery after a counter-store loss remains a manual attestation. Requires the durable usage journal (POINTSMAN_USAGE_JOURNAL_DIRECTORY): with the manifest on, the journal's settled record is what replays a settlement whose transaction failed; the gateway refuses to boot with the manifest on and the journal off (slice S3).
 
 - `POINTSMAN_BUDGET_MANIFEST_ENABLED` - defaults to `false`.
 
@@ -555,7 +555,7 @@ Retention for the manifest tables (slice S3, design section 8): terminal, unrefe
 - `POINTSMAN_BUDGET_MANIFEST_RETENTION_BATCH_SIZE` - defaults to `5000`.
 - `POINTSMAN_BUDGET_MANIFEST_RETENTION_CRON` - defaults to `0 50 3 * * *`.
 
-RECONCILE APPLY (slice S4a): the owed-adjustment applier, driven from OWED rows of the manifest and nothing else. OFF by default; when on it also requires the manifest, and it refuses a Redis Cluster endpoint (qualified on a single node only). LEGACY rows are never applied. The dedupe lifetime and bucket width are FIXED per operation at its creation and stored with it (a change applies to new operations only); lease-ms is how long a worker owns a claimed operation before another may take it; max-attempts bounds transient retries before an operation is PRESERVED and its tag fenced.
+RECONCILE APPLY (slice S4a): the owed-adjustment applier, driven from OWED rows of the manifest and nothing else. OFF by default (ON in the v1 release profile); when on it also requires the manifest, and it refuses a Redis Cluster endpoint (qualified on a single node only). LEGACY rows are never applied. The dedupe lifetime and bucket width are FIXED per operation at its creation and stored with it (a change applies to new operations only); lease-ms is how long a worker owns a claimed operation before another may take it; max-attempts bounds transient retries before an operation is PRESERVED and its tag fenced.
 
 - `POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED` - defaults to `false`.
 - `POINTSMAN_BUDGET_RECONCILE_DEDUPE_LIFETIME_MS` - defaults to `3600000`.
@@ -564,7 +564,7 @@ RECONCILE APPLY (slice S4a): the owed-adjustment applier, driven from OWED rows 
 - `POINTSMAN_BUDGET_RECONCILE_BATCH` - defaults to `100`.
 - `POINTSMAN_BUDGET_RECONCILE_RETRY_INTERVAL_MS` - defaults to `1000`.
 
-TRANSACTION FIRST (slice S4b): the settlement transaction writes each counter's adjustment as an OWED operation, and the applier runs it AFTER that transaction committed - the order the recovery design requires (a settlement is never applied to the counter store before its durable evidence exists). Requires the manifest AND the applier; refused at boot otherwise. Off, the adjustment runs first as it always has and the rows record LEGACY_<outcome>.
+TRANSACTION FIRST (slice S4b): the settlement transaction writes each counter's adjustment as an OWED operation, and the applier runs it AFTER that transaction committed - the order the recovery design requires (a settlement is never applied to the counter store before its durable evidence exists). Requires the manifest AND the applier; refused at boot otherwise. Off, the adjustment runs first as it always has and the rows record LEGACY_<outcome>. ON in the v1 release profile (docker/docker-compose.v1.yml).
 
 - `POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST` - defaults to `false`.
 

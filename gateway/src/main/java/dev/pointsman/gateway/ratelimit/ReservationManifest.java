@@ -92,9 +92,10 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
         this.settle = timer(meters, "settle");
         if (this.enabled) {
             createTables();
-            log.warn("RESERVATION MANIFEST PROTOTYPE ENABLED (pointsman.budget.manifest.enabled): every cost reservation"
-                    + " writes counter_reservation rows in line with admission and usage_charges rows at settlement, for the"
-                    + " slice-S2 measurement. Nothing is recovered from them yet.");
+            log.info("Reservation manifest ENABLED (pointsman.budget.manifest.enabled): every cost reservation writes"
+                    + " counter_reservation rows in line with admission and usage_charges rows at settlement; with the"
+                    + " reconcile applier and transaction-first settlement they carry each owed counter adjustment"
+                    + " durably (recovery slices S3-S6). Recovery after a counter-store loss remains a manual attestation.");
         }
     }
 

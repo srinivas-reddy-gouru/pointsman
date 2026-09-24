@@ -66,8 +66,13 @@ for configuring Redis correctly. The evaluation defaults use `report` for those
 checks, and an empty journal directory selects best-effort usage recording. Those
 settings are not equivalent to the tested durable/enforcing profile.
 
-Leave reservation manifests, the reconcile applier and transaction-first delivery at
-their documented default-off settings unless qualifying that recovery mode separately.
+The v1.0 release profile is the overlay `docker/docker-compose.v1.yml`:
+`docker compose --env-file docker/.env -f docker/docker-compose.yml -f docker/docker-compose.v1.yml up -d`.
+It adds a separate persistent counter Redis and turns on the journal, reservation manifests,
+the reconcile applier and transaction-first delivery, with deny/enforce budget settings,
+exact tokenizer mode, a required MiniLM embedder and a one-hour L2 TTL. The file lists each
+value and why it is fixed there. Its qualification status is in the
+[launch status](../launch-status.md); outside that overlay these switches stay off.
 Loss of budget-counter trust deliberately refuses capped requests; manual attestation
 must account for unresolved spend and the backup gap before reopening. See the
 [readiness record](../production-readiness.md) for the tested recovery boundary.

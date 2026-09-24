@@ -29,6 +29,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends wget \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -m -d /home/pointsman pointsman \
     && mkdir -p /home/pointsman/.djl.ai /data/usage && chown -R pointsman /home/pointsman /data/usage
+
+# THE MINILM MODEL IS BAKED IN (v1 release profile, 24 September 2026). Without it the first boot
+# downloads ~90 MB from GitHub, an air-gapped install cannot start the semantic cache, and the
+# artifact actually served is whatever that branch holds that day. The download here is pinned to
+# one Spring AI commit and verified against the SHA-256 the 23 September twelve-hour observation
+# recorded for the model it ran (runtime-embedding-sha256.json), so the build fails rather than
+# silently shipping different weights. The tokenizer is already on the classpath (the 512-window
+# copy, CacheBackendConfig.BAKED_MINILM_TOKENIZER). Operators may still point
+# POINTSMAN_CACHE_MINILM_MODEL_URI elsewhere; the ENV below is only the image default.
+ARG MINILM_MODEL_URL=https://media.githubusercontent.com/media/spring-projects/spring-ai/78c4253cbbb9e6b7e70413333e693cc463e41ac7/models/spring-ai-transformers/src/main/resources/onnx/all-MiniLM-L6-v2/model.onnx
+ARG MINILM_MODEL_SHA256=e3dde332c13808c718680e7bf74a574e7e5d06f55bd6e1527e51509dcb8206f3
+RUN mkdir -p /opt/pointsman/models/all-MiniLM-L6-v2 \
+    && wget -q -O /opt/pointsman/models/all-MiniLM-L6-v2/model.onnx "$MINILM_MODEL_URL" \
+    && echo "$MINILM_MODEL_SHA256  /opt/pointsman/models/all-MiniLM-L6-v2/model.onnx" | sha256sum -c - \
+    && chmod -R a+rX /opt/pointsman
+ENV POINTSMAN_CACHE_MINILM_MODEL_URI=file:/opt/pointsman/models/all-MiniLM-L6-v2/model.onnx
 USER pointsman
 
 COPY --from=build /workspace/target/*.jar app.jar
