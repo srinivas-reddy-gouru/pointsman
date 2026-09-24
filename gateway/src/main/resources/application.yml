@@ -367,8 +367,9 @@ pointsman:
     pepper: ${POINTSMAN_AUTH_PEPPER:}
     # The environment segment minted into every key (pointsman_<env>_...). A key presented to a
     # gateway of a DIFFERENT environment is refused outright with a message naming both sides.
-    # Default 'test' so a production deployment must declare itself 'live' deliberately.
-    key-environment: ${POINTSMAN_KEY_ENVIRONMENT:test}
+    # Declared, never defaulted: blank refuses startup (KeyFormat), so a deployment that omits
+    # the variable cannot mint test-marked keys by accident. Tests set it in application-test.yml.
+    key-environment: ${POINTSMAN_KEY_ENVIRONMENT:}
     # How often a busy key's last_used_at is written: once per window, per instance - NOT per
     # request (a hot row for a fact nobody needs to the second). The stored value lags true
     # last use by up to one window; it answers "which keys has nobody touched in months",

@@ -82,6 +82,32 @@ class KeyMaterialBindingTest {
                 });
     }
 
+    /**
+     * The runner above never reads {@code application.yml}, so a default written THERE bypassed every test in this
+     * class: the shipped file carried {@code ${POINTSMAN_KEY_ENVIRONMENT:test}}, and a bare JVM or a container
+     * started without the variable minted test-marked keys (v1 qualification Q01.01, 24 September 2026). This reads
+     * the shipped file itself, with the host environment and system properties removed so a developer's shell
+     * cannot supply the value, and requires the absent variable to reach {@link KeyFormat} as blank - a refusal.
+     */
+    @Test
+    @DisplayName("the SHIPPED application.yml supplies no key-environment default: an absent variable is refused")
+    void theShippedYamlDoesNotDefaultTheEnvironment() throws Exception {
+        var shipped = new org.springframework.boot.env.YamlPropertySourceLoader()
+                .load("shipped-application", new org.springframework.core.io.ClassPathResource("application.yml"));
+        var environment = new org.springframework.core.env.StandardEnvironment();
+        environment.getPropertySources().remove(
+                org.springframework.core.env.StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+        environment.getPropertySources().remove(
+                org.springframework.core.env.StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+        shipped.forEach(environment.getPropertySources()::addLast);
+
+        String resolved = environment.getProperty("pointsman.auth.key-environment");
+
+        assertThat(resolved).as("shipped default for pointsman.auth.key-environment").isEmpty();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new KeyFormat(resolved))
+                .hasMessageContaining("POINTSMAN_KEY_ENVIRONMENT");
+    }
+
     @Test
     @DisplayName("both set: the context starts and the format carries the declared environment")
     void bothSetBind() {

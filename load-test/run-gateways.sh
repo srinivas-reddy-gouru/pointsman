@@ -59,6 +59,9 @@ COMMON_ENV=(
   # above are: Postgres runs on tmpfs, every run starts with an empty key table, and nothing this
   # harness issues outlives the run. It is NOT a secret and must never be reused anywhere real.
   POINTSMAN_AUTH_PEPPER=${AUTH_PEPPER:-load-test-pepper-not-a-secret}
+  # The key environment is declared, never defaulted, since application.yml stopped supplying 'test'
+  # (v1 qualification Q01.01): the harness declares it here, like the pepper above.
+  POINTSMAN_KEY_ENVIRONMENT=${KEY_ENVIRONMENT:-test}
   POINTSMAN_OBSERVABILITY_OTEL_ENABLED=${OTEL_ENABLED:-true}
   POINTSMAN_CACHE_VECTOR_BACKEND=${VECTOR_BACKEND:-redis}
   POINTSMAN_CACHE_EMBEDDER=${CACHE_EMBEDDER:-hashing}          # determinism: no model download, no network
