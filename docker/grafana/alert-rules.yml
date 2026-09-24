@@ -35,60 +35,82 @@ groups:
           summary: "Budget admission is in fail-closed (ledger) mode"
           description: "The counter store is unreachable: rate limits fail open and budget falls back to the usage ledger. Under pointsman.budget.failure-mode=deny (the default) a cap the ledger cannot read refuses the request with 503 budget_unverifiable; under allow it is skipped and admitted. Either way an answerable cap is a read of committed history, not a reservation, so concurrent requests at its boundary can overshoot. Restore Redis; see the counterStore health component."
 
-  # Optional Jev task routing (docs/how-to/jev-routing.md). The literals below are declared once, in
-  # dev.pointsman.gateway.routing.jev.JevAlertCriteria.SHIPPED; JevAlertWiringTest reddens when
-  # this file and that record disagree. Three populations are kept apart on purpose: an intentional
-  # skip (tools declared, tenant not opted in, input over the limit), a valid abstention (unknown or
-  # low-confidence answer) and a hint are NEVER numerators here - only a dependency failure or this
-  # process's own admission refusal is. Every Jev outcome falls back to the first candidate, so none
-  # of these is a request failure; they say the feature is not doing its job, which is a different
-  # page from "requests are failing".
+  # jev-rules:begin (rendered from alert-policy.env by scripts/render-alert-rules.sh; do not edit by hand)
+  # Optional Jev task routing (docs/how-to/jev-routing.md). RENDERED from alert-policy.env by
+  # scripts/render-alert-rules.sh - edit the policy, not this block. Three populations are kept
+  # apart on purpose: an intentional skip (tools declared, tenant not opted in, input over the
+  # limit), a valid abstention (unknown or low-confidence answer) and a hint are NEVER numerators
+  # here - only a dependency failure or this process's own admission refusal is. Each of those
+  # falls back to the first eligible candidate, so none is a request failure; these rules say the
+  # feature is not doing its job, which is a different page from "requests are failing".
+  #
+  # Every expression aggregates BY INSTANCE. Summing the fleet let one healthy replica with a
+  # thousand calls dilute another replica's thirty failures in thirty calls to under three percent.
   - name: jev-classifier
     rules:
-      # The dependency is not answering usably: timeouts, connection failures, upstream 4xx/5xx,
-      # invalid bodies. Over ADMITTED attempts (calls), gated on a minimum volume so a lone
-      # failed probe is not an outage. Hint-only traffic makes no attempts and cannot fire this.
+      # The dependency is not answering usably on this instance: timeouts, connection failures,
+      # upstream 4xx/5xx, invalid bodies - over that instance's ADMITTED attempts, gated on a
+      # minimum volume. Hint-only traffic makes no attempts and cannot fire this.
       - alert: JevDependencyFailing
         expr: >
-          (sum(increase(pointsman_jev_invocations_total{outcome="failed"}[10m]))
-            / clamp_min(sum(increase(pointsman_jev_calls_total[10m])), 1)) > 0.5
-          and sum(increase(pointsman_jev_calls_total[10m])) >= 20
+          (sum by (instance) (increase(pointsman_jev_invocations_total{outcome="failed"}[10m]))
+            / clamp_min(sum by (instance) (increase(pointsman_jev_calls_total[10m])), 1)) > 0.5
+          and on (instance) sum by (instance) (increase(pointsman_jev_calls_total[10m])) >= 20
         for: 5m
         labels:
           severity: warning
           component: routing
         annotations:
           summary: "Jev classifier failing on {{ $labels.instance }}"
-          description: "More than half of admitted Jev attempts in the last 10m failed (timeout, connect, upstream status, invalid body). Routing continues on the first eligible candidate; classification is not being applied. Check the reason breakdown on the Jev dashboard and the provider's status; credentials and endpoint are operator configuration, never logged."
+          description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
           runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
 
-      # This process is refusing its own attempts: bulkhead, rolling RPM, lifetime cap or an
-      # open breaker. Over ALL invocations, so the ratio says how much of what asked was turned
+      # This instance is refusing its own attempts: bulkhead, rolling RPM, lifetime cap or an open
+      # breaker - over ALL of its invocations, so the ratio says how much of what asked was turned
       # away here rather than upstream.
       - alert: JevAdmissionRefusing
         expr: >
-          (sum(increase(pointsman_jev_invocations_total{outcome="refused"}[10m]))
-            / clamp_min(sum(increase(pointsman_jev_invocations_total[10m])), 1)) > 0.5
-          and sum(increase(pointsman_jev_invocations_total[10m])) >= 20
+          (sum by (instance) (increase(pointsman_jev_invocations_total{outcome="refused"}[10m]))
+            / clamp_min(sum by (instance) (increase(pointsman_jev_invocations_total[10m])), 1)) > 0.5
+          and on (instance) sum by (instance) (increase(pointsman_jev_invocations_total[10m])) >= 20
         for: 5m
         labels:
           severity: warning
           component: routing
         annotations:
           summary: "Jev admission refusing most classifications on {{ $labels.instance }}"
-          description: "More than half of Jev invocations in the last 10m were refused by this process's bounds (reason=capacity|rate_limit|call_limit|circuit_open). A lifetime call cap that is exhausted stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Requests are still answered by the first eligible candidate."
+          description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
           runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
 
-      # The strategy bean is wired but no decision series exists at all. A missing series is not
-      # a healthy one: either the scrape is broken or no jev group is receiving traffic, and the
-      # operator who enabled the feature needs to know which.
-      - alert: JevTelemetryMissing
-        expr: max(pointsman_jev_enabled) == 1 and on() absent(pointsman_jev_decisions_total)
-        for: 15m
+      # The gateway target is not being scraped. Every Jev series from it - and everything else -
+      # is UNOBSERVABLE, which is not health. This is what a stale enabled gauge cannot say for
+      # itself: once the scrape is gone the gauge is gone too, so absence has to be read from `up`.
+      - alert: JevTargetDown
+        expr: up{job="gateway"} == 0
+        for: 5m
         labels:
           severity: warning
           component: routing
         annotations:
-          summary: "Jev is enabled but has produced no decisions for 15m"
-          description: "pointsman_jev_enabled reports the strategy wired, yet pointsman_jev_decisions_total is absent. Either no group names strategy: jev, no allowed tenant is sending traffic, or the scrape is not reaching the gateway. Absence is not evidence of health."
-          runbook: "docs/how-to/jev-routing.md#configure-deliberately"
+          summary: "Gateway target {{ $labels.instance }} is not being scraped"
+          description: "Prometheus cannot reach this gateway instance, so no Jev (or other) series from it is current. Absence of a series here is unobservability, not quiet operation. Check the target and network before reading any Jev panel for this instance."
+          runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+      # Instrumentation inconsistent UNDER KNOWN DEMAND: this instance recorded decisions whose
+      # reason implies the classifier was invoked (classified_*, no_task_match, or any classifier
+      # skip/refusal/failure/abstention) and yet counted no invocation. Demand is read from the
+      # decisions themselves, never inferred from enablement: an enabled instance that simply has
+      # no jev traffic is IDLE (a dashboard state), not broken.
+      - alert: JevInstrumentationInconsistent
+        expr: >
+          sum by (instance) (increase(pointsman_jev_decisions_total{reason!~"hint_.*|disabled|tenant_not_allowed|single_model|invalid_hint|tools_declared|assessment_failed|selection_error"}[10m])) > 0
+          unless on (instance) sum by (instance) (increase(pointsman_jev_invocations_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: routing
+        annotations:
+          summary: "Jev decisions without invocations on {{ $labels.instance }}"
+          description: "This instance recorded routing decisions that can only come from a classifier call, but counted no classifier invocation in the same window. Either the invocation counter is not being exported or the two series are being scraped differently. The decisions themselves are sound; their telemetry is not."
+          runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+  # jev-rules:end

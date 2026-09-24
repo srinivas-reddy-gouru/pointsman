@@ -37,6 +37,14 @@ export interface SimRequest {
   model: string;
   /** Header values the pretend request carries, keyed by header name. */
   headers: Record<string, string>;
+  /**
+   * Whether the pretend request's tenant has opted in to external classification. The page has no
+   * trusted tenant identity and the admin read projects only an allowlist COUNT, so this is unknown
+   * unless the reader says otherwise - and while it is unknown the walkthrough may not name a
+   * winner: the real strategy checks the allowlist BEFORE the hint, and a tenant outside it gets
+   * the first eligible model whatever the hint said.
+   */
+  tenantEligibility?: "allowed" | "denied" | "unknown";
 }
 
 export type StepStatus = "ok" | "warn" | "stop" | "unknown";
@@ -417,24 +425,55 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
     // hint, because a hint stands in for the call: the ranking then applies, inside the shortlist.
     const hint = taskHint(req.headers);
     const ranking = hint !== null && rankings !== null ? rankings[hint] : undefined;
-    if (hint !== null && ranking !== undefined) {
-      const ranked = ranking.map((m) => candidates.find((c) => c.model === m)).find((c) => c !== undefined);
-      const pick = ranked ?? candidates[0];
-      resolution.deterministicPick = `${pick.provider} / ${pick.model}`;
+    const eligibility = req.tenantEligibility ?? "unknown";
+    const first = candidates[0];
+    if (hint !== null && ranking !== undefined && eligibility === "denied") {
+      // The allowlist is checked BEFORE the hint: a tenant outside it gets the first eligible
+      // model, and the hint changes nothing. Knowable, so it is stated.
+      resolution.deterministicPick = `${first.provider} / ${first.model}`;
       steps.push({
         stage: 3, status: "ok",
         title: "Pick one of them",
-        outcome: ranked
-          ? `The X-Task-Type hint "${hint}" applies your ranking: ${pick.provider} / ${pick.model}.`
-          : `The X-Task-Type hint "${hint}" names nothing on this shortlist, so the first model takes it: ${pick.provider} / ${pick.model}.`,
-        because: `A valid hint stands in for the outside classifier, so no call is made. For a tenant that has opted in, the first model in your "${hint}" ranking that is also on the shortlist takes it; a hint cannot add a model the shortlist does not already allow.`,
-        detail: candidates.map((c) => ({
-          label: `${c.provider} / ${c.model}`,
-          picked: c === pick,
-          note: c === pick ? (ranked ? "first ranked model on the shortlist" : "first on the list")
-            : ranking.includes(c.model) ? "ranked lower for this task" : "not in this task's ranking",
-        })),
+        outcome: `This tenant has not opted in to Jev, so the hint is not applied and the first model takes it: ${first.provider} / ${first.model}.`,
+        because: `The "${strategy}" rule checks the tenant's opt-in before it reads any hint or calls anything. Outside the allowlist the group behaves like priority, and nothing is exported.`,
+        detail: candidates.map((c) => ({ label: `${c.provider} / ${c.model}`, picked: c === first, note: c === first ? "first on the list" : "not reached" })),
       });
+    } else if (hint !== null && ranking !== undefined) {
+      const ranked = ranking.map((m) => candidates.find((c) => c.model === m)).find((c) => c !== undefined);
+      const pick = ranked ?? first;
+      if (eligibility === "allowed") {
+        // Both facts known (opted in, valid hint): the pick is deterministic and no call is made.
+        resolution.deterministicPick = `${pick.provider} / ${pick.model}`;
+        steps.push({
+          stage: 3, status: "ok",
+          title: "Pick one of them",
+          outcome: ranked
+            ? `The X-Task-Type hint "${hint}" applies your ranking: ${pick.provider} / ${pick.model}.`
+            : `The X-Task-Type hint "${hint}" names nothing on this shortlist, so the first model takes it: ${pick.provider} / ${pick.model}.`,
+          because: `A valid hint stands in for the outside classifier, so no call is made. The first model in your "${hint}" ranking that is also on the shortlist takes it; a hint cannot add a model the shortlist does not already allow.`,
+          detail: candidates.map((c) => ({
+            label: `${c.provider} / ${c.model}`,
+            picked: c === pick,
+            note: c === pick ? (ranked ? "first ranked model on the shortlist" : "first on the list")
+              : ranking.includes(c.model) ? "ranked lower for this task" : "not in this task's ranking",
+          })),
+        });
+      } else {
+        // Eligibility unknown: a CONDITIONAL preview, never a winner. The real strategy reads the
+        // allowlist first, and this page cannot see who the tenant is.
+        steps.push({
+          stage: 3, status: "unknown",
+          title: "Pick one of them",
+          outcome: ranked && ranked !== first
+            ? `If this tenant has opted in to Jev, your "${hint}" ranking picks ${ranked.provider} / ${ranked.model}; if not, the first model takes it: ${first.provider} / ${first.model}.`
+            : `Either way the first model takes it: ${first.provider} / ${first.model}${ranked ? " - it is also the top of your \"" + hint + "\" ranking on this shortlist" : " - your \"" + hint + "\" ranking names nothing on this shortlist"}.`,
+          because: `A valid hint stands in for the outside classifier, so no call is made - but the "${strategy}" rule checks the tenant's opt-in before it reads the hint, and this page does not know who the tenant is (the settings show only how many tenants opted in). Say whether the tenant opted in to settle it.`,
+          detail: candidates.map((c) => ({
+            label: `${c.provider} / ${c.model}`,
+            note: c === ranked && c !== first ? "if the tenant opted in" : c === first ? (ranked === first ? "either way" : "if the tenant has not opted in") : ranking.includes(c.model) ? "ranked lower for this task" : "not in this task's ranking",
+          })),
+        });
+      }
     } else {
       steps.push({
         stage: 3, status: "unknown",

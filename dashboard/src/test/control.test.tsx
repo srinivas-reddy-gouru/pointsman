@@ -367,6 +367,38 @@ describe("the four pages", () => {
     expect(screen.getByText(/Sends the conversation to an outside classifier/i)).toBeInTheDocument();
   });
 
+  it("Routing: the tenant opt-in control appears only for an external-classifier group and settles the hint preview (review F4)", async () => {
+    fetchMock.mockImplementation((url: string) => url.includes("/admin/control/effective")
+      ? Promise.resolve(json(200, { ...EFFECTIVE, routing: [
+          ...EFFECTIVE.routing,
+          entry("pointsman.routing.strategy-availability", { jev: "registered", priority: "registered" }, "boot"),
+          entry("pointsman.jev.task-models", { code: ["claude-haiku-4-5", "gpt-4o-mini"] }, "boot"),
+          entry("pointsman.routing.groups.jev-chat", {
+            strategy: "jev", downgrade_to: null, when: "#headers['X-Task-Type'] == 'code'", description: null, learned_weights: false,
+            candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 },
+                         { provider: "anthropic", model: "claude-haiku-4-5", weight: 1 }],
+          }, "boot")] }))
+      : Promise.resolve(json(200, [])));
+    flow();
+    await screen.findByTestId("routing-primer");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "jev-chat");
+    await userEvent.click(screen.getByTestId("sim-header-X-Task-Type"));
+    // unknown by default: a conditional sentence, no winner
+    expect(screen.getByText(/If this tenant has opted in to Jev/i)).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByTestId("sim-tenant-eligibility"), "allowed");
+    expect(screen.getByText(/applies your ranking: anthropic \/ claude-haiku-4-5/i)).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByTestId("sim-tenant-eligibility"), "denied");
+    expect(screen.getByText(/has not opted in to Jev, so the hint is not applied/i)).toBeInTheDocument();
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls.every((u) => u.includes("/admin/control/effective"))).toBe(true);
+  });
+
+  it("Routing: the tenant opt-in control is absent when no group asks an outside classifier", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    expect(screen.queryByTestId("sim-tenant-eligibility")).toBeNull();
+  });
+
   it("Routing: inspecting a jev group reads the configuration and nothing else - no classifier is called", async () => {
     fetchMock.mockImplementation((url: string) => url.includes("/admin/control/effective")
       ? Promise.resolve(json(200, { ...EFFECTIVE, routing: [

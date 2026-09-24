@@ -14,8 +14,9 @@ import {
   WHAT_IS_ROUTING, type StrategyDoc,
 } from "@/pages/control/routingCopy";
 import {
-  parseGroups, probeableHeaders, simulate, type SimStep,
+  parseGroups, probeableHeaders, simulate, type SimRequest, type SimStep,
 } from "@/pages/control/routeSim";
+import { EXTERNAL_STRATEGIES } from "@/pages/control/strategyCatalog";
 import { RouteFlow } from "@/pages/control/RouteFlow";
 
 /**
@@ -167,6 +168,11 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
   const [on, setOn] = useState<Record<string, boolean>>({});
   const [ran, setRan] = useState(false);
   const [selected, setSelected] = useState(1);
+  // Only meaningful when a group asks an outside classifier: the real strategy checks the tenant's
+  // opt-in before any hint, and this page cannot see who the tenant is. Unknown by default, so the
+  // walkthrough previews conditionally instead of naming a winner it cannot know.
+  const usesExternal = useMemo(() => groups.some((g) => g.value.strategy != null && EXTERNAL_STRATEGIES.has(g.value.strategy)), [groups]);
+  const [eligibility, setEligibility] = useState<NonNullable<SimRequest["tenantEligibility"]>>("unknown");
 
   const headers = useMemo(
     () => Object.fromEntries(probes.filter((p) => on[`${p.header}=${p.equals}`])
@@ -177,9 +183,9 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
   // expression in there cannot be checked statically, and the array had also lost `req`.
   const headerKey = JSON.stringify(headers);
   const result = useMemo(
-    () => simulate(entries, { model, headers }),
+    () => simulate(entries, { model, headers, tenantEligibility: eligibility }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- headerKey stands in for headers
-    [entries, model, headerKey]);
+    [entries, model, headerKey, eligibility]);
 
   return (
     <section data-testid="routing-walkthrough"
@@ -222,6 +228,21 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
             </optgroup>
           </select>
         </label>
+
+        {usesExternal && (
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-ink-faint">
+              tenant opted in to Jev?
+            </span>
+            <select value={eligibility} data-testid="sim-tenant-eligibility"
+              onChange={(e) => { setEligibility(e.target.value as NonNullable<SimRequest["tenantEligibility"]>); setRan(true); setSelected(1); }}
+              className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+              <option value="unknown">not known here</option>
+              <option value="allowed">yes - on the allowlist</option>
+              <option value="denied">no - not opted in</option>
+            </select>
+          </label>
+        )}
 
         {probes.length > 0 && (
           <div className="flex flex-col gap-1">

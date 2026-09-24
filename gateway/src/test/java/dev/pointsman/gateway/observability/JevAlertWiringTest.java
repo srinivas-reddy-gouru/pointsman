@@ -1,6 +1,5 @@
 package dev.pointsman.gateway.observability;
 
-import dev.pointsman.gateway.routing.jev.JevAlertCriteria;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -11,10 +10,12 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The Jev alarm WIRING proof, in the shape of {@link InvariantAlertWiringTest}: the committed rules
- * and the provisioned dashboard reference the Prometheus names the code actually emits, and the
- * rule literals are the numbers {@link JevAlertCriteria#SHIPPED} declares. No infrastructure is
- * booted; the files are read as text.
+ * The Jev alarm WIRING proof, in the shape of {@link InvariantAlertWiringTest}: the rendered rules
+ * and the provisioned dashboard reference the Prometheus names the code actually emits, every rule
+ * is evaluated per instance, and Prometheus loads the file. The NUMBERS are not asserted here: they
+ * live in {@code docker/grafana/alert-policy.env}, the rendering is pinned by
+ * {@code JevAlertRulesRenderedTest}, and what the expressions DO is proven by promtool's unit tests
+ * ({@code docker/grafana/alert-rules.test.yml}, run by {@code scripts/alert-rules-test.sh}).
  */
 class JevAlertWiringTest {
 
@@ -36,21 +37,17 @@ class JevAlertWiringTest {
     }
 
     @Test
-    void theThreeAlertsTargetTheEmittedSeriesWithTheDeclaredNumbers() throws IOException {
+    void theRulesTargetTheEmittedSeriesPerInstanceAndNeverCountAbstentionsOrHints() throws IOException {
         String rules = Files.readString(repoFile("docker/grafana/alert-rules.yml"));
-        JevAlertCriteria c = JevAlertCriteria.SHIPPED;
         assertThat(rules).contains("name: jev-classifier");
-        assertThat(rules).contains("alert: JevDependencyFailing", "alert: JevAdmissionRefusing", "alert: JevTelemetryMissing");
+        assertThat(rules).contains("alert: JevDependencyFailing", "alert: JevAdmissionRefusing",
+                "alert: JevTargetDown", "alert: JevInstrumentationInconsistent");
         assertThat(rules).contains("pointsman_jev_invocations_total{outcome=\"failed\"}");
         assertThat(rules).contains("pointsman_jev_invocations_total{outcome=\"refused\"}");
-        assertThat(rules).contains("pointsman_jev_calls_total[" + c.windowLabel() + "]");
-        assertThat(rules).contains("pointsman_jev_invocations_total[" + c.windowLabel() + "]");
-        assertThat(rules).contains(">= " + c.minimumAttempts());
-        assertThat(rules).contains("> " + c.failedRatio());
-        assertThat(rules).contains("> " + c.refusedRatio());
-        assertThat(rules).contains("absent(pointsman_jev_decisions_total)");
-        assertThat(rules).contains("max(pointsman_jev_enabled) == 1");
-        assertThat(rules).contains("for: " + c.telemetryAbsentLabel());
+        assertThat(rules).contains("pointsman_jev_calls_total[", "up{job=\"gateway\"} == 0");
+        // per instance, or a healthy replica dilutes a broken one (review F1)
+        assertThat(rules).contains("sum by (instance)", "and on (instance)", "unless on (instance)");
+        assertThat(rules).doesNotContain("and on() ", "absent(");
         // the numerators are failures and refusals ONLY - never abstentions, skips or hints
         assertThat(rules).doesNotContain("outcome=\"abstained\"", "outcome=\"skipped\"", "reason=\"hint\"");
         assertThat(Files.readString(repoFile("docker/grafana/prometheus.yml"))).contains("rule_files").contains("alert-rules.yml");
@@ -58,12 +55,13 @@ class JevAlertWiringTest {
 
     @Test
     void theProvisionedDashboardChartsEverySeriesTheStrategyEmits() throws IOException {
-        String dashboard = Files.readString(repoFile("docker/grafana/provisioning/dashboards/jev-dashboard.json"));
+        String dashboard = Files.readString(
+                repoFile("docker/grafana/provisioning/dashboards/jev-dashboard.json"));
         for (String series : SERIES) {
             assertThat(dashboard).as(series).contains(series);
         }
         // the population split the how-to promises: invocations by outcome, decisions by reason,
-        // and whether a decision moved off the first candidate
-        assertThat(dashboard).contains("by (outcome)", "by (reason)", "by (effect)");
+        // whether a decision moved off the first candidate, and the idle state kept apart from health
+        assertThat(dashboard).contains("by (outcome)", "by (reason)", "by (effect)", "Idle");
     }
 }

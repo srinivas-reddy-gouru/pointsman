@@ -170,5 +170,6 @@ export function diffProbes(entries: ConfigEntry[], draft: Draft, probes: SimRequ
 export function probeLabel(p: SimRequest): string {
   const headers = Object.entries(p.headers).map(([k, v]) => `${k}: ${v}`).join(", ");
   const model = p.model === "" ? "(no model named)" : p.model;
-  return headers ? `${model} + ${headers}` : model;
+  const who = p.tenantEligibility === "allowed" ? " (tenant opted in)" : p.tenantEligibility === "denied" ? " (tenant not opted in)" : "";
+  return (headers ? `${model} + ${headers}` : model) + who;
 }

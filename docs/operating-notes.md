@@ -439,7 +439,9 @@ account's limits across replicas yourself.
 Watch `pointsman_jev_invocations_total{outcome=...}` (one count per classifier entry:
 classified, abstained, skipped, refused, failed) beside `pointsman_jev_decisions_total`
 (one per routing decision, and larger, because a request's assessment serves every tier), and
-the three `jev-classifier` alert rules. Every Jev outcome falls back to the first eligible
-candidate, so none of them is a request failure - they say the feature is not doing its job,
-which is a different page from "requests are failing". Setup, bounds, the metric vocabulary
+the `jev-classifier` alert rules (per instance; rendered from `docker/grafana/alert-policy.env`).
+A successful classification or hint can select a later-ranked candidate; every skip, refusal,
+dependency failure or abstention falls back to the first eligible candidate, so none of those is
+a request failure - the alerts say the feature is not doing its job, which is a different page
+from "requests are failing". Setup, bounds, the metric vocabulary
 and the evaluation to run before trusting a ranking: [docs/how-to/jev-routing.md](how-to/jev-routing.md).

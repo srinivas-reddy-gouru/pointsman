@@ -1,0 +1,157 @@
+# promtool unit tests for the Jev alert group (scripts/alert-rules-test.sh runs them in the
+# prom/prometheus image). These evaluate the REAL expressions - label matching, `for` behaviour,
+# counter resets, staleness - which a string assertion over the YAML cannot. Series are per
+# instance because the rules are per instance: the whole point of the pair of replicas below is
+# that a healthy one must not hide a broken one.
+rule_files:
+  - alert-rules.yml
+evaluation_interval: 15s
+
+tests:
+  # 1. No traffic at all: an enabled, scraped, idle instance fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevDependencyFailing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevAdmissionRefusing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevTargetDown, exp_alerts: [] }
+
+  # 2. Hints only: decisions climb with hint_* reasons, no invocation ever happens. Quiet - a hint
+  #    is not demand for the classifier and not a failure.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="hint_code"}'
+        values: '0+5x40'
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="tenant_not_allowed"}'
+        values: '0+2x40'
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevDependencyFailing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevAdmissionRefusing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+
+  # 3. One healthy replica (a: 100 calls/min, no failures) beside one broken replica (b: every call
+  #    fails, 3/min so ~30 in the window). Fleet-summed this was under 3% and silent; per instance,
+  #    b fires and a does not.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_calls_total{instance="a",job="gateway"}'
+        values: '0+100x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="classified",reason="classified"}'
+        values: '0+100x40'
+      - series: 'pointsman_jev_calls_total{instance="b",job="gateway"}'
+        values: '0+3x40'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="failed",reason="timeout"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JevDependencyFailing
+        exp_alerts:
+          - exp_labels: { alertname: JevDependencyFailing, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev classifier failing on b"
+              description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+      - { eval_time: 20m, alertname: JevAdmissionRefusing, exp_alerts: [] }
+      - { eval_time: 20m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+
+  # 4. Admission exhaustion on one replica only: b refuses everything it is asked; a classifies.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="classified",reason="classified"}'
+        values: '0+50x40'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="refused",reason="call_limit"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JevAdmissionRefusing
+        exp_alerts:
+          - exp_labels: { alertname: JevAdmissionRefusing, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev admission refusing most classifications on b"
+              description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+      - { eval_time: 20m, alertname: JevDependencyFailing, exp_alerts: [] }
+
+  # 5. Below the volume floor a total failure stays a dashboard signal, not a page: 1 call/min is
+  #    ~10 in the window, under the 20-event minimum.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_calls_total{instance="a",job="gateway"}'
+        values: '0+1x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="failed",reason="connect_failed"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevDependencyFailing, exp_alerts: [] }
+
+  # 6. Missing instrumentation under known demand: b records classified decisions but no invocation;
+  #    a records both. Only b fires, and only after the `for` period.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="classified_code"}'
+        values: '0+2x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="classified",reason="classified"}'
+        values: '0+2x40'
+      - series: 'pointsman_jev_decisions_total{instance="b",job="gateway",reason="classified_code"}'
+        values: '0+2x40'
+    alert_rule_test:
+      - { eval_time: 5m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+      - eval_time: 25m
+        alertname: JevInstrumentationInconsistent
+        exp_alerts:
+          - exp_labels: { alertname: JevInstrumentationInconsistent, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev decisions without invocations on b"
+              description: "This instance recorded routing decisions that can only come from a classifier call, but counted no classifier invocation in the same window. Either the invocation counter is not being exported or the two series are being scraped differently. The decisions themselves are sound; their telemetry is not."
+              runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+  # 7. Scrape loss: the target goes down at 10m. Its enabled gauge goes stale with it, so only `up`
+  #    can say so - JevTargetDown fires for that instance; the other instance stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="b",job="gateway"}'
+        values: '1x40'
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x10 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+    alert_rule_test:
+      - { eval_time: 12m, alertname: JevTargetDown, exp_alerts: [] }
+      - eval_time: 20m
+        alertname: JevTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: JevTargetDown, instance: a, job: gateway, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Gateway target a is not being scraped"
+              description: "Prometheus cannot reach this gateway instance, so no Jev (or other) series from it is current. Absence of a series here is unobservability, not quiet operation. Check the target and network before reading any Jev panel for this instance."
+              runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+  # 8. Counter reset and recovery: b fails every call for 12 minutes (with a process restart
+  #    resetting both counters at 8m), then answers healthily. The alert fires while the failures
+  #    are in the window and CLEARS once they fall out of it.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_calls_total{instance="b",job="gateway"}'
+        values: '0+3x8 0+3x4 12+3x28'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="failed",reason="upstream_error"}'
+        values: '0+3x8 0+3x4 12x28'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="classified",reason="classified"}'
+        values: '0x12 0+3x28'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JevDependencyFailing
+        exp_alerts:
+          - exp_labels: { alertname: JevDependencyFailing, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev classifier failing on b"
+              description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+      - { eval_time: 35m, alertname: JevDependencyFailing, exp_alerts: [] }

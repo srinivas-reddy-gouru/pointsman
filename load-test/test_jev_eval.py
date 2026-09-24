@@ -68,6 +68,8 @@ class FakeRunTest(unittest.TestCase):
         self.assertEqual(0, r['calls']['hint_arm_classifier_calls'])
         self.assertIsNone(r['classification_cost']['usd'])
         self.assertIn('NONE', r['claim'])
+        self.assertTrue(any('Java routing implementation' in l for l in r['limits']))
+        self.assertTrue(any('priority only' in l for l in r['limits']))
 
     def test_deterministic_for_a_seed_and_different_across_seeds(self):
         a = Files(runnable_spec()).run('--seed', '7')[1]; b = Files(runnable_spec()).run('--seed', '7')[1]

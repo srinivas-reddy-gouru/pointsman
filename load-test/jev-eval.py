@@ -214,6 +214,7 @@ def main(argv=None):
         "evidence_class": "synthetic-fake-transport",
         "synthetic": True,
         "claim": "NONE. Fake deterministic classifier; no model quality, cost saving or live qualification is shown.",
+        "limits": spec.get("limits", []),
         "mode": args.mode,
         "seed": args.seed,
         "spec_version": spec["spec_version"],

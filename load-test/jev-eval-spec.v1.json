@@ -36,6 +36,12 @@
     "cost_usd_per_arm", "latency_ms_per_arm", "classification_input_tokens", "unknown_usage_calls", "uncertain_charges"
   ],
   "uncertainty": { "method": "wilson-95", "note": "interval on per-arm success proportion; no bootstrap in the fake runner" },
+  "limits": [
+    "does not call the gateway's Java routing implementation; the ranking rule is re-implemented in Python (pick())",
+    "the baseline arm is first-candidate priority only, not every deployed routing strategy",
+    "downstream answer quality, cost and latency are read from the case file's outcomes, not measured; in fake mode those outcomes are synthetic",
+    "the fake classifier is a seeded hash, not a model; its confusion and abstention say nothing about Jev"
+  ],
   "live_mode": {
     "implemented": false,
     "required_controls": [

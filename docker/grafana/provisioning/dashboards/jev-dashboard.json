@@ -8,7 +8,7 @@
       "id": 1,
       "type": "stat",
       "title": "Jev strategy wired",
-      "description": "max(pointsman_jev_enabled): 1 while the strategy bean exists (pointsman.jev.enabled=true). 0 or no data = the feature is off. Off is quiet; ON with no decisions is the JevTelemetryMissing alert.",
+      "description": "max by (instance) (pointsman_jev_enabled): 1 while the strategy bean exists on that instance (pointsman.jev.enabled=true). 0 or no data = the feature is off there, OR the instance is not being scraped - see the 'Idle' panel and the JevTargetDown alert; absence is never read as health.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -57,7 +57,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(pointsman_jev_enabled)"
+          "expr": "max by (instance) (pointsman_jev_enabled)",
+          "legendFormat": "{{instance}}"
         }
       ]
     },
@@ -365,8 +366,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(pointsman_jev_duration_seconds_sum[5m])) / clamp_min(sum(rate(pointsman_jev_duration_seconds_count[5m])), 1e-9)",
-          "legendFormat": "mean"
+          "expr": "sum by (instance) (rate(pointsman_jev_duration_seconds_sum[5m])) / clamp_min(sum by (instance) (rate(pointsman_jev_duration_seconds_count[5m])), 1e-9)",
+          "legendFormat": "mean {{instance}}"
         },
         {
           "refId": "B",
@@ -374,8 +375,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(pointsman_jev_duration_seconds_max)",
-          "legendFormat": "max"
+          "expr": "max by (instance) (pointsman_jev_duration_seconds_max)",
+          "legendFormat": "max {{instance}}"
         }
       ]
     },
@@ -521,6 +522,43 @@
           "expr": "sum(pointsman_jev_usage_unverified_total)"
         }
       ]
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Idle: enabled instances with no Jev decisions in the last hour",
+      "description": "pointsman_jev_enabled == 1 unless on (instance) increase(pointsman_jev_decisions_total[1h]) > 0. IDLE is a state, not an alert: an enabled instance with no jev group receiving traffic is expected to look like this. It is kept apart from dependency health on purpose - the old 'no decisions for 15m' alert paged for exactly this. An instance that is DOWN is not listed here (its gauge is stale); JevTargetDown covers it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "format": "table",
+          "instant": true,
+          "expr": "pointsman_jev_enabled == 1 unless on (instance) (sum by (instance) (increase(pointsman_jev_decisions_total[1h])) > 0)"
+        }
+      ]
     }
   ],
   "refresh": "30s",
@@ -539,5 +577,5 @@
   },
   "title": "Pointsman \u2014 Jev task routing",
   "uid": "pointsman-jev",
-  "version": 1
+  "version": 2
 }

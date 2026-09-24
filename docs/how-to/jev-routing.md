@@ -188,33 +188,24 @@ violated the pinned contract) and `transport_failed` (an unclassified transport 
 `timeout` now also covers the HTTP client's own deadline, which previously surfaced as
 `invalid_or_failed_response` because it arrived wrapped; and a request that declares tools now
 reports `tools_declared` instead of `no_context`. Dashboards keyed on the old labels must
-follow. The Grafana board `Pointsman - Jev task routing` and the `jev-classifier` alert group
-(`JevDependencyFailing`, `JevAdmissionRefusing`, `JevTelemetryMissing`) are provisioned from
-`docker/grafana/`; their windows, volumes and ratios are declared once in `JevAlertCriteria`
-and the wiring test refuses a mismatch. An intentional skip, a valid abstention or a hint is
-never in an alert's numerator.
+follow. The Grafana board `Pointsman - Jev task routing` is provisioned from `docker/grafana/`.
 
-## Acceptance before enabling for launch traffic
-
-The mocked protocol/fault tests and full estates must pass first. Then use a
-separately approved, bounded evaluation with credentials and non-sensitive prompts:
-
-- Human-labeled held-out tasks, including ordinary writing versus code, mixed
-  intent, multilingual input, misleading instructions, long and unsupported input.
-- Compare current routing, explicit task hints and Jev using the same available
-  models. Measure classification confusion/abstention AND final response quality.
-- Report downstream model cost plus classification cost and unknown usage;
-  measure p50/p95/p99 added latency from the actual deployment region.
-- Check load, 429s, deadlines, loss of the classifier and fallback quality. Defaults
-  permit only 10 attempts/second on average per replica; they do not classify every
-  request of a 50 RPS or 200 RPS gateway workload.
-- Calibrate confidence and task rankings on development data, freeze them, then
-  evaluate held-out data. Only publish savings and quality supported by those runs.
-
-Keep the existing resource qualification candidate separate until this branch is
-verified. The one-second pressure collector, workload timing receipt, live driver
-integration, sufficient reclaim observations, 24-hour qualification and remaining
-recovery/failure gates are separate outstanding work; adding Jev closes none of them.
+**Alerts.** The `jev-classifier` group in `docker/grafana/alert-rules.yml` is RENDERED from
+`docker/grafana/alert-policy.env` by `scripts/render-alert-rules.sh` - the window, the minimum
+event volume, the two ratios and the `for` durations live in that one file, edited at deployment
+time and never in Java; `JevAlertRulesRenderedTest` refuses a committed block that was not
+rendered from the committed policy. Every rule is evaluated **per instance**, so one healthy
+replica cannot dilute another replica's total failure and one replica's decision series cannot
+hide missing telemetry elsewhere. The four rules keep four situations apart: `JevDependencyFailing`
+(this instance's admitted attempts mostly failing), `JevAdmissionRefusing` (this instance's own
+bounds refusing most of what asked), `JevTargetDown` (the gateway target is not being scraped, so
+every series from it is unobservable - not quiet), and `JevInstrumentationInconsistent` (decisions
+whose reason can only come from a classifier call, with no invocation counted). An enabled instance
+with no jev traffic is *idle*, a dashboard state, not an alert. An intentional skip, a valid
+abstention or a hint is never in an alert's numerator. What the expressions actually do - label
+matching, `for`, counter resets, staleness, a healthy replica beside a broken one - is proven by
+promtool unit tests in `docker/grafana/alert-rules.test.yml` (`scripts/alert-rules-test.sh`, which
+runs promtool from the pinned Prometheus image).
 
 ## Offline evaluation assets (fake transport only)
 
@@ -224,7 +215,10 @@ dev/held-out corpus with task and risk strata, reporting confusion, coverage and
 per-arm task success with Wilson intervals, cost and latency, and unknown-usage exposure. In
 this batch it runs **only** with a fake, deterministic classifier: every output is marked
 `synthetic` and `evidence_class: synthetic-fake-transport`, and nothing in it is evidence of
-model quality, cost savings or live qualification. A live mode is specified in the spec
+model quality, cost savings or live qualification. Its limits are stated in the output as well:
+it does not call the gateway's Java routing implementation (it re-implements the ranking rule in
+Python), its baseline arm is first-candidate `priority` and not every deployed strategy, and
+downstream answer quality is read from the case file's synthetic outcomes, not measured. A live mode is specified in the spec
 (`live_mode.required_controls`: an operator-supplied credential reference, a maximum number
 of calls, a maximum input-token budget, a maximum spend, stop on exhaustion, and an explicit
 unknown-charge exposure report) and **refuses to run** until implemented and separately

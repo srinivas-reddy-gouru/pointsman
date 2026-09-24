@@ -222,9 +222,25 @@ describe("external classification (jev): honest and offline", () => {
     expect(stage3.detail?.some((d) => d.picked)).toBeFalsy();
   });
 
-  it("a valid X-Task-Type hint applies the ranking inside the shortlist, still without a call", () => {
-    const r = simulate([...BASE, availability("registered"), rankings, group("g", { strategy: "jev" })],
-      req("g", { "X-Task-Type": "code" }));
+  const jevEntries = [...BASE, availability("registered"), rankings, group("g", { strategy: "jev" })];
+  const hinted = (tenantEligibility?: "allowed" | "denied" | "unknown") =>
+    ({ model: "g", headers: { "X-Task-Type": "code" }, tenantEligibility });
+
+  it("a valid hint with UNKNOWN tenant eligibility is a conditional preview - never a winner (review F4)", () => {
+    // The real strategy checks the allowlist BEFORE the hint; this page cannot see the tenant.
+    for (const r of [simulate(jevEntries, hinted()), simulate(jevEntries, hinted("unknown"))]) {
+      const stage3 = r.steps.find((s) => s.stage === 3)!;
+      expect(r.resolution.deterministicPick).toBeNull();
+      expect(stage3.status).toBe("unknown");
+      expect(stage3.outcome).toMatch(/If this tenant has opted in.*claude-haiku-4-5.*if not, the first model takes it.*gpt-4o-mini/i);
+      expect(stage3.detail?.some((d) => d.picked)).toBeFalsy();
+      expect(stage3.detail?.find((d) => d.label.includes("claude"))?.note).toBe("if the tenant opted in");
+      expect(stage3.detail?.find((d) => d.label.includes("gpt-4o-mini"))?.note).toBe("if the tenant has not opted in");
+    }
+  });
+
+  it("with the tenant known to be ALLOWED, the hint applies the ranking inside the shortlist, still without a call", () => {
+    const r = simulate(jevEntries, hinted("allowed"));
     expect(r.resolution.deterministicPick).toBe("anthropic / claude-haiku-4-5");
     const stage3 = r.steps.find((s) => s.stage === 3)!;
     expect(stage3.status).toBe("ok");
@@ -232,12 +248,24 @@ describe("external classification (jev): honest and offline", () => {
     expect(stage3.detail?.find((d) => d.picked)?.label).toBe("anthropic / claude-haiku-4-5");
   });
 
+  it("with the tenant known to be DENIED, the hint is not applied and the first model takes it", () => {
+    const r = simulate(jevEntries, hinted("denied"));
+    expect(r.resolution.deterministicPick).toBe("openai / gpt-4o-mini");
+    const stage3 = r.steps.find((s) => s.stage === 3)!;
+    expect(stage3.status).toBe("ok");
+    expect(stage3.outcome).toMatch(/has not opted in.*first model takes it: openai \/ gpt-4o-mini/i);
+    expect(stage3.because).toMatch(/checks the tenant's opt-in before it reads any hint/i);
+  });
+
   it("a hint whose ranking names nothing on the shortlist falls to the first model - never to a model outside it", () => {
     const elsewhere = entry("pointsman.jev.task-models", { code: ["not-on-this-shortlist"] });
-    const r = simulate([...BASE, availability("registered"), elsewhere, group("g", { strategy: "jev" })],
-      req("g", { "x-task-type": "CODE" }));
-    expect(r.resolution.deterministicPick).toBe("openai / gpt-4o-mini");
-    expect(r.steps.find((s) => s.stage === 3)!.outcome).toMatch(/names nothing on this shortlist/i);
+    const entries = [...BASE, availability("registered"), elsewhere, group("g", { strategy: "jev" })];
+    const allowed = simulate(entries, { model: "g", headers: { "x-task-type": "CODE" }, tenantEligibility: "allowed" });
+    expect(allowed.resolution.deterministicPick).toBe("openai / gpt-4o-mini");
+    expect(allowed.steps.find((s) => s.stage === 3)!.outcome).toMatch(/names nothing on this shortlist/i);
+    const unknown = simulate(entries, { model: "g", headers: { "x-task-type": "CODE" } });
+    expect(unknown.resolution.deterministicPick).toBeNull();
+    expect(unknown.steps.find((s) => s.stage === 3)!.outcome).toMatch(/Either way the first model takes it/i);
   });
 
   it("a hint outside the vocabulary, or a task with no ranking, is not applied", () => {
