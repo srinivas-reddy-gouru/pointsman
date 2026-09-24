@@ -418,3 +418,28 @@ These defaults are a candidate operating policy, pending mixed-workload validati
 They do not guarantee admission under sustained overload. Keep the zero-unexpected-
 failure qualification gate for the declared supported workload; do not waive it
 merely because overload refusal is intentional.
+
+## Optional Jev task routing: data export and operator-paid overhead
+
+Off by default, and it stays off unless you set `POINTSMAN_JEV_ENABLED=true` *and* name the
+tenants, the credential and a task-to-model ranking - the gateway refuses to start with any of
+the three missing. Once on, every request from a tenant in `POINTSMAN_JEV_ALLOWED_TENANTS` that
+reaches a `strategy: jev` group without a valid `X-Task-Type` hint has its accepted
+conversation text - system and developer messages included - sent to the configured TypeSafe
+endpoint. Obtain those tenants' permission first; the export is the feature, not a side effect.
+Requests that declare tools, carry images or tool results, or exceed the input bounds are
+never exported (reason `tools_declared`, `unsupported_context`, `input_limit`).
+
+Classification calls are operator overhead. They never appear in any tenant's usage ledger or
+budget, and a call whose usage the provider did not report is counted under
+`pointsman_jev_usage_unverified_total`, never as free. The attempt, rate and concurrency
+bounds are per process: they reset on restart and multiply with replicas, so allocate the
+account's limits across replicas yourself.
+
+Watch `pointsman_jev_invocations_total{outcome=...}` (one count per classifier entry:
+classified, abstained, skipped, refused, failed) beside `pointsman_jev_decisions_total`
+(one per routing decision, and larger, because a request's assessment serves every tier), and
+the three `jev-classifier` alert rules. Every Jev outcome falls back to the first eligible
+candidate, so none of them is a request failure - they say the feature is not doing its job,
+which is a different page from "requests are failing". Setup, bounds, the metric vocabulary
+and the evaluation to run before trusting a ranking: [docs/how-to/jev-routing.md](how-to/jev-routing.md).

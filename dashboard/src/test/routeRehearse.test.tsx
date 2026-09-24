@@ -5,6 +5,7 @@ import {
   applyDraft, defaultProbes, diffProbes, isDraftEmpty, readingOf, rowSeverity,
 } from "@/pages/control/routeRehearse";
 import RehearseTab from "@/pages/control/RehearseTab";
+import { STRATEGY_NAMES } from "@/pages/control/strategyCatalog";
 import type { ConfigEntry, GroupValue } from "@/lib/control";
 
 /**
@@ -158,5 +159,56 @@ describe("the tab", () => {
     await userEvent.selectOptions(screen.getByTestId("rehearse-strategy"), "priority");
     const table = screen.getByRole("table");
     expect(within(table).getAllByText("priority-chat").length).toBeGreaterThan(0);
+  });
+});
+
+describe("the strategy dropdown is the catalog, and it never rewrites what was saved", () => {
+  const strategies = (entries: ConfigEntry[]) =>
+    entries.filter((e) => e.key.startsWith("pointsman.routing.groups."))
+      .map((e) => (e.value as GroupValue).strategy);
+
+  it("offers the default-rule option and every catalog name, jev and lints included", () => {
+    render(<RehearseTab entries={ENTRIES} />);
+    const options = [...(screen.getByTestId("rehearse-strategy") as HTMLSelectElement).options].map((o) => o.value);
+    expect(options).toEqual(["", ...STRATEGY_NAMES]);
+    expect(options).toContain("jev");
+    expect(options).toContain("lints");
+  });
+
+  it("a group on jev shows jev; a group with an unknown name shows THAT name, labelled, as its selection", async () => {
+    const entries = [group("ext", { strategy: "jev" }), group("odd", { strategy: "shiniest" }), ...ENTRIES.slice(3)];
+    render(<RehearseTab entries={entries} />);
+    expect((screen.getByTestId("rehearse-strategy") as HTMLSelectElement).value).toBe("jev");
+    await userEvent.selectOptions(screen.getByTestId("rehearse-group"), "odd");
+    const select = screen.getByTestId("rehearse-strategy") as HTMLSelectElement;
+    expect(select.value).toBe("shiniest");
+    expect(select.selectedOptions[0].textContent).toMatch(/shiniest \(not a rule Pointsman has\)/);
+  });
+
+  it("a group that names no rule shows the default-rule option, not the first rule in the list", () => {
+    render(<RehearseTab entries={[group("dflt", { strategy: null }), ...ENTRIES.slice(3)]} />);
+    const select = screen.getByTestId("rehearse-strategy") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(select.selectedOptions[0].textContent).toMatch(/the default rule/);
+  });
+
+  it("an unrelated edit (a weight) leaves jev, an unknown name and the default exactly as saved", async () => {
+    const entries = [group("ext", { strategy: "jev" }), group("odd", { strategy: "shiniest" }),
+      group("dflt", { strategy: null }), ...ENTRIES.slice(3)];
+    const drafted = applyDraft(entries, { ext: { weights: { 0: 9 } }, odd: { weights: { 1: 2 } }, dflt: { weights: { 0: 1 } } });
+    expect(strategies(drafted)).toEqual(["jev", "shiniest", null]);
+    // and through the tab: editing a weight of the jev group leaves the select on jev
+    render(<RehearseTab entries={entries} />);
+    const weight = screen.getAllByRole("spinbutton")[0];
+    await userEvent.clear(weight);
+    await userEvent.type(weight, "9");
+    expect((screen.getByTestId("rehearse-strategy") as HTMLSelectElement).value).toBe("jev");
+    expect(screen.queryByText(/was jev/)).toBeNull();
+  });
+
+  it("choosing the default-rule option is a change to null, not to an empty name", () => {
+    const drafted = applyDraft(ENTRIES, { "priority-chat": { strategy: null } });
+    expect((drafted.find((e) => e.key.endsWith("priority-chat"))!.value as GroupValue).strategy).toBeNull();
+    expect(isDraftEmpty({ g: { strategy: null } })).toBe(false);
   });
 });

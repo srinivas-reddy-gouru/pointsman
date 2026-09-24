@@ -22,6 +22,10 @@ a new live-provider run.
   deploys, A/B tests and gradual migrations, which are the same mechanism with different numbers.
 - [Turn on outcome learning](turn-on-outcome-learning.md) - the bandit strategy: decision ids,
   reporting how answers turned out, and reading the belief surface while it learns.
+- [Route by task with an external classifier](jev-routing.md) - the opt-in Jev strategy:
+  what it exports and to whom, the operator-paid bounds, the ranking it applies inside the
+  shortlist, the fallback on every abstention, and the offline evaluation to run before
+  trusting it.
 - [Write and enforce a guardrail](write-and-enforce-a-guardrail.md) - dry-run against sample
   text, watch in monitor mode, then enforce; including the misconfigurations made writing it.
 - [Tune the semantic cache](tune-the-semantic-cache.md) - the similarity threshold, the evidence

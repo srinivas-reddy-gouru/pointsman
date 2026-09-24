@@ -129,4 +129,12 @@ public class RoutingStrategyRegistry {
     public RoutingStrategy getDefault() {
         return defaultStrategy;
     }
+
+    /** The names with a bean behind them right now. A canonical name absent here is legal
+     *  config whose feature flag is off ({@code bandit}, {@code lints}, {@code jev}) - the
+     *  admin projection reports that distinction so the dashboard can say "switched off"
+     *  instead of "not a rule". */
+    public java.util.Set<String> registeredNames() {
+        return byName.keySet();
+    }
 }

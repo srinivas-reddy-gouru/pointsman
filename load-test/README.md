@@ -563,3 +563,21 @@ The initial observation diagnostic attributes service windows to admitted tick t
 and preserves actual start and HTTP latency separately. Its declared dispatch-lag
 bound is checked independently; classification by schedule does not excuse a late
 or dropped task. Existing reconciliation still joins all outcomes by request ID.
+
+## Jev offline evaluation (fake transport only)
+
+`jev-eval.py` is the versioned harness for comparing current routing, explicit `X-Task-Type`
+hints and Jev task classification on a labeled dev/held-out corpus - confusion, coverage and
+abstention, per-arm task success with Wilson intervals, cost, latency, unknown-usage exposure.
+Spec: `jev-eval-spec.v1.json`. Case shape: `jev-eval-cases.example.jsonl` (a synthetic shape
+example, not a corpus; cases carry labels and per-model outcomes, never conversation text).
+
+    python3 load-test/jev-eval.py --spec my-spec.json --cases my-cases.jsonl --out results/
+
+In this batch it runs ONLY with a deterministic fake classifier: every output is marked
+`synthetic` / `evidence_class: synthetic-fake-transport` and shows nothing about model quality,
+cost savings or live qualification. `--mode live` exits 2 without network access until the
+controls the spec lists exist (operator credential reference, max calls, max input tokens, max
+spend, stop on exhaustion, unknown-charge report) and a spend cap is approved. A spec whose
+dataset identity, license or provenance is blank refuses to run; held-out numbers are labeled
+invalid while `policy.frozen` is false. Tests: `python3 -m unittest load-test/test_jev_eval.py`.

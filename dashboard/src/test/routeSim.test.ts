@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "@/lib/control";
 import { probeableHeaders, parseGroups, simulate } from "@/pages/control/routeSim";
+import { STRATEGY_NAMES, TASK_TYPES } from "@/pages/control/strategyCatalog";
 
 /**
  * The routing walkthrough's engine.
@@ -203,5 +204,73 @@ describe("the header toggles are derived from the configuration, not hardcoded",
                      group("d", { when: "#headers['X-Priority'] == 'high'" })];
     expect(probeableHeaders(parseGroups(entries)))
       .toEqual([{ header: "X-Priority", equals: "high" }, { header: "X-Batch", equals: "true" }]);
+  });
+});
+
+describe("external classification (jev): honest and offline", () => {
+  // What the gateway reports as WIRED; the page never infers this from a name.
+  const availability = (jev: "registered" | "unregistered") =>
+    entry("pointsman.routing.strategy-availability", { priority: "registered", jev, lints: "unregistered" });
+  const rankings = entry("pointsman.jev.task-models", { code: ["claude-haiku-4-5", "gpt-4o-mini"] });
+
+  it("names the rule, makes no call and invents no winner", () => {
+    const result = simulate([...BASE, group("g", { strategy: "jev" })], req("g"));
+    const stage3 = result.steps.find((s) => s.stage === 3)!;
+    expect(stage3.status).toBe("unknown");
+    expect(stage3.because).toMatch(/makes no such call and does not guess the label/i);
+    expect(result.resolution.deterministicPick).toBeNull();
+    expect(stage3.detail?.some((d) => d.picked)).toBeFalsy();
+  });
+
+  it("a valid X-Task-Type hint applies the ranking inside the shortlist, still without a call", () => {
+    const r = simulate([...BASE, availability("registered"), rankings, group("g", { strategy: "jev" })],
+      req("g", { "X-Task-Type": "code" }));
+    expect(r.resolution.deterministicPick).toBe("anthropic / claude-haiku-4-5");
+    const stage3 = r.steps.find((s) => s.stage === 3)!;
+    expect(stage3.status).toBe("ok");
+    expect(stage3.because).toMatch(/cannot add a model the shortlist does not already allow/i);
+    expect(stage3.detail?.find((d) => d.picked)?.label).toBe("anthropic / claude-haiku-4-5");
+  });
+
+  it("a hint whose ranking names nothing on the shortlist falls to the first model - never to a model outside it", () => {
+    const elsewhere = entry("pointsman.jev.task-models", { code: ["not-on-this-shortlist"] });
+    const r = simulate([...BASE, availability("registered"), elsewhere, group("g", { strategy: "jev" })],
+      req("g", { "x-task-type": "CODE" }));
+    expect(r.resolution.deterministicPick).toBe("openai / gpt-4o-mini");
+    expect(r.steps.find((s) => s.stage === 3)!.outcome).toMatch(/names nothing on this shortlist/i);
+  });
+
+  it("a hint outside the vocabulary, or a task with no ranking, is not applied", () => {
+    for (const headers of [{ "X-Task-Type": "poetry" }, { "X-Task-Type": "chat" }]) {
+      const r = simulate([...BASE, availability("registered"), rankings, group("g", { strategy: "jev" })], req("g", headers));
+      expect(r.resolution.deterministicPick, JSON.stringify(headers)).toBeNull();
+      expect(r.steps.find((s) => s.stage === 3)!.status).toBe("unknown");
+    }
+  });
+
+  it("a known rule that is switched off says so, names the rule that decides, and is not called a typo", () => {
+    for (const s of ["jev", "lints"]) {
+      const result = simulate([...BASE, availability("unregistered"), group("g", { strategy: s })], req("g"));
+      const stage3 = result.steps.find((x) => x.stage === 3)!;
+      expect(stage3.status, s).toBe("warn");
+      expect(stage3.outcome, s).toMatch(/knows but has switched off/i);
+      expect(stage3.outcome, s).toMatch(/"weighted-random" decides/);
+      expect(stage3.because, s).not.toMatch(/not a rule Pointsman has/);
+      expect(result.resolution.strategy, s).toBe("weighted-random");
+    }
+  });
+
+  it("without an availability entry (an older gateway) a known rule is still described as itself", () => {
+    const stage3 = simulate([...BASE, group("g", { strategy: "lints" })], req("g")).steps.find((x) => x.stage === 3)!;
+    expect(stage3.status).toBe("unknown");
+    expect(stage3.because).toMatch(/learns from how past answers turned out/i);
+  });
+
+  it("every catalog name is a rule the walkthrough explains; only a name outside it takes the typo path", () => {
+    for (const s of STRATEGY_NAMES) {
+      const stage3 = simulate([...BASE, group("g", { strategy: s })], req("g")).steps.find((x) => x.stage === 3)!;
+      expect(stage3.outcome, s).not.toMatch(/not a rule Pointsman has/);
+    }
+    expect(TASK_TYPES.length).toBeGreaterThan(0);
   });
 });

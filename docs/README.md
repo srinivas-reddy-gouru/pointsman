@@ -39,7 +39,7 @@ Start with the task you want to complete. These pages describe the current gatew
 
 | Topic | Explanation |
 |---|---|
-| Routing | [Strategies](routing-strategies.md), [learning loop](explanation/how-the-router-learns.md), [bandit math](explanation/the-bandit.md) |
+| Routing | [Strategies](routing-strategies.md), [learning loop](explanation/how-the-router-learns.md), [bandit math](explanation/the-bandit.md), [task classification with Jev (opt-in)](how-to/jev-routing.md) |
 | Caching | [Semantic cache, context isolation and tradeoffs](semantic-cache.md) |
 | Identity | [Auth and tenancy](auth-and-tenancy.md) |
 | Governance | [Limits and budgets](gateway-controls.md), [guardrails](guardrails.md) |

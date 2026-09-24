@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import ControlRouting from "@/pages/control/Routing";
+import { STRATEGY_CATALOG } from "@/pages/control/strategyCatalog";
 import ControlGuardrails from "@/pages/control/Guardrails";
 import ControlBudgets from "@/pages/control/Budgets";
 import ControlCache from "@/pages/control/Cache";
@@ -347,8 +348,44 @@ describe("the four pages", () => {
     flow();
     await screen.findByTestId("routing-primer");
     expect(screen.getByText(/wins about seven times as often/i)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /see all 10 rules/i }));
+    // the count is DERIVED from the catalog - eleven today, and the button says whatever it is
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`see all ${STRATEGY_CATALOG.length} rules`, "i") }));
     expect(screen.getByText(/Learns which model gives better answers/i)).toBeInTheDocument();
+    expect(screen.getByText(/outside classifier that names the kind of work/i)).toBeInTheDocument();
+  });
+
+  it("Routing: a default rule the catalog knows (jev) is described - never called 'not a rule Pointsman has'", async () => {
+    fetchMock.mockImplementation((url: string) => url.includes("/admin/control/effective")
+      ? Promise.resolve(json(200, { ...EFFECTIVE, routing: [
+          entry("pointsman.routing.default-strategy", "jev", "refreshable", "yaml"),
+          entry("pointsman.routing.strategy-availability", { jev: "registered", priority: "registered" }, "boot"),
+          ...EFFECTIVE.routing.slice(1)] }))
+      : Promise.resolve(json(200, [])));
+    flow();
+    await screen.findByTestId("routing-primer");
+    expect(screen.queryByTestId("routing-unknown-strategy")).toBeNull();
+    expect(screen.getByText(/Sends the conversation to an outside classifier/i)).toBeInTheDocument();
+  });
+
+  it("Routing: inspecting a jev group reads the configuration and nothing else - no classifier is called", async () => {
+    fetchMock.mockImplementation((url: string) => url.includes("/admin/control/effective")
+      ? Promise.resolve(json(200, { ...EFFECTIVE, routing: [
+          ...EFFECTIVE.routing,
+          entry("pointsman.routing.groups.jev-chat", {
+            strategy: "jev", downgrade_to: null, when: null, description: null, learned_weights: false,
+            candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 },
+                         { provider: "anthropic", model: "claude-haiku-4-5", weight: 1 }],
+          }, "boot")] }))
+      : Promise.resolve(json(200, [])));
+    flow();
+    await screen.findByTestId("routing-primer");
+    await userEvent.click(await screen.findByRole("tab", { name: /try a change/i }));
+    await userEvent.selectOptions(screen.getByTestId("rehearse-group"), "jev-chat");
+    await userEvent.selectOptions(screen.getByTestId("rehearse-strategy"), "priority");
+    expect(screen.getByTestId("rehearse-summary")).toBeInTheDocument();
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every((u) => u.includes("/admin/control/effective"))).toBe(true);
   });
 
   it("Routing: the fallback ladder names its steps, not just a retry count", async () => {

@@ -24,59 +24,12 @@ export const WHAT_IS_ROUTING = {
     + "the same decision, made here.",
 };
 
-/** One routing strategy, in the words an operator needs rather than the algorithm's name. */
-export interface StrategyDoc {
-  name: string;
-  /** What it does, said to someone who does not know the algorithm. */
-  summary: string;
-  /** The situation it is the right answer to. */
-  useWhen: string;
-  kind: "fixed" | "chance" | "measured" | "learning";
-}
-
-export const STRATEGY_KIND_COPY: Record<StrategyDoc["kind"], string> = {
-  fixed: "Always makes the same choice. Predictable, and tells you nothing about the options you never tried.",
-  chance: "Rolls a dice. The spread is what later lets you compare the options fairly.",
-  measured: "Checks a number right now and picks on it. Reacts quickly; remembers nothing.",
-  learning: "Remembers how past answers turned out and picks accordingly.",
-};
-
 /**
- * The ten strategies the registry can resolve. An unknown or absent name falls back to the
- * configured default rather than failing, which is why the page shows the default prominently.
+ * The strategies, described. ONE catalog for the whole page - see strategyCatalog.ts for why it
+ * is not a list kept here. Re-exported under the names this module always had so nothing that
+ * imports the words from here needs to know where the words live.
  */
-export const STRATEGIES: StrategyDoc[] = [
-  { name: "priority", kind: "fixed",
-    summary: "Always uses the first model on the list. The others are spares.",
-    useWhen: "You have a clear favourite and want the rest held strictly in reserve." },
-  { name: "round-robin", kind: "fixed",
-    summary: "Takes each model in turn, over and over - first, second, third, back to first.",
-    useWhen: "The models are interchangeable and you want the work shared out evenly." },
-  { name: "weighted-random", kind: "chance",
-    summary: "Picks at random, but loaded: a model with weight 7 wins about seven times as often as one with weight 1.",
-    useWhen: "Splitting traffic on purpose - trying a new model on 10% of requests, for example. This is the usual default." },
-  { name: "random", kind: "chance",
-    summary: "Picks at random with no favourites at all.",
-    useWhen: "You want the work spread out and genuinely have no preference." },
-  { name: "cost-based", kind: "measured",
-    summary: "Always uses whichever model is cheapest, going by the price you recorded for it.",
-    useWhen: "Money matters more than anything else and the models are close enough in quality." },
-  { name: "latency-based", kind: "measured",
-    summary: "Uses whichever model has been answering fastest recently, with a little hysteresis so it does not flip-flop.",
-    useWhen: "Speed matters most and your providers get slower and faster through the day." },
-  { name: "least-busy", kind: "measured",
-    summary: "Uses whichever model has the fewest requests still waiting on it.",
-    useWhen: "You want traffic to drain away from something that has stalled, without being told to." },
-  { name: "rate-limit-aware", kind: "measured",
-    summary: "Uses whichever provider has the most quota left before it starts refusing you.",
-    useWhen: "You are close to your providers' limits and want to spend the headroom you actually have." },
-  { name: "bandit", kind: "learning",
-    summary: "Learns which model gives better answers for this kind of work, and gradually sends more traffic there - while still trying the others now and then so it notices if things change.",
-    useWhen: "You do not know which model is best and would rather find out from real results than guess." },
-  { name: "lints", kind: "learning",
-    summary: "Like bandit, but it can also learn that the best model DEPENDS on the request - long ones go one way, short ones another.",
-    useWhen: "You suspect the right answer genuinely differs request by request. Opt in per group." },
-];
+export { STRATEGY_CATALOG as STRATEGIES, STRATEGY_KIND_COPY, type StrategyDoc } from "@/pages/control/strategyCatalog";
 
 /** One rung of the fallback ladder, in the order it is walked. */
 export interface RungDoc { label: string; detail: string }

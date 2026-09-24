@@ -146,6 +146,29 @@ class ControlEffectiveApiTest {
                 .allMatch(e -> "live".equals(e.get("mutability")))).isTrue();
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("strategy availability names the switched-off rules, and a disabled Jev projects no versions, key or endpoint")
+    void strategyAvailabilityAndDisabledJevProjection() {
+        Map<String, Object> body = get("/admin/control/effective");
+        List<Map<String, Object>> routing = (List<Map<String, Object>>) body.get("routing");
+        Map<String, Object> availability = (Map<String, Object>) routing.stream()
+                .filter(x -> "pointsman.routing.strategy-availability".equals(x.get("key"))).findFirst().orElseThrow().get("value");
+        assertThat(availability.keySet()).containsExactlyInAnyOrderElementsOf(
+                dev.pointsman.gateway.routing.strategy.RoutingStrategies.canonicalNames());
+        assertThat(availability.get("priority")).isEqualTo("registered");
+        assertThat(availability.get("jev")).as("the test profile does not enable Jev").isEqualTo("unregistered");
+        Map<String, Object> enabled = routing.stream()
+                .filter(x -> "pointsman.jev.enabled".equals(x.get("key"))).findFirst().orElseThrow();
+        assertThat(enabled.get("value")).isEqualTo(false);
+        assertThat(enabled.get("mutability")).isEqualTo("boot");
+        // off = nothing else: no versions to read, and never a credential or endpoint under any state
+        assertThat(routing.stream().map(x -> (String) x.get("key"))
+                .filter(k -> k.startsWith("pointsman.jev.")).toList()).containsExactly("pointsman.jev.enabled");
+        assertThat(routing.stream().map(x -> (String) x.get("key")))
+                .noneMatch(k -> k.contains("api-key") || k.contains("apiKey") || k.contains("endpoint") || k.contains("allowed-tenants"));
+    }
+
     @Autowired List<dev.pointsman.gateway.guardrail.Guardrail> guardrailBeans;
 
     @Autowired org.springframework.context.ApplicationContext context;

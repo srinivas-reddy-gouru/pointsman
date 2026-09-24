@@ -1347,13 +1347,21 @@ public class ModelRouter {
             }
         }
         var strategy = strategyRegistry.get(group.strategyName());
-        boolean usesJev = "jev".equals(strategy.name());
-        // The first Jev question does not include tool definitions; avoid classifying partial context.
-        var classificationMessages = usesJev
-                && request.tools() != null && !request.tools().isEmpty() ? null : request.messages();
-        return strategy.select(RoutingContext.of(request.model(), currentTenant(), classificationMessages,
-                        MDC.get(TASK_TYPE), group.name(),
-                        usesJev && outcome != null ? outcome.jevMemo() : null), candidates);
+        // Classification eligibility is decided HERE, where the whole request is visible, and
+        // handed to the strategy as a settled memo rather than as a null in place of the messages.
+        // The task-v1 question carries no tool definitions, so a request that declares tools would
+        // be classified on a partial conversation: it is skipped with its own reason. The memo is
+        // request-owned (one remote call across every tier this request is decided for); with no
+        // capture to own it, a per-decision memo still keeps the skip explicit.
+        dev.pointsman.gateway.routing.jev.JevAssessment.Memo jevMemo = null;
+        if (dev.pointsman.gateway.routing.jev.JevStrategy.NAME.equals(strategy.name())) {
+            jevMemo = outcome != null ? outcome.jevMemo() : new dev.pointsman.gateway.routing.jev.JevAssessment.Memo();
+            if (request.tools() != null && !request.tools().isEmpty()) {
+                jevMemo.resolveSkip(dev.pointsman.gateway.routing.jev.JevReason.TOOLS_DECLARED);
+            }
+        }
+        return strategy.select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
+                        MDC.get(TASK_TYPE), group.name(), jevMemo), candidates);
     }
 
     /** The label a pinned decision carries. Not a registered strategy and deliberately not in the

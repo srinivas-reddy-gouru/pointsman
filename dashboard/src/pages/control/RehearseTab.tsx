@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import type { ConfigEntry, GroupValue } from "@/lib/control";
 import { parseGroups, probeableHeaders, type SimRequest } from "@/pages/control/routeSim";
 import {
-  applyDraft, defaultProbes, diffProbes, isDraftEmpty, probeLabel, rowSeverity, STRATEGIES,
+  applyDraft, defaultProbes, diffProbes, isDraftEmpty, probeLabel, rowSeverity, strategyOptions,
   type Draft,
 } from "@/pages/control/routeRehearse";
 
@@ -93,9 +93,9 @@ export default function RehearseTab({ entries }: { entries: ConfigEntry[] }) {
                   </span>
                   <select data-testid="rehearse-strategy"
                     value={draftedValue.strategy ?? ""}
-                    onChange={(e) => set({ strategy: e.target.value })}
+                    onChange={(e) => set({ strategy: e.target.value === "" ? null : e.target.value })}
                     className="mt-1 w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-                    {STRATEGIES.map((st) => <option key={st} value={st}>{st}</option>)}
+                    {strategyOptions(draftedValue.strategy).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 </label>
 

@@ -65,6 +65,13 @@ public final class RoutingStrategies {
             "lints",
             "jev");
 
+    /** The canonical names alone - what a bean is called, what the dashboard catalog must list
+     *  (pinned by {@code StrategyCatalogContractTest}) and what the admin availability projection
+     *  reports on. Aliases are yaml spellings and deliberately absent. */
+    public static Set<String> canonicalNames() {
+        return CANONICAL;
+    }
+
     /** Canonical names plus aliases - everything a group may legally be configured with. */
     public static Set<String> known() {
         Set<String> all = new LinkedHashSet<>(CANONICAL);

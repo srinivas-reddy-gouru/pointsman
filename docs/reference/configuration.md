@@ -721,6 +721,10 @@ Queued retired clients awaiting closure; saturation runs the close on the caller
 
 - `POINTSMAN_PROVIDERS_CLOSE_QUEUE_CAPACITY` - defaults to `100`.
 
+## Optional Jev task routing
+
+Off by default. Enabling it exports accepted conversation text - system and developer messages included - to the configured TypeSafe endpoint for the tenants listed in ALLOWED_TENANTS; obtain their permission first, the export is the feature. Classification calls are operator-paid overhead: never charged to any tenant's budget or usage ledger, and a call whose usage the provider did not report is counted as unverified, never as free. Attempt, rate and concurrency bounds are per PROCESS (reset on restart, multiply with replicas). Task-to-model rankings are YAML (pointsman.jev.task-models); there is no default. Timeout and confidence defaults are initial settings, not measured guarantees. Full setup: docs/how-to/jev-routing.md.
+
 - `POINTSMAN_JEV_ENABLED` - defaults to `false`.
 - `POINTSMAN_JEV_ENDPOINT` - defaults to `https://api.typesafe.ai/v1/systemone`.
 - `POINTSMAN_JEV_MODEL` - defaults to `jev-1.13.0`.

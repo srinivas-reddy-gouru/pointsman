@@ -6,9 +6,14 @@ routing policy. This is task-aware selection, not evidence that the selected
 model is optimal. It does not learn model quality, alter budget enforcement, or
 replace the existing bandit strategies.
 
-Implementation candidate: verification pending. Do not advertise production
-qualification or measured savings for this feature. It is disabled by default;
-no Jev client or strategy bean is created while disabled. No default group uses it.
+**Status: source-verified, not live-qualified.** The mocked protocol, transport, router,
+configuration, dashboard and alert checks and the full gateway estate pair cover this code;
+every change to the integration is gated on that estate before commit (`scripts/estate.sh`,
+with the expected inventory and its evidence notes in `scripts/estate-baseline.env`; the Jev
+commit `99895c89` records its own two estates there). Live Jev inference, classification
+quality, cost and latency: **NOT RUN**. Do not advertise production qualification or measured
+savings. It is disabled by default; no Jev client or strategy bean is created while disabled.
+No default group uses it.
 
 ## Request flow
 
@@ -45,10 +50,22 @@ The question vocabulary is `code`, `summarize`, `extract`, `reasoning`, `knowled
 initially to `jev-1.13.0`. A validated `X-Task-Type` hint avoids the external call.
 
 An accepted classification includes all supplied text messages, including system
-and developer messages. Oversized conversations are skipped, never truncated.
-Messages with images, tool calls/results or reasoning content are skipped. Requests
-with declared tools do not send a partial conversation for remote classification.
-An explicit task hint can still apply the mapping without a remote call.
+and developer messages. Oversized conversations are skipped, never truncated
+(`input_limit`). Messages with images, tool calls/results or reasoning content are
+skipped (`unsupported_context`); a conversation with no user turn is skipped
+(`no_context`). A request that declares tools is skipped with its own reason
+(`tools_declared`): the task-v1 question carries no tool definitions, so classifying
+the messages alone would read a partial conversation. The router decides that
+eligibility before the strategy runs and settles it on the request's memo, so no tier
+re-asks. An explicit, validated `X-Task-Type` hint still applies the ranking without a
+remote call, tools or not.
+
+**Deadline.** Each exchange is bounded by `TIMEOUT_MS` (connection, headers and body
+together) on the request thread, and a request makes at most one exchange however many
+tiers it is decided for. The gateway has no end-to-end request deadline for this to
+inherit - `LedgerBudgetOracle` documents the same fact for its own cooperative elapsed
+budget - so this is a bound per exchange, not an end-to-end guarantee; inventing one
+here would have been a gateway-wide timeout policy smuggled in under a feature flag.
 
 ## Configure deliberately
 
@@ -130,11 +147,52 @@ tier decisions. Separate requests are never memoized together. There is no share
 classification cache, distributed rate limit, shadow mode or model-quality learner
 in this first slice.
 
-Metrics: `pointsman.jev.calls`, `.duration`, `.input.tokens`, `.usage.unverified`,
-`.confidence`, and `.decisions{reason=...}`. Reason tags have a fixed vocabulary;
-no tenant, prompt or remote error string becomes a metric tag. Decision provenance
-carries the question version and selection/fallback reason. Model version is pinned
-in configuration. Classification confidence is not a bandit reward.
+## Metrics, reasons and what they count
+
+Two populations, deliberately not one:
+
+- `pointsman.jev.invocations{outcome,reason}` - one per entry to the classifier, whether
+  or not it reached the wire. `outcome` is one of `classified`, `abstained` (a valid answer
+  the policy declined: `unknown_task`, `low_confidence`), `skipped` (no call by shape or
+  policy: `no_context`, `unsupported_context`, `tools_declared`, `input_limit`,
+  `serialization`), `refused` (this process's bounds: `capacity`, `rate_limit`,
+  `call_limit`, `circuit_open`) or `failed` (the dependency: `timeout`, `connect_failed`,
+  `interrupted`, `upstream_rate_limit`, `upstream_overloaded`, `upstream_auth`,
+  `upstream_invalid_request`, `upstream_error`, `response_limit`, `invalid_usage`,
+  `bad_protocol`, `transport_failed`).
+- `pointsman.jev.decisions{reason}` - one per routing decision, so it can exceed
+  invocations: a request's memoised assessment serves every tier it is decided for, and the
+  strategy-only reasons (`disabled`, `tenant_not_allowed`, `single_model`, `invalid_hint`,
+  `no_task_match`, `selection_error`, `hint_<task>`, `classified_<task>`) appear only here.
+- `pointsman.jev.selection{effect}` - did the decision move? `ranked` when a task ranking
+  chose a candidate `priority` would not have; `first` for every fallback and for a ranking
+  whose top eligible model was already first. Read this to know whether the feature is doing
+  anything.
+- `pointsman.jev.calls` (admitted attempts), `.duration` (the whole exchange), `.input.tokens`
+  (provider-reported), `.usage.unverified` (attempts whose usage was not reported validly -
+  each may still have been charged), `.confidence` (every valid answer's, including those
+  below the threshold), and the gauge `pointsman.jev.enabled` (1 while the strategy bean is
+  wired, so an alert can tell enabled-and-silent from off).
+
+Every reason is a member of one closed vocabulary (`JevReason`); no tenant, prompt, request id
+or remote error string becomes a tag. Decision provenance carries the question version and
+the reason (`jev_task-v1_<reason>`); the structured decision event carries the pinned model
+version, the question version and the ranking digest (`pointsman.jev.ranking-version` on the
+admin effective-config read) so a decision can be read back to the policy it was made under.
+Classification confidence is a summary of a distribution, not a probability of being right,
+and never a bandit reward.
+
+**Migration from the first slice (2026-09-23).** Existing metric names are unchanged. Three
+labels changed meaning: `invalid_or_failed_response` split into `bad_protocol` (the body
+violated the pinned contract) and `transport_failed` (an unclassified transport error);
+`timeout` now also covers the HTTP client's own deadline, which previously surfaced as
+`invalid_or_failed_response` because it arrived wrapped; and a request that declares tools now
+reports `tools_declared` instead of `no_context`. Dashboards keyed on the old labels must
+follow. The Grafana board `Pointsman - Jev task routing` and the `jev-classifier` alert group
+(`JevDependencyFailing`, `JevAdmissionRefusing`, `JevTelemetryMissing`) are provisioned from
+`docker/grafana/`; their windows, volumes and ratios are declared once in `JevAlertCriteria`
+and the wiring test refuses a mismatch. An intentional skip, a valid abstention or a hint is
+never in an alert's numerator.
 
 ## Acceptance before enabling for launch traffic
 
@@ -157,6 +215,22 @@ Keep the existing resource qualification candidate separate until this branch is
 verified. The one-second pressure collector, workload timing receipt, live driver
 integration, sufficient reclaim observations, 24-hour qualification and remaining
 recovery/failure gates are separate outstanding work; adding Jev closes none of them.
+
+## Offline evaluation assets (fake transport only)
+
+`load-test/jev-eval.py` with `load-test/jev-eval-spec.v1.json` is the versioned harness for
+the comparison above: current routing versus explicit hints versus Jev, on a labeled
+dev/held-out corpus with task and risk strata, reporting confusion, coverage and abstention,
+per-arm task success with Wilson intervals, cost and latency, and unknown-usage exposure. In
+this batch it runs **only** with a fake, deterministic classifier: every output is marked
+`synthetic` and `evidence_class: synthetic-fake-transport`, and nothing in it is evidence of
+model quality, cost savings or live qualification. A live mode is specified in the spec
+(`live_mode.required_controls`: an operator-supplied credential reference, a maximum number
+of calls, a maximum input-token budget, a maximum spend, stop on exhaustion, and an explicit
+unknown-charge exposure report) and **refuses to run** until implemented and separately
+approved. The bundled `jev-eval-cases.example.jsonl` is a synthetic shape example, not a
+corpus; no private prompts are built or exported by the runner. The active sustained run and
+its evidence are unrelated to this feature and qualify nothing about it.
 
 ## Research basis
 

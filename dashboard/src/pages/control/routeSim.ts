@@ -1,4 +1,8 @@
 import type { ConfigEntry, GroupValue } from "@/lib/control";
+import {
+  EXTERNAL_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, availabilityFrom, strategyStatus,
+  taskHint, taskModelsFrom,
+} from "@/pages/control/strategyCatalog";
 
 /**
  * The routing walkthrough's engine: given the live configuration and a made-up request, work out
@@ -149,9 +153,11 @@ function evaluate(when: string | null, headers: Record<string, string>): Match {
   };
 }
 
-/** Strategies whose pick depends on live measurement, which a config walkthrough cannot have. */
-const MEASURED = new Set(["latency-based", "least-busy", "rate-limit-aware", "cost-based"]);
-const LEARNING = new Set(["bandit", "lints"]);
+// The strategy kinds come from the ONE catalog (strategyCatalog.ts); this file used to keep its
+// own "measured" and "learning" sets, which is how a wired strategy came to be called "not a rule".
+const MEASURED = MEASURED_STRATEGIES;
+const LEARNING = LEARNING_STRATEGIES;
+const EXTERNAL = EXTERNAL_STRATEGIES;
 
 /**
  * Walks the configuration for one pretend request.
@@ -177,6 +183,10 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
   const unknownRule = String(byKey.get("pointsman.resolution.unknown-model")?.value ?? "reject");
   const maxAttempts = Number(byKey.get("pointsman.fallback.max-attempts")?.value ?? 3);
   const tierUp = byKey.get("pointsman.fallback.allow-tier-up")?.value === true;
+  // What the gateway said is WIRED right now (absent on an older gateway), and the operator's
+  // task ranking when Jev is on. Both are read, never inferred.
+  const availability = availabilityFrom(entries);
+  const rankings = taskModelsFrom(entries);
 
   // The only model names this page can see are the ones groups mention. That is NOT the registry -
   // the registry lives under Connect and is not fetched here. So when there is nothing to check
@@ -327,6 +337,17 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
         ? "This group has a single model on its shortlist, so there is no choice to make."
         : "Choosing only happens when you asked for a group and it put more than one model on the shortlist.",
     });
+  } else if (strategyStatus(strategy, availability) === "unregistered") {
+    // Known to the vocabulary, no bean behind it: a feature switch is off. That is a different
+    // morning from a typo, and the sentence must say which. The default rule is what decides.
+    resolution.strategy = defaultStrategy;
+    steps.push({
+      stage: 3, status: "warn",
+      title: "Pick one of them",
+      outcome: `The group asks for "${strategy}", a rule Pointsman knows but has switched off, so the default rule "${defaultStrategy}" decides instead.`,
+      because: `"${strategy}" needs its feature switched on in the gateway's configuration - a restart, not a refresh. Until then the group degrades to the default rule rather than failing, so requests are still answered, just not by the rule written here.`,
+      detail: candidates.map((c) => ({ label: `${c.provider} / ${c.model}`, note: "in the running under the default rule" })),
+    });
   } else if (strategy === "weighted-random") {
     const total = candidates.reduce((s, c) => s + (c.weight ?? 1), 0);
     steps.push({
@@ -390,6 +411,39 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
       because: `The "${strategy}" rule learns from how past answers turned out. It usually picks its current favourite, and now and then tries another on purpose so it never stops noticing a model that has quietly got better or worse. What it believes right now is on Observe > Belief state.`,
       detail: candidates.map((c) => ({ label: `${c.provider} / ${c.model}`, note: "an option the router is learning about" })),
     });
+  } else if (EXTERNAL.has(strategy)) {
+    // The classifier is OUTSIDE this page and outside this gateway. The walkthrough never calls
+    // it and never guesses its label. The one thing it CAN settle offline is a valid X-Task-Type
+    // hint, because a hint stands in for the call: the ranking then applies, inside the shortlist.
+    const hint = taskHint(req.headers);
+    const ranking = hint !== null && rankings !== null ? rankings[hint] : undefined;
+    if (hint !== null && ranking !== undefined) {
+      const ranked = ranking.map((m) => candidates.find((c) => c.model === m)).find((c) => c !== undefined);
+      const pick = ranked ?? candidates[0];
+      resolution.deterministicPick = `${pick.provider} / ${pick.model}`;
+      steps.push({
+        stage: 3, status: "ok",
+        title: "Pick one of them",
+        outcome: ranked
+          ? `The X-Task-Type hint "${hint}" applies your ranking: ${pick.provider} / ${pick.model}.`
+          : `The X-Task-Type hint "${hint}" names nothing on this shortlist, so the first model takes it: ${pick.provider} / ${pick.model}.`,
+        because: `A valid hint stands in for the outside classifier, so no call is made. For a tenant that has opted in, the first model in your "${hint}" ranking that is also on the shortlist takes it; a hint cannot add a model the shortlist does not already allow.`,
+        detail: candidates.map((c) => ({
+          label: `${c.provider} / ${c.model}`,
+          picked: c === pick,
+          note: c === pick ? (ranked ? "first ranked model on the shortlist" : "first on the list")
+            : ranking.includes(c.model) ? "ranked lower for this task" : "not in this task's ranking",
+        })),
+      });
+    } else {
+      steps.push({
+        stage: 3, status: "unknown",
+        title: "Pick one of them",
+        outcome: "Whichever model the outside classifier's task label maps to in your ranking - or the first on the list if it declines to say.",
+        because: `The "${strategy}" rule sends the conversation to a separate classifier and applies the ranking you wrote for the kind of work it names. This page makes no such call and does not guess the label. A request carrying a valid X-Task-Type hint skips the call; one that declares tools, exceeds the input limits, or that the classifier cannot place with confidence, gets the first model on the shortlist.`,
+        detail: candidates.map((c) => ({ label: `${c.provider} / ${c.model}`, note: "in the running" })),
+      });
+    }
   } else {
     steps.push({
       stage: 3, status: "warn",

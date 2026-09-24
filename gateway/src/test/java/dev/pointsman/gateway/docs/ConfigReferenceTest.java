@@ -44,6 +44,19 @@ class ConfigReferenceTest {
     }
 
     @Test
+    @DisplayName("the Jev data-export disclosure survives generation (a banner shape once swallowed it)")
+    void jevDisclosureSurvivesGeneration() throws Exception {
+        // The first shipped block put six lines of prose BETWEEN two banners; the generator treats a
+        // banner as a section boundary and cleared them, so eighteen settings - one of which exports
+        // customer prompt text to a third party - reached the page with no explanation at all.
+        String generated = ConfigReferenceGenerator.generate(ENV, LEARNER_ENV);
+        int heading = generated.indexOf("## Optional Jev task routing");
+        assertThat(heading).as("the Jev block renders as a titled section").isPositive();
+        String section = generated.substring(heading, generated.indexOf("POINTSMAN_JEV_ENABLED", heading));
+        assertThat(section).contains("exports accepted conversation text").contains("operator-paid");
+    }
+
+    @Test
     @DisplayName("the generator actually finds settings - an empty page would pass the comparison")
     void theGeneratorFindsTheSettings() throws Exception {
         String generated = ConfigReferenceGenerator.generate(ENV);

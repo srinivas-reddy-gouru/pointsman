@@ -79,6 +79,20 @@ posterior conditions on request features. Same flag, same learner. (Earlier docu
 advertised this as `linucb`; that is a different algorithm and never existed here - the name
 was corrected rather than the claim kept.)
 
+**`jev`** - external task classification: the conversation goes to a separate classifier
+(TypeSafe's Jev, pinned `jev-1.13.0`) that names the kind of work - code, summarize, extract,
+reasoning, knowledge, chat - and the ranking *you* wrote for that kind is applied within the
+candidates already on the shortlist. Off by default and per-tenant opt-in, because enabling it
+exports accepted conversation text - system and developer messages included - to that
+classifier; the calls are operator-paid overhead, never a tenant charge. A request that
+declares tools, exceeds the input bounds, carries no user turn, or that the classifier cannot
+place with confidence gets the first candidate - the `priority` answer - and the reason rides
+the decision's provenance (`jev_task-v1_<reason>`). A valid `X-Task-Type` hint stands in for the
+call. *Does badly:* a task label is a coarse signal, not evidence that the ranked model is
+better; until you have measured it on your own labeled traffic, the ranking is your opinion
+applied consistently, and this rule never learns. Setting it up, what it exports, its bounds
+and the evaluation you owe yourself first: [the how-to](how-to/jev-routing.md).
+
 ## What composes on top, regardless of strategy
 
 **Session affinity** (`session-affinity: true` on a group) keeps a multi-turn conversation on

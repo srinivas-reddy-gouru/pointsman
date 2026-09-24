@@ -2,6 +2,7 @@ import type { ConfigEntry, GroupValue } from "@/lib/control";
 import {
   parseGroups, probeableHeaders, simulate, type SimRequest,
 } from "@/pages/control/routeSim";
+import { KNOWN_STRATEGIES, STRATEGY_NAMES } from "@/pages/control/strategyCatalog";
 
 /**
  * The rehearse engine: try a routing change before you make it.
@@ -34,7 +35,8 @@ import {
 
 /** The edits the sandbox supports - per group, plus nothing global (v1 keeps the surface small). */
 export interface GroupDraft {
-  strategy?: string;
+  /** A strategy name, or null for "use the default rule". Undefined = untouched. */
+  strategy?: string | null;
   when?: string | null;
   downgrade_to?: string | null;
   /** By candidate index, matching the group's own order. */
@@ -43,11 +45,26 @@ export interface GroupDraft {
 
 export type Draft = Record<string, GroupDraft>;
 
-/** The strategies a group can name - routeSim's own closed sets, offered rather than free-typed. */
-export const STRATEGIES = [
-  "weighted-random", "priority", "round-robin", "random",
-  "latency-based", "least-busy", "rate-limit-aware", "cost-based", "bandit",
-];
+/** The strategies a group can name - the ONE catalog's names, offered rather than free-typed. */
+export const STRATEGIES: readonly string[] = STRATEGY_NAMES;
+
+/**
+ * The dropdown's options for a group whose saved strategy is `current`. The default-rule option
+ * comes first (a group that names no rule is a real, common configuration), and a saved value
+ * outside the catalog - a typo, or a rule this dashboard predates - is KEPT as a labelled option
+ * rather than silently replaced by whatever the browser shows for an unmatched select. Editing a
+ * weight must leave that value exactly as it was saved.
+ */
+export function strategyOptions(current: string | null | undefined): { value: string; label: string }[] {
+  const options = [
+    { value: "", label: "(the default rule)" },
+    ...STRATEGY_NAMES.map((name) => ({ value: name, label: name })),
+  ];
+  if (current && !KNOWN_STRATEGIES.has(current)) {
+    options.push({ value: current, label: `${current} (not a rule Pointsman has)` });
+  }
+  return options;
+}
 
 /**
  * The saved entries with the draft applied - as NEW objects, cache untouched.

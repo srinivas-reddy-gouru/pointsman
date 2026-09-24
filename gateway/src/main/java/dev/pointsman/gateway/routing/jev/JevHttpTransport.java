@@ -9,10 +9,19 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-/** No retries or redirects; deadline covers connection, headers AND response body. */
+/**
+ * No retries or redirects; ONE deadline covers connection, headers AND response body.
+ *
+ * <p>Every failure leaves as a {@link JevTransportException} carrying a closed reason, or as
+ * {@link InterruptedException} when the calling thread was interrupted while waiting - in which
+ * case the pending exchange is cancelled so no socket or body subscriber outlives the caller.
+ * Nothing about the exchange (endpoint, credential, body, cause message) is retained or logged.
+ */
 public final class JevHttpTransport implements JevTransport {
     private final HttpClient client;
     private final JevProperties properties;
@@ -27,7 +36,7 @@ public final class JevHttpTransport implements JevTransport {
         this.client = client;
     }
 
-    @Override public Reply exchange(byte[] request) throws Exception {
+    @Override public Reply exchange(byte[] request) throws JevTransportException, InterruptedException {
         HttpRequest http = HttpRequest.newBuilder(properties.endpoint())
                 .timeout(Duration.ofMillis(properties.timeoutMs()))
                 .header("Authorization", "Bearer " + properties.apiKey())
@@ -38,7 +47,15 @@ public final class JevHttpTransport implements JevTransport {
         try {
             HttpResponse<byte[]> response = future.get(properties.timeoutMs(), TimeUnit.MILLISECONDS);
             return new Reply(response.statusCode(), response.body());
+        } catch (ExecutionException wrapped) {
+            // The client's own deadline, a refused connection and a body overflow all arrive here,
+            // wrapped; JevFailures unwraps and names them. The cause is dropped, never logged.
+            throw new JevTransportException(JevFailures.classify(wrapped));
+        } catch (TimeoutException waited) {
+            throw new JevTransportException(JevReason.TIMEOUT);
         } finally {
+            // Both the deadline and a caller interruption leave the exchange unfinished; cancelling
+            // it releases the connection and stops the body subscriber. A completed future is a no-op.
             if (!future.isDone()) future.cancel(true);
         }
     }
@@ -63,7 +80,7 @@ public final class JevHttpTransport implements JevTransport {
             for (ByteBuffer item : items) {
                 if (item.remaining() > maximum - bytes.size()) {
                     subscription.cancel();
-                    result.completeExceptionally(new IllegalArgumentException("Jev response size exceeded"));
+                    result.completeExceptionally(new JevTransportException(JevReason.RESPONSE_LIMIT));
                     return;
                 }
                 while (item.hasRemaining()) bytes.write(item.get());

@@ -1,0 +1,51 @@
+{
+  "spec_version": "jev-eval-v1",
+  "purpose": "Offline, bounded comparison of current routing vs explicit task hints vs Jev task classification on a labeled corpus. Fake transport by default; nothing here is evidence of model quality, cost savings or live qualification.",
+  "classifier": {
+    "model": "jev-1.13.0",
+    "question_version": "task-v1",
+    "minimum_confidence": 0.8,
+    "tasks": ["code", "summarize", "extract", "chat", "reasoning", "knowledge", "unknown"]
+  },
+  "dataset": {
+    "identity": "REQUIRED: a name that identifies the corpus revision (the runner refuses a blank)",
+    "license": "REQUIRED: the license or permission under which these prompts may be evaluated",
+    "provenance": "REQUIRED: where the cases came from and who labeled them",
+    "split": {
+      "method": "dev/held-out with topic or template deduplication; a case id may appear in exactly one split",
+      "seed": 1
+    },
+    "strata": [
+      "ordinary-prose-with-code-words", "mixed-intent", "multilingual", "tool-request",
+      "long-context", "indirect-reference", "hostile-instructions", "unsupported-input", "plain"
+    ]
+  },
+  "arms": {
+    "baseline": "current routing: the first eligible candidate (what priority and every Jev fallback give)",
+    "hint": "the case's label, as a validated X-Task-Type hint, applied to the ranking within the candidates; no classifier call",
+    "jev": "the classifier's task, applied to the ranking within the candidates; abstention and skips fall back to the first candidate"
+  },
+  "policy": {
+    "candidates": ["model-a", "model-b"],
+    "rankings": { "code": ["model-b", "model-a"], "reasoning": ["model-b"], "summarize": ["model-a"] },
+    "frozen": false,
+    "note": "Freeze (frozen: true) after tuning on the dev split; held-out results are labeled invalid while unfrozen."
+  },
+  "metrics": [
+    "confusion", "coverage", "abstention_rate", "skip_rate", "task_success_per_arm",
+    "cost_usd_per_arm", "latency_ms_per_arm", "classification_input_tokens", "unknown_usage_calls", "uncertain_charges"
+  ],
+  "uncertainty": { "method": "wilson-95", "note": "interval on per-arm success proportion; no bootstrap in the fake runner" },
+  "live_mode": {
+    "implemented": false,
+    "required_controls": [
+      "api_key_env: the NAME of an environment variable the operator supplies; the runner never reads a key from a file or an argument",
+      "max_calls: a hard count of remote calls, after which the runner stops and marks the matrix incomplete",
+      "max_input_tokens: a hard sum of serialized input the runner may send",
+      "max_spend_usd: a hard ceiling computed from the published rate and the input-token budget",
+      "stop_on_exhaustion: any ceiling reached stops the run; a stopped run is INCOMPLETE, never a pass",
+      "unknown_charge_exposure: every call without reported usage is counted and reported as a possible charge"
+    ],
+    "note": "Until these exist and a spend cap is approved, --mode live exits 2 without any network access."
+  }
+}

@@ -97,6 +97,11 @@ public class ControlEffectiveService {
     /** THE chain's beans — stage/order/enabled/mode come from here, so the flow page renders
      *  the sequence the pipeline actually walks (a rule added or reordered appears automatically). */
     private final List<dev.pointsman.gateway.guardrail.Guardrail> guardrailBeans;
+    /** The Jev strategy's bound properties - a bean ONLY while {@code pointsman.jev.enabled=true}
+     *  (its configuration class is conditional), so the projection reads presence through the
+     *  provider and never binds a default of its own. No credential or endpoint is projected. */
+    private final org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.routing.jev.JevProperties> jev;
+
     /** P5b: live guardrail DB-truth — the effective endpoint must show CURRENT values, not boot. */
     private final dev.pointsman.gateway.guardrail.settings.GuardrailSettings guardrailSettings;
     private final dev.pointsman.gateway.guardrail.settings.GuardrailTenantSettings guardrailTenant;
@@ -122,7 +127,9 @@ public class ControlEffectiveService {
                                    List<dev.pointsman.gateway.guardrail.Guardrail> guardrailBeans,
                                    dev.pointsman.gateway.guardrail.settings.GuardrailSettings guardrailSettings,
                                    dev.pointsman.gateway.guardrail.settings.GuardrailTenantSettings guardrailTenant,
-                                   dev.pointsman.gateway.guardrail.settings.GuardrailResolver guardrailResolver) {
+                                   dev.pointsman.gateway.guardrail.settings.GuardrailResolver guardrailResolver,
+                                   org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.routing.jev.JevProperties> jev) {
+        this.jev = jev;
         this.routing = routing;
         this.rateLimit = rateLimit;
         this.cache = cache;
@@ -194,6 +201,34 @@ public class ControlEffectiveService {
                 "the Thompson-sampling sidecar - 50ms budget, fail-static to yaml weights"));
         out.add(entry("pointsman.bandit.exploration.floor", exploration.floor(), "boot",
                 "ε floor - a drifted arm is never permanently abandoned"));
+        // Which strategy NAMES have a bean behind them right now. A canonical name reported
+        // unregistered is legal config whose feature flag is off (bandit, lints, jev) - the
+        // dashboard says "switched off" for those and reserves "not a rule" for a real typo.
+        // Names only: the registry's bean set and the closed vocabulary, nothing from a request.
+        Map<String, String> availability = new java.util.TreeMap<>();
+        for (String name : dev.pointsman.gateway.routing.strategy.RoutingStrategies.canonicalNames()) {
+            availability.put(name, strategies.registeredNames().contains(name) ? "registered" : "unregistered");
+        }
+        out.add(entry("pointsman.routing.strategy-availability", availability, "boot",
+                "strategy names with a wired bean; an unregistered canonical name is a feature flag that is off, not a typo"));
+        dev.pointsman.gateway.routing.jev.JevProperties jevProperties = jev.getIfAvailable();
+        boolean jevEnabled = jevProperties != null && jevProperties.enabled();
+        out.add(entry("pointsman.jev.enabled", jevEnabled, "boot",
+                "external task classification (Jev): off creates no client and no strategy bean; on exports accepted conversation text to the configured endpoint for allowed tenants"));
+        if (jevEnabled) {
+            // What an operator needs to read a decision's provenance back to policy. The API key
+            // and endpoint are deliberately NOT here; the tenant allowlist is a count, not the ids.
+            out.add(entry("pointsman.jev.model", jevProperties.model(), "boot", "pinned classifier model version"));
+            out.add(entry("pointsman.jev.question-version", dev.pointsman.gateway.routing.jev.JevProtocol.QUESTION_VERSION, "boot",
+                    "the task question contract this build sends"));
+            out.add(entry("pointsman.jev.ranking-version",
+                    dev.pointsman.gateway.routing.jev.JevStrategy.rankingVersion(jevProperties.taskModels()), "boot",
+                    "digest of the task-to-model ranking in force; rides every Jev decision event"));
+            out.add(entry("pointsman.jev.task-models", jevProperties.taskModels(), "boot",
+                    "operator ranking per task; applied only within the request's already-eligible candidates"));
+            out.add(entry("pointsman.jev.allowed-tenant-count", jevProperties.allowedTenants().size(), "boot",
+                    "how many tenants opted in to remote classification (ids are not projected)"));
+        }
         // honest legacy: these survive ONLY as RegistrySeed's cold-boot snapshot patterns
         out.add(entry("pointsman.routing.default-provider",
                 routing.defaultProvider() == null ? "-" : routing.defaultProvider(), "boot",
