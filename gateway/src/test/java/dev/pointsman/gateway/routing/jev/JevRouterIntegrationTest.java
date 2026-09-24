@@ -201,6 +201,20 @@ class JevRouterIntegrationTest {
         assertThat(capture.get().armId()).doesNotContain("anthropic");
     }
 
+    @Test void aHintWhoseRankingNamesNothingEligibleIsItsOwnReasonAndStillMakesNoCall() {
+        // The classified path's no_task_match implies an invocation; the hint path's must not, or the
+        // telemetry-consistency alert reads a hinted request with no eligible ranking as a lost call.
+        var onlyClaude = router(JevRoutingTest.properties("task-models.code[0]", "claude-haiku-4-5"),
+                bytes -> { calls.incrementAndGet(); throw new AssertionError("network"); });
+        breakers.circuitBreaker("anthropic").transitionToOpenState();
+        MDC.put(ModelRouter.TASK_TYPE, "code");
+        var capture = new RoutingOutcome.Capture();
+        assertThat(onlyClaude.complete(request("premium"), Map.of(), capture).model()).isEqualTo("gpt-4o-mini");
+        assertThat(calls).hasValue(0);
+        assertThat(capture.get().provenance()).isEqualTo("jev_task-v1_hint_no_task_match");
+        assertThat(JevReason.HINT_NO_TASK_MATCH.label()).matches("hint_.*");
+    }
+
     @Test void aFilterThatLeavesOneModelMeansNoCallAtAll() {
         // Same open breaker, two-candidate group: one distinct model remains, there is nothing to
         // choose between, and the strategy skips BEFORE any classification - zero exports.

@@ -163,7 +163,10 @@ Two populations, deliberately not one:
 - `pointsman.jev.decisions{reason}` - one per routing decision, so it can exceed
   invocations: a request's memoised assessment serves every tier it is decided for, and the
   strategy-only reasons (`disabled`, `tenant_not_allowed`, `single_model`, `invalid_hint`,
-  `no_task_match`, `selection_error`, `hint_<task>`, `classified_<task>`) appear only here.
+  `no_task_match`, `hint_no_task_match`, `selection_error`, `hint_<task>`, `classified_<task>`)
+  appear only here. `no_task_match` follows a classification (an invocation happened);
+  `hint_no_task_match` follows a hint (none did) - the telemetry-consistency alert relies on
+  that distinction.
 - `pointsman.jev.selection{effect}` - did the decision move? `ranked` when a task ranking
   chose a candidate `priority` would not have; `first` for every fallback and for a ranking
   whose top eligible model was already first. Read this to know whether the feature is doing

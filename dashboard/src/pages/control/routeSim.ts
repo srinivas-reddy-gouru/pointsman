@@ -427,15 +427,17 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
     const ranking = hint !== null && rankings !== null ? rankings[hint] : undefined;
     const eligibility = req.tenantEligibility ?? "unknown";
     const first = candidates[0];
-    if (hint !== null && ranking !== undefined && eligibility === "denied") {
-      // The allowlist is checked BEFORE the hint: a tenant outside it gets the first eligible
-      // model, and the hint changes nothing. Knowable, so it is stated.
+    if (eligibility === "denied") {
+      // The allowlist is checked BEFORE the hint and BEFORE any call: a tenant outside it gets
+      // the first eligible model, nothing is classified and nothing is exported - hint or no hint.
       resolution.deterministicPick = `${first.provider} / ${first.model}`;
       steps.push({
         stage: 3, status: "ok",
         title: "Pick one of them",
-        outcome: `This tenant has not opted in to Jev, so the hint is not applied and the first model takes it: ${first.provider} / ${first.model}.`,
-        because: `The "${strategy}" rule checks the tenant's opt-in before it reads any hint or calls anything. Outside the allowlist the group behaves like priority, and nothing is exported.`,
+        outcome: hint !== null
+          ? `This tenant has not opted in to Jev, so the hint is not applied and the first model takes it: ${first.provider} / ${first.model}.`
+          : `This tenant has not opted in to Jev, so nothing is classified or exported and the first model takes it: ${first.provider} / ${first.model}.`,
+        because: `The "${strategy}" rule checks the tenant's opt-in before it reads any hint or calls anything. Outside the allowlist the group behaves like priority, and no conversation leaves the gateway.`,
         detail: candidates.map((c) => ({ label: `${c.provider} / ${c.model}`, picked: c === first, note: c === first ? "first on the list" : "not reached" })),
       });
     } else if (hint !== null && ranking !== undefined) {

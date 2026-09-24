@@ -97,7 +97,8 @@ public final class JevStrategy implements RoutingStrategy {
                     if (candidate != null) return decision(candidate, first, assessment.code(), assessment.task());
                 }
             }
-            return decision(first, first, JevReason.NO_TASK_MATCH, null);
+            return decision(first, first,
+                    assessment.code() == JevReason.HINT ? JevReason.HINT_NO_TASK_MATCH : JevReason.NO_TASK_MATCH, null);
         } catch (RuntimeException ignored) {
             RouteCandidate first = candidates.getFirst();
             return decision(first, first, JevReason.SELECTION_ERROR, null);

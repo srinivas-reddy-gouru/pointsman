@@ -100,7 +100,9 @@ groups:
       # reason implies the classifier was invoked (classified_*, no_task_match, or any classifier
       # skip/refusal/failure/abstention) and yet counted no invocation. Demand is read from the
       # decisions themselves, never inferred from enablement: an enabled instance that simply has
-      # no jev traffic is IDLE (a dashboard state), not broken.
+      # no jev traffic is IDLE (a dashboard state), not broken. Every reason the strategy emits
+      # WITHOUT a call is excluded - the hint_* family (hint_<task>, hint_no_task_match), the
+      # pre-strategy skips and the strategy's own refusals.
       - alert: JevInstrumentationInconsistent
         expr: >
           sum by (instance) (increase(pointsman_jev_decisions_total{reason!~"hint_.*|disabled|tenant_not_allowed|single_model|invalid_hint|tools_declared|assessment_failed|selection_error"}[10m])) > 0

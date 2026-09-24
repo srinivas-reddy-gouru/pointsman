@@ -38,6 +38,17 @@ tests:
       - { eval_time: 30m, alertname: JevAdmissionRefusing, exp_alerts: [] }
       - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
 
+  # 2b. A hint whose ranking names nothing eligible ends as hint_no_task_match - still no
+  #     invocation, still not demand. (The classified path's no_task_match IS demand: case 6.)
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="hint_no_task_match"}'
+        values: '0+4x40'
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="single_model"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+
   # 3. One healthy replica (a: 100 calls/min, no failures) beside one broken replica (b: every call
   #    fails, 3/min so ~30 in the window). Fleet-summed this was under 3% and silent; per instance,
   #    b fires and a does not.

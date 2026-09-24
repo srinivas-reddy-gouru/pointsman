@@ -257,6 +257,16 @@ describe("external classification (jev): honest and offline", () => {
     expect(stage3.because).toMatch(/checks the tenant's opt-in before it reads any hint/i);
   });
 
+  it("a DENIED tenant without any hint gets the first model and no classification or export is described", () => {
+    const r = simulate(jevEntries, { model: "g", headers: {}, tenantEligibility: "denied" });
+    expect(r.resolution.deterministicPick).toBe("openai / gpt-4o-mini");
+    const stage3 = r.steps.find((s) => s.stage === 3)!;
+    expect(stage3.status).toBe("ok");
+    expect(stage3.outcome).toMatch(/nothing is classified or exported and the first model takes it/i);
+    expect(stage3.outcome).not.toMatch(/classifier's task label maps/i);
+    expect(stage3.because).toMatch(/no conversation leaves the gateway/i);
+  });
+
   it("a hint whose ranking names nothing on the shortlist falls to the first model - never to a model outside it", () => {
     const elsewhere = entry("pointsman.jev.task-models", { code: ["not-on-this-shortlist"] });
     const entries = [...BASE, availability("registered"), elsewhere, group("g", { strategy: "jev" })];

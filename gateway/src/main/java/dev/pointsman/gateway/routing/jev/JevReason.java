@@ -70,8 +70,13 @@ public enum JevReason {
     UNKNOWN_TASK("unknown_task", Category.ABSTAINED),
     LOW_CONFIDENCE("low_confidence", Category.ABSTAINED),
 
-    // ── SELECTION: decided by the strategy without a classifier invocation ─────────────────
+    // ── SELECTION: decided by the strategy, with or without a classifier invocation ────────
+    /** A CLASSIFIED task whose ranking named no eligible candidate; an invocation happened. */
     NO_TASK_MATCH("no_task_match", Category.SELECTION),
+    /** A HINTED task whose ranking named no eligible candidate; NO invocation happened. Kept
+     *  apart from {@link #NO_TASK_MATCH} because the telemetry-consistency alert reads decision
+     *  reasons as evidence of classifier demand, and a hint is not demand ({@code hint_.*}). */
+    HINT_NO_TASK_MATCH("hint_no_task_match", Category.SELECTION),
     SELECTION_ERROR("selection_error", Category.SELECTION),
     ASSESSMENT_FAILED("assessment_failed", Category.SELECTION);
 
