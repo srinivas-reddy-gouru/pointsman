@@ -34,7 +34,7 @@ public record CacheProperties(
         boolean enabled,
         String modelKey,
         String version,
-        int minPromptChars,
+        @org.springframework.boot.context.properties.bind.DefaultValue("20") int minPromptChars,
         boolean allowNondeterministicSemantic,
         L1 l1,
         L2 l2,
@@ -42,16 +42,25 @@ public record CacheProperties(
         Map<String, Integer> modelTtlHours
 ) {
 
+    // Absent keys take their defaults (@DefaultValue on binding, or null below); an EXPLICIT out-of-range value
+    // refuses binding and names its property. Until 24 September 2026 an invalid value was silently replaced by
+    // the default, so a mistyped ttl-hours or threshold ran on a number nobody chose (v1 qualification Q01.02).
+    @org.springframework.boot.context.properties.bind.ConstructorBinding
     public CacheProperties {
         if (modelKey == null || modelKey.isBlank()) modelKey = "exact";
         if (version == null || version.isBlank())   version  = "v1";
-        if (minPromptChars <= 0)                     minPromptChars = 20;
+        if (minPromptChars < 1)
+            throw new IllegalArgumentException("pointsman.cache.min-prompt-chars must be at least 1, was " + minPromptChars);
         if (l1 == null)                              l1 = new L1(10_000, 15);
         if (l2 == null)                              l2 = new L2(24, 0.85);
         if (modalities == null || modalities.isEmpty()) {
             modalities = Map.of("text", new ModalityConfig(true, 0.92, "hashing-text-v1", false));
         }
         if (modelTtlHours == null) modelTtlHours = Map.of();
+        modelTtlHours.forEach((model, hours) -> {
+            if (hours == null || hours < 1)
+                throw new IllegalArgumentException("pointsman.cache.model-ttl-hours." + model + " must be at least 1 hour, was " + hours);
+        });
     }
 
     /** L1 (Caffeine, in-process exact match). */
@@ -79,18 +88,29 @@ public record CacheProperties(
     }
 
     /** L2 (vector, semantic match). */
-    public record L2(int ttlHours, double warnThreshold) {
+    public record L2(
+            @org.springframework.boot.context.properties.bind.DefaultValue("24") int ttlHours,
+            @org.springframework.boot.context.properties.bind.DefaultValue("0.85") double warnThreshold) {
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
         public L2 {
-            if (ttlHours <= 0)                          ttlHours = 24;
-            if (warnThreshold <= 0 || warnThreshold > 1) warnThreshold = 0.85;
+            if (ttlHours < 1)
+                throw new IllegalArgumentException("pointsman.cache.l2.ttl-hours must be at least 1, was " + ttlHours);
+            if (!(warnThreshold > 0 && warnThreshold <= 1))
+                throw new IllegalArgumentException("pointsman.cache.l2.warn-threshold must be in (0, 1], was " + warnThreshold);
         }
     }
 
     /** Per-modality L2 settings. Only {@code enabled} and {@code threshold} are read; {@code embedder}
      *  and {@code phash} are currently unread - embedder selection is {@code pointsman.cache.embedder}. */
-    public record ModalityConfig(boolean enabled, double threshold, String embedder, boolean phash) {
+    public record ModalityConfig(
+            boolean enabled,
+            @org.springframework.boot.context.properties.bind.DefaultValue("0.92") double threshold,
+            String embedder,
+            boolean phash) {
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
         public ModalityConfig {
-            if (threshold <= 0 || threshold > 1) threshold = 0.92;
+            if (!(threshold > 0 && threshold <= 1))
+                throw new IllegalArgumentException("pointsman.cache.modalities.<modality>.threshold must be in (0, 1], was " + threshold);
             if (embedder == null || embedder.isBlank()) embedder = "default";
         }
     }
@@ -116,7 +136,7 @@ public record CacheProperties(
      */
     public Duration l2TtlFor(String model) {
         Integer override = model == null ? null : modelTtlHours.get(model);
-        int hours = (override != null && override > 0) ? override : l2.ttlHours();
+        int hours = override != null ? override : l2.ttlHours();
         return Duration.ofHours(hours);
     }
 }

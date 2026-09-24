@@ -60,6 +60,35 @@ import java.time.Duration;
 @Configuration
 public class CacheBackendConfig {
 
+    /** The embedder names a bean below answers to. Anything else matches no embedder bean at all. */
+    static final java.util.Set<String> EMBEDDER_SELECTIONS = java.util.Set.of("auto", "minilm", "hashing", "hosted");
+
+    /**
+     * Refuses an unknown {@code pointsman.cache.embedder} by NAME. The embedders are chosen by
+     * {@code @ConditionalOnProperty}, so a typo matched none of them and startup failed later as "a bean of type
+     * ContentEmbedder could not be found" after announcing a cache with no embedders - a refusal that named
+     * neither the property nor the value (v1 qualification Q01.02, 24 September 2026). A post-processor, because it
+     * must run BEFORE the first bean that needs an embedder is created: an ordinary guard bean lost that race on the
+     * real application context (found running the release image, not by a unit test).
+     */
+    @Bean
+    static org.springframework.beans.factory.config.BeanFactoryPostProcessor embedderSelectionGuard() {
+        return beanFactory -> validateEmbedderSelection(beanFactory
+                .getBean(org.springframework.core.env.Environment.class)
+                .getProperty("pointsman.cache.embedder", "auto"));
+    }
+
+    static String validateEmbedderSelection(String embedder) {
+        // A present-but-blank value matches NO conditional bean either (only a missing property selects auto), so it
+        // is refused here too rather than failing later without a name.
+        String value = embedder == null ? "" : embedder.trim();
+        if (!EMBEDDER_SELECTIONS.contains(value.toLowerCase(java.util.Locale.ROOT))) {
+            throw new IllegalStateException("pointsman.cache.embedder must be one of " + new java.util.TreeSet<>(EMBEDDER_SELECTIONS)
+                    + " (env POINTSMAN_CACHE_EMBEDDER), was '" + embedder + "'");
+        }
+        return value;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(CacheBackendConfig.class);
 
     // ── VectorIndex (L2 vector store) ─────────────────────────────────────────────

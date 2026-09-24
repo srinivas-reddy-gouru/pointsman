@@ -33,10 +33,38 @@ public class CacheThresholds {
         this.props = props;
     }
 
-    /** Live cosine threshold for {@code modality}: the Environment override if set, else the bound default. */
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CacheThresholds.class);
+    /** Each rejected live value is announced once, not on every lookup. */
+    private final java.util.Set<String> announcedRejections = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Live cosine threshold for {@code modality}: the Environment value if it is a number in (0, 1], else the bound
+     * value. A live value outside that range is REJECTED, not used: above 1 no match can ever reach it (the semantic
+     * tier silently switches off) and at or below 0 every lookup matches (another prompt's answer is served). A
+     * non-number no longer throws on the request path. The rejection is announced by name (v1 qualification Q01.02,
+     * 24 September 2026); startup-bound values are refused at binding by {@link CacheProperties.ModalityConfig}.
+     */
     public double thresholdFor(Modality modality) {
-        Double override = env.getProperty(
-                "pointsman.cache.modalities." + modality.token() + ".threshold", Double.class);
-        return override != null ? override : props.thresholdFor(modality);
+        String key = "pointsman.cache.modalities." + modality.token() + ".threshold";
+        String raw = env.getProperty(key);
+        if (raw == null) {
+            return props.thresholdFor(modality);
+        }
+        double value;
+        try {
+            value = Double.parseDouble(raw.trim());
+        } catch (NumberFormatException notANumber) {
+            return rejected(key, raw, modality);
+        }
+        return value > 0 && value <= 1 ? value : rejected(key, raw, modality);
+    }
+
+    private double rejected(String key, String raw, Modality modality) {
+        double bound = props.thresholdFor(modality);
+        if (announcedRejections.add(key + "=" + raw)) {
+            log.warn("Ignoring live {}='{}': it must be a number in (0, 1]; the bound value {} stays in force",
+                    key, raw, bound);
+        }
+        return bound;
     }
 }

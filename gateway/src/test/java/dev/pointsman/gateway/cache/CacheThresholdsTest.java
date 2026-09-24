@@ -39,4 +39,20 @@ class CacheThresholdsTest {
 
         assertThat(thresholds.thresholdFor(Modality.TEXT)).isEqualTo(0.97);   // after — picked up live
     }
+
+    /** v1 qualification Q01.02 (24 September 2026): a live value outside (0, 1], or not a number, is rejected and the
+     *  bound value stays in force - it is never used (above 1 switches the tier off; at or below 0 matches anything),
+     *  and a non-number no longer throws on the request path. A later valid value takes effect again. */
+    @Test
+    void anInvalidLiveOverrideIsRejectedAndTheBoundValueStays() {
+        MockEnvironment env = new MockEnvironment();
+        var thresholds = new CacheThresholds(env, props());
+        double bound = thresholds.thresholdFor(Modality.TEXT);
+        for (String invalid : new String[] {"1.5", "0", "-0.2", "not-a-number", "NaN"}) {
+            env.setProperty("pointsman.cache.modalities.text.threshold", invalid);
+            org.assertj.core.api.Assertions.assertThat(thresholds.thresholdFor(Modality.TEXT)).as(invalid).isEqualTo(bound);
+        }
+        env.setProperty("pointsman.cache.modalities.text.threshold", "0.97");
+        org.assertj.core.api.Assertions.assertThat(thresholds.thresholdFor(Modality.TEXT)).isEqualTo(0.97);
+    }
 }

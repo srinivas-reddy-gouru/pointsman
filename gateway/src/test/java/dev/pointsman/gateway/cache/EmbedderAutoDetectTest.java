@@ -91,4 +91,40 @@ class EmbedderAutoDetectTest {
         v[0] = 1f;
         return v;
     }
+
+    /** v1 qualification Q01.02 (24 September 2026): an unknown or blank selection refuses NAMING the property and value. */
+    @Test
+    void anUnknownOrBlankEmbedderSelectionIsRefusedByName() {
+        for (String bad : new String[] {"bogus", "", "  ", "minilm2"}) {
+            assertThatThrownBy(() -> CacheBackendConfig.validateEmbedderSelection(bad)).as("'" + bad + "'")
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("pointsman.cache.embedder")
+                    .hasMessageContaining("'" + bad + "'");
+        }
+        for (String good : new String[] {"auto", "minilm", "hashing", "hosted", "MiniLM"}) {
+            assertThat(CacheBackendConfig.validateEmbedderSelection(good)).isEqualTo(good);
+        }
+    }
+
+    /** A consumer that needs an embedder, like SemanticGroupRouter: on the real context such a bean was created
+     *  BEFORE an ordinary guard bean, so the failure named a missing ContentEmbedder instead of the property. */
+    static class NeedsAnEmbedder {
+        NeedsAnEmbedder(ContentEmbedder embedder) { }
+    }
+
+    /** The same refusal through a Spring context: the startup failure names the property, not a missing bean. */
+    @Test
+    void anUnknownEmbedderFailsTheContextWithItsName() {
+        new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+                .withPropertyValues("pointsman.cache.embedder=bogus")
+                .withBean("aaNeedsAnEmbedder", NeedsAnEmbedder.class)
+                .withBean("embedderSelectionGuard", org.springframework.beans.factory.config.BeanFactoryPostProcessor.class,
+                        CacheBackendConfig::embedderSelectionGuard)
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    StringBuilder causes = new StringBuilder();
+                    for (Throwable c = ctx.getStartupFailure(); c != null; c = c.getCause()) causes.append(c.getMessage());
+                    assertThat(causes.toString()).contains("pointsman.cache.embedder").contains("'bogus'");
+                });
+    }
 }

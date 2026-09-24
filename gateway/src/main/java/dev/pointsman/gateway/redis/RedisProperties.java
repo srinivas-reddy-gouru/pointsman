@@ -50,7 +50,10 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
      * than what it replaces. The semantic cache's own L2 budget (50ms, set separately on its
      * Lettuce client) is the precedent this follows rather than a new posture.
      */
-    public record Node(String host, int port, String password, long commandTimeoutMs,
+    public record Node(String host,
+                       @org.springframework.boot.context.properties.bind.DefaultValue("6379") int port,
+                       String password,
+                       @org.springframework.boot.context.properties.bind.DefaultValue("250") long commandTimeoutMs,
                        String mode, String nodes) {
         public Node {
             // EXPLICIT, never auto-detected. A comma-separated host list could be sniffed and the
@@ -74,14 +77,22 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
             if (host == null || host.isBlank()) {
                 host = "localhost";
             }
+            // An EXPLICIT out-of-range value refuses; only an absent one takes the default (@DefaultValue). Until
+            // 24 September 2026 a zero or negative deadline silently became 250 ms and a zero port 6379 - a
+            // configuration nobody chose, on the store budgets depend on (v1 qualification Q01.02). Cluster mode
+            // reads its seeds from `nodes` and never uses host/port, so the port is checked only when it is used.
+            if (commandTimeoutMs < 1) {
+                throw new IllegalArgumentException("pointsman.redis.<endpoint>.command-timeout-ms must be at least 1, was "
+                        + commandTimeoutMs);
+            }
+            if (mode.equals("standalone") && (port < 1 || port > 65535)) {
+                throw new IllegalArgumentException("pointsman.redis.<endpoint>.port must be 1-65535, was " + port);
+            }
             if (port <= 0) {
-                port = 6379;
+                port = 6379;   // cluster mode: unused
             }
             if (password == null) {
                 password = "";
-            }
-            if (commandTimeoutMs <= 0) {
-                commandTimeoutMs = 250;
             }
         }
 
