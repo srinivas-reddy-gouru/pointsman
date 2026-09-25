@@ -416,6 +416,17 @@ public class CacheBackendConfig {
                 .description("1 = a semantic embedder (MiniLM or hosted) active and warmed; "
                         + "0 = lexical hashing (false-positive-prone) or model not yet warm")
                 .register(metrics);
+        if (embedder instanceof dev.pointsman.gateway.cache.embed.MiniLmTextEmbedder minilm) {
+            // v1 qualification gate 3 (Q03.02): the bounded window-check stage, observable while it is used.
+            io.micrometer.core.instrument.Gauge.builder("gateway.cache.minilm.window_checks.active", minilm,
+                            dev.pointsman.gateway.cache.embed.MiniLmTextEmbedder::windowChecksActive)
+                    .description("MiniLM window checks running (bounded by pointsman.cache.minilm.max-concurrent-window-checks)")
+                    .register(metrics);
+            io.micrometer.core.instrument.FunctionCounter.builder("gateway.cache.minilm.window_checks.busy", minilm,
+                            dev.pointsman.gateway.cache.embed.MiniLmTextEmbedder::windowChecksBusy)
+                    .description("Window checks skipped because every slot was busy; the prompt bypassed the cache")
+                    .register(metrics);
+        }
     }
 
     // ── HitVerifier (L2 false-positive guard) ─────────────────────────────────────

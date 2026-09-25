@@ -160,6 +160,20 @@ public class TokenEstimator {
         } finally { tokenizerSlots.release(); }
     }
 
+    /** Tokenizer admission state for operators (v1 qualification gate 3, Q03.02): the configured bounds are visible
+     *  as they are used, not only as a startup line. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void registerAdmissionMetrics(io.micrometer.core.instrument.MeterRegistry metrics) {
+        TokenizerAdmission admission = tokenizerAdmission;
+        if (admission == null) return;
+        io.micrometer.core.instrument.Gauge.builder("pointsman.tokens.admission.active", admission, TokenizerAdmission::active)
+                .description("Exact tokenizations running (bounded by pointsman.tokens.max-concurrent-tokenizations)").register(metrics);
+        io.micrometer.core.instrument.Gauge.builder("pointsman.tokens.admission.waiting", admission, TokenizerAdmission::waiting)
+                .description("Requests waiting for a tokenizer slot (bounded by pointsman.tokens.max-waiting-tokenizations)").register(metrics);
+        io.micrometer.core.instrument.FunctionCounter.builder("pointsman.tokens.admission.refused", admission, TokenizerAdmission::refused)
+                .description("Requests refused tokenizer_busy: no slot within pointsman.tokens.admission-wait-ms").register(metrics);
+    }
+
     private static int count(com.knuddels.jtokkit.api.Encoding encoding, String text) {
         return text == null ? 0 : encoding.countTokensOrdinary(text);
     }

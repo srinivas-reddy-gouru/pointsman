@@ -80,7 +80,16 @@ EXPOSE 8080
 #
 # (An earlier macOS measurement showed this flag saving 529 MB. It does not reproduce on Linux -
 # macOS was committing direct buffers in proportion to the ceiling. Do not restore that claim.)
+#
+# -XX:TrimNativeHeapInterval=60000 (v1 qualification gate 3, Q03.09, 25 September 2026): glibc keeps memory the
+# process has freed resident across its per-thread arenas (up to 8 per CPU; 126-128 on the 16-CPU host). Measured on
+# this image at 50 RPS: glibc's own malloc_info showed in-use flat at 310-400 MiB while free-but-resident chunks sat at
+# 290-400 MiB; one System.trim_native_heap released 207 MiB of anon and changed nothing in use. With a trim every 60 s
+# (A/B, 2 h each, everything else identical) anon ran 90-190 MiB lower, the final manual trim found 1.6 MiB left to
+# return, and p99 latency and CPU were unchanged (681/682 ms sync, 2.88/2.87 cores). It does NOT remove the slow
+# creep of 12-16 MiB/h seen in both arms; that is judged by the sustained runs. Evidence: v1 qualification gate 3.
 ENTRYPOINT ["java", \
             "-XX:+UseZGC", "-XX:+ZGenerational", \
             "-XX:MaxDirectMemorySize=512m", \
+            "-XX:TrimNativeHeapInterval=60000", \
             "-jar", "app.jar"]

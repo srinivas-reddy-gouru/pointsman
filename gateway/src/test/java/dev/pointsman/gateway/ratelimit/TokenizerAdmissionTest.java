@@ -94,4 +94,34 @@ class TokenizerAdmissionTest {
         assertThat(exception.getCode()).isEqualTo("tokenizer_busy");
         assertThat(exception.isRetryable()).isTrue();
     }
+
+    /** v1 qualification gate 3 (Q03.02): the admission's state is observable and returns to zero when work ends. */
+    @Test void activeWaitingAndRefusalsAreCountedAndReturnToZero() throws Exception {
+        var active = new Semaphore(1, true);
+        var gate = new TokenizerAdmission(active, 1, 5000);
+        gate.acquire();
+        assertThat(gate.active()).isEqualTo(1);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var pending = executor.submit(gate::acquire);
+            await().atMost(java.time.Duration.ofSeconds(2)).until(() -> gate.waiting() == 1);
+            assertThatThrownBy(gate::acquire).isInstanceOf(TokenizerBusyException.class);
+            assertThat(gate.refused()).isEqualTo(1);
+            active.release();
+            pending.get(2, TimeUnit.SECONDS);
+            assertThat(gate.waiting()).isZero();
+            assertThat(gate.active()).isEqualTo(1);
+            active.release();
+            assertThat(gate.active()).isZero();
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test void theEstimatorPublishesTheAdmissionState() {
+        var metrics = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var estimator = new TokenEstimator(4096, "estimate", null, 2, 16, 25);
+        estimator.registerAdmissionMetrics(metrics);
+        assertThat(metrics.get("pointsman.tokens.admission.active").gauge().value()).isZero();
+        assertThat(metrics.get("pointsman.tokens.admission.waiting").gauge().value()).isZero();
+        assertThat(metrics.get("pointsman.tokens.admission.refused").functionCounter().count()).isZero();
+    }
 }

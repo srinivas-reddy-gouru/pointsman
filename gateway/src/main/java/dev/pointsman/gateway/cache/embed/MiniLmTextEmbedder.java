@@ -121,6 +121,16 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
     }
 
     /** Validate before auto-detection so invalid resource limits cannot silently select a fallback. */
+    /** Window checks running now (bounded by max-concurrent-window-checks). */
+    public int windowChecksActive() {
+        return windowCheck.active();
+    }
+
+    /** Window checks skipped because every slot was busy (the prompt bypassed the cache). */
+    public long windowChecksBusy() {
+        return windowCheck.busy();
+    }
+
     public static void validateWindowCheckLimits(int maxCharacters, int maxConcurrent) {
         MiniLmWindowCheck.validateLimits(maxCharacters, maxConcurrent);
     }

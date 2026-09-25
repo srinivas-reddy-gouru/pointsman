@@ -48,9 +48,14 @@ class MiniLmWindowCheckTest {
             var second = executor.submit(() -> check.fits("second"));
             assertThat(second.get(1, TimeUnit.SECONDS)).isFalse();
             assertThat(calls).hasValue(1);
+            assertThat(check.active()).as("one check holds the only slot").isEqualTo(1);
+            assertThat(check.busy()).as("the skipped check is counted (gate 3, Q03.02)").isEqualTo(1);
             release.countDown();
             assertThat(first.get(2, TimeUnit.SECONDS)).isTrue();
             assertThat(check.fits("next")).isTrue();
+            assertThat(check.active()).as("the slot is back").isZero();
+            assertThat(check.fits("x".repeat(33))).isFalse();
+            assertThat(check.busy()).as("an over-limit input is not a busy skip").isEqualTo(1);
         } finally { release.countDown(); executor.shutdownNow(); }
     }
 

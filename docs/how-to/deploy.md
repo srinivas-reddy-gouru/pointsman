@@ -98,6 +98,17 @@ limit and recorded 893 reclaim events, so it qualifies one controlled profile ra
 providing spare-capacity evidence. Read the [resource investigation](../project/record/resource-validation-2026-09-14.md)
 and test the actual container limits, providers and traffic shape before routing production traffic.
 
+**Startup and first requests (v1 profile, measured 25 September 2026).**
+- **Time to readiness.** The gateway reports ready about 18 s after its container starts. Readiness waits for the MiniLM
+  model probe, which passes about 11 s in, and for both tokenizer encodings, which are warmed at boot. So the first
+  counted request never pays a tokenizer or embedder load.
+- **First requests.** A tenant's first requests activate its budget epoch; a few concurrent ones may be refused
+  `503 budget_recovering` for about a second and succeed on retry ([known issues](../known-issues.md)).
+- **First cache misses.** In the first seconds, cacheable prompts miss until they have been seen once, so their latency
+  is the provider's.
+- **Measure after warmup.** The qualification harness labels the first two minutes as warmup and excludes them from
+  steady-state figures. Measure your own steady state the same way.
+
 Choose intake, cache, stream-assembly and tokenizer limits from the
 [operational limits reference](../reference/operational-limits.md). The overload
 follow-up met the refusal-latency gate after the TCP backlog fix; the original
