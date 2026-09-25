@@ -296,7 +296,11 @@ before using it in an incident.
    the failure time and the last consistent backup boundary. Do not share one journal
    between replicas or let one restore consume the only failure-point copy.
 2. Restore the intended database and store configuration with the same key pepper.
-   Keep gateway replicas attached to their own restored journal volumes. Verify the
+   Keep gateway replicas attached to their own restored journal volumes. A journal record
+   that cannot be parsed, such as a truncated copy, is moved aside intact as `<name>.unreadable`.
+   It is counted in `gateway_usage_journal_unreadable_total` and named in a warning, and the
+   rest of the journal still replays. Its usage was not delivered, so reconcile it from the
+   file before treating the restore as complete. Verify the
    enforcing counter/cache store checks and retained generation/fence state before
    reopening traffic. Do not delete trust rows or disable the fence to suppress 503s.
 3. Read the trust inventory with a root-admin identity. `FENCED` or `RECOVERING` tags

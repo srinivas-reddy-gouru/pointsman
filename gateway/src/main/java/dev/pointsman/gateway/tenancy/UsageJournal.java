@@ -63,6 +63,8 @@ public class UsageJournal {
     private final io.micrometer.core.instrument.Counter delivered;
     private final io.micrometer.core.instrument.Counter failures;
     private final io.micrometer.core.instrument.Counter replayFailures;
+    /** Records set aside because they could not be parsed; their usage was not delivered and needs reconciling. */
+    private final io.micrometer.core.instrument.Counter unreadable;
     /** Slice S3: settlement records carried over because a replay ran with the manifest off (never dropped). */
     private final io.micrometer.core.instrument.Counter reservationsCarried;
     /** Slice S3: settlements whose reservation rows retention had provably retired (the record has done its work). */
@@ -97,6 +99,8 @@ public class UsageJournal {
     static final String DISPATCH_SETTLED = ".dispatch.json";
     /** Slice S3: a settlement's reservation obligation carried over by a replay that ran with the manifest off. */
     static final String RESERVATION = ".reservation";
+    /** A record replay could not parse, set aside intact under a name replay never lists (v1 qualification Q05.08). */
+    static final String UNREADABLE = ".unreadable";
 
     /** Slice S3: the delivery transaction (the reservation manifest), when the manifest is on. Setter-injected: the
      *  manifest bean always exists; whether it delivers is its own flag. */
@@ -140,6 +144,7 @@ public class UsageJournal {
         this.delivered = meters.counter("gateway.usage.journal.delivered");
         this.failures = meters.counter("gateway.usage.journal.failures");
         this.replayFailures = meters.counter("gateway.usage.journal.replay_failures");
+        this.unreadable = meters.counter("gateway.usage.journal.unreadable");
         this.reservationsCarried = meters.counter("gateway.usage.journal.reservations_carried");
         this.settlementsRetired = meters.counter("gateway.usage.journal.settlements_retired");
         this.settlementsHeld = meters.counter("gateway.usage.journal.settlements_held");
@@ -349,6 +354,31 @@ public class UsageJournal {
         }
     }
 
+    /**
+     * Parses one record, or sets it aside (v1 qualification gate 5, Q05.08): a record that cannot be parsed - a truncated
+     * or corrupt copy - used to abort the whole pass and stay in place, so every pass stopped at it again, every record
+     * listed after it was never delivered, and the journal filled until admission refused. Returns null when set aside.
+     */
+    private <T> T parse(Path record, String name, byte[] bytes, Class<T> type) throws IOException {
+        try {
+            return mapper.readValue(bytes, type);
+        } catch (com.fasterxml.jackson.core.JacksonException unparseable) {
+            setAside(record, name, unparseable);
+            return null;
+        }
+    }
+
+    private void setAside(Path record, String name, Exception why) throws IOException {
+        Path aside = record.resolveSibling(name + UNREADABLE);
+        Files.move(record, aside, StandardCopyOption.ATOMIC_MOVE);
+        release(identityOf(name));
+        forceDirectory();
+        unreadable.increment();
+        log.warn("usage journal record {} could not be parsed and was set aside intact as {}: its usage was NOT"
+                + " delivered - reconcile it from the file ({}: {})", name, aside.getFileName(),
+                why.getClass().getSimpleName(), why.getMessage());
+    }
+
     private void deleteRecord(Path record) throws IOException {
         if (Files.deleteIfExists(record)) release(identityOf(record.getFileName().toString()));
     }
@@ -535,19 +565,25 @@ public class UsageJournal {
                     // failed (the first in-line run on the S3 code counted 777 of these as replay failures).
                     continue;
                 }
+                // v1 qualification gate 5 (Q05.08): only PARSING is isolated per record (parse(): an unparseable record
+                // is set aside intact and the pass goes on); a delivery failure still aborts the pass and keeps the
+                // record for retry (the outer catch).
                 if (name.endsWith(RESERVATION)) {
                     // A carried-over obligation: the whole settled record, run through the full delivery (the ledger
                     // row restored if a restored database lost it); listed only with the manifest on.
-                    UsageEvent event = mapper.readValue(bytes, UsageEvent.class);
+                    UsageEvent event = parse(path, name, bytes, UsageEvent.class);
+                    if (event == null) continue;
                     if (!recordDone(event.getEventId(), deliver.deliver(event, repository))) continue;
                 } else if (name.endsWith(DISPATCH_SETTLED)) {
                     // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
                     ProviderDispatchRepository dispatches = dispatchRepository;
                     if (dispatches == null) throw new IllegalStateException("dispatch record found with no dispatch repository");
-                    ProviderDispatch dispatch = mapper.readValue(bytes, ProviderDispatch.class);
+                    ProviderDispatch dispatch = parse(path, name, bytes, ProviderDispatch.class);
+                    if (dispatch == null) continue;
                     if (!dispatches.existsByDispatchId(dispatch.getDispatchId())) dispatches.saveAndFlush(dispatch);
                 } else {
-                    UsageEvent event = mapper.readValue(bytes, UsageEvent.class);
+                    UsageEvent event = parse(path, name, bytes, UsageEvent.class);
+                    if (event == null) continue;
                     if (event.getSettlement() != null && manifestOn) {
                         // Slice S3's S1 from the journal: the row, the charges and SETTLED in one transaction,
                         // idempotent on the event id - a rolled-back or unacknowledged delivery lands here once.

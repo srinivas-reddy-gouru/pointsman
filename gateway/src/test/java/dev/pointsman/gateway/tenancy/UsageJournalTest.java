@@ -89,6 +89,32 @@ class UsageJournalTest {
         }
     }
 
+    /**
+     * v1 qualification gate 5 (Q05.08, 25 September 2026): a journal copy with a truncated record - restored from a bad
+     * copy, or cut by a crash - must fail clearly and keep the evidence, and must not stop the journal. Measured before by
+     * reading: a record that cannot be parsed aborted the whole replay pass and was kept in place, so every pass stopped
+     * at it again, every record listed after it was never delivered, and the journal filled until admission refused.
+     * The unreadable record is set aside, byte for byte, under a name replay does not list, counted and named in the log.
+     */
+    @Test void anUnreadableRecordIsSetAsideIntactAndTheRestOfTheJournalStillDelivers() throws Exception {
+        String corrupt = UUID.randomUUID() + ".json";
+        byte[] truncated = "{\"eventId\":\"0b1e2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d\",\"model\":\"mod".getBytes();
+        Files.write(directory.resolve(corrupt), truncated);
+        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
+            for (int i = 0; i < 5; i++) ignored.journal.append(event(UUID.randomUUID()));
+
+            for (int pass = 0; pass < 3; pass++) ignored.journal.replay();
+
+            verify(repo, times(5)).saveAndFlush(any());
+            assertThat(Files.exists(directory.resolve(corrupt))).as("no longer listed for replay").isFalse();
+            Path aside = directory.resolve(corrupt + ".unreadable");
+            assertThat(aside).as("kept, not deleted").exists();
+            assertThat(Files.readAllBytes(aside)).as("byte for byte").isEqualTo(truncated);
+            assertThat(meters.counter("gateway.usage.journal.unreadable").count()).isEqualTo(1.0);
+            assertThat(ignored.journal.pending()).as("everything readable was delivered").isZero();
+        }
+    }
+
     /** Review of the stores smoke: fixed-delay @Scheduled jobs share one scheduler thread, so a replay pass draining a
      *  backlog delayed the cache guard and the budget store checks. Replay runs on the journal's own thread instead. */
     @Test void replayRunsOnTheJournalsOwnThreadNotTheSharedScheduler() throws Exception {
