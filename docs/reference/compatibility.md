@@ -25,7 +25,7 @@ a separate surface; see the [admin API](admin-api.md).
 |---|---|
 | `model`, `messages` | Core request fields; model resolution and access rules apply. Message roles are validated; capitalized roles are refused. |
 | Text content | Supported. |
-| `image_url` content | Depends on provider/model capabilities. Tokenizer mode refuses images; fast estimates do not establish provider-exact image counts. |
+| `image_url` content | **Not supported in the v1 release profile**: its exact tokenizer mode cannot count image tokens and refuses the request with `400 unsupported_request_control`. Outside that profile, estimate mode forwards images to a vision-capable model; its fast estimates do not establish provider-exact image counts. |
 | `stream` | Supported, with the streaming caveats below. |
 | `max_tokens`, `max_completion_tokens` | One positive output cap under two names. Conflicting values or a value below 1 are rejected. Provider quirks select the outbound field name. |
 | Omitted output cap | The gateway supplies a cap, bounded by its default (4,096), model output limit and available context. Set an explicit cap for a different requirement. |

@@ -70,8 +70,10 @@ The v1.0 release profile is the overlay `docker/docker-compose.v1.yml`:
 `docker compose --env-file docker/.env -f docker/docker-compose.yml -f docker/docker-compose.v1.yml up -d`.
 It adds a separate persistent counter Redis and turns on the journal, reservation manifests,
 the reconcile applier and transaction-first delivery, with deny/enforce budget settings,
-exact tokenizer mode, a required MiniLM embedder and a one-hour L2 TTL. The file lists each
-value and why it is fixed there. Its qualification status is in the
+exact tokenizer mode, a required MiniLM embedder, a one-hour L2 TTL and a 2.5-GiB gateway
+memory limit. Image input is not supported under it: exact tokenizer mode refuses `image_url`
+content with `400 unsupported_request_control`. The file lists each value and why it is
+fixed there. Its qualification status is in the
 [launch status](../launch-status.md); outside that overlay these switches stay off.
 Loss of budget-counter trust deliberately refuses capped requests; manual attestation
 must account for unresolved spend and the backup gap before reopening. Under this profile
@@ -90,13 +92,25 @@ zero temperature. Use `X-Cache-Control: no-store` when a request must be recompu
 
 Size total process memory, not only Java heap. `POINTSMAN_GATEWAY_MEMORY_LIMIT` selects
 the Compose cgroup limit (evaluation default `2g`); increasing it also affects JVM heap
-ergonomics and requires a matching workload qualification. The unconstrained native-JVM diagnostic
+ergonomics and requires a matching workload qualification. The v1 overlay fixes the limit at
+2.5 GiB (a 640-MiB maximum heap). The cgroup sits near its limit because the kernel keeps
+reclaimable cache there, so alert on the unreclaimable footprint (anonymous plus shared plus
+unreclaimable kernel memory), not on memory usage. The unconstrained native-JVM diagnostic
 observed 2,227 MiB peak RSS with a 512-MiB heap. A separate normal-Compose qualification
 completed 15,001 measured cache misses at 50 RPS under the shipped 2-GiB cgroup limit,
 with exact usage/cost/budget reconciliation and no OOM kill. That run reached the cgroup
 limit and recorded 893 reclaim events, so it qualifies one controlled profile rather than
 providing spare-capacity evidence. Read the [resource investigation](../project/record/resource-validation-2026-09-14.md)
 and test the actual container limits, providers and traffic shape before routing production traffic.
+
+**PostgreSQL disk (v1 profile).** At a sustained 50 RPS, a 90-minute run on 25 September 2026
+grew the database by about 0.55 GiB per hour: about 13 GiB per day and about 400 GiB per
+30 days. The billing ledger and its provider-dispatch evidence are kept 730 days
+(`POINTSMAN_RETENTION_USAGE_EVENTS_DAYS`, operator-only, floor 365), reservation manifest
+rows until 35 days after their period ends, and the routing decision log 30 days. The v1
+profile keeps those defaults, so the database keeps growing for up to two years before the
+nightly purge bounds it: size the disk for your request rate and retention, and watch free
+space. The retention knobs are listed in the [configuration reference](../reference/configuration.md).
 
 **Startup and first requests (v1 profile, measured 25 September 2026).**
 - **Time to readiness.** The gateway reports ready about 18 s after its container starts. Readiness waits for the MiniLM

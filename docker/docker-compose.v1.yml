@@ -17,6 +17,14 @@
 #     a load failure refuses startup instead of degrading to lexical hashing), L2 TTL one hour.
 #   * the learner beans are on (the base file already enables them); adaptive routing is OPT-IN per
 #     model group (strategy: bandit or lints). OpenTelemetry export stays off. Jev stays off.
+#   * the gateway container limit is 2.5 GiB (owner decision, 25 September 2026), not the base file's 2g
+#     evaluation default. The image sizes its heap as 25 % of the limit, so the maximum heap is 640 MiB; the
+#     direct-buffer ceiling stays pinned at 512m by the image. Gate 3 measured the unreclaimable footprint at about
+#     1.5 GiB at 50 RPS, which is 74 % of 2 GiB; the resource policy bounds it at 80 % of this limit. The kernel
+#     keeps the cgroup near its limit with reclaimable cache, so alert on the unreclaimable footprint, not on
+#     memory usage.
+#   * image input is not supported in this profile: exact tokenizer mode cannot count image tokens and refuses
+#     image_url content with 400 unsupported_request_control.
 # Single gateway replica. Scaling the gateway needs one journal volume per replica and is outside
 # the v1 profile. Qualification status: docs/launch-status.md. Nothing here is published beyond
 # what the base file publishes; redis-counter has no host port.
@@ -58,6 +66,7 @@ services:
     # .env.example (which sets POINTSMAN_TOKENS_MODE=estimate for the evaluation stack) must not
     # silently turn the release profile into a different, unqualified one. Changing any of them in
     # this file leaves the qualified profile; say so wherever the deployment is described.
+    mem_limit: 2560m
     environment:
       REDIS_COUNTER_HOST: redis-counter
       POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
