@@ -9,7 +9,8 @@
 #   - every 200 the clients received is recorded in the ledger exactly once.
 # Scenarios: pg-stall (docker pause), pg-blackhole (packets dropped in the postgres netns),
 # pg-lock-pool (api_keys locked with a pool of OUTAGE_POOL_SIZE), pg-and-counter (OUTAGE_V1 only: PostgreSQL and the
-# counter Redis frozen together, recovered counter-first), journal-full, journal-unwritable, reset-not-retried (Phase B4: a reset after sending is never repeated on the provider).
+# counter Redis frozen together, recovered counter-first), journal-full, journal-unwritable, reset-not-retried (Phase B4: a reset after sending is never repeated on the provider),
+# journal-missing-mount (OUTAGE_V1 only: a gateway without its journal volume must refuse to start).
 # Redis reset/recovery is deliberately absent: it is an acceptance test of the budget-recovery design.
 # Assertion failures are recorded in verdicts.tsv and the script exits 1 at the end.
 set -Eeuo pipefail
@@ -70,6 +71,7 @@ cleanup() {
   remove_blackhole
   compose unpause postgres >/dev/null 2>&1 || true
   [ "${OUTAGE_V1:-false}" = true ] && { compose unpause redis-counter >/dev/null 2>&1 || true; }
+  docker rm -f "$PROJECT-nomount" >/dev/null 2>&1 || true
   test -n "${JOURNAL_DIR:-}" && chmod 0755 "$JOURNAL_DIR" 2>/dev/null || true
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || true
   compose logs --no-color gateway postgres >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || true
@@ -488,6 +490,38 @@ check reset-not-retried.dispatch_rows_unknown_no_status 1 \
 check reset-not-retried.dispatch_rows 1 "$(psql_q "select count(*) from provider_dispatches where api_key_id = '$reset_key_id'")"
 check reset-not-retried.served_rows 0 "$(psql_q "select count(*) from usage_events where api_key_id = '$reset_key_id' and status = 200")"
 dispatch_join reset-not-retried "'$reset_key_id'"
+
+# ---- journal-missing-mount (v1 only, Q04.12): a gateway started WITHOUT its journal volume must refuse to start -------
+# The image creates /data/usage itself, so a deployment that forgot the volume journaled into the container's writable
+# layer and lost it with the container. A copy of this stack's gateway - same image, network and environment, no
+# mounts - must exit, naming the journal volume. Its environment (drill values only) passes through a temporary file
+# that is deleted at once and never copied into the evidence.
+if [ "${OUTAGE_V1:-false}" = true ]; then
+  mkdir -p "$EVIDENCE_DIR/journal-missing-mount"
+  ref="$(compose ps -q gateway)"
+  envf="$(mktemp)"
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$ref" | grep -v '^$' >"$envf"
+  net="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$ref" | awk '{print $1}')"
+  img="$(docker inspect -f '{{.Image}}' "$ref")"
+  nomount="$PROJECT-nomount"
+  docker rm -f "$nomount" >/dev/null 2>&1 || true
+  docker run -d --name "$nomount" --network "$net" --env-file "$envf" "$img" >/dev/null
+  rm -f "$envf"
+  state=running
+  for _ in $(seq 1 150); do
+    state="$(docker inspect -f '{{.State.Status}}' "$nomount")"
+    [ "$state" = exited ] && break
+    docker logs "$nomount" 2>&1 | grep -q 'Started GatewayApplication' && break
+    sleep 1
+  done
+  docker logs "$nomount" >"$EVIDENCE_DIR/journal-missing-mount/gateway.log" 2>&1
+  record journal-missing-mount.image "$img"
+  record journal-missing-mount.state "$state exit=$(docker inspect -f '{{.State.ExitCode}}' "$nomount")"
+  check journal-missing-mount.refused_to_start exited "$state"
+  check journal-missing-mount.names_the_journal_volume yes \
+    "$(grep -q 'is not on a persistent volume' "$EVIDENCE_DIR/journal-missing-mount/gateway.log" && echo yes || echo no)"
+  docker rm -f "$nomount" >/dev/null 2>&1 || true
+fi
 
 jq -n --arg marker "$MARKER" --arg commit "$(cat "$EVIDENCE_DIR/source-commit.txt" 2>/dev/null)" \
   --argjson failures "$failures" --rawfile verdicts "$EVIDENCE_DIR/verdicts.tsv" \
