@@ -271,11 +271,34 @@ attest_from_snapshot() {
     generation="$(jq -er --arg tag "$tag" '.[] | select(.tag == $tag) | .generation' "$EVIDENCE_DIR/$label-trust-before-attest.json")"
     balances="$(awk -F '\t' -v prefix="{$tag}:limitrule:" 'index($1, prefix) == 1 && $2 == "string" { print $1 "\t" $4 }' \
       "$EVIDENCE_DIR/snapshot-redis-counters.tsv" | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}')"
+    # Q05.09 (v1 qualification gate 5): a stale or wrong generation is refused WITHOUT MUTATION - the trust row and its
+    # attested-balance rows are fingerprinted before and after - and the reviewed generation then succeeds exactly once
+    # (the same submission again is refused and writes nothing).
+    trust_state() { printf '%s|%s' "$(psql_q "select generation || '/' || state from budget_trust where tag = '$tag'")" \
+      "$(psql_q "select count(*) from budget_counter_init where tag = '$tag'")"; }
+    if [ "${RESTORE_V1:-false}" = true ] && [ "$attested" = 0 ]; then
+      before="$(trust_state)"
+      status="$(curl -sS -o "$EVIDENCE_DIR/$label-attest-wrong-generation-$tag.json" -w '%{http_code}' -u "$ADMIN_USER:$ADMIN_PASSWORD" \
+        -H 'Content-Type: application/json' \
+        --data "$(jq -nc --arg evidence "$evidence" --argjson generation "$((generation + 1))" --argjson balances "$balances" '{expected_generation:$generation,evidence_ref:$evidence,balances:$balances}')" \
+        "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust/$tag/attest" || true)"
+      check "$label.q0509.wrong_generation_refused" 409 "$status"
+      check "$label.q0509.wrong_generation_mutated_nothing" "$before" "$(trust_state)"
+    fi
     status="$(curl -sS -o "$EVIDENCE_DIR/$label-attest-$tag.json" -w '%{http_code}' -u "$ADMIN_USER:$ADMIN_PASSWORD" \
       -H 'Content-Type: application/json' \
       --data "$(jq -nc --arg evidence "$evidence" --argjson generation "$generation" --argjson balances "$balances" '{expected_generation:$generation,evidence_ref:$evidence,balances:$balances}')" \
       "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust/$tag/attest" || true)"
     check "$label.attest_$tag" 200 "$status"
+    if [ "${RESTORE_V1:-false}" = true ] && [ "$attested" = 0 ]; then
+      after="$(trust_state)"
+      status="$(curl -sS -o "$EVIDENCE_DIR/$label-attest-replayed-$tag.json" -w '%{http_code}' -u "$ADMIN_USER:$ADMIN_PASSWORD" \
+        -H 'Content-Type: application/json' \
+        --data "$(jq -nc --arg evidence "$evidence" --argjson generation "$generation" --argjson balances "$balances" '{expected_generation:$generation,evidence_ref:$evidence,balances:$balances}')" \
+        "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust/$tag/attest" || true)"
+      check "$label.q0509.second_attestation_refused" 409 "$status"
+      check "$label.q0509.second_attestation_mutated_nothing" "$after" "$(trust_state)"
+    fi
     attested=$((attested + 1))
   done
   record "$label.budget_slots_attested" "$attested"
@@ -319,6 +342,16 @@ verify_restored() {
     "$(sha256sum <"$EVIDENCE_DIR/$label-journal-before-boot.sha256" | cut -d' ' -f1)"
   check "$label.journal_request_entries_before_boot" 1 "$(journal_request_entries)"
   check "$label.journal_dispatch_entries_before_boot" 1 "$(journal_dispatch_entries)"
+  if [ "${RESTORE_V1:-false}" = true ] && [ "$label" = restore-a ]; then
+    # Q05.08: a truncated journal record (the first half of the held record, under a fresh name) must be set aside
+    # intact and named, and must not stop the rest of the journal.
+    TRUNCATED_NAME="$(cat /proc/sys/kernel/random/uuid).json"
+    held_record="$(find "$JOURNAL_DIR" -maxdepth 1 -name "$HELD_EVENT_ID.json" | head -1)"
+    head -c "$(( $(wc -c <"$held_record") / 2 ))" "$held_record" >"$JOURNAL_DIR/$TRUNCATED_NAME"
+    chown --reference="$held_record" "$JOURNAL_DIR/$TRUNCATED_NAME"
+    TRUNCATED_SHA="$(sha256sum <"$JOURNAL_DIR/$TRUNCATED_NAME" | cut -d' ' -f1)"
+    record "$label.q0508.planted_truncated_record" "$TRUNCATED_NAME"
+  fi
   compose up --detach --no-deps gateway >"$EVIDENCE_DIR/$label-gateway-up.log" 2>&1
   wait_for_ready
   GATEWAY_READY_AT="$(now)"
@@ -442,6 +475,15 @@ wait_journal_drained
 # ---- 2. Stopped-write consistent backup ---------------------------------------------------------
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/backup-gateway-stop.log" 2>&1
 check backup.journal_pending_at_backup 0 "$(journal_pending)"
+# v1 (gate 5): with the manifest on, a stopped gateway leaves owed counter corrections it had not yet applied OWED in
+# the database, and the Redis snapshot taken now does not contain them - the consistent backup pair is the database
+# (with its OWED rows) plus this snapshot. They are recorded by identity: the recovery arithmetic below needs them.
+: >"$EVIDENCE_DIR/backup-owed.tsv"
+if [ "${RESTORE_V1:-false}" = true ]; then
+  psql_q "select counter_reservation_id || chr(9) || counter_key || chr(9) || apply_delta_micros from counter_reservation
+          where apply_state in ('OWED', 'APPLYING', 'PRESERVED') order by 1" >"$EVIDENCE_DIR/backup-owed.tsv"
+  record backup.owed_corrections_pending "$(grep -c . "$EVIDENCE_DIR/backup-owed.tsv" || true)"
+fi
 # Synthetic historical storage rows, explicitly marked and outside the current billing
 # month. They never enter the live org-A budget-loss arithmetic or stand in for provider
 # traffic. Generate them with the gateway stopped so the failure window stays unchanged.
@@ -482,6 +524,30 @@ compose exec -T postgres pg_dump -U pointsman -d pointsman -Fc >"$EVIDENCE_DIR/b
 BACKUP_DONE_AT="$(now)"
 (cd "$EVIDENCE_DIR" && sha256sum backup.dump >backup.dump.sha256)
 compose exec -T postgres pg_restore --list <"$EVIDENCE_DIR/backup.dump" >"$EVIDENCE_DIR/backup-toc.txt"
+if [ "${RESTORE_V1:-false}" = true ]; then
+  # Q05.08 (v1 qualification gate 5): a copy is verified before use, and a damaged one fails clearly without touching
+  # the original or leaving a half-restored database. The custom format's table of contents sits at the front, so a
+  # truncated copy can still list; the checksum is the check, and a restore of it into a scratch database must fail
+  # inside one transaction and leave no table behind.
+  head -c "$(( $(wc -c <"$EVIDENCE_DIR/backup.dump") / 2 ))" "$EVIDENCE_DIR/backup.dump" >"$EVIDENCE_DIR/backup-truncated.dump"
+  check backup.q0508.checksum_accepts_the_backup yes \
+    "$( (cd "$EVIDENCE_DIR" && sha256sum -c backup.dump.sha256 >/dev/null 2>&1) && echo yes || echo no)"
+  check backup.q0508.checksum_refuses_the_truncated_copy no \
+    "$( [ "$(sha256sum <"$EVIDENCE_DIR/backup-truncated.dump" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$EVIDENCE_DIR/backup.dump.sha256")" ] && echo yes || echo no)"
+  compose exec -T postgres psql -U pointsman -d pointsman -c 'create database restore_verify' >/dev/null
+  set +e
+  compose exec -T postgres pg_restore -U pointsman -d restore_verify --no-owner --exit-on-error --single-transaction \
+    <"$EVIDENCE_DIR/backup-truncated.dump" >"$EVIDENCE_DIR/backup-truncated-restore.log" 2>&1
+  truncated_rc=$?
+  set -e
+  record backup.q0508.truncated_restore_exit "$truncated_rc"
+  check backup.q0508.truncated_restore_fails yes "$([ "$truncated_rc" != 0 ] && echo yes || echo no)"
+  check backup.q0508.truncated_restore_left_no_table 0 \
+    "$(compose exec -T postgres psql -U pointsman -d restore_verify -At -c "select count(*) from pg_tables where schemaname = 'public'")"
+  compose exec -T postgres psql -U pointsman -d pointsman -c 'drop database restore_verify' >/dev/null
+  check backup.q0508.original_unchanged yes \
+    "$( (cd "$EVIDENCE_DIR" && sha256sum -c backup.dump.sha256 >/dev/null 2>&1) && echo yes || echo no)"
+fi
 # Secrets are preserved SEPARATELY from the dump. This drill's pepper is a disposable test value.
 printf 'POINTSMAN_AUTH_PEPPER=%s\nPOINTSMAN_KEY_ENVIRONMENT=test\n' "$AUTH_PEPPER" >"$EVIDENCE_DIR/secrets-kept-apart.env"
 chmod 600 "$EVIDENCE_DIR/secrets-kept-apart.env"
@@ -555,6 +621,12 @@ redis_counters failure-redis-counters.tsv
 compose up --detach --no-deps postgres >"$EVIDENCE_DIR/failure-source-postgres-read.log" 2>&1
 wait_for_postgres
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/source-event-ids.txt"
+if [ -s "$EVIDENCE_DIR/backup-owed.tsv" ]; then
+  # The arithmetic's premise, checked rather than assumed: every correction owed at backup was applied by the failure.
+  ids="$(cut -f1 "$EVIDENCE_DIR/backup-owed.tsv" | sed "s/.*/'&'/" | paste -sd, -)"
+  check failure.backup_owed_corrections_applied "$(grep -c . "$EVIDENCE_DIR/backup-owed.tsv")" \
+    "$(psql_q "select count(*) from counter_reservation where counter_reservation_id in ($ids) and apply_state = 'APPLIED'")"
+fi
 compose stop --timeout 30 postgres >>"$EVIDENCE_DIR/failure-source-postgres-read.log" 2>&1
 
 # ---- 4A. Restore with Redis and the journal retained ---------------------------------------------
@@ -562,7 +634,19 @@ RESTORE_A_STARTED_AT="$(now)"
 restore_into postgres_restored_a restore-a
 verify_restored restore-a
 for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
-check restore-a.journal_drained_into_restored_db 0 "$(journal_pending)"
+if [ "${RESTORE_V1:-false}" = true ]; then
+  # v1: the restored database predates the held request's PREPARE rows, so its settled record is the only evidence of
+  # those counters and is held, never acknowledged (EVIDENCE_HELD, slice S3 review) - while its usage and dispatch rows
+  # are delivered (checked below). Exactly that one record may remain.
+  check restore-a.q0508.truncated_record_set_aside_intact "$TRUNCATED_SHA" \
+    "$(sha256sum <"$JOURNAL_DIR/$TRUNCATED_NAME.unreadable" 2>/dev/null | cut -d' ' -f1)"
+  check restore-a.q0508.truncated_record_named_in_log yes \
+    "$(compose logs --no-color gateway 2>/dev/null | grep -q "$TRUNCATED_NAME could not be parsed and was set aside" && echo yes || echo no)"
+  check restore-a.journal_holds_only_the_held_record "$HELD_EVENT_ID.json" \
+    "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) -printf '%f\n' | sort | paste -sd' ' -)"
+else
+  check restore-a.journal_drained_into_restored_db 0 "$(journal_pending)"
+fi
 check restore-a.held_entry_rows "1" "$(psql_q "select count(*) from usage_events where event_id = '$HELD_EVENT_ID'")"
 check restore-a.held_dispatch_rows_observed "1" \
   "$(psql_q "select count(*) from provider_dispatches where dispatch_id = '$HELD_DISPATCH_ID' and request_id = '$HELD_EVENT_ID' and outcome = 'OBSERVED'")"
@@ -604,7 +688,15 @@ check restore-b.lost_rows_are_exactly_the_acknowledged_window \
   "$(sha256sum <"$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | cut -d' ' -f1)" \
   "$(sha256sum <"$EVIDENCE_DIR/restore-b-lost-event-ids.txt" | cut -d' ' -f1)"
 for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
-check restore-b.journal_drained_into_restored_db 0 "$(journal_pending)"
+if [ "${RESTORE_V1:-false}" = true ]; then
+  # v1: the restored database predates the held request's PREPARE rows, so its settled record is the only evidence of
+  # those counters and is held, never acknowledged (EVIDENCE_HELD, slice S3 review) - while its usage and dispatch rows
+  # are delivered (checked below). Exactly that one record may remain.
+  check restore-b.journal_holds_only_the_held_record "$HELD_EVENT_ID.json" \
+    "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) -printf '%f\n' | sort | paste -sd' ' -)"
+else
+  check restore-b.journal_drained_into_restored_db 0 "$(journal_pending)"
+fi
 check restore-b.held_entry_rows 1 "$(psql_q "select count(*) from usage_events where event_id = '$HELD_EVENT_ID'")"
 check restore-b.held_dispatch_rows_observed 1 \
   "$(psql_q "select count(*) from provider_dispatches where dispatch_id = '$HELD_DISPATCH_ID' and request_id = '$HELD_EVENT_ID' and outcome = 'OBSERVED'")"
@@ -616,7 +708,10 @@ unrecovered_total=0
 unrecovered_counters=0
 while IFS=$'\t' read -r key snapshot_micros; do
   failure_micros="$(awk -F '\t' -v k="$key" '$1 == k && $2 == "string" { print $4 }' "$EVIDENCE_DIR/failure-redis-counters.tsv")"
-  lost=$(( ${failure_micros:-0} - snapshot_micros ))
+  # Corrections owed at backup belong to requests before it; applied in the window, they are not post-backup spend.
+  owed_micros="$(awk -F '\t' -v k="$key" '$2 == k { s += $3 } END { print s + 0 }' "$EVIDENCE_DIR/backup-owed.tsv")"
+  [ "$owed_micros" = 0 ] || record "restore-b.recovery.owed_at_backup_micros.$(counter_label "$key")" "$owed_micros"
+  lost=$(( ${failure_micros:-0} - snapshot_micros - owed_micros ))
   expected=0
   if [ "${key#"{$ORG_A_TAG}:"}" != "$key" ]; then
     if [ "${key#*:credential=}" = "$key" ] || [ "${key#*:credential=$ACTIVE_KEY_ID:}" != "$key" ]; then
@@ -628,6 +723,20 @@ while IFS=$'\t' read -r key snapshot_micros; do
   if [ "$lost" != 0 ]; then unrecovered_counters=$((unrecovered_counters + 1)); fi
 done <"$EVIDENCE_DIR/snapshot-cost-counters.tsv"
 record restore-b.recovery.unrecovered_spend_micros_total "$unrecovered_total"
+if [ -s "$EVIDENCE_DIR/backup-owed.tsv" ]; then
+  # The restored database holds the backup's OWED rows again; on a lost counter store the applier cannot apply them and
+  # PRESERVES them (manual attestation does not include old owed operations - operating notes, step 6). They must be
+  # exactly the rows owed at backup, each for a reason the loss explains.
+  for _ in $(seq 1 60); do
+    [ "$(psql_q "select count(*) from counter_reservation where apply_state = 'OWED'")" = 0 ] && break; sleep 1
+  done
+  check restore-b.recovery.preserved_are_exactly_the_backup_owed \
+    "$(cut -f1 "$EVIDENCE_DIR/backup-owed.tsv" | sort | sha256sum | cut -d' ' -f1)" \
+    "$(psql_q "select counter_reservation_id from counter_reservation where apply_state = 'PRESERVED' order by 1" | sort | sha256sum | cut -d' ' -f1)"
+  check restore-b.recovery.preserved_reasons_explained 0 \
+    "$(psql_q "select count(*) from counter_reservation where apply_state = 'PRESERVED'
+               and coalesce(apply_status, '') not in ('epoch_missing', 'run_id_mismatch', 'preserved_no_inclusion')")"
+fi
 if [ "${SAFE_REFUSAL_FAILURES:-1}" = 0 ]; then
   record acceptance.safe_refusal "passed: every budgeted key refused 503 budget_recovering, no provider call"
 else
