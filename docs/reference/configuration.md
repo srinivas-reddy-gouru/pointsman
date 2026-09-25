@@ -619,6 +619,10 @@ Durable usage delivery (requires a persistent directory unique to this gateway i
 - `POINTSMAN_USAGE_JOURNAL_DIRECTORY` - no default; you supply this.
 - `POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES` - shipped as `10000`.
 
+Refuse to start unless the journal directory is on a persistent volume of its own - not the container's root filesystem, not tmpfs/ramfs/overlay (read from /proc/self/mountinfo). The v1 overlay sets it true: without the volume the journal silently lived in the container's writable layer and was lost with it.
+
+- `POINTSMAN_USAGE_JOURNAL_REQUIRE_VOLUME` - defaults to `false`.
+
 Operational resource budgets and timing (restart gateway after changes). Positive integers unless noted. Defaults preserve the launch-readiness settings. Maximum entry-equivalent count; the per-entry weight floor enforces it.
 
 - `POINTSMAN_CACHE_L1_MAXSIZE` - defaults to `10000`.
