@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -38,6 +39,21 @@ VERSION_META_KEY = "registry_version"
 
 class EventCapacityError(RuntimeError):
     """The durable learning-history budget is full; do not evict deduplication identities."""
+
+
+class StoreUnreadableError(RuntimeError):
+    """The store file exists but SQLite cannot read it whole (v1 qualification gate 4, Q04.20).
+
+    Raised before anything is written to the file, so the damaged copy is left exactly as found: it is the operator's
+    only source to recover from. Starting anyway would publish learned state nobody learned - empty tables created over
+    garbage, or the readable half of a truncated file - and every gateway would adopt it on its next poll.
+    """
+
+    def __init__(self, path: str, detail: str) -> None:
+        super().__init__(
+            f"LEARNER STORE UNREADABLE: {path} is not a whole SQLite database ({detail}). Refusing to start rather "
+            "than publish empty or partial learned state; the file has not been modified. Restore the volume from a "
+            "backup, or move the file aside to start deliberately from priors (every gateway will then adopt them).")
 
 
 @dataclass(frozen=True)
@@ -84,7 +100,32 @@ class BanditStore:
         self._timeout_secs = timeout_secs
         self._db_path = db_path
         self.reward_event_limit = 1_000_000
+        self._verify_readable()
         self._init_db()
+
+    def _verify_readable(self) -> None:
+        """Refuse an existing file SQLite cannot read whole, BEFORE ``_init_db`` writes to it (Q04.20).
+
+        A missing or empty file passes: that is a fresh store, and the learner announces it as empty. ``quick_check``
+        reads every page once, so a truncated file whose schema page survived is caught here rather than serving
+        whatever its readable half holds; its cost is linear in the file and paid once per process start.
+
+        The connection only reads. A read-only URI is deliberately not used: a healthy WAL-mode store whose ``-shm``
+        sidecar is absent cannot always be opened read-only, and that would refuse a good store.
+        """
+        if self._db_path == ":memory:" or not os.path.exists(self._db_path) or os.path.getsize(self._db_path) == 0:
+            return
+        conn = sqlite3.connect(self._db_path, timeout=self._timeout_secs)
+        try:
+            if conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0:
+                return
+            problems = [row[0] for row in conn.execute("PRAGMA quick_check")]
+            if problems != ["ok"]:
+                raise StoreUnreadableError(self._db_path, "quick_check: " + "; ".join(problems[:3]))
+        except sqlite3.DatabaseError as exc:
+            raise StoreUnreadableError(self._db_path, str(exc)) from exc
+        finally:
+            conn.close()
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._db_path, check_same_thread=False, timeout=self._timeout_secs)

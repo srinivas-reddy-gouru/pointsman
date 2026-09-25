@@ -1414,6 +1414,50 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(count.settlementReservation()).isNull();
     }
 
+    /**
+     * v1 qualification gate 4 (Q04.01, 25 September 2026): a reserve the OPEN BREAKER rejected never left the gateway, so
+     * nothing can have applied - the rows are REFUSED, not UNKNOWN. Measured before: a 120 s counter pause at 50 RPS left
+     * 3,878 rows UNKNOWN; from about 45 s into the outage they carried generation 0 (the tag's trust could not be read),
+     * and every one the resolver reached ended {@code reserve_unresolved:generation_mismatch} - operator recovery for
+     * reservations that were never made. The verdict is unchanged: the budget still fails closed.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aReserveTheOpenBreakerRejectedIsRefusedNotUnknown() {
+        monthlyBudgetOfOne();
+        // The tag is live before the outage, as in the drill: a first request through a healthy store activates it
+        // (generation 1), then the counter store stops answering and the breaker opens.
+        assertThat(engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC))
+                .attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.1")).costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        long before = plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1)));
+        RecordingManifest on = new RecordingManifest(true);
+        dev.pointsman.gateway.redis.RedisBreaker breaker = new dev.pointsman.gateway.redis.RedisBreaker(1, 600_000);
+        try {
+            breaker.call("trip", () -> { throw new org.springframework.dao.QueryTimeoutException("paused"); });
+        } catch (RuntimeException expected) {
+            // the one health failure that opens it
+        }
+        assertThat(breaker.state()).isEqualTo("open");
+        dev.pointsman.gateway.redis.RedisScriptExecutor open = new dev.pointsman.gateway.redis.RedisScriptExecutor(factory, breaker);
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(open, java.time.Clock.systemUTC())), "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(open);
+        LimitRuleEngine engine = new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
+                meters, java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC), new PlatformCeilingRules(props), noDefaultKey(), trust);
+        engine.setReservationManifest(on);
+        bindRequestIdentity();
+
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+
+        assertThat(count.storeErrored()).as("the budget still fails closed: the store could not be asked").isTrue();
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:REFUSED:g1");
+        assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1)))).as("nothing reached the store").isEqualTo(before);
+        count.release();
+        assertThat(on.calls).as("a refused reservation has nothing to settle or release").hasSize(2);
+    }
+
     /** v1 qualification Q02.15 (24 September 2026): two gateway processes' engines on ONE counter store race for the last
      *  of a budget. The atomic all-or-nothing reserve admits exactly as many as fit and the counter never passes the cap. */
     @Test

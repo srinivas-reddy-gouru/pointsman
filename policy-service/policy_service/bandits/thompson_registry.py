@@ -178,6 +178,11 @@ class ThompsonRegistry:
         stored = self._store.get_meta(VERSION_META_KEY)
         self._version = max(int(stored) if stored else 0, loaded_keys)
 
+    def loaded_state(self) -> dict[str, int]:
+        """What this process holds, for the startup announcement (Q04.20): an empty store must be said out loud."""
+        with self._lock:
+            return {"keys": len(self._samplers), "lints_keys": len(self._lints), "version": self._version}
+
     # ── The one transaction ──────────────────────────────────────────────────
 
     def update(

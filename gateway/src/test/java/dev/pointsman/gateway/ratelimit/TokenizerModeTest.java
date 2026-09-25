@@ -29,6 +29,71 @@ class TokenizerModeTest {
                 .hasMessageContaining("token_encoding");
     }
 
+    /**
+     * v1 qualification gate 4 (Q04.17, 25 September 2026): admission counts BEFORE routing resolves the requested name, so
+     * a request addressed to a routing group names no model row. Tokenizer mode refused every such request with a 400 -
+     * the v1 profile's opt-in bandit/LinTS groups could not be called at all (measured: the learner drill's first request,
+     * to a group whose two rows both declared cl100k_base). A group is counted with its candidates' declared encodings,
+     * the largest count when they differ, so admission never reserves less than any candidate would count.
+     */
+    @Test
+    void aRoutingGroupIsCountedWithItsCandidatesEncodingsAndTheLargestCountWins() {
+        var registry = mock(ModelRegistry.class);
+        var snapshot = mock(RegistrySnapshot.class);
+        when(registry.snapshot()).thenReturn(snapshot);
+        var cl100k = mock(RegistrySnapshot.ModelEntry.class);
+        when(cl100k.capabilities()).thenReturn(Map.of("token_encoding", "cl100k_base"));
+        var o200k = mock(RegistrySnapshot.ModelEntry.class);
+        when(o200k.capabilities()).thenReturn(Map.of("token_encoding", "o200k_base"));
+        when(snapshot.entry("model-a")).thenReturn(cl100k);
+        when(snapshot.entry("model-b")).thenReturn(o200k);
+        var counter = new TokenEstimator(4096, "tokenizer", provider(registry));
+        var resolver = mock(dev.pointsman.gateway.routing.CandidateResolver.class);
+        when(resolver.resolve("adaptive")).thenReturn(Optional.of(new dev.pointsman.gateway.routing.CandidateResolver.ResolvedGroup(
+                "adaptive", List.of(dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "model-a"),
+                        dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "model-b")), "lints", null, null)));
+        counter.setCandidateResolver(provider(resolver));
+        String text = "こんにちは世界、これは長めの日本語の文章です。 Mixed with some English words and code: {\"k\": [1, 2, 3]}";
+        var request = new ChatCompletionRequest("adaptive", List.of(new ChatMessage("user", text)), 10, null, false);
+
+        long group = counter.promptEstimate(request);
+
+        long a = counter.promptEstimate(request.withModel("model-a"));
+        long b = counter.promptEstimate(request.withModel("model-b"));
+        assertThat(a).as("the two encodings count this text differently").isNotEqualTo(b);
+        assertThat(group).isEqualTo(Math.max(a, b));
+    }
+
+    @Test
+    void aGroupWithOneCandidateThatDeclaresNoEncodingIsStillRefused() {
+        var registry = mock(ModelRegistry.class);
+        var snapshot = mock(RegistrySnapshot.class);
+        when(registry.snapshot()).thenReturn(snapshot);
+        var declared = mock(RegistrySnapshot.ModelEntry.class);
+        when(declared.capabilities()).thenReturn(Map.of("token_encoding", "cl100k_base"));
+        var silent = mock(RegistrySnapshot.ModelEntry.class);
+        when(silent.capabilities()).thenReturn(Map.of());
+        when(snapshot.entry("model-a")).thenReturn(declared);
+        when(snapshot.entry("model-c")).thenReturn(silent);
+        var counter = new TokenEstimator(4096, "tokenizer", provider(registry));
+        var resolver = mock(dev.pointsman.gateway.routing.CandidateResolver.class);
+        when(resolver.resolve("mixed")).thenReturn(Optional.of(new dev.pointsman.gateway.routing.CandidateResolver.ResolvedGroup(
+                "mixed", List.of(dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "model-a"),
+                        dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "model-c")), "bandit", null, null)));
+        counter.setCandidateResolver(provider(resolver));
+        var request = new ChatCompletionRequest("mixed", List.of(new ChatMessage("user", "hello")), 10, null, false);
+
+        assertThatThrownBy(() -> counter.promptEstimate(request)).hasMessageContaining("token_encoding");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> org.springframework.beans.factory.ObjectProvider<T> provider(T bean) {
+        var p = (org.springframework.beans.factory.ObjectProvider<T>) mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(p.getObject()).thenReturn(bean);
+        when(p.getIfAvailable()).thenReturn(bean);
+        return p;
+    }
+
     @Test
     void foreignTextAndHistoricalToolArgumentsAreNotCountedAsOneTokenPerFourCharacters() {
         var counter = new TokenEstimator(4096);

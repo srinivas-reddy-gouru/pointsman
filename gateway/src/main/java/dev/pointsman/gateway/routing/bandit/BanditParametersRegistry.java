@@ -40,6 +40,7 @@ public class BanditParametersRegistry {
     private final AtomicReference<BanditParameters> current = new AtomicReference<>();
     private final AtomicLong lastSuccessMs = new AtomicLong(-1);
     private final Counter fetchFailures;
+    private final Counter versionRegressions;
     private volatile boolean pollingDegraded = false;
     /** The reward composition every key this gateway names is tagged with (see {@link #samplingKey}). */
     private final RewardComposition composition;
@@ -62,6 +63,10 @@ public class BanditParametersRegistry {
         this.policyClient = policyClient;
         this.fetchFailures = Counter.builder("gateway.bandit.params.fetch.failures")
                 .description("Parameter polls that failed (learner unreachable or bad payload)")
+                .register(meters);
+        this.versionRegressions = Counter.builder("gateway.bandit.params.version.regressions")
+                .description("Polls whose parameter version was LOWER than the one held: the learner restarted "
+                        + "without its state (a lost or replaced volume) and learned posteriors reset to priors")
                 .register(meters);
         Gauge.builder("gateway.bandit.params.version", () -> {
                     BanditParameters p = current.get();
@@ -106,7 +111,18 @@ public class BanditParametersRegistry {
     void poll() {
         Optional<BanditParameters> fetched = policyClient.fetchParameters();
         if (fetched.isPresent()) {
-            current.set(fetched.get());
+            BanditParameters held = current.getAndSet(fetched.get());
+            // Q04.20 (v1 qualification gate 4): versions only ever rise on one learner store, so a LOWER one means the
+            // learner came back without its state. It is still adopted - the learner is authoritative, and a replica
+            // that kept a frozen snapshot would sample beliefs its rewards no longer train - but it resets every
+            // learned posterior in routing, so it is counted and said rather than seen only as a falling gauge.
+            if (held != null && fetched.get().version() < held.version()) {
+                versionRegressions.increment();
+                log.warn("Bandit parameter version went backwards from {} to {}: the learner restarted without its "
+                                + "learned state (a lost or replaced volume). Adopting it; routing now samples from its "
+                                + "priors. Restore the learner's volume from a backup to recover what was learned.",
+                        held.version(), fetched.get().version());
+            }
             lastSuccessMs.set(System.currentTimeMillis());
             if (pollingDegraded) {
                 log.info("Bandit parameter polling recovered: version={}", fetched.get().version());

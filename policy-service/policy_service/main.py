@@ -69,6 +69,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global thompson_registry
     thompson_registry = ThompsonRegistry(bandit_registry._store, settings=settings)
     logger.info("Learner settings: %s", settings.describe())
+    # Q04.20 (v1 qualification gate 4): every gateway adopts whatever this process publishes, so starting from an
+    # EMPTY store - a first start, or a volume that was lost or replaced - resets every learned posterior in routing.
+    # A first start cannot be told apart from a lost volume here, so it is announced, not refused. (A store SQLite
+    # cannot read whole never gets this far: BanditStore refuses it and leaves the file untouched.)
+    loaded = thompson_registry.loaded_state()
+    store_path = bandit_registry._store._db_path
+    if loaded["keys"] == 0 and loaded["lints_keys"] == 0:
+        logger.warning(
+            "LEARNER STORE EMPTY: %s holds no learned state, so every posterior starts from its prior and every "
+            "gateway will adopt those priors on its next poll. Expected on a first start; after a restart it means the "
+            "volume was lost or replaced - restore it from a backup to recover what was learned.", store_path)
+    else:
+        logger.info("Learner store loaded: %s, %d Thompson keys, %d LinTS keys, version %d",
+                    store_path, loaded["keys"], loaded["lints_keys"], loaded["version"])
 
     # Background task: sweep pending decisions that never received a reward.
     # Orphaned entries accumulate when the gateway restarts between decide and reward.

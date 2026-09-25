@@ -241,6 +241,10 @@ public class LimitRuleEngine {
         private String releaseOutcome;
         private String wouldRefuse;
         private boolean storeErrored;
+        /** A reserve call LEFT this gateway (it returned, or failed after it may have reached the store). False when
+         *  every failure happened before a send - the open breaker's local rejection above all - so nothing can have
+         *  applied (v1 qualification gate 4, Q04.01). */
+        private boolean reserveSent;
         /** Rule resolution ran to the end, so {@link #costs} is complete. See {@link #enforcingCostCaps}. */
         private boolean resolutionComplete;
         private long rpmRemaining = Long.MAX_VALUE;
@@ -756,7 +760,12 @@ public class LimitRuleEngine {
         ReservationManifest m = manifest;
         if (m == null || count.manifestIds == null) return;
         ReservationManifest.Transition to;
-        if (count.storeErrored) to = ReservationManifest.Transition.UNKNOWN;
+        // A store error with no reserve sent (the open breaker rejected it locally) cannot have applied anything: REFUSED,
+        // like a reserve that wrote nothing. Recorded UNKNOWN before (v1 qualification gate 4, Q04.01): a 120 s counter
+        // pause at 50 RPS left 3,878 such rows for the resolver, stamped generation 0 once the tag's trust could not be
+        // read, and each one it reached ended reserve_unresolved:generation_mismatch - operator recovery for nothing.
+        if (count.storeErrored && count.reserveSent) to = ReservationManifest.Transition.UNKNOWN;
+        else if (count.storeErrored) to = ReservationManifest.Transition.REFUSED;
         else if (count.decided() || count.fenced != null || count.pendingHoldMillis > 0) to = ReservationManifest.Transition.REFUSED;
         else to = ReservationManifest.Transition.ADMITTED;
         // A successful reserve stamps the generation it was made in on the TrackedCost (the transient-fence retry may
@@ -1042,6 +1051,24 @@ public class LimitRuleEngine {
      * reports the tightest of the counters IT saw, so the header's number is now the minimum
      * across both calls rather than a single script's answer.
      */
+    /**
+     * The one place a reserve leaves the gateway, so the manifest can tell "may have applied" from "never sent". The open
+     * breaker rejects locally (no command is written to any connection); every other failure, and every answer, counts
+     * as sent - a timeout may have run on the server (Q02.04).
+     */
+    private List<Long> sendReserve(RedisScriptExecutor executor, Count count, List<String> keys, String[] argv) {
+        try {
+            List<Long> result = executor.evalLongs(reserveScript, keys, argv);
+            count.reserveSent = true;
+            return result;
+        } catch (dev.pointsman.gateway.redis.RedisBreaker.RedisBreakerOpenException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            count.reserveSent = true;
+            throw e;
+        }
+    }
+
     private void reserveOnce(RedisScriptExecutor executor, Count count) {
         int n = count.requests.size() + count.tokens.size() + count.costs.size();
         if (n == 0) {
@@ -1226,7 +1253,7 @@ public class LimitRuleEngine {
             reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
         }
         String[] argv = withMarker(args.toArray(String[]::new), markerKey);
-        List<Long> result = executor.evalLongs(reserveScript, keys, argv);
+        List<Long> result = sendReserve(executor, count, keys, argv);
         if (alreadyResolved(result, count)) {
             return;
         }
@@ -1242,7 +1269,7 @@ public class LimitRuleEngine {
                     trust = resolved;
                     argv = withMarker(fencedArgv(args, entries, trust), markerKey);
                 }
-                result = executor.evalLongs(reserveScript, keys, argv);
+                result = sendReserve(executor, count, keys, argv);
                 if (alreadyResolved(result, count)) {
                     return;
                 }

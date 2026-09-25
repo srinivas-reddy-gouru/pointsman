@@ -21,6 +21,8 @@ public class TokenEstimator {
     private com.knuddels.jtokkit.api.EncodingRegistry encodings;
     private java.util.concurrent.Semaphore tokenizerSlots;
     private TokenizerAdmission tokenizerAdmission;
+    /** Routing groups, for a request addressed to one (v1 qualification Q04.17); absent in unit-built estimators. */
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.routing.CandidateResolver> candidates;
     private static final int ESTIMATED_CHAT_FRAMING_TOKENS = 3;
 
     public TokenEstimator(int defaultOutputTokens, String mode,
@@ -134,30 +136,73 @@ public class TokenEstimator {
         return Math.max(1L, ascii / RequestProfile.charsPerToken() + nonAscii);
     }
 
-    private long tokenizedPrompt(ChatCompletionRequest request) {
-        var row = registry.getObject().snapshot().entry(request.model());
+    /** Setter injection: the resolver sits in routing, which already depends on this estimator. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCandidateResolver(
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.routing.CandidateResolver> candidates) {
+        this.candidates = candidates;
+    }
+
+    /**
+     * The encodings to count a request with: its model row's declared one, or - for a request addressed to a routing
+     * group, which admission counts before routing resolves it - the ones its candidates' rows declare (v1 qualification
+     * gate 4, Q04.17: tokenizer mode refused every group-addressed request with a 400, so the v1 profile's opt-in
+     * bandit/LinTS groups could not be called). Empty when any row involved declares no supported encoding: that
+     * request cannot be counted and is refused, as before.
+     */
+    private java.util.Set<String> encodingsFor(String model) {
+        var snapshot = registry.getObject().snapshot();
+        String own = declaredEncoding(snapshot.entry(model));
+        if (own != null) return java.util.Set.of(own);
+        var resolver = candidates == null ? null : candidates.getIfAvailable();
+        var group = resolver == null ? java.util.Optional.<dev.pointsman.gateway.routing.CandidateResolver.ResolvedGroup>empty()
+                : resolver.resolve(model);
+        if (group.isEmpty() || group.get().candidates().isEmpty()) return java.util.Set.of();
+        var declared = new java.util.TreeSet<String>();
+        for (var candidate : group.get().candidates()) {
+            String encoding = declaredEncoding(snapshot.entry(candidate.model()));
+            if (encoding == null) return java.util.Set.of();
+            declared.add(encoding);
+        }
+        return declared;
+    }
+
+    private static String declaredEncoding(dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry row) {
         Object declared = row == null ? null : row.capabilities().get("token_encoding");
-        if (!(declared instanceof String name) || !(name.equals("cl100k_base") || name.equals("o200k_base")))
+        return declared instanceof String name && (name.equals("cl100k_base") || name.equals("o200k_base")) ? name : null;
+    }
+
+    private long tokenizedPrompt(ChatCompletionRequest request) {
+        java.util.Set<String> names = encodingsFor(request.model());
+        if (names.isEmpty())
             throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
-                    "tokenizer mode requires a concrete model row with token_encoding=cl100k_base or o200k_base");
+                    "tokenizer mode requires a model row, or every candidate row of a routing group, with"
+                            + " token_encoding=cl100k_base or o200k_base");
         tokenizerAdmission.acquire();
         try {
-            var encoding = encodings.getEncoding(name).orElseThrow();
-            long count = ESTIMATED_CHAT_FRAMING_TOKENS; // estimated assistant priming; provider chat framing is not public/stable
-            for (var m : request.messages()) {
-                if (m.hasImage()) throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException(
-                        "messages", "tokenizer mode does not count image tokens; use estimate mode for vision");
-                count += ESTIMATED_CHAT_FRAMING_TOKENS + count(encoding, m.role()) + count(encoding, m.content());
-                count += count(encoding, m.name()) + count(encoding, m.toolCallId());
-                if (m.toolCalls() != null) for (var call : m.toolCalls()) {
-                    if (call.function() != null) count += count(encoding, call.function().name())
-                            + count(encoding, call.function().arguments());
-                }
-            }
-            if (request.tools() != null) count += count(encoding,
-                    dev.pointsman.gateway.cache.CacheIdentity.encode(request.tools(), request.toolChoice()));
-            return count;
+            // A group whose candidates declare different encodings is counted with each; the largest count is the one
+            // admission reserves, so it never reserves less than the candidate that serves would have counted.
+            long largest = 0;
+            for (String name : names) largest = Math.max(largest, countWith(encodings.getEncoding(name).orElseThrow(), request));
+            return largest;
         } finally { tokenizerSlots.release(); }
+    }
+
+    private long countWith(com.knuddels.jtokkit.api.Encoding encoding, ChatCompletionRequest request) {
+        long count = ESTIMATED_CHAT_FRAMING_TOKENS; // estimated assistant priming; provider chat framing is not public/stable
+        for (var m : request.messages()) {
+            if (m.hasImage()) throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException(
+                    "messages", "tokenizer mode does not count image tokens; use estimate mode for vision");
+            count += ESTIMATED_CHAT_FRAMING_TOKENS + count(encoding, m.role()) + count(encoding, m.content());
+            count += count(encoding, m.name()) + count(encoding, m.toolCallId());
+            if (m.toolCalls() != null) for (var call : m.toolCalls()) {
+                if (call.function() != null) count += count(encoding, call.function().name())
+                        + count(encoding, call.function().arguments());
+            }
+        }
+        if (request.tools() != null) count += count(encoding,
+                dev.pointsman.gateway.cache.CacheIdentity.encode(request.tools(), request.toolChoice()));
+        return count;
     }
 
     /** Tokenizer admission state for operators (v1 qualification gate 3, Q03.02): the configured bounds are visible
