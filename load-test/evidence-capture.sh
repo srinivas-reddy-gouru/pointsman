@@ -60,6 +60,7 @@ psql_csv() {   # psql_csv <snapshot id or ""> <table>
 # Independently testable journal capture. The declaration is part of the retained input contract.
 capture_journals() {
   local d="$1" failed="" port jd
+  journal_problem=""   # the detail, for the caller's verdict: which replica's journal, and why
   # Per-replica journals: CONTENTS, because filenames cannot establish settlement. Copy errors are evidence of an
   # incomplete capture and are kept, not sent to /dev/null.
   local ports="${CAPTURE_GATEWAY_PORTS-8080 8081}" seen=" " valid_ports=1
@@ -91,6 +92,7 @@ capture_journals() {
 
   if [ -n "$failed" ]; then
     echo "journal capture INCOMPLETE:$failed" >> "$d/manifest.txt"
+    journal_problem="$failed"
     return 1
   fi
 }
@@ -177,7 +179,7 @@ HOLDER
     "select pg_cancel_backend(pid) from pg_stat_activity where query like '%pg_sleep(900)%' and pid <> pg_backend_pid()" \
     > /dev/null 2>&1
 
-  capture_journals "$d" || failed="$failed journals;"
+  capture_journals "$d" || failed="$failed journals:${journal_problem}"
 
   if [ "${CAPTURE_COUNTER_KEYS:-required}" = required ]; then
     capture_counter_keys "$d" || failed="$failed counter-keys;"

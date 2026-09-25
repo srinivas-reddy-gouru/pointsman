@@ -53,12 +53,22 @@ step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
 # A failed check records the drill's verdict and leaves; the EXIT trap publishes it AFTER capture and verified cleanup.
 fail() { echo "check failed: $1 $(stamp)" | tee -a "$STATUS"; drill_set_verdict FAIL 1 "$1"; exit 1; }
 
+# DRILL_V1=true (v1 qualification Q02.08/09, 25 September 2026): the v1 release profile's overlay on top - its separate
+# counter store (redis-counter: AOF, noeviction, ACL) and every pinned v1 setting - so the crash boundary is judged on
+# the profile that ships, not on the shared-Redis stack. Requires DRILL_MANIFEST=true (the overlay turns it on anyway).
+V1_OVERLAY=()
+COUNTER_SERVICE=redis-stack
+if [ "${DRILL_V1:-false}" = true ]; then
+  [ "${DRILL_MANIFEST:-false}" = true ] || { echo "DRILL_V1=true requires DRILL_MANIFEST=true" >&2; exit 2; }
+  V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml")
+  COUNTER_SERVICE=redis-counter
+fi
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
   JOURNAL_WIREMOCK_PORT="$WIREMOCK_PORT" JOURNAL_WIREMOCK_DIR="$HERE/wiremock" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test POSTGRES_PASSWORD=postgres \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-  docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" "$@"
+  docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" "${V1_OVERLAY[@]}" "$@"
 }
 # shellcheck disable=SC1091
 . "$HERE/evidence-capture.sh"
@@ -170,6 +180,7 @@ step SETUP
 { echo "started=$(stamp)"
   echo "source=$(cat "$ROOT/source-commit.txt" 2>/dev/null || git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
   echo "drill: base=$N_BASE deferred=$N_DEFER leftover=$N_LEFTOVER provider_delay=${PROVIDER_DELAY_MS}ms; journal max-entries 100 (compose)"
+  echo "profile: manifest=${DRILL_MANIFEST:-false} v1_overlay=${DRILL_V1:-false} counter_service=$COUNTER_SERVICE"
 } > "$EVIDENCE/facts.txt"
 compose down --volumes --remove-orphans > "$EVIDENCE/precleanup.log" 2>&1 || true
 compose up --detach --build gateway wiremock > "$EVIDENCE/compose-up.log" 2>&1 || fail "stack did not start"
@@ -181,7 +192,9 @@ echo "gateway image $(docker inspect -f '{{.Image}}' "$GATEWAY_ID"); journal $JO
 org_id="$(post_admin /admin/organizations "$(jq -nc --arg n "replay-drill-$MARKER" '{name:$n,max_budget:10000}')" | jq -er .id)"
 key="$(post_admin "/admin/organizations/$org_id/keys" '{"label":"replay-drill","kind":"service","budget_usd":5000,"rate_limit_rpm":1000000,"rate_limit_tpm":1000000000}')"
 API_KEY="$(jq -er .key <<<"$key")"; KEY_ID="$(jq -er .id <<<"$key")"
-post_admin /admin/registry/models '{"provider_name":"openai","model_id":"gpt-load","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{},"enabled":true}' > "$EVIDENCE/registry-model.json"
+# The v1 profile counts prompts with the tokenizer, which admits only a model row declaring its encoding.
+MODEL_CAPABILITIES='{}'; [ "${DRILL_V1:-false}" = true ] && MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
+post_admin /admin/registry/models "{\"provider_name\":\"openai\",\"model_id\":\"gpt-load\",\"input_per1k\":0.0002,\"output_per1k\":0.0006,\"context_window\":128000,\"capabilities\":$MODEL_CAPABILITIES,\"enabled\":true}" > "$EVIDENCE/registry-model.json"
 curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" --data "$(jq -nc --arg m "$MARKER" --argjson d "$PROVIDER_DELAY_MS" '
   {priority:1, request:{method:"POST",urlPath:"/v1/chat/completions",bodyPatterns:[{contains:$m}]},
    response:{status:200,headers:{"Content-Type":"application/json"},fixedDelayMilliseconds:$d,
@@ -398,11 +411,11 @@ echo "final: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S6/reconciliation.tx
 # store-agreement check of the soak, applied to a stack whose adjustments ran AFTER their settlement transactions.
 if [ "${DRILL_MANIFEST:-false}" = true ]; then
   ledger_micros="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events" | tr -d ' ')"
-  counters="$(compose exec -T redis-stack redis-cli --scan --pattern '*:limitrule:*' 2>/dev/null | grep -v ':applied:' || true)"
+  counters="$(compose exec -T "$COUNTER_SERVICE" redis-cli --scan --pattern '*:limitrule:*' 2>/dev/null | grep -v ':applied:' || true)"
   [ -n "$counters" ] || fail "no cost counter found in the counter store"
   mismatch=""
   for k in $counters; do
-    v="$(compose exec -T redis-stack redis-cli GET "$k" | tr -d '\r')"
+    v="$(compose exec -T "$COUNTER_SERVICE" redis-cli GET "$k" | tr -d '\r')"
     echo "counter $k = $v (ledger $ledger_micros)" >> "$S6/store-agreement.txt"
     [ "$v" = "$ledger_micros" ] || mismatch="$mismatch $k=$v"
   done

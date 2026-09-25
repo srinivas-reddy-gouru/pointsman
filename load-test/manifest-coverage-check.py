@@ -215,6 +215,11 @@ def main():
 
     # The whole table after the drain, every phase.
     undrained_all = Counter(r["state"] for r in rsv if r.get("instance_id") != "seed" and r["state"] in UNDRAINED)
+    # a RELEASED row is the release's intent until its store outcome is recorded (gate 2, 25 September 2026)
+    for r in rsv:
+        status = r.get("apply_status") or ""
+        if r.get("instance_id") != "seed" and r["state"] == "RELEASED" and (status == "release_pending" or status.startswith("reserve_unresolved:")):
+            undrained_all["RELEASED(" + status.split(":")[0] + ")"] += 1
     final = Counter(r["state"] for r in rsv if r.get("instance_id") != "seed")
     out.append("final reservation rows after the drain (non-seed): " + (", ".join(f"{k}={v}" for k, v in sorted(final.items())) or "none"))
     if undrained_all:

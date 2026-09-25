@@ -345,7 +345,7 @@ public final class Reconciler {
         for (String category : new String[] {"manifest_row_undrained", "manifest_settled_without_charge", "manifest_charge_amount_differs",
                 "manifest_charge_event_not_request", "manifest_charge_counter_differs", "manifest_charges_duplicated",
                 "manifest_settled_micros_differ", "manifest_owed_remaining", "manifest_preserved_operation",
-                "manifest_counter_sum_differs", "manifest_apply_state_undocumented"}) {
+                "manifest_counter_sum_differs", "manifest_apply_state_undocumented", "manifest_release_unconfirmed"}) {
             report.declare(category, VIOLATION);
         }
         report.declare("manifest_legacy_unresolved", UNEXPLAINED);
@@ -376,6 +376,13 @@ public final class Reconciler {
                 if (!documentedApply.contains(apply)) report.add("manifest_apply_state_undocumented", VIOLATION, id + " apply_state=" + apply);
                 if (state.equals("PREPARED") || state.equals("ADMITTED") || state.equals("UNKNOWN")) {
                     report.add("manifest_row_undrained", VIOLATION, id + " state=" + state);
+                    continue;
+                }
+                // v1 qualification gate 2 (25 September 2026): a RELEASED row is the release's intent until its store
+                // outcome is recorded; pending or unresolved, its hold may still be on the counter.
+                String applyStatus = r.getOrDefault("apply_status", "");
+                if (state.equals("RELEASED") && (applyStatus.equals("release_pending") || applyStatus.startsWith("reserve_unresolved:"))) {
+                    report.add("manifest_release_unconfirmed", VIOLATION, id + " apply_status=" + applyStatus);
                     continue;
                 }
                 List<Map<String, String>> cs = chargesByRow.getOrDefault(id, List.of());
@@ -1549,7 +1556,9 @@ public final class Reconciler {
             "event_id", "request_id", "attempt_id", "origin", "usage_provenance", "status", "error_type", "cost_usd",
             "total_tokens", "cache_hit", "id", "trace_id", "created_at",
             // provider dispatches
-            "dispatch_id", "sequence_no", "outcome", "prompt_tokens", "completion_tokens", "dispatched_at");
+            "dispatch_id", "sequence_no", "outcome", "prompt_tokens", "completion_tokens", "dispatched_at",
+            // reservation manifest (optional: a RELEASED row's store outcome, gate 2 of 25 September 2026)
+            "apply_status");
 
     /** Distinct values a table may share before new ones stop being deduplicated. Statuses, provenances, outcomes,
      *  cohorts, token counts and the stub's fixed cost repeat on every row; identities (UUIDs) never do, and a

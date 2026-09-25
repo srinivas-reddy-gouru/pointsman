@@ -1495,6 +1495,20 @@ class ReconcilerTest {
     }
 
     @Test
+    @DisplayName("manifest: a RELEASED row whose store release is pending or unresolved breaks a rule; a confirmed one does not")
+    void anUnconfirmedReleaseFails(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Path capture = dir.resolve("capture");
+        write(capture.resolve("counter_reservation.csv"), RSV_HEADER + ",apply_status",
+                List.of("A1,R1,{t}:k1,1,RELEASED,,,release_pending", "A2,R1,{t}:k2,1,RELEASED,,,reserve_unresolved:marker_expired",
+                        "A3,R1,{t}:k3,1,RELEASED,,,released"));
+        write(capture.resolve("usage_charges.csv"), CHARGE_HEADER, List.of());
+        Reconciler.Report report = Reconciler.reconcile(dir);
+        assertThat(report.qualifies()).isFalse();
+        assertThat(report.count("manifest_release_unconfirmed")).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("manifest: a charge under an event id that is not the request's, or on another counter, breaks a rule")
     void aChargeUnderAnotherIdentityFails(@TempDir Path dir) throws IOException {
         evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
