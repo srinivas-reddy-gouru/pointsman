@@ -34,6 +34,18 @@ drill_capture_quiescent() {   # drill_capture_quiescent <stage dir> <why nothing
     head -1 "$d/$t.csv" 2>/dev/null | grep -Eq '^[a-z_][a-z0-9_]*(,[a-z_][a-z0-9_]*)*$' || failed="$failed $t-header;"
     echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
   done
+  # The manifest tables, when the drill runs with the manifest (DRILL_MANIFEST=true): without them the reconciler records
+  # manifest_absent and checks no reservation row at all (v1 qualification gate 2, 25 September 2026: the flags-on drill
+  # judged its manifest only through the owed-operations wait and the counter-to-ledger agreement).
+  if [ "${DRILL_MANIFEST:-false}" = true ]; then
+    for t in counter_reservation usage_charges; do
+      if ! psql_db -c "copy (select * from $t) to stdout with (format csv, header true)" > "$d/$t.csv" 2>> "$d/psql.err"; then
+        failed="$failed $t-export;"
+      fi
+      head -1 "$d/$t.csv" 2>/dev/null | grep -Eq '^[a-z_][a-z0-9_]*(,[a-z_][a-z0-9_]*)*$' || failed="$failed $t-header;"
+      echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows" >> "$d/manifest.txt"
+    done
+  fi
   if ! compose exec -T postgres pg_dump -U postgres -d pointsman -Fc > "$d/pointsman.dump" 2> "$d/pg_dump.err"; then
     failed="$failed pg_dump;"
   fi

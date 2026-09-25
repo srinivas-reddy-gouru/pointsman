@@ -411,7 +411,9 @@ echo "final: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S6/reconciliation.tx
 # store-agreement check of the soak, applied to a stack whose adjustments ran AFTER their settlement transactions.
 if [ "${DRILL_MANIFEST:-false}" = true ]; then
   ledger_micros="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events" | tr -d ' ')"
-  counters="$(compose exec -T "$COUNTER_SERVICE" redis-cli --scan --pattern '*:limitrule:*' 2>/dev/null | grep -v ':applied:' || true)"
+  # Cost counters only: '{tag}:limitrule:...'. The token buckets of the same rules are hashes named 'rl:tb:{tag}:limitrule:...'
+  # and match the wider pattern while their window lasts (attempt 3 of the v1 crash drill read them with GET: WRONGTYPE).
+  counters="$(compose exec -T "$COUNTER_SERVICE" redis-cli --scan --pattern '{*}:limitrule:*' 2>/dev/null | tr -d '\r' | grep -v ':applied:' | grep -v ':rsv:' || true)"
   [ -n "$counters" ] || fail "no cost counter found in the counter store"
   mismatch=""
   for k in $counters; do
