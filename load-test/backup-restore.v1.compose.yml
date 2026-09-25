@@ -1,0 +1,11 @@
+# v1 qualification gate 5 (25 September 2026): the backup/restore drill on the v1 release profile (RESTORE_V1=true in
+# run-backup-restore.sh). Stacked after docker-compose.v1.yml: the separate counter Redis keeps its data on a volume
+# the drill can swap, so restore B ("counters lost") starts the counter store on a fresh, empty volume.
+services:
+  redis-counter:
+    volumes:
+      - "${RESTORE_COUNTER_VOLUME:-counter_data}:/data"
+      - ../docker/redis-counter-users.acl:/etc/redis/users.acl:ro
+
+volumes:
+  counter_fresh:

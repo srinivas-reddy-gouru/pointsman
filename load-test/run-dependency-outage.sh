@@ -38,13 +38,22 @@ mkdir -p "$EVIDENCE_DIR"
 : >"$EVIDENCE_DIR/verdicts.tsv"
 failures=0
 
+# OUTAGE_V1=true (v1 qualification gate 4, 25 September 2026): the v1 release profile's overlay on top - separate counter
+# Redis, reservation manifest + applier + transaction-first, deny/enforce, tokenizer, MiniLM - so each dependency fault is
+# judged on the profile that ships. Its tokenizer mode needs the model row to declare its encoding.
+V1_OVERLAY=()
+MODEL_CAPABILITIES='{}'
+if [ "${OUTAGE_V1:-false}" = true ]; then
+  V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml")
+  MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
+fi
 compose() {
   OUTAGE_JOURNAL_MAX_ENTRIES="$JOURNAL_MAX_ENTRIES" OUTAGE_POOL_SIZE="$POOL_SIZE" OUTAGE_WIREMOCK_PORT="$WIREMOCK_PORT" \
   POINTSMAN_GATEWAY_HOST_PORTS="127.0.0.1:$GATEWAY_PORT" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
-    -f "$ROOT/load-test/dependency-outage.compose.yml" "$@"
+    -f "$ROOT/load-test/dependency-outage.compose.yml" "${V1_OVERLAY[@]}" "$@"
 }
 
 BLACKHOLE_PID=""
@@ -299,7 +308,7 @@ curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/_
        "choices":[{"index":0,"message":{"role":"assistant","content":"outage drill"},"finish_reason":"stop"}],
        "usage":{"prompt_tokens":25,"completion_tokens":50,"total_tokens":75}}}}' >/dev/null
 post_admin /admin/registry/models \
-  '{"provider_name":"openai","model_id":"gpt-outage","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{},"enabled":true}' \
+  "{\"provider_name\":\"openai\",\"model_id\":\"gpt-outage\",\"input_per1k\":0.0002,\"output_per1k\":0.0006,\"context_window\":128000,\"capabilities\":$MODEL_CAPABILITIES,\"enabled\":true}" \
   >"$EVIDENCE_DIR/seed-model.json"
 CAPPED_ORG="$(post_admin /admin/organizations "$(jq -nc --arg n "outage-capped-$MARKER" '{name:$n,max_budget:100}')" | jq -er '.id')"
 UNCAPPED_ORG="$(post_admin /admin/organizations "$(jq -nc --arg n "outage-uncapped-$MARKER" '{name:$n}')" | jq -er '.id')"

@@ -42,6 +42,19 @@ done
 MARKER="backup-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 PG_VOLUME=postgres_data
 REDIS_VOLUME=redis_data
+# RESTORE_V1=true (v1 qualification gate 5): the v1 overlay (separate counter Redis, manifest + applier +
+# transaction-first, deny/enforce, tokenizer, MiniLM) with the counter store on a swappable volume.
+V1_OVERLAY=()
+COUNTER_SERVICE=redis-stack
+EXTRA_LOG_SERVICES=""
+COUNTER_VOLUME=counter_data
+MODEL_CAPABILITIES='{}'
+if [ "${RESTORE_V1:-false}" = true ]; then
+  V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml" -f "$ROOT/load-test/backup-restore.v1.compose.yml")
+  COUNTER_SERVICE=redis-counter
+  EXTRA_LOG_SERVICES=redis-counter
+  MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
+fi
 
 for command in docker curl jq sha256sum awk comm; do
   command -v "$command" >/dev/null || { echo "missing required command: $command" >&2; exit 2; }
@@ -62,12 +75,12 @@ failures=0
 completed=0
 
 compose() {
-  RESTORE_PG_VOLUME="$PG_VOLUME" RESTORE_REDIS_VOLUME="$REDIS_VOLUME" RESTORE_WIREMOCK_PORT="$WIREMOCK_PORT" \
+  RESTORE_PG_VOLUME="$PG_VOLUME" RESTORE_REDIS_VOLUME="$REDIS_VOLUME" RESTORE_COUNTER_VOLUME="$COUNTER_VOLUME" RESTORE_WIREMOCK_PORT="$WIREMOCK_PORT" \
   POINTSMAN_GATEWAY_HOST_PORTS="127.0.0.1:$GATEWAY_PORT" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
-    -f "$ROOT/load-test/backup-restore.compose.yml" "$@"
+    -f "$ROOT/load-test/backup-restore.compose.yml" "${V1_OVERLAY[@]}" "$@"
 }
 
 cleanup() {
@@ -75,7 +88,7 @@ cleanup() {
   trap - EXIT
   set +e
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || cleanup_rc=15
-  compose logs --no-color gateway postgres redis-stack >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
+  compose logs --no-color gateway postgres redis-stack $EXTRA_LOG_SERVICES >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
   if [ "$KEEP_STACK" != 1 ]; then
     compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || cleanup_rc=15
     # Swapped-out source and scenario-A volumes are not in the current service config.
@@ -213,7 +226,7 @@ schema_version() { psql_q "select version from flyway_schema_history where succe
 # that actually refused the budget key. Capture everything; the requests carry no-cache, so the set
 # stays small.
 redis_counters() {
-  compose exec -T redis-stack sh -c '
+  compose exec -T "$COUNTER_SERVICE" sh -c '
     redis-cli --scan | sort | while read -r key; do
       type="$(redis-cli TYPE "$key")"
       ttl="$(redis-cli TTL "$key")"
@@ -381,7 +394,7 @@ curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/_
 
 for model in gpt-restore gpt-restore-other; do
   post_admin /admin/registry/models "$(jq -nc --arg id "$model" \
-    '{provider_name:"openai",model_id:$id,input_per1k:0.0002,output_per1k:0.0006,context_window:128000,capabilities:{},enabled:true}')" \
+    --argjson caps "$MODEL_CAPABILITIES" '{provider_name:"openai",model_id:$id,input_per1k:0.0002,output_per1k:0.0006,context_window:128000,capabilities:$caps,enabled:true}')" \
     >"$EVIDENCE_DIR/seed-model-$model.json"
 done
 
@@ -580,8 +593,9 @@ record restore-a.rpo_seconds_backup_to_failure "$(elapsed "$BACKUP_DONE_AT" "$FA
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/restore-b-gateway-stop.log" 2>&1
 RESTORE_B_STARTED_AT="$(now)"
 REDIS_VOLUME=redis_fresh
-compose up --detach --no-deps --force-recreate redis-stack >"$EVIDENCE_DIR/restore-b-redis-up.log" 2>&1
-for _ in $(seq 1 60); do compose exec -T redis-stack redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
+COUNTER_VOLUME=counter_fresh
+compose up --detach --no-deps --force-recreate "$COUNTER_SERVICE" >"$EVIDENCE_DIR/restore-b-redis-up.log" 2>&1
+for _ in $(seq 1 60); do compose exec -T "$COUNTER_SERVICE" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
 restore_into postgres_restored_b restore-b
 verify_restored restore-b fenced
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/restore-b-event-ids.txt"
