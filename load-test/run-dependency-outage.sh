@@ -8,7 +8,8 @@
 #   - service recovers without manual data changes;
 #   - every 200 the clients received is recorded in the ledger exactly once.
 # Scenarios: pg-stall (docker pause), pg-blackhole (packets dropped in the postgres netns),
-# pg-lock-pool (api_keys locked with a pool of OUTAGE_POOL_SIZE), journal-full, journal-unwritable, reset-not-retried (Phase B4: a reset after sending is never repeated on the provider).
+# pg-lock-pool (api_keys locked with a pool of OUTAGE_POOL_SIZE), pg-and-counter (OUTAGE_V1 only: PostgreSQL and the
+# counter Redis frozen together, recovered counter-first), journal-full, journal-unwritable, reset-not-retried (Phase B4: a reset after sending is never repeated on the provider).
 # Redis reset/recovery is deliberately absent: it is an acceptance test of the budget-recovery design.
 # Assertion failures are recorded in verdicts.tsv and the script exits 1 at the end.
 set -Eeuo pipefail
@@ -68,6 +69,7 @@ remove_blackhole() {
 cleanup() {
   remove_blackhole
   compose unpause postgres >/dev/null 2>&1 || true
+  [ "${OUTAGE_V1:-false}" = true ] && { compose unpause redis-counter >/dev/null 2>&1 || true; }
   test -n "${JOURNAL_DIR:-}" && chmod 0755 "$JOURNAL_DIR" 2>/dev/null || true
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || true
   compose logs --no-color gateway postgres >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || true
@@ -297,6 +299,11 @@ sha256sum "$0" "$ROOT/load-test/dependency-outage.compose.yml" >"$EVIDENCE_DIR/s
 compose config >"$EVIDENCE_DIR/effective-compose.yml"
 compose down --volumes --remove-orphans >"$EVIDENCE_DIR/pre-clean.log" 2>&1 || true
 
+# Build the gateway from THIS tree and record what was built: `compose up` alone reuses any existing image of the
+# project's name, the stale-image class run-backup-restore.sh closed after run 7.
+compose build gateway >"$EVIDENCE_DIR/compose-build.log" 2>&1 || { echo "gateway image build failed" >&2; exit 1; }
+docker image inspect --format '{{.Id}} created {{.Created}}' "$PROJECT-gateway" >"$EVIDENCE_DIR/gateway-image.txt" 2>&1 || true
+record setup.gateway_image "$(cat "$EVIDENCE_DIR/gateway-image.txt")"
 compose up --detach gateway wiremock >"$EVIDENCE_DIR/compose-up.log" 2>&1
 wait_for_ready
 JOURNAL_DIR="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -q gateway)")"
@@ -358,22 +365,83 @@ wait "$lock_pid" || true
 summarise_fault pg-lock-pool no
 recover_and_account pg-lock-pool
 
+# ---- pg-and-counter (v1 only, Q04.16): PostgreSQL and the counter Redis frozen together, recovered in stages ------
+# Stage 1: both frozen - no capped admission (the counter cannot reserve) and no cold admission (PostgreSQL cannot
+# authenticate). Stage 2: the counter returns first while PostgreSQL stays frozen - still no cold admission. Then
+# PostgreSQL returns and the standard accounting applies: journal drained, one ledger row per served request, every
+# send a dispatch row. Warm uncapped outcomes are recorded, not asserted: the profile does not promise them.
+if [ "${OUTAGE_V1:-false}" = true ]; then
+  prepare pg-and-counter
+  compose pause postgres redis-counter >"$EVIDENCE_DIR/pg-and-counter/fault.log" 2>&1
+  mark pg-and-counter fault_injected
+  ( sleep "$FAULT_SECONDS"; compose unpause redis-counter >>"$EVIDENCE_DIR/pg-and-counter/fault.log" 2>&1
+    mark pg-and-counter counter_restored
+    sleep "$FAULT_SECONDS"; compose unpause postgres >>"$EVIDENCE_DIR/pg-and-counter/fault.log" 2>&1
+    mark pg-and-counter fault_removed ) &
+  remover=$!
+  burst pg-and-counter
+  record pg-and-counter.journal_pending_both_down "$(journal_pending)"
+  for _ in $(seq 1 $((FAULT_SECONDS * 4))); do
+    grep -q '^counter_restored ' "$EVIDENCE_DIR/pg-and-counter/fault-timeline.txt" && break; sleep 0.5
+  done
+  pids=()
+  for i in $(seq 0 $((PER_CLASS - 1))); do
+    fire pg-and-counter s2-warm-capped "${WARM_CAPPED[$i]}" & pids+=($!)
+    fire pg-and-counter s2-warm-uncapped "${WARM_UNCAPPED[$i]}" & pids+=($!)
+    fire pg-and-counter s2-cold "${COLD[$i]}" & pids+=($!)
+  done
+  wait "${pids[@]}" || true
+  record pg-and-counter.journal_pending_counter_back "$(journal_pending)"
+  wait "$remover"
+  summarise_fault pg-and-counter yes
+  results="$EVIDENCE_DIR/pg-and-counter/results.txt"
+  counter_back="$(awk '$1 == "counter_restored" { print $3 }' "$EVIDENCE_DIR/pg-and-counter/fault-timeline.txt")"
+  db_back="$(awk '$1 == "fault_removed" { print $3 }' "$EVIDENCE_DIR/pg-and-counter/fault-timeline.txt")"
+  for class in s2-warm-capped s2-warm-uncapped s2-cold; do
+    record "pg-and-counter.$class.statuses" "$(awk -v c="$class" '$1 == c { n[$2]++ } END { s=""; for (k in n) s = s k ":" n[k] " "; print s }' "$results")"
+  done
+  check pg-and-counter.no_capped_admission_before_counter_restored 0 \
+    "$(awk -v t="$counter_back" '$1 == "warm-capped" && $2 == 200 && ($5 + $3) < t' "$results" | wc -l | tr -d ' ')"
+  check pg-and-counter.no_cold_admission_in_stage_two_before_db_restored 0 \
+    "$(awk -v t="$db_back" '$1 == "s2-cold" && $2 == 200 && ($5 + $3) < t' "$results" | wc -l | tr -d ' ')"
+  recover_and_account pg-and-counter
+fi
+
 # ---- journal-full: database down, a low journal limit fills, then the gateway refuses ------------
 JOURNAL_MAX_ENTRIES="$JOURNAL_LIMIT"
 compose up --detach --no-deps gateway >"$EVIDENCE_DIR/journal-full-gateway-recreate.log" 2>&1
 wait_for_ready
 prepare journal-full
 compose stop --timeout 0 postgres >"$EVIDENCE_DIR/journal-full/fault.log" 2>&1
+# v1 (gate 4, Q04.12): a CAPPED request cannot be admitted while PostgreSQL is down - its manifest rows are written
+# before anything is reserved - so the journal's own capacity is exercised with an UNCAPPED key, and the capped refusal
+# is checked on its own below. (Run 1 on the v1 profile filled with the capped key: 8 of 8 refused before the journal
+# was reached, reported as "counter store unavailable" while the counter store was up - repaired in the engine.)
+FILL_KEY="${WARM_CAPPED[0]}"
+[ "${OUTAGE_V1:-false}" = true ] && FILL_KEY="${WARM_UNCAPPED[0]}"
+if [ "${OUTAGE_V1:-false}" = true ]; then
+  provider_before="$(provider_count)"
+  fire journal-full manifest-capped "${WARM_CAPPED[1]}"
+  check journal-full.v1_capped_refused_while_database_down 1 \
+    "$(awk '$1 == "manifest-capped" && $2 == 503' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
+  check journal-full.v1_capped_refusal_is_accounting_unavailable 1 \
+    "$(grep -l '"accounting_unavailable"' "$EVIDENCE_DIR"/journal-full/responses/*-manifest-capped.json 2>/dev/null | wc -l | tr -d ' ')"
+  check journal-full.v1_capped_refusal_never_dispatched 0 "$(( $(provider_count) - provider_before ))"
+fi
+# The room left in the journal, measured rather than assumed: a refusal is journaled too while PostgreSQL is down, so
+# the v1 capped probe above holds a slot the fill cannot use.
+ROOM=$((JOURNAL_LIMIT - $(journal_pending)))
+record journal-full.room_before_fill "$ROOM"
 provider_before="$(provider_count)"
-for i in $(seq 1 $((JOURNAL_LIMIT + 3))); do fire journal-full full-capped "${WARM_CAPPED[0]}"; done
+for i in $(seq 1 $((ROOM + 3))); do fire journal-full full-capped "$FILL_KEY"; done
 provider_after="$(provider_count)"
 record journal-full.statuses "$(awk '$1 == "full-capped" { n[$2]++ } END { for (k in n) printf "%s:%s ", k, n[k] }' "$EVIDENCE_DIR/journal-full/results.txt")"
-check journal-full.served_until_limit "$JOURNAL_LIMIT" "$(awk '$1 == "full-capped" && $2 == 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
+check journal-full.served_until_limit "$ROOM" "$(awk '$1 == "full-capped" && $2 == 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
 # V52: capacity counts client requests; each held request also holds its sends' dispatch entries.
 check journal-full.request_entries_at_limit "$JOURNAL_LIMIT" \
   "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) ! -name '*.dispatch.*' | wc -l | tr -d ' ')"
 record journal-full.dispatch_entries_at_limit "$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.dispatch.*' | wc -l | tr -d ' ')"
-check journal-full.refusals_never_dispatched "$JOURNAL_LIMIT" "$((provider_after - provider_before))"
+check journal-full.refusals_never_dispatched "$ROOM" "$((provider_after - provider_before))"
 refused="$(awk '$1 == "full-capped" && $2 != 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
 check journal-full.refusals 3 "$refused"
 check journal-full.every_refusal_is_accounting_unavailable "$refused" \
