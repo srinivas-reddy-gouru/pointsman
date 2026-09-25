@@ -235,6 +235,12 @@ concurrency. It improves text counts but does not establish provider-exact chat 
 tool scaffolding or image accounting. Select the mode and encoding explicitly and test
 representative prompts; see [configuration](reference/configuration.md) for its boundaries.
 
+A request addressed to a routing group is counted before routing picks a model. The count
+uses the encodings declared by the group's candidate rows; when they differ, it takes the
+largest count, so admission never reserves less than the model that serves would count.
+Every candidate row must declare an encoding. If one does not, tokenizer mode refuses
+requests to that group with a 400, the same as a model row with no encoding.
+
 Running more than one gateway instance changes none of this but adds sharing questions -
 which counters are shared, which are per-instance, and what a Redis Cluster deployment can and
 cannot do - all catalogued in [multi-instance.md](multi-instance.md).
