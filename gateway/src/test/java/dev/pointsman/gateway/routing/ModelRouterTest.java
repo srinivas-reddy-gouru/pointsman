@@ -533,6 +533,40 @@ class ModelRouterTest {
         verify(journal, org.mockito.Mockito.times(1)).settleDispatch(any());   // the refused send; the serving one settles at the controller
     }
 
+    // ── v1 qualification gate 4, Q04.13 (25 September 2026): a cooling deployment is not sent to ──────────────
+
+    @Test
+    void aDeploymentCoolingFromA429IsNotSentToWhileTheLadderHasAnAlternative() {
+        when(openAiProvider.complete(any())).thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        var served = dummyResponse(PROPS.anthropicFallbackModel());
+        when(anthropicProvider.complete(any())).thenReturn(served);
+
+        for (int i = 0; i < 4; i++) {
+            assertThat(complete("gpt-4o-mini")).isSameAs(served);
+        }
+
+        verify(openAiProvider, org.mockito.Mockito.times(1)).complete(any());   // the 429 cooled it; three skipped
+        verify(anthropicProvider, org.mockito.Mockito.times(4)).complete(any());
+    }
+
+    @Test
+    void aDeploymentCoolingFromA429IsNotStreamedToWhileTheLadderHasAnAlternative() {
+        when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux
+                .<dev.pointsman.gateway.api.dto.ChatChunk>error(new RateLimitException("openai", "gpt-4o-mini", null)));
+        var chunk = new dev.pointsman.gateway.api.dto.ChatChunk("c", "chat.completion.chunk", 1L,
+                PROPS.anthropicFallbackModel(), List.of());
+        when(anthropicProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.just(chunk));
+
+        for (int i = 0; i < 3; i++) {
+            reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(),
+                            new RoutingOutcome.Capture(), pipeline("gpt-4o-mini")))
+                    .expectNext(chunk).expectComplete().verify(java.time.Duration.ofSeconds(5));
+        }
+
+        verify(openAiProvider, org.mockito.Mockito.times(1)).stream(any());
+        verify(anthropicProvider, org.mockito.Mockito.times(3)).stream(any());
+    }
+
     // ── Sync retry (decided 2026-09-14): repeat only a send that never left ──
 
     /** The retry registry shaped like application.yml. A retry-everything test config is what hid that the

@@ -131,6 +131,31 @@ class StreamingErrorEventTest {
         assertThat(body).doesNotContain("[DONE]");                // [DONE] means success — this wasn't
     }
 
+    /** v1 qualification gate 4 (Q04.14, 25 September 2026): two well-formed chunks, then the body simply ENDS - no
+     *  finish_reason, no [DONE]: what a dropped provider connection looks like to the gateway. */
+    private static final String TRUNCATED_STREAM =
+            "data: {\"id\":\"s3\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\","
+            + "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Partial \"},\"finish_reason\":null}]}\n\n"
+            + "data: {\"id\":\"s3\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\","
+            + "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\n";
+
+    @Test
+    void aStreamThatEndsWithoutFinishingDeliversAnInBandErrorEventAndNoDone() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "text/event-stream")
+                .withBody(TRUNCATED_STREAM)));
+
+        String body = stream("A stream whose provider stops without finishing.");
+
+        assertThat(body).contains("Partial ").contains("answer");
+        JsonNode error = extractErrorEvent(body);
+        assertThat(error.path("code").asText()).isEqualTo("upstream_stream_truncated");
+        assertThat(error.path("type").asText()).isEqualTo("provider_error");
+        assertThat(body).as("[DONE] means success; a truncated answer must not claim it").doesNotContain("[DONE]");
+    }
+
     @Test
     void upstream401OnAStreamRequestEmitsTheSanitizedProviderAuthEvent() throws Exception {
         openAiMock.resetAll();

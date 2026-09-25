@@ -232,6 +232,7 @@ public class ChatCompletionsController {
         // Registered at construction so the counter is exported (at zero) before any failure: a soak that saw no series
         // could not tell "never failed" from "never exported". The soak's stability gate refuses an absent counter.
         meters.counter("gateway.stream.settlement.failures");
+        meters.counter("gateway.stream.truncated");
         this.affordabilityFilter   = affordabilityFilter;
         this.budgetOracle          = budgetOracle;
         this.redisExecutor         = redisExecutor;
@@ -1545,8 +1546,24 @@ public class ChatCompletionsController {
                                     resultOnComplete.set(result);
                                     tagServing(serverSpan, routing.get(), result.cost());
                                 }
-                                SseEmitterWrites.send(emitter, SseEmitter.event().data("[DONE]"));
-                                emitter.complete();
+                                if (accumulator.isComplete()) {
+                                    SseEmitterWrites.send(emitter, SseEmitter.event().data("[DONE]"));
+                                    emitter.complete();
+                                } else {
+                                    // v1 qualification gate 4 (Q04.14, 25 September 2026): the provider's body ENDED
+                                    // without any finish_reason - a dropped connection reaches Reactor as onComplete.
+                                    // [DONE] means success, so the client gets the in-band error event instead and can
+                                    // tell a truncated answer from a complete one; measured before: two chunks and
+                                    // [DONE]. Only the client's view changes: settlement, charging, the cache gate and
+                                    // the bandit accounting below are exactly as before (an empty or partial stream
+                                    // keeps its ruled UNKNOWN/estimate treatment, and is never cached).
+                                    meters.counter("gateway.stream.truncated").increment();
+                                    SseEmitterWrites.send(emitter, SseEmitter.event().data(objectMapper.writeValueAsString(
+                                            ErrorEnvelope.of("the upstream provider ended the stream without finishing it;"
+                                                            + " the answer is incomplete", "provider_error", null,
+                                                    "upstream_stream_truncated"))));
+                                    emitter.complete();
+                                }
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
                                 if (assembledOnComplete.get() != null) {
                                     // T-6: "cleanly" is not the same question as "completely". A

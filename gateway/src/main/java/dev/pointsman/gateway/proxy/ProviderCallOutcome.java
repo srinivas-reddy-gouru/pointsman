@@ -76,7 +76,7 @@ public sealed interface ProviderCallOutcome {
     default boolean penalizesArm() {
         return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved)
                 && !(this instanceof ModelRuleLimited) && !(this instanceof RateLimited)
-                && !(this instanceof ProviderBillingExhausted);
+                && !(this instanceof ProviderBillingExhausted) && !(this instanceof CoolingDown);
     }
 
     /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
@@ -164,6 +164,22 @@ public sealed interface ProviderCallOutcome {
         }
     }
 
+    /**
+     * v1 qualification gate 4 (Q04.13, 25 September 2026): the deployment is still cooling from a provider's 429
+     * (every outbound key of it, for as long as the provider's Retry-After asked) and the ladder has a healthy
+     * alternative, so this attempt is NOT SENT - the provider asked for a pause and gets it. PRE-dispatch like
+     * {@link BudgetReserved}: advances the ladder, never penalizes the arm, never extends the cooldown. Measured before:
+     * a directly named model with an explicit fallback sent every request's first attempt to the cooling provider
+     * (12 of 12 inside a five-second Retry-After), because the health filter returns the whole candidate list when all
+     * of it is unavailable and a named model has a single deployment.
+     */
+    record CoolingDown(String deploymentId) implements ProviderCallOutcome {
+        @Override
+        public GatewayException cause() {
+            return null;   // pre-dispatch: nothing was called, nothing threw
+        }
+    }
+
     /** The short label used in disclosure ({@code X-Model-Resolution: fallback(..., <label>)}). */
     default String label() {
         return switch (this) {
@@ -177,6 +193,7 @@ public sealed interface ProviderCallOutcome {
             case NonRetryableCallerError n -> "caller_error";
             case BudgetReserved b -> "budget";
             case ModelRuleLimited m -> "model_limited";
+            case CoolingDown c -> "cooling_down";
         };
     }
 

@@ -456,6 +456,49 @@ class LadderIntegrationTest {
         assertThat(fastest.getHeaders().getFirst("X-Route-Preference")).isEqualTo("fastest");
     }
 
+    // ── v1 qualification gate 4, Q04.13 (25 September 2026): Retry-After is honoured ──────────────────────────
+
+    @Test
+    @DisplayName("Q04.13 a 429 with Retry-After cools the named model: its fallback serves, and the provider is not asked again inside the window")
+    void aRateLimitedModelWithAFallbackIsNotAskedAgainInsideItsRetryAfter() {
+        RegistryFixture.registry()
+                .model("m-limited").fallback("m-steady")
+                .model("m-steady").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-limited", "m-steady").issue(admin);
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions"))
+                .withRequestBody(matchingJsonPath("$.model", equalTo("m-limited")))
+                .atPriority(1)
+                .willReturn(aResponse().withStatus(429).withHeader("Retry-After", "30")
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"error\":{\"message\":\"rate limit exceeded\"}}")));
+
+        for (int i = 0; i < 4; i++) {
+            ResponseEntity<String> res = chat(key, "m-limited", Map.of());
+            assertThat(res.getStatusCode().value()).as("request %d: %s", i, res.getBody()).isEqualTo(200);
+            assertThat(bodyModel(res)).isEqualTo("m-steady");
+        }
+
+        providerMock.verify(1, postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+                .withRequestBody(WireMock.matchingJsonPath("$.model", equalTo("m-limited"))));
+    }
+
+    @Test
+    @DisplayName("Q04.13 with NO alternative the cooling model is still probed - the cooldown is advisory, never a refusal on its own")
+    void aRateLimitedModelWithNoAlternativeIsStillProbed() {
+        RegistryFixture.registry()
+                .model("m-alone").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-alone").issue(admin);
+        failModel("m-alone", 429, "{\"error\":{\"message\":\"rate limit exceeded\"}}");
+
+        chat(key, "m-alone", Map.of());
+        chat(key, "m-alone", Map.of());
+
+        providerMock.verify(2, postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+                .withRequestBody(WireMock.matchingJsonPath("$.model", equalTo("m-alone"))));
+    }
+
     // ── The EXPLICIT fallback_model rung (label 15 — Rulings 1/2/3) ────────────
 
     @Test

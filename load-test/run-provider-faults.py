@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PROVIDER FAULTS ON THE v1 ACCOUNTING PROFILE (v1 qualification gate 4, Q04.13-Q04.15, 25 September 2026).
 
-Two controllable OpenAI-compatible fake providers (fake-provider.py, :8095 and :8096) serve the same model as two
-deployments behind the gateway (host JVM :8080 from run-gateways.sh, v1 accounting flags, journal on). A healthy
+Two controllable OpenAI-compatible fake providers (fake-provider.py, :8095 and :8096) serve a model and its explicit
+fallback (model ids are globally unique, so the alternative is the ladder's fallback rung) behind the gateway (host JVM :8080 from run-gateways.sh, v1 accounting flags, journal on). A healthy
 baseline shows which deployment is primary; each scenario then faults the primary, the second deployment stays healthy,
 and every verdict is read from the fake providers' OWN request logs and the ledger, never from the gateway's view alone:
 
@@ -95,6 +95,29 @@ def chat(key, model, label, timeout=60):
             'attempted': hdr.get('X-Attempted-Models'), 'resolution': hdr.get('X-Model-Resolution')}
 
 
+def dechunk(raw):
+    """The body so far of an HTTP/1.1 response: headers stripped and chunked transfer decoded (an incomplete last chunk
+    is left out). Run 1 of this fixture split SSE lines on chunk-size lines and read every content chunk as empty."""
+    head, sep, rest = raw.partition(b'\r\n\r\n')
+    if not sep:
+        return b''
+    if b'transfer-encoding: chunked' not in head.lower():
+        return rest
+    out = b''
+    while True:
+        line, sep, rest2 = rest.partition(b'\r\n')
+        if not sep:
+            return out
+        try:
+            size = int(line.split(b';')[0].strip() or b'0', 16)
+        except ValueError:
+            return out
+        if size == 0 or len(rest2) < size:
+            return out   # the end of the body, or a chunk not yet complete
+        out += rest2[:size]
+        rest = rest2[size + 2:]
+
+
 def stream(key, model, label, read_chunks=None, timeout=60):
     """A raw SSE client: returns the status, the data lines received and how it ended. read_chunks = leave after N."""
     cid = '%s-%s-%s' % (RUN, label, uuid.uuid4().hex[:6])
@@ -113,7 +136,7 @@ def stream(key, model, label, read_chunks=None, timeout=60):
             buf += part
             if status is None and b'\r\n' in buf:
                 status = int(buf.split(b'\r\n', 1)[0].split()[1])
-            data = [l[5:].strip() for l in buf.decode(errors='replace').split('\n') if l.startswith('data:')]
+            data = [l[5:].strip() for l in dechunk(buf).decode(errors='replace').split('\n') if l.startswith('data:')]
             content = [d for d in data if d.startswith('{') and '"content"' in d]
             if read_chunks is not None and len(content) >= read_chunks:
                 left_at = time.time()
@@ -122,14 +145,26 @@ def stream(key, model, label, read_chunks=None, timeout=60):
         data.append('<client timeout>')
     finally:
         s.close()
-    raw = buf.decode(errors='replace')
-    return {'cid': cid, 'status': status, 'data': data[:20], 'done': any(d == '[DONE]' for d in data),
+    raw = dechunk(buf).decode(errors='replace')
+    data = [l[5:].strip() for l in raw.split('\n') if l.startswith('data:')]
+    return {'cid': cid, 'status': status, 'data': data[:20], 'raw': raw[:1500], 'done': any(d == '[DONE]' for d in data),
             'error_event': 'event: error' in raw or any('"error"' in d for d in data),
             'content_chunks': sum(1 for d in data if d.startswith('{') and '"content"' in d),
             'latency_ms': round((time.time() - t) * 1000), 'left_at': left_at}
 
 
-def ledger(cid):
+def ledger(cid, wait_s=15):
+    """The request's ledger rows; waits (bounded) for delivery, which is asynchronous to the response (run 1 read one
+    row before it was written)."""
+    end = time.time() + wait_s
+    while True:
+        rows = ledger_now(cid)
+        if rows or time.time() >= end:
+            return rows
+        time.sleep(0.5)
+
+
+def ledger_now(cid):
     return psql("select status || '|' || coalesce(error_type,'-') || '|' || usage_provenance || '|' || cost_usd || '|' ||"
                 " total_tokens from usage_events where client_request_id = '%s'" % cid).splitlines()
 
@@ -165,13 +200,17 @@ def main():
             'quirks': {'streamUsage': 'stream_options'}, 'timeout_ms': 3000 if name == 'fake-dead' else 10000, 'enabled': True})
         if st not in (200, 201):
             raise RuntimeError('provider %s: %s %s' % (name, st, body))
-    for model, providers in (('gpt-fault', ('fake-a', 'fake-b')), ('gpt-dead', ('fake-dead', 'fake-b'))):
-        for p in providers:
-            st, body, _ = admin('POST', '/admin/registry/models', {
-                'provider_name': p, 'model_id': model, 'input_per1k': 0.0002, 'output_per1k': 0.0006,
-                'context_window': 128000, 'capabilities': {'token_encoding': 'cl100k_base'}, 'enabled': True})
-            if st not in (200, 201):
-                raise RuntimeError('model %s/%s: %s %s' % (p, model, st, body))
+    # Model ids are globally unique in the registry, so the healthy alternative is the ladder's EXPLICIT FALLBACK rung:
+    # gpt-fault (fake-a) and gpt-dead (the unroutable deployment) both fall back to gpt-fault-b (fake-b).
+    for model, provider, fallback in (('gpt-fault-b', 'fake-b', None), ('gpt-fault', 'fake-a', 'gpt-fault-b'),
+                                      ('gpt-dead', 'fake-dead', 'gpt-fault-b')):
+        row = {'provider_name': provider, 'model_id': model, 'input_per1k': 0.0002, 'output_per1k': 0.0006,
+               'context_window': 128000, 'capabilities': {'token_encoding': 'cl100k_base'}, 'enabled': True}
+        if fallback:
+            row['fallback_model'] = fallback
+        st, body, _ = admin('POST', '/admin/registry/models', row)
+        if st not in (200, 201):
+            raise RuntimeError('model %s/%s: %s %s' % (provider, model, st, body))
     st, org, _ = admin('POST', '/admin/organizations', {'name': 'faults-' + RUN, 'max_budget': 100})
     st, key, _ = admin('POST', '/admin/organizations/%s/keys' % org['id'],
                        {'label': 'faults', 'kind': 'service', 'rate_limit_rpm': 1000000, 'rate_limit_tpm': 1000000000})
@@ -253,7 +292,8 @@ def main():
     time.sleep(3)
     rows = {o['cid']: ledger(o['cid']) for o in outs}
     results['scenarios']['s6'] = {'outcomes': outs, 'secondary_stream_attempts': len(sec), 'ledger': rows}
-    check('s6_partial_delivered_then_ended', all(o['status'] == 200 and o['content_chunks'] >= 2 and not o['done'] for o in outs),
+    check('s6_partial_delivered_then_ended', all(o['status'] == 200 and o['content_chunks'] >= 2 and not o['done']
+                                                 and 'upstream_stream_truncated' in o['raw'] for o in outs),
           [(o['status'], o['content_chunks'], o['done'], o['error_event']) for o in outs])
     check('s6_no_replay_on_secondary', len(sec) == 0, '%d stream attempts reached the secondary' % len(sec))
     check('s6_one_ledger_row_each', all(len(r) == 1 for r in rows.values()), rows)

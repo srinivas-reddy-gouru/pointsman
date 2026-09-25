@@ -499,6 +499,23 @@ public class ModelRouter {
                 attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
                 continue;
             }
+            // Q04.13 (v1 qualification gate 4): a deployment still cooling from a provider's 429 is not sent to when
+            // the ladder has a healthy alternative - see ProviderCallOutcome.CoolingDown. Without an alternative the
+            // attempt below is the probe, exactly as before (the cooldown is advisory); a consistency-pinned request
+            // always probes its model.
+            if (!credentialPool.available(candidate) && (dirs == null || !dirs.consistency())) {
+                ProviderCallOutcome coc = new ProviderCallOutcome.CoolingDown(candidate.id());
+                Optional<RouteCandidate> coolHop = fallbackLadder.next(ladder, coc);
+                if (coolHop.isPresent()) {
+                    budgetAttempt.release();
+                    attempt.tag("pointsman.outcome", coc.label());
+                    attemptBookkeeping(coc, candidate, decided, outcome);
+                    meters.counter("gateway.routing.cooling_skipped").increment();
+                    candidate = coolHop.get();
+                    attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
+                    continue;
+                }
+            }
             LlmProvider provider = providerByName(candidate.providerName());
             // Arc G: pick the outbound key for THIS attempt, before the call, on the request
             // thread where MDC is populated. The adapter reads it to choose its client and the
@@ -840,6 +857,23 @@ public class ModelRouter {
             return hopOrFail(request, new ProviderCallOutcome.BudgetReserved(candidate.model()),
                     candidate, decided, outcome, pipeline, dirs, ladder, firstChunkEmitted,
                     previousFailure, budgetGate);
+        }
+        // Q04.13: the streaming twin of the sync skip - a cooling deployment is not sent to when the ladder has a
+        // healthy alternative (ProviderCallOutcome.CoolingDown); otherwise the attempt is the probe.
+        if (!credentialPool.available(candidate) && (dirs == null || !dirs.consistency())) {
+            ProviderCallOutcome coc = new ProviderCallOutcome.CoolingDown(candidate.id());
+            Optional<RouteCandidate> coolHop = fallbackLadder.next(ladder, coc);
+            if (coolHop.isPresent()) {
+                budgetAttempt.release();
+                attemptBookkeeping(coc, candidate, decided, outcome);
+                meters.counter("gateway.routing.cooling_skipped").increment();
+                tracing.eventCurrent("fallback.hop",
+                        "pointsman.fallback.from", candidate.id(),
+                        "pointsman.fallback.to", coolHop.get().id(),
+                        "pointsman.outcome", coc.label());
+                return Flux.defer(() -> streamAttempt(request, coolHop.get(), decided, outcome,
+                        pipeline, dirs, ladder, firstChunkEmitted, previousFailure, budgetGate));
+            }
         }
         LlmProvider provider = providerByName(candidate.providerName());
         // Arc G, the STREAMING half of the same selection. It has to happen here too: the adapter
