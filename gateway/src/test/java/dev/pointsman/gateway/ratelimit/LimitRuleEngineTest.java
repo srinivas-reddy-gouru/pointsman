@@ -1221,6 +1221,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
             calls.add("transition:" + to + ":g" + generation);
             if (failAdmitted && to == Transition.ADMITTED) throw new org.springframework.dao.DataAccessResourceFailureException("connection refused");
         }
+        @Override public void releaseOutcome(List<java.util.UUID> ids, String outcome) {
+            calls.add("release_outcome:" + outcome);
+        }
         /** Slice S3: the durable ADMITTED write fails after the Redis reservation succeeded. */
         boolean failAdmitted;
     }
@@ -1320,9 +1323,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         RecordingManifest on = new RecordingManifest(true);
         LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
         count.release();   // a refusal downstream of admission, before any provider was reached
-        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:ADMITTED:g1", "transition:RELEASED:g1");
+        assertThat(on.calls).as("the release's intent before the counter moves, its outcome after").containsExactly(
+                "prepare:1:900000", "transition:ADMITTED:g1", "transition:RELEASED:g1", "release_outcome:released");
         count.reconcile(0, new BigDecimal("0.000035"));
-        assertThat(on.calls).as("the once-flag: a later exit does nothing").hasSize(3);
+        assertThat(on.calls).as("the once-flag: a later exit does nothing").hasSize(4);
         assertThat(count.settlementReservation()).as("a released reservation is not settled by any record").isNull();
     }
 
@@ -1348,8 +1352,12 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         engine.setReservationManifest(on);
         bindRequestIdentity();
         IdentityBundle bundle = budgetBundle();
+        // Three REQUESTS, each with its own identity as the servlet filter gives it: the reservation marker (design 6a,
+        // R2) is per request, so one identity reused across requests would read the second as already resolved.
         assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
+        bindRequestIdentity();
         assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).wouldRefuse()).isNull();
+        bindRequestIdentity();
         LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
         assertThat(third.holdPending()).isTrue();
         assertThat(on.calls).as("the hold wrote nothing: REFUSED for now").endsWith("transition:REFUSED:g1");
@@ -1368,8 +1376,11 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         RecordingManifest on = new RecordingManifest(true);
         LimitRuleEngine engine = engineWith(on);
         IdentityBundle bundle = budgetBundle();
+        // Three requests, three identities (the reservation marker is per request; see the throttle test above).
         engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        bindRequestIdentity();
         engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        bindRequestIdentity();
         LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
         assertThat(third.degradePending()).isTrue();
         assertThat(on.calls).as("the crossed count reserved nothing; the re-entry is a new count with its own rows").endsWith("transition:REFUSED:g1");
@@ -1401,6 +1412,185 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         count.release();
         assertThat(on.calls).as("an UNKNOWN reservation is neither settled nor released by the engine: recovery resolves it").hasSize(2);
         assertThat(count.settlementReservation()).isNull();
+    }
+
+    /** v1 qualification Q02.15 (24 September 2026): two gateway processes' engines on ONE counter store race for the last
+     *  of a budget. The atomic all-or-nothing reserve admits exactly as many as fit and the counter never passes the cap. */
+    @Test
+    void twoEnginesRacingForTheLastBudgetNeverOverspend() throws Exception {
+        monthlyBudgetOfOne();   // 1.0 = 1,000,000 micros
+        LimitRuleEngine first = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitRuleEngine second = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        // One request first, alone: it activates the tag, so the race below is a race of RESERVATIONS, not activations.
+        assertThat(first.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.1")).costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        int attempts = 40;   // 40 more x 0.1 against the remaining 0.9: exactly 9 can fit
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        List<java.util.concurrent.Future<RuleCostVerdict>> verdicts = new ArrayList<>();
+        for (int i = 0; i < attempts; i++) {
+            LimitRuleEngine engine = i % 2 == 0 ? first : second;
+            verdicts.add(pool.submit(() -> {
+                go.await();
+                return engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.1")).costVerdict();
+            }));
+        }
+        go.countDown();
+        java.util.Map<RuleCostVerdict, Integer> tally = new java.util.EnumMap<>(RuleCostVerdict.class);
+        for (java.util.concurrent.Future<RuleCostVerdict> f : verdicts) tally.merge(f.get(), 1, Integer::sum);
+        pool.shutdown();
+        assertThat(tally).as("exactly the number that fits is admitted; every other racer is refused").containsExactlyInAnyOrderEntriesOf(
+                java.util.Map.of(RuleCostVerdict.ADMIT, 9, RuleCostVerdict.REFUSE, 31));
+        assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1)))).as("never past the cap").isEqualTo(1_000_000);
+    }
+
+    // ── v1 qualification Q02.04 (24 September 2026): the reservation marker (design 6a, R2) ──
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("Q02.04 REPLY LOST AFTER THE RESERVE RAN: recorded UNKNOWN, and the marker proves exactly what was held")
+    void aReserveWhoseReplyIsLostLeavesAMarkerThatProvesTheHold() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        dev.pointsman.gateway.redis.RedisScriptExecutor lossy = org.mockito.Mockito.spy(executor);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();   // the script ran on the server
+            throw new org.springframework.dao.QueryTimeoutException("Redis command timed out");   // the reply never arrived
+        }).when(lossy).evalLongs(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(String[].class));
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(lossy, java.time.Clock.systemUTC())), "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(lossy);
+        LimitRuleEngine engine = new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
+                meters, java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC), new PlatformCeilingRules(props), noDefaultKey(), trust);
+        engine.setReservationManifest(on);
+        java.util.UUID request = bindRequestIdentity();
+
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+
+        assertThat(count.storeErrored()).as("the gateway saw no answer").isTrue();
+        assertThat(on.calls).containsExactly("prepare:1:900000", "transition:UNKNOWN:g1");
+        String counterKey = costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1));
+        assertThat(plainValue(counterKey)).as("server-side witness: the reserve applied").isEqualTo(900_000);
+        String marker = LimitRuleEngine.reserveMarkerKey(orgTag(), request);
+        assertThat(raw.opsForHash().entries(marker)).as("the marker records the hold, atomically with it")
+                .containsEntry("state", "held").containsEntry("gen", "1").containsEntry("n", "1")
+                .containsEntry("k1", counterKey).containsEntry("a1", "900000");
+        assertThat(raw.getExpire(marker, java.util.concurrent.TimeUnit.MILLISECONDS))
+                .isPositive().isLessThanOrEqualTo(LimitRuleEngine.DEFAULT_RESERVE_MARKER_TTL_MILLIS);
+        count.release();
+        assertThat(plainValue(counterKey)).as("the engine never guesses: an UNKNOWN reserve is not released here, the resolver"
+                + " releases it once the ledger shows the request finished").isEqualTo(900_000);
+    }
+
+    @Test
+    @DisplayName("Q02.04 a refused-after-admission release goes through the marker exactly once; repeats are harmless")
+    void aReleaseGoesThroughTheMarkerExactlyOnce() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engineWith(on);
+        java.util.UUID request = dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId();
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        String counterKey = costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1));
+        assertThat(plainValue(counterKey)).isEqualTo(900_000);
+
+        count.release();
+        count.release();
+        assertThat(plainValue(counterKey)).isZero();
+        String marker = LimitRuleEngine.reserveMarkerKey(orgTag(), request);
+        assertThat(raw.opsForHash().get(marker, "state")).isEqualTo("released");
+        for (int repeat = 0; repeat < 2; repeat++) {
+            String again = executor.evalString(executor.stringScript("lua/reservation_release.lua"),
+                    List.of(marker, "{" + orgTag() + "}:budget:epoch", "{" + orgTag() + "}:budget:counters", counterKey),
+                    "resolve", "1", "3600000");
+            assertThat(again).isEqualTo("already_released");
+        }
+        assertThat(plainValue(counterKey)).as("given back once").isZero();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("gate 2 pause drill: a release whose store call fails keeps its hold and its PENDING intent; no outcome is invented")
+    void aReleaseWhoseStoreCallFailsLeavesItsIntentPending() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        dev.pointsman.gateway.redis.RedisScriptExecutor paused = org.mockito.Mockito.spy(executor);
+        LimitRuleEngine engine = engineWithExecutor(on, paused);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        String counterKey = costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1));
+        assertThat(plainValue(counterKey)).isEqualTo(900_000);
+        org.mockito.Mockito.doThrow(new org.springframework.dao.QueryTimeoutException("Redis command timed out"))
+                .when(paused).evalString(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(String[].class));
+
+        count.release();
+
+        assertThat(plainValue(counterKey)).as("the store never saw the release: the hold is still there").isEqualTo(900_000);
+        assertThat(on.calls).as("the intent is durable; no outcome is recorded for a call that failed").containsExactly(
+                "prepare:1:900000", "transition:ADMITTED:g1", "transition:RELEASED:g1");
+        assertThat(raw.opsForHash().get(LimitRuleEngine.reserveMarkerKey(orgTag(),
+                dev.pointsman.gateway.tenancy.RequestIdentity.current().requestId()), "state"))
+                .as("the marker still proves the hold, for the resolver").isEqualTo("held");
+    }
+
+    @SuppressWarnings("unchecked")
+    private LimitRuleEngine engineWithExecutor(RecordingManifest manifest, dev.pointsman.gateway.redis.RedisScriptExecutor ex) {
+        bindRequestIdentity();
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(ex, java.time.Clock.systemUTC())), "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(ex);
+        LimitRuleEngine engine = new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
+                meters, java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC), new PlatformCeilingRules(props), noDefaultKey(), trust);
+        engine.setReservationManifest(manifest);
+        return engine;
+    }
+
+    @Test
+    @DisplayName("Q02.14 a release the counter cannot cover is refused, nothing written, never clamped, and the tag is fenced")
+    void aReleaseTheCounterCannotCoverIsRefusedAndFences() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine engine = engineWith(on);
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+        String counterKey = costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1));
+        raw.opsForValue().set(counterKey, "100");   // spend the counter should carry is missing
+
+        count.release();
+
+        assertThat(plainValue(counterKey)).as("never clamped to zero").isEqualTo(100);
+        assertThat(trust.read(orgTag()).trusted()).as("the tag is fenced until recovery").isFalse();
+    }
+
+    /**
+     * v1 qualification Q02.16 (25 September 2026), the case map's X9: a supra-tenant cost rule that only WARNS was reserved
+     * and manifested with the tenant's counters - two tags, two reserve calls, one manifest carrying one tag and one
+     * generation, and one marker key that the second call overwrote. Its release named both tags' counters against one
+     * marker. While the manifest is on, a request that would reserve on a supra-tenant cost counter - enforcing or not -
+     * is refused before anything is reserved, explicitly and counted, like the enforcing ceiling always was.
+     */
+    @Test
+    void aWarnOnlySupraTenantCostRuleIsRefusedWhileTheManifestIsOnAndNothingIsReserved() {
+        UUID rootScope = Derivation.rootScopeId();
+        LimitRule rootWarn = new LimitRule(UUID.nameUUIDFromBytes(("root-warn-cost-" + orgId).getBytes()), rootScope,
+                Map.of(), List.of(), LimitAmount.COST, new BigDecimal("1000"), calendarWindow(LimitWindow.Unit.MONTH, 1),
+                LimitAction.WARN, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(rootScope)).thenReturn(List.of(rootWarn));
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        LimitRuleEngine.Count count = engineWith(on).attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+
+        assertThat(count.costVerdict()).as("refused before any reservation, never served unmanifested")
+                .isEqualTo(RuleCostVerdict.UNRECORDED);
+        assertThat(on.calls).as("no manifest rows for a request the manifest cannot account for").isEmpty();
+        assertThat(raw.keys("*" + rootWarn.id() + "*")).as("the supra-tenant counter was not reserved").isEmpty();
+        assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1))))
+                .as("the tenant counter was never created").isEqualTo(-1);
+        count.release();
+        assertThat(on.calls).as("and its release manufactures nothing").isEmpty();
+        assertThat(meters.counter(LimitRuleEngine.ERRORS, "stage", "manifest_unsupported").count()).isEqualTo(1.0);
     }
 
     @Test

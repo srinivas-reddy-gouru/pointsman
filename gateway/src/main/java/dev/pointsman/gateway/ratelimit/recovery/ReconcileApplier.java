@@ -39,7 +39,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@code applied}, {@code duplicate} -> APPLIED (a duplicate is the lost-reply case: the marker says it was);</li>
  *   <li>a transient failure ({@code *_probe_failed}, {@code marker_failed}, {@code expire_failed}, {@code seq_failed},
  *       {@code horizon_failed}, {@code apply_failed}, a connection error) -> back to OWED, retried until
- *       {@code max-attempts}, then PRESERVED;</li>
+ *       {@code max-attempts}, then PRESERVED. A call that throws ends the pass: the rest of the batch goes back to OWED
+ *       unattempted ({@code not_attempted:*}, its attempt given back), and so does a call the open breaker refused -
+ *       max-attempts counts calls that reached the store, never calls that were not made;</li>
  *   <li>anything the script refuses on principle ({@code too_late}, {@code counter_missing}, {@code counter_not_member},
  *       {@code epoch_missing}, {@code run_id_mismatch}, {@code generation_mismatch}, {@code result_negative},
  *       {@code result_out_of_domain}, {@code inconsistent}, {@code bad_parameters}, {@code marker_key_mismatch}, the
@@ -60,6 +62,9 @@ public class ReconcileApplier {
     private static final Logger log = LoggerFactory.getLogger(ReconcileApplier.class);
     private static final dev.pointsman.gateway.observability.RateLimitedLog APPLY_LOG =
             new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
+
+    /** The status of an operation this pass did not send: the breaker was open, or the store failed earlier in the pass. */
+    static final String NOT_ATTEMPTED = "not_attempted:";
 
     /** The reserve's grace beyond a period's end, the same the engine's cost TTL carries. */
     static final long BUCKET_GRACE_MILLIS = dev.pointsman.gateway.ratelimit.LimitRuleEngine.BUCKET_GRACE_MILLIS;
@@ -111,7 +116,7 @@ public class ReconcileApplier {
         meters.gauge("pointsman.budget.reconcile.legacy_terminal", legacyTerminal);
         meters.gauge("pointsman.budget.reconcile.owed", owed);
         meters.gauge("pointsman.budget.reconcile.preserved", preserved);
-        for (String outcome : new String[] {"applied", "duplicate", "retry", "preserved", "void"}) {
+        for (String outcome : new String[] {"applied", "duplicate", "retry", "deferred", "preserved", "void"}) {
             meters.counter("pointsman.budget.reconcile.apply", "outcome", outcome);
         }
         this.active = activate();
@@ -161,7 +166,11 @@ public class ReconcileApplier {
         if (!active) return;
         try {
             long until = System.currentTimeMillis() + 2_000;
-            while (pass().claimed() >= batch && System.currentTimeMillis() < until) {
+            PassReport r;
+            // Keep draining only while batches come back full AND nothing had to wait: a batch whose operations went back
+            // to OWED would be claimed again at once, and the gate 2 pause drill (25 September 2026) spent max-attempts
+            // that way in seconds, re-claiming the same rows while the counter-store breaker was open.
+            while ((r = pass()).claimed() >= batch && r.retried() == 0 && System.currentTimeMillis() < until) {
                 // keep draining
             }
             census();   // once per run, not per batch: the second in-line attempt counted a 4.6 M-row table per batch
@@ -190,23 +199,38 @@ public class ReconcileApplier {
         List<String> outcomes = new ArrayList<>(claimed.size());
         java.util.Set<String> fenced = new java.util.HashSet<>();
         List<Claimed> preservedOps = new ArrayList<>();
+        // THE STORE, NOT THE OPERATION (gate 2 pause drill, 25 September 2026). A call that throws says the counter store
+        // is unreachable, not that this operation is bad: the rest of the batch is NOT attempted - it goes back to OWED
+        // with its claim's attempt given back - and a call the open breaker refused never reached the store, so it is no
+        // attempt either. max-attempts counts calls that reached the store; before, a 1.5 s pause spent all 64 on calls
+        // that were never made, PRESERVED operations whose apply had in fact landed, and fenced the tag.
+        boolean storeUnavailable = false;
         for (Claimed op : claimed) {
             String status;
-            try {
-                status = apply(op, trustByTag);
-            } catch (RuntimeException e) {
-                status = "call_failed:" + e.getClass().getSimpleName();
+            if (storeUnavailable) {
+                status = NOT_ATTEMPTED + "store_unavailable";
+            } else {
+                try {
+                    status = apply(op, trustByTag);
+                } catch (dev.pointsman.gateway.redis.RedisBreaker.RedisBreakerOpenException e) {
+                    status = NOT_ATTEMPTED + "breaker_open";
+                    storeUnavailable = true;
+                } catch (RuntimeException e) {
+                    status = "call_failed:" + e.getClass().getSimpleName();
+                    storeUnavailable = true;
+                }
             }
+            boolean attempted = !status.startsWith(NOT_ATTEMPTED);
             String state = stateFor(op, status);
             states.add(state);
             outcomes.add(switch (state) {
                 case "APPLIED" -> status;
                 case "VOID" -> "void";
-                case "OWED" -> "retry";
+                case "OWED" -> attempted ? "retry" : "deferred";
                 default -> "preserved";
             });
             updates.add(new Object[] {op.tag(), op.generation(), state, op.id(), owner,
-                    state, status.length() > 200 ? status.substring(0, 200) : status, op.id(), owner});
+                    state, status.length() > 200 ? status.substring(0, 200) : status, attempted ? 0 : 1, op.id(), owner});
             if (state.equals("PRESERVED")) {
                 preservedOps.add(op);
                 String suffix = APPLY_LOG.allow("preserved");
@@ -228,7 +252,7 @@ public class ReconcileApplier {
                 + " select 1 from counter_reservation where counter_reservation_id = ?"
                 + " and apply_state = 'APPLYING' and apply_owner = ?)"
                 + " on conflict (tag) do update set state = 'FENCED', updated_at = now() returning tag)"
-                + " update counter_reservation set apply_state = ?, apply_status = ?, updated_at = now()"
+                + " update counter_reservation set apply_state = ?, apply_status = ?, apply_attempts = apply_attempts - ?, updated_at = now()"
                 + " where counter_reservation_id = ? and apply_state = 'APPLYING' and apply_owner = ?", updates);
         int applied = 0;
         int retried = 0;
@@ -268,6 +292,7 @@ public class ReconcileApplier {
 
     /** The state a status implies for the row. */
     private String stateFor(Claimed op, String status) {
+        if (status.startsWith(NOT_ATTEMPTED)) return "OWED";   // never sent: no attempt spent, never preserved for it
         if (status.equals("applied") || status.equals("duplicate")) return "APPLIED";
         if (status.equals("void_included_settled")) return "VOID";
         if (transient_(status)) return op.attempts() >= maxAttempts ? "PRESERVED" : "OWED";

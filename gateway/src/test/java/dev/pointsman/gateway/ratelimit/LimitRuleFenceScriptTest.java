@@ -211,8 +211,21 @@ class LimitRuleFenceScriptTest extends AbstractRedisStrategyTest {
     void trustedSettlementAdjusts() {
         trust("1");
         reserveCost(500, "1", "1", "0");
-        assertThat(executor.evalLong(cost, List.of(costKey, epoch, counters), "-700", Long.toString(TTL), "1"))
-                .isZero();
+        assertThat(executor.evalLong(cost, List.of(costKey, epoch, counters), "-300", Long.toString(TTL), "1"))
+                .isEqualTo(200L);
         assertThat(raw.opsForHash().get(epoch, "seq")).isEqualTo("2");
+    }
+
+    /** Was part of trustedSettlementAdjusts: -700 on a 500 balance was CLAMPED to 0 silently. A counter holding less
+     *  than a delta takes away is missing spend; v1 qualification Q02.14 (24 September 2026) refuses it before any write
+     *  (-2) - the engine fences the tag - instead of repairing the number. */
+    @Test
+    void aSettlementThatWouldGoNegativeIsRefusedAndWritesNothing() {
+        trust("1");
+        reserveCost(500, "1", "1", "0");
+        assertThat(executor.evalLong(cost, List.of(costKey, epoch, counters), "-700", Long.toString(TTL), "1"))
+                .isEqualTo(-2L);
+        assertThat(raw.opsForValue().get(costKey)).isEqualTo("500");
+        assertThat(raw.opsForHash().get(epoch, "seq")).as("nothing written: seq unchanged").isEqualTo("1");
     }
 }

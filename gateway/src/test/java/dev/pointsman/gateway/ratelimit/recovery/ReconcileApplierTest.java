@@ -209,6 +209,21 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(seq()).as("a duplicate never advances the sequence").isEqualTo(1);
     }
 
+    /** v1 qualification Q02.06 (24 September 2026): replay repeated, not once - every repeat of a lost acknowledgement
+     *  answers duplicate, the value and the sequence never move again. */
+    @Test
+    void aLostAcknowledgementReplayedRepeatedlyNeverAppliesTwice() {
+        UUID id = owed(counter, -999_965, serverNowMs(), 1);
+        assertThat(applier(executor, 3).pass().applied()).isEqualTo(1);
+        for (int replay = 1; replay <= 3; replay++) {
+            jdbc.update("update counter_reservation set apply_state = 'OWED', apply_status = null where counter_reservation_id = ?", id);
+            assertThat(applier(executor, 3).pass().applied()).as("replay " + replay).isEqualTo(1);
+            assertThat(applyStatus(id)).as("replay " + replay).isEqualTo("duplicate");
+            assertThat(counterValue(counter)).as("replay " + replay + ": touched once").isEqualTo(35);
+            assertThat(seq()).as("replay " + replay).isEqualTo(1);
+        }
+    }
+
     @Test
     void concurrentWorkersSplitTheWorkAndApplyEveryOperationExactlyOnce() throws Exception {
         List<String> keys = new java.util.ArrayList<>();
@@ -271,6 +286,107 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(applier(executor, 3).pass().applied()).isEqualTo(1);
         assertThat(applyStatus(id)).isEqualTo("duplicate");
         assertThat(counterValue(counter)).isEqualTo(35);
+    }
+
+    /** v1 qualification Q02.13 (25 September 2026): a settlement of the period that just ENDED, applied after the next
+     *  period's counter exists, lands on its own period's counter (inside that counter's grace) and never on the new one;
+     *  repeated, it changes nothing. */
+    @Test
+    void aLateSettlementOfTheEndedPeriodTouchesOnlyThatPeriodsCounterAndRepeatsChangeNothing() {
+        String ended = "{" + tag + "}:limitrule:" + UUID.randomUUID() + ":2026-08";
+        String current = ended.replace(":2026-08", ":2026-09");
+        for (String k : List.of(ended, current)) {
+            raw.opsForValue().set(k, "1000000");
+            raw.expire(k, java.time.Duration.ofDays(20));
+            raw.opsForSet().add(counters, k);
+        }
+        long created = serverNowMs();
+        UUID id = owed(ended, -2430, created, 1);
+        jdbc.update("update counter_reservation set bucket_id = '2026-08', period_start = now() - interval '31 days',"
+                + " period_end = now() - interval '1 day' where counter_reservation_id = ?", id);
+        ReconcileApplier applier = applier(executor, 3);
+        assertThat(applier.pass().applied()).isEqualTo(1);
+        assertThat(counterValue(ended)).as("the ended period's counter, inside its grace").isEqualTo(1_000_000 - 2430);
+        assertThat(counterValue(current)).as("the new period is never touched by the old period's settlement").isEqualTo(1_000_000);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            jdbc.update("update counter_reservation set apply_state = 'OWED', apply_status = null where counter_reservation_id = ?", id);
+            assertThat(applier.pass().applied()).isEqualTo(1);
+            assertThat(applyStatus(id)).isEqualTo("duplicate");
+        }
+        assertThat(counterValue(ended)).isEqualTo(1_000_000 - 2430);
+        assertThat(counterValue(current)).isEqualTo(1_000_000);
+        verify(trust, never()).fence(any(), anyLong(), any());
+    }
+
+    /** v1 qualification Q02.07 (25 September 2026): one request's two cost rules, the first applies and the second's
+     *  counter is refused (a WRONGTYPE key). Each operation has its own state: the first is APPLIED once, the second is
+     *  PRESERVED with the tag fenced - never abandoned - and further passes neither repeat the first nor touch the second. */
+    @Test
+    void oneOfTwoCostRulesAppliesAndTheOtherIsPreservedIndependentlyWithoutRepeatingTheFirst() {
+        String broken = "{" + tag + "}:limitrule:" + UUID.randomUUID() + ":2026-09";
+        raw.opsForHash().put(broken, "not", "a counter");
+        raw.opsForSet().add(counters, broken);
+        long created = serverNowMs();
+        UUID request = UUID.randomUUID();
+        UUID first = owed(counter, -2430, created, 1);
+        UUID second = owed(broken, -2430, created, 1);
+        jdbc.update("update counter_reservation set request_id = ? where counter_reservation_id in (?, ?)", request, first, second);
+
+        ReconcileApplier applier = applier(executor, 3);
+        ReconcileApplier.PassReport report = applier.pass();
+        assertThat(report.applied()).isEqualTo(1);
+        assertThat(report.preserved()).isEqualTo(1);
+        assertThat(applyState(first)).isEqualTo("APPLIED");
+        assertThat(applyState(second)).isEqualTo("PRESERVED");
+        assertThat(applyStatus(second)).isEqualTo("counter_wrongtype");
+        assertThat(counterValue(counter)).isEqualTo(1_000_000 - 2430);
+        verify(trust).invalidate(tag);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            assertThat(applier.pass().claimed()).as("nothing is claimed again").isZero();
+        }
+        assertThat(counterValue(counter)).as("the first is never repeated").isEqualTo(1_000_000 - 2430);
+        assertThat(raw.opsForHash().entries(broken)).as("the second's key is untouched").containsOnlyKeys("not");
+        assertThat(jdbc.queryForObject("select state from budget_trust where tag = ?", String.class, tag)).isEqualTo("FENCED");
+    }
+
+    /** v1 qualification gate 2 (25 September 2026): a POSITIVE owed delta - the actual above the estimate - is applied
+     *  once through the shipped script, and repeats are duplicates (every drill so far applied only negative deltas). */
+    @Test
+    void aPositiveDeltaIsAppliedOnceAndRepeatsAreDuplicates() {
+        UUID id = owed(counter, 35, serverNowMs(), 1);
+        ReconcileApplier applier = applier(executor, 3);
+        assertThat(applier.pass().applied()).isEqualTo(1);
+        assertThat(counterValue(counter)).isEqualTo(1_000_035);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            jdbc.update("update counter_reservation set apply_state = 'OWED', apply_status = null where counter_reservation_id = ?", id);
+            assertThat(applier.pass().applied()).isEqualTo(1);
+            assertThat(applyStatus(id)).isEqualTo("duplicate");
+        }
+        assertThat(counterValue(counter)).isEqualTo(1_000_035);
+    }
+
+    /** v1 qualification gate 2 (25 September 2026): the integer boundary. The script's domain is |value| <= 10^15 (exact
+     *  in a Lua double); a result exactly at the edge applies, one past it is refused before any write and PRESERVED -
+     *  never wrapped, rounded or clamped - and a delta outside the domain is refused the same way. */
+    @Test
+    void theIntegerDomainEdgeAppliesAndOnePastItIsRefusedNeverRounded() {
+        long domain = 1_000_000_000_000_000L;
+        raw.opsForValue().set(counter, Long.toString(domain - 5));
+        UUID atEdge = owed(counter, 5, serverNowMs(), 1);
+        assertThat(applier(executor, 3).pass().applied()).isEqualTo(1);
+        assertThat(applyStatus(atEdge)).isEqualTo("applied");
+        assertThat(raw.opsForValue().get(counter)).isEqualTo(Long.toString(domain));
+
+        UUID past = owed(counter, 1, serverNowMs(), 1);
+        assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
+        assertThat(applyStatus(past)).isEqualTo("result_out_of_domain");
+        assertThat(raw.opsForValue().get(counter)).as("untouched").isEqualTo(Long.toString(domain));
+
+        raw.opsForValue().set(counter, "1000");
+        UUID hugeDelta = owed(counter, -(domain + 1), serverNowMs(), 1);
+        assertThat(applier(executor, 3).pass().preserved()).isEqualTo(1);
+        assertThat(applyStatus(hugeDelta)).isEqualTo("delta_out_of_domain");
+        assertThat(raw.opsForValue().get(counter)).isEqualTo("1000");
     }
 
     @Test
@@ -492,6 +608,29 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(applyStatus(bound)).isEqualTo("preserved_unresolved_bound_inclusion");
     }
 
+    /** v1 qualification Q02.12 (24 September 2026): TWO recovery generations later, operations of generations 1 and 2 are
+     *  both preserved (never applied to the attested balance), one the recovery's inclusions hold is void, and repeated
+     *  passes leave all of it exactly where it is. */
+    @Test
+    void lateSettlementsAfterTwoRecoveryGenerationsArePreservedOrVoidAndRepeatsChangeNothing() {
+        UUID recovery3 = UUID.randomUUID();
+        jdbc.update("update budget_trust set generation = 3, recovery_id = ? where tag = ?", recovery3, tag);
+        liveEpoch(3);
+        UUID fromGen1 = owed(counter, -999_965, serverNowMs(), 1);
+        UUID fromGen2 = owed(counter, -500_000, serverNowMs(), 2);
+        UUID covered = owed(counter, -999_965, serverNowMs(), 1);
+        jdbc.update("insert into recovery_inclusions (recovery_id, counter_reservation_id, counter_key, bucket_id, basis, included_micros)"
+                + " values (?, ?, ?, '2026-09', 'SETTLED', 35)", recovery3, covered, counter);
+        for (int pass = 1; pass <= 3; pass++) {
+            applier(executor, 3).pass();
+            assertThat(applyState(fromGen1)).as("pass " + pass).isEqualTo("PRESERVED");
+            assertThat(applyState(fromGen2)).as("pass " + pass).isEqualTo("PRESERVED");
+            assertThat(applyState(covered)).as("pass " + pass).isEqualTo("VOID");
+            assertThat(counterValue(counter)).as("pass " + pass + ": the attested balance is never touched").isEqualTo(1_000_000);
+            assertThat(seq()).as("pass " + pass).isZero();
+        }
+    }
+
     @Test
     void anOperationOfAFutureGenerationIsRefusedAndPreserved() {
         UUID future = owed(counter, -999_965, serverNowMs(), 5);
@@ -569,5 +708,100 @@ class ReconcileApplierTest extends AbstractRedisStrategyTestAccess {
         assertThat(applied).isEqualTo(2000);
         assertThat(seconds).as("2,000 operations in under 10 s (" + seconds + " s)").isLessThan(10);
         for (String key : keys) assertThat(counterValue(key)).isEqualTo(100_000_000L - 100 * 999_965L);
+    }
+
+    // ── v1 qualification, gate 2 pause drill (25 September 2026) ─────────────────────────────────────────────────
+    // Three 1.5 s counter-store pauses PRESERVED 62 operations and fenced the tag for the rest of the run: while the
+    // breaker was open every claimed operation failed at once with RedisBreakerOpenException, went back to OWED, and the
+    // scheduled drain loop re-claimed the same full batch again and again, so max-attempts (64) was spent in seconds on
+    // calls that never reached the store. Two of them had applied with the reply lost; preserved, they read as owed.
+
+    /** An executor whose counter-store breaker is open for the whole test. */
+    private RedisScriptExecutor breakerOpen() {
+        dev.pointsman.gateway.redis.RedisBreaker breaker = new dev.pointsman.gateway.redis.RedisBreaker(1, 600_000);
+        try {
+            breaker.call("trip", () -> { throw new org.springframework.dao.QueryTimeoutException("paused"); });
+        } catch (RuntimeException expected) {
+            // the one health failure that opens it
+        }
+        assertThat(breaker.state()).isEqualTo("open");
+        return new RedisScriptExecutor(factory, breaker);
+    }
+
+    private int attempts(UUID id) {
+        return jdbc.queryForObject("select apply_attempts from counter_reservation where counter_reservation_id = ?", Integer.class, id);
+    }
+
+    @Test
+    void aCallTheOpenBreakerNeverMadeIsNotAnAttemptAndNeverPreserves() {
+        UUID id = owed();
+        ReconcileApplier applier = applier(breakerOpen(), 1);
+        for (int i = 0; i < 5; i++) {
+            ReconcileApplier.PassReport report = applier.pass();
+            assertThat(report.preserved()).as("pass " + i).isZero();
+        }
+        assertThat(applyState(id)).isEqualTo("OWED");
+        assertThat(attempts(id)).as("no call reached the store").isZero();
+        verify(trust, never()).fence(any(), anyLong(), any());
+        verify(trust, never()).invalidate(any());
+        assertThat(applier(executor, 1).pass().applied()).as("the store answers again: applied once").isEqualTo(1);
+        assertThat(counterValue(counter)).isEqualTo(35);
+    }
+
+    @Test
+    void theScheduledDrainDoesNotReclaimAFailingBatchWithinOneRun() {
+        List<UUID> ids = new java.util.ArrayList<>();
+        long created = serverNowMs();
+        for (int i = 0; i < 150; i++) ids.add(owed(counter, -1, created, 1));
+        ReconcileApplier applier = applier(breakerOpen(), 3);
+        for (int run = 0; run < 3; run++) applier.scheduled();
+        for (UUID id : ids) {
+            assertThat(applyState(id)).isEqualTo("OWED");
+            assertThat(attempts(id)).isZero();
+        }
+        verify(trust, never()).invalidate(any());
+        ReconcileApplier healthy = applier(executor, 3);
+        int applied = 0;
+        for (int i = 0; i < 5 && applied < 150; i++) applied += healthy.pass().applied();
+        assertThat(applied).isEqualTo(150);
+        assertThat(counterValue(counter)).isEqualTo(1_000_000 - 150);
+    }
+
+    @Test
+    void aStoreFailureStopsThePassAndOnlyTheOperationThatReachedItCounts() {
+        RedisScriptExecutor timingOut = mock(RedisScriptExecutor.class);
+        when(timingOut.stringScript(any())).thenReturn(mock(org.springframework.data.redis.core.script.RedisScript.class));
+        when(timingOut.evalString(any(), any(), any(String[].class)))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("Redis command timed out"));
+        long created = serverNowMs();
+        List<UUID> ids = List.of(owed(counter, -1, created, 1), owed(counter, -1, created, 1), owed(counter, -1, created, 1));
+        ReconcileApplier.PassReport report = applier(timingOut, 3).pass();
+        assertThat(report.claimed()).isEqualTo(3);
+        assertThat(report.preserved()).isZero();
+        int attempted = 0;
+        for (UUID id : ids) {
+            assertThat(applyState(id)).isEqualTo("OWED");
+            attempted += attempts(id);
+        }
+        assertThat(attempted).as("the store failed once; the rest of the batch waits for the next run").isEqualTo(1);
+        verify(timingOut, org.mockito.Mockito.times(1)).evalString(any(), any(), any(String[].class));
+    }
+
+    @Test
+    void anApplyWhoseReplyWasLostSurvivesABreakerWindowAndReplaysAsADuplicate() {
+        long created = serverNowMs();
+        UUID id = owed(counter, -2430, created, 1);
+        // The apply ran; its reply was lost (the pause). The row is OWED again with one real attempt spent.
+        assertThat(applier(executor, 2).pass().applied()).isEqualTo(1);
+        jdbc.update("update counter_reservation set apply_state = 'OWED', apply_status = 'call_failed:QueryTimeoutException'"
+                + " where counter_reservation_id = ?", id);
+        ReconcileApplier open = applier(breakerOpen(), 2);
+        for (int i = 0; i < 10; i++) open.pass();
+        assertThat(applyState(id)).as("never preserved for calls that were not made").isEqualTo("OWED");
+        assertThat(applier(executor, 2).pass().applied()).isEqualTo(1);
+        assertThat(applyStatus(id)).isEqualTo("duplicate");
+        assertThat(counterValue(counter)).as("touched once").isEqualTo(1_000_000 - 2430);
+        verify(trust, never()).fence(any(), anyLong(), any());
+        verify(trust, never()).invalidate(any());
     }
 }

@@ -74,7 +74,11 @@ exact tokenizer mode, a required MiniLM embedder and a one-hour L2 TTL. The file
 value and why it is fixed there. Its qualification status is in the
 [launch status](../launch-status.md); outside that overlay these switches stay off.
 Loss of budget-counter trust deliberately refuses capped requests; manual attestation
-must account for unresolved spend and the backup gap before reopening. See the
+must account for unresolved spend and the backup gap before reopening. Under this profile
+cost rules must be tenant-scoped: a cost rule at the root scope or a platform cost ceiling
+(even one that only warns) and an enforcing per-model cost rule refuse the requests they apply to with
+`503 accounting_unavailable`, counted on `pointsman_limits_engine_errors_total{stage="manifest_unsupported"}`,
+because the reservation manifest cannot account for them. See the
 [readiness record](../production-readiness.md) for the tested recovery boundary.
 
 For literal text-request caching, set `pointsman.cache.modalities.text.enabled: false`

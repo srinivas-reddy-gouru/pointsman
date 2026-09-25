@@ -32,6 +32,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *       charges any more. A journal record that still names them replays as RETIRED with its ledger row intact
  *       (ReservationManifestTest) - the record's own period end proves the retirement - so a retained journal cannot
  *       be stranded by this; a record whose rows are gone WITHOUT that proof is EVIDENCE_HELD and never acknowledged.</li>
+ *   <li>{@code SETTLED} rows of the transaction-first mode whose owed adjustment is DONE ({@code APPLIED}: applied,
+ *       found already applied, or nothing owed; {@code VOID}: a recovery's inclusions already hold it): eligible on
+ *       the same horizon. Until 24 September 2026 they were not on this list, so in the mode the v1 profile runs the
+ *       tables grew without bound and every finished row was counted as unresolved (v1 qualification Q02.13).</li>
  *   <li>Everything else stays, whatever its age: {@code PREPARED}, {@code ADMITTED}, {@code UNKNOWN} (unresolved
  *       reservations, recovery's input); {@code SETTLED} with {@code LEGACY_UNKNOWN}, {@code LEGACY_NOT_APPLIED} or
  *       {@code LEGACY_FENCED} (an adjustment that did not demonstrably happen: the charge is the evidence a recovery
@@ -53,8 +57,11 @@ public class ManifestRetention {
 
     /** Terminal AND unreferenced: the only rows this class may delete. A whitelist, so a state nobody has heard of
      *  is retained by construction. */
-    static final String ELIGIBLE = "(state in ('REFUSED', 'RELEASED')"
-            + " or (state = 'SETTLED' and apply_state in ('LEGACY_APPLIED', 'LEGACY_NONE')))";
+    static final String ELIGIBLE = "(state = 'REFUSED'"
+            // a RELEASED row whose store release is pending or unresolved still describes a hold on a counter
+            + " or (state = 'RELEASED' and (apply_status is null or (apply_status <> 'release_pending'"
+            + " and apply_status not like 'reserve_unresolved:%')))"
+            + " or (state = 'SETTLED' and apply_state in ('LEGACY_APPLIED', 'LEGACY_NONE', 'APPLIED', 'VOID')))";
 
     private final ReservationManifest manifest;
     private final JdbcTemplate jdbc;

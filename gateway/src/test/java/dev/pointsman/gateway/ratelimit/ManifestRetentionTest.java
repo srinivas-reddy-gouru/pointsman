@@ -116,6 +116,50 @@ class ManifestRetentionTest {
         assertThat(report.unresolvedPastHorizon()).isEqualTo(9);
     }
 
+    /** v1 qualification Q02.13 (24 September 2026): in the transaction-first mode the v1 profile runs, a settled row whose
+     *  owed adjustment is DONE (APPLIED, VOID) is terminal and leaves on the same horizon with its charge; unfinished work
+     *  (OWED, APPLYING, PRESERVED) never does. Before, finished rows of this mode were kept forever and counted unresolved. */
+    @Test
+    void transactionFirstTerminalRowsLeaveAndUnfinishedWorkStays() {
+        Instant old = NOW.minusSeconds(36L * 86_400);
+        UUID applied = row("SETTLED", "APPLIED", old, true);
+        UUID voided = row("SETTLED", "VOID", old, true);
+        UUID owed = row("SETTLED", "OWED", old, true);
+        UUID applying = row("SETTLED", "APPLYING", old, true);
+        UUID preserved = row("SETTLED", "PRESERVED", old, true);
+        UUID recent = row("SETTLED", "APPLIED", NOW.minusSeconds(34L * 86_400), true);
+
+        ManifestRetention.Report report = retention(1000).purge(NOW);
+
+        assertThat(report.reservations()).isEqualTo(2);
+        assertThat(report.charges()).isEqualTo(2);
+        for (UUID gone : List.of(applied, voided)) {
+            assertThat(exists(gone)).as("terminal: " + gone).isFalse();
+            assertThat(charges(gone)).isZero();
+        }
+        for (UUID kept : List.of(owed, applying, preserved)) assertThat(exists(kept)).as("unfinished: " + kept).isTrue();
+        assertThat(exists(recent)).as("inside the horizon").isTrue();
+        assertThat(report.unresolvedPastHorizon()).isEqualTo(3);
+    }
+
+    /** v1 qualification gate 2 (25 September 2026): a RELEASED row is the release's intent until its outcome is known. */
+    @Test
+    void aReleaseWhoseStoreOutcomeIsPendingOrUnresolvedStays() {
+        Instant old = NOW.minusSeconds(40L * 86_400);
+        UUID released = row("RELEASED", null, old, false);
+        jdbc.update("update counter_reservation set apply_status = 'released' where counter_reservation_id = ?", released);
+        UUID pending = row("RELEASED", null, old, false);
+        jdbc.update("update counter_reservation set apply_status = 'release_pending' where counter_reservation_id = ?", pending);
+        UUID unresolved = row("RELEASED", null, old, false);
+        jdbc.update("update counter_reservation set apply_status = 'reserve_unresolved:marker_expired' where counter_reservation_id = ?", unresolved);
+
+        retention(1000).purge(NOW);
+
+        assertThat(exists(released)).as("released and confirmed: terminal").isFalse();
+        assertThat(exists(pending)).as("the hold may still be on the counter").isTrue();
+        assertThat(exists(unresolved)).as("left for the operator").isTrue();
+    }
+
     @Test
     void theHorizonIsThePeriodEndPlusTheRetentionNotTheSettlementTime() {
         Instant justInside = NOW.minusSeconds(35L * 86_400).plusSeconds(60);   // period ended 35 days ago less a minute

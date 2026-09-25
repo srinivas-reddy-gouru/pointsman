@@ -186,10 +186,24 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
         if (!enabled || ids.isEmpty()) return;
         long t = System.nanoTime();
         List<Object[]> batch = new ArrayList<>(ids.size());
-        for (UUID id : ids) batch.add(new Object[] {to.name(), generation, id});
+        for (UUID id : ids) batch.add(new Object[] {to.name(), generation, to.name(), id});
+        // A RELEASED row is the release's durable INTENT, written before the counter moves (v1 qualification gate 2,
+        // 25 September 2026): release_pending until releaseOutcome records what the store did. A release whose store
+        // call then fails stays findable, and ReservationResolver finishes it through the reservation's marker.
         tx.executeWithoutResult(status -> jdbc.batchUpdate(
-                "update counter_reservation set state = ?, generation = ?, updated_at = now() where counter_reservation_id = ?", batch));
+                "update counter_reservation set state = ?, generation = ?, apply_status = case when ? = 'RELEASED'"
+                        + " then '" + RELEASE_PENDING + "' else apply_status end, updated_at = now() where counter_reservation_id = ?", batch));
         transition.record(System.nanoTime() - t, java.util.concurrent.TimeUnit.NANOSECONDS);
+    }
+
+    /** The apply_status of a RELEASED row whose store release has not been confirmed. */
+    public static final String RELEASE_PENDING = "release_pending";
+
+    /** What the store did with a pending release: recorded once, on rows still pending, never over another outcome. */
+    public void releaseOutcome(List<UUID> ids, String outcome) {
+        if (!enabled || ids.isEmpty()) return;
+        jdbc.update("update counter_reservation set apply_status = ?, updated_at = now() where counter_reservation_id = any(?)"
+                + " and state = 'RELEASED' and apply_status = '" + RELEASE_PENDING + "'", outcome, ids.toArray(UUID[]::new));
     }
 
     // ── Slice S3: the delivery transaction (SettlementDelivery) ───────────────────────────────────────────────────

@@ -131,6 +131,32 @@ public class LimitRuleEngine {
     public void setReservationManifest(ReservationManifest manifest) {
         this.manifest = manifest;
     }
+    /**
+     * The reservation marker's lifetime (design 6a, R2; v1 qualification Q02.04). A resolver may read a MISSING marker as
+     * "the reserve never applied" only well inside this lifetime (ReservationResolver); past it the reservation stays
+     * held and is reported, never assumed.
+     */
+    private volatile long reserveMarkerTtlMillis = DEFAULT_RESERVE_MARKER_TTL_MILLIS;
+    public static final long DEFAULT_RESERVE_MARKER_TTL_MILLIS = 3_600_000L;
+    /** The reserve script's answer when the reservation's marker already exists: nothing was written. */
+    static final long RESERVE_RESOLVED = -2L;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setReserveMarkerTtlMillis(
+            @org.springframework.beans.factory.annotation.Value("${pointsman.budget.manifest.reserve-marker-ttl-ms:3600000}") long ttlMillis) {
+        if (ttlMillis < 60_000) {
+            throw new IllegalStateException("pointsman.budget.manifest.reserve-marker-ttl-ms must be at least 60000, was "
+                    + ttlMillis + ": the resolver needs the marker to outlive its resolve delay by a wide margin");
+        }
+        this.reserveMarkerTtlMillis = ttlMillis;
+    }
+
+    /** One reservation's marker, on its tag's slot: written by the reserve script, read by reservation_release.lua. */
+    public static String reserveMarkerKey(String tag, java.util.UUID requestId) {
+        return CounterSlot.tagged(tag, "rsv:" + requestId);
+    }
+
+    private volatile RedisScript<String> releaseScript;
     private volatile RedisScript<Long> costScript;
     private volatile RedisScript<Long> haltSetScript;
     private volatile RedisScript<Long> haltCheckScript;
@@ -188,6 +214,10 @@ public class LimitRuleEngine {
         private final List<TrackedCost> costs = new ArrayList<>(4);
         /** Slice S2 (flag): the manifest rows this count wrote, and what the reserve actually did to them. */
         List<java.util.UUID> manifestIds;
+        /** The request the manifest rows belong to; names the reservation's marker. */
+        java.util.UUID manifestRequestId;
+        /** The marker the reserve wrote (design 6a, R2), when it wrote one; releases go through it, exactly once. */
+        String reserveMarkerKey;
         List<ReservationManifest.Entry> manifestEntries;
         String manifestTag;
         ReservationManifest.Transition manifestState;
@@ -207,6 +237,8 @@ public class LimitRuleEngine {
             reconcile(0, BigDecimal.ZERO);
         }
         private final AtomicBoolean done = new AtomicBoolean();
+        /** What the store did with this count's release, for the manifest rows' pending intent; null while unknown. */
+        private String releaseOutcome;
         private String wouldRefuse;
         private boolean storeErrored;
         /** Rule resolution ran to the end, so {@link #costs} is complete. See {@link #enforcingCostCaps}. */
@@ -410,10 +442,16 @@ public class LimitRuleEngine {
             // has; what it did to each counter is recorded per counter (legacyAdjustment) and lands on the rows as
             // apply_state LEGACY_<outcome>, which no replay may ever re-apply.
             ReservationManifest m = manifest;
+            // The RELEASED rows are the release's durable intent (release_pending), written BEFORE the counter moves;
+            // the outcome is recorded after it. A store call that fails in between leaves them pending, and the
+            // resolver finishes the release through the marker (v1 qualification gate 2 pause drill, 25 September 2026:
+            // a bare RELEASED written first was never revisited when the release itself then failed).
+            boolean releaseIntent = false;
             if (m != null && manifestIds != null && manifestState == ReservationManifest.Transition.ADMITTED && releasing) {
                 try {
                     m.transition(manifestIds, ReservationManifest.Transition.RELEASED, manifestGeneration);
                     manifestState = ReservationManifest.Transition.RELEASED;
+                    releaseIntent = true;
                 } catch (RuntimeException e) {
                     meters.counter(ERRORS, "stage", "manifest_settle").increment();
                 }
@@ -427,25 +465,47 @@ public class LimitRuleEngine {
                 c.legacyAdjustment = c.reserved ? (deferred ? "DEFERRED" : "NOT_APPLIED") : "NONE";
             }
             try {
-                RateLimitStrategy tokenBucket = tokenBucket();
-                if (tokenBucket != null) {
-                    for (Tracked t : tokens) {
-                        if (t.acquisition != null) {
-                            tokenBucket.adjust(t.acquisition, actualTokens);
+                // The token bucket is a separate counter: its failure must not skip the cost step (a throw here used to
+                // leave a release or an adjustment unattempted on every cost counter).
+                try {
+                    RateLimitStrategy tokenBucket = tokenBucket();
+                    if (tokenBucket != null) {
+                        for (Tracked t : tokens) {
+                            if (t.acquisition != null) {
+                                tokenBucket.adjust(t.acquisition, actualTokens);
+                            }
                         }
                     }
+                } catch (RuntimeException e) {
+                    meters.counter(ERRORS, "stage", "reconcile_tokens").increment();
                 }
                 RedisScriptExecutor executor = redis.getIfAvailable();
-                if (executor != null && !deferred) {
+                // A RELEASE of a marked reservation goes through the marker (exactly once, never clamped); only a missing
+                // marker falls back to giving back what this count believes it reserved (v1 qualification Q02.04).
+                releaseOutcome = null;
+                boolean released = executor != null && !deferred && releasing && reserveMarkerKey != null
+                        && releaseByMarker(executor, this);
+                if (executor != null && !deferred && !released) {
                     long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
+                    boolean allApplied = true;
                     for (TrackedCost c : costs) {
                         if (!c.reserved) continue;
                         if (actualMicros != c.reservedMicros) {
                             c.legacyAdjustment = "UNKNOWN";   // a throw from the call leaves exactly this
                             c.legacyAdjustment = touchCost(executor, c, actualMicros - c.reservedMicros) ? "APPLIED" : "FENCED";
+                            allApplied &= "APPLIED".equals(c.legacyAdjustment);
                         } else {
                             c.legacyAdjustment = "APPLIED";   // nothing to adjust: the estimate was the actual
                         }
+                    }
+                    if (releasing) releaseOutcome = allApplied ? "released_by_estimate" : "release_fenced";
+                }
+                if (releaseIntent && releaseOutcome != null) {
+                    try {
+                        m.releaseOutcome(manifestIds, releaseOutcome);
+                    } catch (RuntimeException e) {
+                        // left pending: the resolver re-runs the marker release (already_released) and records it
+                        meters.counter(ERRORS, "stage", "manifest_release_outcome").increment();
                     }
                 }
             } catch (Throwable t) {
@@ -639,6 +699,7 @@ public class LimitRuleEngine {
                 count.manifestTag = count.costs.get(0).tag;
                 count.manifestEntries = manifestEntries(count, estimatedCost);
                 count.manifestIds = m.prepare(requestId, count.manifestTag, count.manifestEntries);
+                count.manifestRequestId = requestId;
                 count.manifestState = ReservationManifest.Transition.PREPARED;
             }
             reserveOnce(executor, count);
@@ -652,10 +713,13 @@ public class LimitRuleEngine {
     }
 
     /**
-     * Slice S4a: an ENFORCING cost configuration the manifest does not cover - a supra-tenant (platform ceiling) cost
-     * counter, or a per-attempt MODEL cost rule - is refused while the manifest is on, at the one chokepoint every
+     * Slice S4a: a cost configuration the manifest does not cover - a supra-tenant (platform ceiling or root-scope)
+     * cost counter, or a per-attempt MODEL cost rule - is refused while the manifest is on, at the one chokepoint every
      * reservation passes, rather than served unmanifested: a documented exclusion would leave a hole in the recovery
-     * guarantee that a runtime rule change could open silently. The count's verdict becomes UNRECORDED (503
+     * guarantee that a runtime rule change could open silently. A supra-tenant cost counter is refused whether it
+     * enforces or only WARNS (v1 qualification Q02.16, 25 September 2026): it lives on another tag, so the request would
+     * reserve in two calls under one manifest carrying one tag and one generation, and one reservation marker the second
+     * call overwrote - its release named both tags' counters against the tenant's marker and fenced or leaked. The count's verdict becomes UNRECORDED (503
      * accounting_unavailable, before any reservation and any dispatch); the refusal is counted on its own stage and
      * logged once a minute. Returns true when the count was refused.
      */
@@ -663,7 +727,7 @@ public class LimitRuleEngine {
         boolean applies = what.equals("model_cost_rule");
         if (!applies) {
             for (TrackedCost c : count.costs) {
-                if (c.supraTenant && !"0".equals(c.gateFlag)) {
+                if (c.supraTenant) {
                     applies = true;
                     break;
                 }
@@ -1148,11 +1212,24 @@ public class LimitRuleEngine {
                         ? trust.initFor(c.ruleKey, c.bucket.start().toEpochMilli()) : "-");
             }
         }
+        // THE RESERVATION MARKER (design 6a, R2; v1 qualification Q02.04): with the manifest on, the tenant slot's fenced
+        // call also records what it applied under the request's marker, in the same atomic step, so a reply lost after
+        // the script ran is resolvable (ReservationResolver) instead of a hold nobody can give back.
+        String markerKey = null;
+        ReservationManifest m = manifest;
+        if (trust != null && m != null && m.enabled() && count.manifestIds != null && !count.manifestIds.isEmpty()
+                && count.manifestRequestId != null && costTag.equals(count.manifestTag)) {
+            markerKey = reserveMarkerKey(costTag, count.manifestRequestId);
+            keys.add(markerKey);
+        }
         if (reserveScript == null) {
             reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
         }
-        String[] argv = args.toArray(String[]::new);
+        String[] argv = withMarker(args.toArray(String[]::new), markerKey);
         List<Long> result = executor.evalLongs(reserveScript, keys, argv);
+        if (alreadyResolved(result, count)) {
+            return;
+        }
         if (trust != null && isFenced(result)
                 && BudgetTrustStore.FenceReason.of(result.get(1)).mayBeTransient()) {
             // A possibly transient result (activation, a generation change elsewhere, or an epoch another replica has
@@ -1163,9 +1240,12 @@ public class LimitRuleEngine {
             if (resolved != null) {
                 if (resolved.generation() != trust.generation()) {
                     trust = resolved;
-                    argv = fencedArgv(args, entries, trust);
+                    argv = withMarker(fencedArgv(args, entries, trust), markerKey);
                 }
                 result = executor.evalLongs(reserveScript, keys, argv);
+                if (alreadyResolved(result, count)) {
+                    return;
+                }
             }
         }
         if (result == null || result.size() < 4) {
@@ -1271,6 +1351,9 @@ public class LimitRuleEngine {
             c.reserved = true;
             c.generation = trust.generation();
         }
+        if (markerKey != null && !costsIn.isEmpty()) {
+            count.reserveMarkerKey = markerKey;
+        }
         // elements 8+ name the counting-only counters this ADMITTED request crossed - a warn
         // fires on traffic that proceeded, never on a refusal, a degrade or a hold (a request
         // that did not proceed counts nowhere). A NEGATIVE index is a WARN cost counter a fence
@@ -1325,6 +1408,99 @@ public class LimitRuleEngine {
             }
             default -> {
                 return null;
+            }
+        }
+    }
+
+    /** The marker suffix ('rsv', ttl) on a fenced call's ARGV; unchanged when no marker rides the call. */
+    private String[] withMarker(String[] argv, String markerKey) {
+        if (markerKey == null) {
+            return argv;
+        }
+        String[] out = java.util.Arrays.copyOf(argv, argv.length + 2);
+        out[argv.length] = "rsv";
+        out[argv.length + 1] = Long.toString(reserveMarkerTtlMillis);
+        return out;
+    }
+
+    /**
+     * The reservation's marker already existed, so the script wrote nothing: a resolver concluded this reservation
+     * never applied and tombstoned it (the reserve ran late, after its caller gave up), or it was applied before. Never
+     * a fence and never a verdict: the request fails closed exactly as when the store gave no answer.
+     */
+    private boolean alreadyResolved(List<Long> result, Count count) {
+        if (result == null || result.size() < 4 || result.get(0) != RESERVE_RESOLVED) {
+            return false;
+        }
+        count.storeErrored = true;
+        meters.counter("pointsman.budget.reservation.already_resolved").increment();
+        return true;
+    }
+
+    /**
+     * Gives a count's reservation back THROUGH ITS MARKER, exactly once (reservation_release.lua). Returns false only
+     * when the marker is missing (it expired, or the reserve applied no cost counter) - the caller then gives back what
+     * it believes it reserved, as before; true when the marker decided, whatever it decided.
+     */
+    boolean releaseByMarker(RedisScriptExecutor executor, Count count) {
+        List<String> keys = new ArrayList<>();
+        String tag = null;
+        long generation = 0;
+        for (TrackedCost c : count.costs) {
+            if (!c.reserved) continue;
+            if (tag == null) {
+                tag = c.tag;
+                generation = c.generation;
+                keys.add(count.reserveMarkerKey);
+                keys.add(epochKey(tag));
+                keys.add(countersKey(tag));
+            }
+            keys.add(c.ruleKey);
+        }
+        if (tag == null) {
+            count.releaseOutcome = "released";
+            return true;   // nothing this count reserved on the marker's tag
+        }
+        if (releaseScript == null) {
+            releaseScript = executor.stringScript("lua/reservation_release.lua");
+        }
+        String status = executor.evalString(releaseScript, keys, "release", Long.toString(generation), "1");
+        meters.counter("pointsman.budget.reservation.release", "status", String.valueOf(status)).increment();
+        switch (String.valueOf(status)) {
+            case "released", "already_released" -> {
+                for (TrackedCost c : count.costs) {
+                    if (c.reserved) {
+                        c.legacyAdjustment = "APPLIED";
+                        c.reserved = false;
+                    }
+                }
+                count.releaseOutcome = "released";
+                return true;
+            }
+            case "marker_missing" -> {
+                return false;
+            }
+            case "epoch_missing", "run_id_mismatch", "generation_mismatch" -> {
+                count.releaseOutcome = "release_fenced:" + status;
+                // the counter's lifetime or generation moved on: recovery owns the balance, exactly as a fenced touch
+                meters.counter("pointsman.budget.fenced_settlements").increment();
+                for (TrackedCost c : count.costs) {
+                    if (c.reserved) c.legacyAdjustment = "FENCED";
+                }
+                log.warn("budget release fenced on tag {} generation {} ({}): the reservation is not given back here;"
+                        + " recovery owns the balance", tag, generation, status);
+                return true;
+            }
+            default -> {
+                // the marker and the counters disagree (or the result would be negative): never clamped, never guessed
+                count.releaseOutcome = "release_refused:" + status;
+                for (TrackedCost c : count.costs) {
+                    if (c.reserved) c.legacyAdjustment = "FENCED";
+                }
+                trustStore.fence(tag, generation, BudgetTrustStore.FenceReason.RECONCILE_PRESERVED);
+                log.warn("budget release REFUSED on tag {} generation {} ({}): the counters disagree with the reservation's"
+                        + " marker; nothing was written and the tag is fenced until recovery", tag, generation, status);
+                return true;
             }
         }
     }
@@ -1613,6 +1789,15 @@ public class LimitRuleEngine {
         Long balance = executor.evalLong(costScript,
                 List.of(cost.ruleKey, epochKey(cost.tag), countersKey(cost.tag)),
                 Long.toString(deltaMicros), Long.toString(ttl), Long.toString(cost.generation));
+        if (balance != null && balance == -2L) {
+            // NEGATIVE: the counter holds less than this delta takes away - spend it should carry is missing. Never
+            // clamped (v1 qualification Q02.14): nothing was written and the tag is fenced until recovery.
+            meters.counter("pointsman.budget.adjustment_negative").increment();
+            trustStore.fence(cost.tag, cost.generation, BudgetTrustStore.FenceReason.RECONCILE_PRESERVED);
+            log.warn("budget adjustment REFUSED on tag {} generation {}: {} micros would take {} below zero; nothing"
+                    + " written, tag fenced until recovery", cost.tag, cost.generation, deltaMicros, cost.ruleKey);
+            return false;
+        }
         if (balance != null && balance < 0) {
             // Fenced: the counter is lost, or belongs to another process lifetime or generation. The
             // settlement is not applied - never re-creating a lost counter from its delta - and its effect

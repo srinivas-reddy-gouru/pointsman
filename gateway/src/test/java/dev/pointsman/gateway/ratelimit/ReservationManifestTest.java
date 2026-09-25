@@ -303,6 +303,34 @@ class ReservationManifestTest {
         assertThat(states(released)).containsOnly("RELEASED");
     }
 
+    /** v1 qualification gate 2 pause drill (25 September 2026): the RELEASED row is the release's durable INTENT, written
+     *  before the counter moves, so a release whose store call then fails is still findable - it was a bare RELEASED
+     *  that nothing ever revisited, with its hold still on the counter. */
+    @Test
+    void aReleaseIsRecordedAsAPendingIntentBeforeTheCounterMoves() {
+        ReservationManifest on = manifest(true);
+        List<UUID> released = on.prepare(UUID.randomUUID(), "t1", List.of(entry("{t1}:limitrule:key:2026-09", 500_000, 3)));
+        on.transition(released, ReservationManifest.Transition.ADMITTED, 3);
+        on.transition(released, ReservationManifest.Transition.RELEASED, 3);
+        assertThat(states(released)).containsOnly("RELEASED");
+        assertThat(applyStatuses(released)).containsOnly("release_pending");
+    }
+
+    @Test
+    void aReleaseOutcomeCompletesThePendingIntentOnceAndNeverOverwritesAnother() {
+        ReservationManifest on = manifest(true);
+        List<UUID> released = on.prepare(UUID.randomUUID(), "t1", List.of(entry("{t1}:limitrule:key:2026-09", 500_000, 3)));
+        on.transition(released, ReservationManifest.Transition.ADMITTED, 3);
+        on.transition(released, ReservationManifest.Transition.RELEASED, 3);
+        on.releaseOutcome(released, "released");
+        on.releaseOutcome(released, "reserve_unresolved:marker_expired");
+        assertThat(applyStatuses(released)).containsOnly("released");
+    }
+
+    private List<String> applyStatuses(List<UUID> ids) {
+        return ids.stream().map(id -> jdbc.queryForObject("select apply_status from counter_reservation where counter_reservation_id = ?", String.class, id)).toList();
+    }
+
     @Test
     void aFailedPrepareWritesNothingAndPropagates() {
         ReservationManifest on = manifest(true);

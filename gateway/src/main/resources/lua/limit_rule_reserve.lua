@@ -94,11 +94,41 @@
 --             NEGATIVE indexes of WARN cost counters a fence skipped.
 --   Warn counters count nothing on REFUSED, DEGRADE or WAIT - a request that did not proceed
 --   counts nowhere, exactly as before.
+--   RESOLVED: {-2, 0, 0, 0}                               - the reservation's marker already exists
+--             (a resolver tombstoned it, or it was applied before): nothing written, never a fence.
+--
+-- THE RESERVATION MARKER (design 6a, R2; v1 qualification Q02.04, 24 September 2026). A fenced call may
+-- carry one more KEY on the tag's slot - {tag}:rsv:<request id> - and an ARGV suffix 'rsv', <ttl_ms>. The
+-- apply phase then records, in the SAME atomic step, what it applied: a hash {state=held, gen, n, k1..kn =
+-- the cost keys applied, a1..an = their amounts; state applying while the apply runs, see phase 2}. A reply lost after the script ran is therefore
+-- resolvable: the marker says the hold exists and exactly what to give back (reservation_release.lua).
+-- A marker that ALREADY exists refuses the call and writes nothing - so a reserve that executes late,
+-- after a resolver concluded it never ran and left a tombstone, can never apply behind the resolver's back.
+-- Only cost counters are recorded: token buckets refill (design 7).
 local now = tonumber(ARGV[1])
 local n = #KEYS
 local fenced = false
 local epochKey, setKey, generation, watermark
-if #ARGV ~= 1 + 7 * n then
+local markerKey, markerTtl
+if #ARGV >= 2 and ARGV[#ARGV - 1] == 'rsv' then
+  n = n - 3
+  if n < 1 or #ARGV ~= 5 + 8 * n then
+    return redis.error_reply('limit_rule_reserve: malformed marker call')
+  end
+  markerTtl = tonumber(ARGV[#ARGV])
+  if markerTtl == nil or markerTtl < 1 then
+    return redis.error_reply('limit_rule_reserve: malformed marker ttl')
+  end
+  fenced = true
+  epochKey = KEYS[n + 1]
+  setKey = KEYS[n + 2]
+  markerKey = KEYS[n + 3]
+  generation = ARGV[2 + 7 * n]
+  watermark = tonumber(ARGV[3 + 7 * n])
+  if redis.call('EXISTS', markerKey) == 1 then
+    return { -2, 0, 0, 0 }
+  end
+elseif #ARGV ~= 1 + 7 * n then
   n = n - 2
   if n < 1 or #ARGV ~= 3 + 8 * n then
     return redis.error_reply('limit_rule_reserve: malformed call')
@@ -295,7 +325,30 @@ end
 
 -- phase 2: APPLY - every gating counter has room, so every write below is safe (a counting-only
 -- counter past its number applies too: it counts, that is its whole job)
+--
+-- THE MARKER IS THE FIRST WRITE (v1 qualification Q02.14, 25 September 2026). Redis keeps what a script
+-- already wrote when a later command errors - there is no rollback - so a command the store refuses part-way
+-- (an ACL an operator narrowed) used to leave cost holds applied with no marker, and the resolver then read
+-- "no marker" as "never applied" and the holds leaked. Now the marker is written first (state applying), each
+-- cost counter is recorded in it immediately after its INCRBY - HSET on this key has already succeeded, so the
+-- record cannot be the refused command - and the marker turns held only when everything ran. Whatever boundary
+-- refuses, the marker states exactly the holds applied, and reservation_release.lua gives back exactly those.
+-- An OOM refusal lands on the first write (later writes of a script that has written are allowed), so it
+-- writes nothing.
+local recordCost = false
+if markerKey then
+  for i = 1, n do
+    if ARGV[1 + (i - 1) * 7 + 1] == 'cost' and not skipCost[i] then
+      recordCost = true
+    end
+  end
+end
+if recordCost then
+  redis.call('HSET', markerKey, 'state', 'applying', 'gen', generation, 'n', '0')
+  redis.call('PEXPIRE', markerKey, markerTtl)
+end
 local appliedCost = false
+local recorded = 0
 for i = 1, n do
   local base = 1 + (i - 1) * 7
   local kind = ARGV[base + 1]
@@ -311,12 +364,19 @@ for i = 1, n do
       redis.call('SADD', setKey, KEYS[i])
     end
     redis.call('INCRBY', KEYS[i], amount)
+    if recordCost and kind == 'cost' then
+      recorded = recorded + 1
+      redis.call('HSET', markerKey, 'k' .. recorded, KEYS[i], 'a' .. recorded, ARGV[base + 3], 'n', tostring(recorded))
+    end
     redis.call('PEXPIRE', KEYS[i], ttl)
     appliedCost = true
   end
 end
 if appliedCost then
   redis.call('HINCRBY', epochKey, 'seq', 1)
+end
+if recordCost then
+  redis.call('HSET', markerKey, 'state', 'held')
 end
 local out = { 0, post.rpm, post.tpm, post.budget, 0, 0, 0 }
 for i = 1, #warned do
