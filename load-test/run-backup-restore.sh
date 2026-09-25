@@ -88,7 +88,7 @@ cleanup() {
   trap - EXIT
   set +e
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || cleanup_rc=15
-  compose logs --no-color gateway postgres redis-stack $EXTRA_LOG_SERVICES >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
+  compose logs --no-color gateway postgres redis-stack ${EXTRA_LOG_SERVICES:-} >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
   if [ "$KEEP_STACK" != 1 ]; then
     compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || cleanup_rc=15
     # Swapped-out source and scenario-A volumes are not in the current service config.
