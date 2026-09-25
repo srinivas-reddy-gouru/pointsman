@@ -1215,6 +1215,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         @Override public boolean enabled() { return on; }
         @Override public List<java.util.UUID> prepare(java.util.UUID requestId, String tag, List<Entry> entries) {
             calls.add("prepare:" + entries.size() + ":" + entries.get(0).reservedMicros());
+            if (failPrepare) throw new org.springframework.jdbc.CannotGetJdbcConnectionException("database unavailable");
             return entries.stream().map(Entry::counterReservationId).toList();
         }
         @Override public void transition(List<java.util.UUID> ids, Transition to, long generation) {
@@ -1226,6 +1227,8 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         }
         /** Slice S3: the durable ADMITTED write fails after the Redis reservation succeeded. */
         boolean failAdmitted;
+        /** v1 gate 4 Q04.12: the PREPARE write fails - the database is down - before anything is reserved. */
+        boolean failPrepare;
     }
 
     /** Slice S3: the manifest needs the request's identity (its settlement's event id); bound here as the servlet
@@ -1456,6 +1459,31 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1)))).as("nothing reached the store").isEqualTo(before);
         count.release();
         assertThat(on.calls).as("a refused reservation has nothing to settle or release").hasSize(2);
+    }
+
+    /**
+     * v1 qualification gate 4 (Q04.12, 25 September 2026): with PostgreSQL down the manifest's PREPARE cannot be written,
+     * so nothing may be reserved and the request is refused as UNRECORDED (503 accounting_unavailable, before any
+     * dispatch). Measured before: the failure landed in the store-error catch, and every capped request was refused
+     * "budget_unverifiable - the counter store is unavailable" while the counter store was up and the database was down.
+     */
+    @Test
+    void aManifestThatCannotBePreparedRefusesUnrecordedAndReservesNothing() {
+        monthlyBudgetOfOne();
+        RecordingManifest on = new RecordingManifest(true);
+        on.failPrepare = true;
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.setReservationManifest(on);
+        bindRequestIdentity();
+
+        LimitRuleEngine.Count count = engine.attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.9"));
+
+        assertThat(count.costVerdict()).isEqualTo(RuleCostVerdict.UNRECORDED);
+        assertThat(count.storeErrored()).as("the counter store was never asked; it is not the failure").isFalse();
+        assertThat(on.calls).containsExactly("prepare:1:900000");
+        assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.MONTH, 1)))).as("nothing reserved").isEqualTo(-1);
+        count.release();
+        assertThat(on.calls).hasSize(1);
     }
 
     /** v1 qualification Q02.15 (24 September 2026): two gateway processes' engines on ONE counter store race for the last

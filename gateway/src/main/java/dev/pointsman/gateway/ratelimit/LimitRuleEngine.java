@@ -702,7 +702,23 @@ public class LimitRuleEngine {
             if (m != null && m.enabled() && !count.costs.isEmpty() && requestId != null) {
                 count.manifestTag = count.costs.get(0).tag;
                 count.manifestEntries = manifestEntries(count, estimatedCost);
-                count.manifestIds = m.prepare(requestId, count.manifestTag, count.manifestEntries);
+                try {
+                    count.manifestIds = m.prepare(requestId, count.manifestTag, count.manifestEntries);
+                } catch (RuntimeException e) {
+                    // v1 qualification gate 4 (Q04.12): the rows could not be written - the database, not the
+                    // counter store - so nothing is reserved and the verdict is UNRECORDED (503 accounting_unavailable
+                    // before any dispatch). This used to fall into the store-error catch below, and the client read
+                    // "the counter store is unavailable" during a PostgreSQL outage with the counter store up.
+                    count.unrecorded = "manifest_prepare:" + e.getClass().getSimpleName();
+                    meters.counter(ERRORS, "stage", "manifest_prepare").increment();
+                    String suffix = MANIFEST_LOG.allow("prepare");
+                    if (suffix != null) {
+                        log.warn("refusing a budget reservation: its manifest rows could not be written ({}: {}); nothing"
+                                + " was reserved - the database is the failing dependency, not the counter store{}",
+                                e.getClass().getName(), e.getMessage(), suffix);
+                    }
+                    return count;
+                }
                 count.manifestRequestId = requestId;
                 count.manifestState = ReservationManifest.Transition.PREPARED;
             }

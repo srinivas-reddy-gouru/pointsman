@@ -239,7 +239,7 @@ public final class RequestBudgetGate implements BudgetGate {
             case UNRECORDED -> {
                 meters.counter("pointsman.budget.unrecorded_refusals").increment();
                 throw new dev.pointsman.gateway.exception.AdmissionUnrecordedException(
-                        "the manifest's ADMITTED transition failed after the reservation");
+                        "the durable record of the reservation could not be written; the gateway log names the cause");
             }
         };
         if (!allowed) {
