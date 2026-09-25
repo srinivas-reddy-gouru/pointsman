@@ -153,6 +153,34 @@ class GuardrailSettingsApiTest {
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 
+    /**
+     * v1 qualification gate 6 (Q06.10, 25 September 2026): the global write is documented as "a patch, not a replace"
+     * with every field optional ({@code enabled?, mode?, params?, tenant_policy?}). It was not: {@code enabled} bound to
+     * a primitive, so a patch that only changed the mode switched the rule OFF with a 204, and a patch that only
+     * switched it off was refused ("mode must be 'enforce' or 'monitor', got 'null'" - measured in the integrated
+     * smoke). An absent field keeps the rule's current value.
+     */
+    @Test
+    void anAbsentFieldKeepsItsCurrentValueTheWriteIsAPatch() {
+        put("pii", true, "enforce", Map.of(), HttpStatus.NO_CONTENT);
+
+        patch("pii", Map.of("mode", "monitor"), HttpStatus.NO_CONTENT);
+        GuardrailSetting row = repo.findById("pii").orElseThrow();
+        assertThat(row.isEnabled()).as("a mode-only patch must not switch the rule off").isTrue();
+        assertThat(row.getMode()).isEqualTo("monitor");
+
+        patch("pii", Map.of("enabled", false), HttpStatus.NO_CONTENT);
+        row = repo.findById("pii").orElseThrow();
+        assertThat(row.isEnabled()).isFalse();
+        assertThat(row.getMode()).as("an enabled-only patch keeps the mode").isEqualTo("monitor");
+    }
+
+    private void patch(String rule, Map<String, Object> body, HttpStatus expect) {
+        var res = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/" + rule), HttpMethod.PUT, new HttpEntity<>(body), String.class);
+        assertThat(res.getStatusCode()).as(String.valueOf(res.getBody())).isEqualTo(expect);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────
 
     private String url(String p) {

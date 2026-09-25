@@ -36,6 +36,8 @@ public class GuardrailSettingsService {
     private final GuardrailSettings snapshot;
     private final AdminAuditor auditor;
     private final Set<String> ruleNames;   // the live chain's rule vocabulary
+    /** The live rules, for a patch's absent fields: their current effective enabled/mode (row, else boot config). */
+    private final Map<String, Guardrail> rulesByName;
     /** UX-4: the same declarations the editor renders from, keyed by rule - one source, two consumers. */
     private final Map<String, java.util.List<dev.pointsman.gateway.guardrail.ParamDescriptor>> descriptorsByRule;
 
@@ -45,6 +47,7 @@ public class GuardrailSettingsService {
         this.snapshot = snapshot;
         this.auditor = auditor;
         this.ruleNames = guardrails.stream().map(Guardrail::name).collect(Collectors.toUnmodifiableSet());
+        this.rulesByName = guardrails.stream().collect(Collectors.toUnmodifiableMap(Guardrail::name, g -> g, (a, b) -> a));
         this.descriptorsByRule = guardrails.stream().collect(Collectors.toUnmodifiableMap(
                 Guardrail::name, Guardrail::paramDescriptors, (a, b) -> a));
     }
@@ -53,7 +56,7 @@ public class GuardrailSettingsService {
 
     /** {@code tenantPolicy} is the OPERATOR's per-rule lever (ADMIN only) — null keeps the row's
      *  current value (or the tighten_only default on create). */
-    public record SettingWrite(boolean enabled, String mode, Map<String, Object> params, String tenantPolicy) { }
+    public record SettingWrite(Boolean enabled, String mode, Map<String, Object> params, String tenantPolicy) { }
 
     /** Validate against the closed vocabularies — reused by the tenant write path (P5c). */
     static String validateFacets(Set<String> ruleNames, String ruleKey, String rawMode,
@@ -226,8 +229,18 @@ public class GuardrailSettingsService {
 
     @Transactional
     public void update(String ruleKey, SettingWrite write) {
-        String mode = validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
+        // A PATCH: an absent enabled or mode keeps the rule's current value - the stored row's, else the rule's
+        // effective (boot) state. Until v1 qualification gate 6 an absent enabled read as false (a mode-only patch
+        // switched the rule off, with a 204) and an absent mode was refused.
         GuardrailSetting existing = repo.findById(ruleKey).orElse(null);
+        Guardrail rule = rulesByName.get(ruleKey);   // null: validateFacets refuses the unknown rule below
+        String rawMode = write.mode() != null ? write.mode()
+                : existing != null ? existing.getMode()
+                : rule != null ? rule.mode().name() : null;
+        boolean enabled = write.enabled() != null ? write.enabled()
+                : existing != null ? existing.isEnabled()
+                : rule != null && rule.enabled();
+        String mode = validateFacets(ruleNames, descriptorsByRule, ruleKey, rawMode, write.params());
         Map<String, Object> params = canonicalizeTypes(mergeSecrets(
                 descriptorsByRule.getOrDefault(ruleKey, java.util.List.of()),
                 write.params(), existing == null ? Map.of() : existing.getParams()));
@@ -239,8 +252,8 @@ public class GuardrailSettingsService {
 
         // ── one row, one audit, snapshot swap ONLY after commit ──
         GuardrailSetting row = existing != null
-                ? applyTo(existing, write.enabled(), mode, params)
-                : new GuardrailSetting(ruleKey, write.enabled(), mode, params);
+                ? applyTo(existing, enabled, mode, params)
+                : new GuardrailSetting(ruleKey, enabled, mode, params);
         if (policy != null) {
             row.setTenantPolicy(policy);
         }
@@ -248,7 +261,7 @@ public class GuardrailSettingsService {
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("rule", ruleKey);
-        detail.put("enabled", write.enabled());
+        detail.put("enabled", enabled);   // the value applied (a patch may omit it)
         detail.put("mode", mode);
         if (policy != null) {
             detail.put("tenant_policy", policy);

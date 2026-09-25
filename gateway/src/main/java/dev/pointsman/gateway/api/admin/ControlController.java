@@ -63,7 +63,9 @@ public class ControlController {
 
     // ── the GLOBAL guardrail write (ADMIN — includes the operator's tenant_policy lever) ──
 
-    public record GuardrailSettingRequest(boolean enabled, String mode, Map<String, Object> params,
+    /** A PATCH (docs/reference/admin-api.md): every field is optional, and an absent one keeps the rule's current value
+     *  (v1 qualification gate 6 - {@code enabled} was a primitive, so a mode-only patch switched the rule off). */
+    public record GuardrailSettingRequest(Boolean enabled, String mode, Map<String, Object> params,
                                           String tenant_policy) { }
 
     @PutMapping("/guardrails/{ruleKey}")
