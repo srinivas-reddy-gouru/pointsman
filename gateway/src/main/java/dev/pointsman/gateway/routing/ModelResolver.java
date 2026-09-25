@@ -132,6 +132,14 @@ public class ModelResolver {
                 return target(aliasNorm, Reason.NORMALIZED, requested);
             }
         }
+        // A name that IS a catalog model is not a version suffix of another one. Without this, a key allowed only gpt-4o
+        // that asked for the real gpt-4o-mini was served - and billed as - gpt-4o by the prefix rung below (v1
+        // qualification gate 6, Q06.10: a key allowed only gpt-smoke asked for the registered gpt-smoke-b and got 200 from
+        // gpt-smoke). It goes where a real catalog model outside E(r) belongs: DENIED, or NO_CAPABLE when it is allowed
+        // but cannot serve the request. Aliases and retirement redirects resolved above, so none of them is lost here.
+        if (snapshot.models().containsKey(requested)) {
+            return deniedOrStrict(requested, requirements, eligible, allowSet, snapshot, policy);
+        }
         // 5. version-suffix prefix: longest eligible id that prefixes the request at a -/. boundary
         String prefixHit = longestPrefixIn(requested, eligible);
         if (prefixHit != null) {
