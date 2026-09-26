@@ -605,3 +605,25 @@ identities. Neither run explains the earlier diagnostic's 22 connection failures
 Connection-stage diagnostics distinguish TCP and TLS without retry or weaker gates.
 See the [review record](project/record/qualification-review-2026-09-20.md) for failed
 evidence and subsequent validation. A clean run cannot explain missing historical evidence.
+
+---
+
+## KI-11 🟠 OPEN (accepted, by ruling) - a sudden jump in counter-store latency close to its deadline refuses a few seconds of capped traffic
+
+**What happens.** The counter store's command deadline is 1,000 ms and its breaker opens after five consecutive
+timeouts for 1 s (since 26 September 2026). If the counter store's round trip jumps in one step to about 80 % of
+that deadline, some requests in the first few seconds exceed it. A capped request makes about six counter round trips
+in sequence. The breaker opens a few times, and capped requests in that window are refused
+`503 budget_unverifiable`. Once traffic settles, every request is served, slowly.
+
+**Measured** (v1 qualification, 26 September 2026, 50 RPS, two gateways, `netem` delay on the counter Redis):
+- At 800 ms added latency, 63 of 3,005 capped requests were refused, all within 4.6 s of the onset, and the remaining
+  115 s were fully served.
+- Accounting reconciled exactly; a refusal is made before dispatch and charges nothing.
+- At the previous settings (250 ms deadline, 200 ms added latency) no request was refused.
+- The qualified below-deadline case is 500 ms (owner ruling, 26 September 2026). The 800-ms run is kept as the
+  evidence for this entry.
+
+**Operator guidance.** Counter latency of hundreds of milliseconds is already an incident. Alert on counter-store
+latency and on `503 budget_unverifiable` rather than waiting for refusals. `pointsman.redis.breaker.failure-threshold`
+trades a later breaker open against longer waits during a real outage.

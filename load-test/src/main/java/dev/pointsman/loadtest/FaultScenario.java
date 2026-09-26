@@ -59,7 +59,19 @@ public final class FaultScenario {
     static final String CAPPED_UNDER_FAULT = SoakScenario.env("CAPPED_UNDER_FAULT", "refused-503");
     /** The refusal the capped class must carry while refused, as an error code in the body. */
     static final String EXPECTED_CODE = SoakScenario.env("EXPECTED_REFUSAL_CODE", "budget_unverifiable");
-    static final long REFUSAL_P99_MS = Long.parseLong(SoakScenario.env("REFUSAL_P99_MS", "1000"));
+    /**
+     * The counter store's command deadline the gateway runs with (REDIS_COUNTER_COMMAND_TIMEOUT_MS, shipped 1000 ms since
+     * 26 September 2026; 250 ms before). A capped request caught at the start of a counter fault waits out this deadline
+     * before it is refused, so refusal latency is judged against it.
+     */
+    static final long COUNTER_DEADLINE_MS = Long.parseLong(SoakScenario.env("REDIS_COUNTER_COMMAND_TIMEOUT_MS", "1000"));
+    /**
+     * Refusals under a counter-store fault must come back BOUNDED: p99 at most the counter deadline plus 500 ms (owner
+     * ruling of 26 September 2026, v1 qualification gate 7). Until then the bound was a fixed 1000 ms, four times the old
+     * 250 ms deadline; with the 1000 ms deadline the timed-out requests measured p99 1030-1031 ms and that fixed bound no
+     * longer said anything about hanging. REFUSAL_P99_MS still overrides it explicitly.
+     */
+    static final long REFUSAL_P99_MS = Long.parseLong(SoakScenario.env("REFUSAL_P99_MS", Long.toString(COUNTER_DEADLINE_MS + 500)));
     /** Latency both classes must be back inside once the estate has settled. Serving again slowly is not recovery. */
     static final long SETTLED_P99_MS = Long.parseLong(SoakScenario.env("SETTLED_P99_MS", "5000"));
     static final long RECOVERY_WITHIN_MS = Long.parseLong(SoakScenario.env("RECOVERY_WITHIN_MS", "30000"));
