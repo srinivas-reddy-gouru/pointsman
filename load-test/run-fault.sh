@@ -27,14 +27,15 @@
 #                     believed) and the supposedly healthy one during warmup. At 5,000,000 rows both exhausted the
 #                     connection pool, and a gateway with no pooled connection cannot resolve an identity - so BOTH
 #                     classes were refused 503 at the auth filter, not just the budgeted one.
-#   counter-latency   netem delay above the counter store's 250 ms command timeout, same expectations.
+#   counter-latency   netem delay above the counter store's command timeout (1000 ms since 26 Sep 2026; 250 ms before),
+#                     same expectations; set NETEM_DELAY_MS below it with CAPPED_UNDER_FAULT=served for the other side.
 #   cache-latency     netem delay above the L2 cache's 50 ms budget: the cache must step aside (requests SERVED), so the
 #                     capped class stays 2xx (CAPPED_UNDER_FAULT=served).
 #   cache-threshold   no injected fault: a small document cap, then maxmemory lowered mid-run so eviction reopens it.
 #
 # KNOBS (env): FAULT (counter-pause) RPS (200) FAULT_WARMUP_SECONDS (120) FAULT_STEADY_SECONDS (60) FAULT_SECONDS (120)
 #              FAULT_RECOVERY_SECONDS (180) LEDGER_ROWS (5000000) JOURNAL (on) PROJECT (fault) EVIDENCE (required)
-#              CPUS_* as run-soak.sh; STORES_OVERRIDE (soak-stores.compose.yml) NETEM_DELAY_MS (400) CACHE_DELAY_MS (100)
+#              CPUS_* as run-soak.sh; STORES_OVERRIDE (soak-stores.compose.yml) NETEM_DELAY_MS (1300) CACHE_DELAY_MS (100)
 set -uo pipefail
 
 cd "$(dirname "$0")"
@@ -53,7 +54,7 @@ CPUS_B="${CPUS_B:-8-11}"; CPUS_PG="${CPUS_PG:-12-13}"; CPUS_REDIS="${CPUS_REDIS:
 FIXTURE_OVERRIDE="${FIXTURE_OVERRIDE:-fault-fixture.compose.yml}"
 STORES_OVERRIDE="${STORES_OVERRIDE:-soak-stores.compose.yml}"
 CACHE_MAX_DOCUMENTS="${CACHE_MAX_DOCUMENTS:-200000}"; CACHE_REDIS_MAXMEMORY="${CACHE_REDIS_MAXMEMORY:-2gb}"
-NETEM_DELAY_MS="${NETEM_DELAY_MS:-400}"; CACHE_DELAY_MS="${CACHE_DELAY_MS:-100}"
+NETEM_DELAY_MS="${NETEM_DELAY_MS:-1300}"; CACHE_DELAY_MS="${CACHE_DELAY_MS:-100}"
 SAMPLE_SECONDS="${SAMPLE_SECONDS:-5}"
 mkdir -p "$EVIDENCE" out
 STATUS="$EVIDENCE/status"
@@ -66,6 +67,13 @@ stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
 compose_files=(-f docker-compose.yml -f "$FIXTURE_OVERRIDE")
 if [ "$STORES_OVERRIDE" != none ]; then compose_files+=(-f "$STORES_OVERRIDE"); fi
+# FAULT_SUBNET (v1 qualification gate 7, 26 September 2026): an explicit subnet for the project network, for a host whose
+# predefined Docker address pools are exhausted by retained projects. Unset keeps Docker's automatic choice.
+if [ -n "${FAULT_SUBNET:-}" ]; then
+  mkdir -p "$EVIDENCE"
+  printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$FAULT_SUBNET" > "$EVIDENCE/subnet.compose.yml"
+  compose_files+=(-f "$EVIDENCE/subnet.compose.yml")
+fi
 compose() { CACHE_REDIS_MAXMEMORY="$CACHE_REDIS_MAXMEMORY" docker compose -p "$PROJECT" "${compose_files[@]}" "$@"; }
 
 verdict_word=""; verdict_rc=""; verdict_reason=""

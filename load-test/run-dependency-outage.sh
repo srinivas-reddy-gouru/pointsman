@@ -49,13 +49,21 @@ if [ "${OUTAGE_V1:-false}" = true ]; then
   V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml")
   MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
 fi
+# OUTAGE_SUBNET (v1 qualification gate 7, 26 September 2026): an explicit subnet for the project network. The
+# qualification host's predefined Docker address pools are exhausted by retained projects; nothing is pruned, so a new
+# project must declare its own. Unset keeps Docker's automatic choice.
+SUBNET_OVERLAY=()
+if [ -n "${OUTAGE_SUBNET:-}" ]; then
+  printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$OUTAGE_SUBNET" >"$EVIDENCE_DIR/subnet.compose.yml"
+  SUBNET_OVERLAY=(-f "$EVIDENCE_DIR/subnet.compose.yml")
+fi
 compose() {
   OUTAGE_JOURNAL_MAX_ENTRIES="$JOURNAL_MAX_ENTRIES" OUTAGE_POOL_SIZE="$POOL_SIZE" OUTAGE_WIREMOCK_PORT="$WIREMOCK_PORT" \
   POINTSMAN_GATEWAY_HOST_PORTS="127.0.0.1:$GATEWAY_PORT" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
-    -f "$ROOT/load-test/dependency-outage.compose.yml" "${V1_OVERLAY[@]}" "$@"
+    -f "$ROOT/load-test/dependency-outage.compose.yml" "${V1_OVERLAY[@]}" "${SUBNET_OVERLAY[@]}" "$@"
 }
 
 BLACKHOLE_PID=""
