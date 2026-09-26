@@ -48,7 +48,10 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
      * <p>250ms is the default because the reserve script is single-digit milliseconds against a
      * healthy Redis, so this is twenty to fifty times headroom and still two hundred times faster
      * than what it replaces. The semantic cache's own L2 budget (50ms, set separately on its
-     * Lettuce client) is the precedent this follows rather than a new posture.
+     * Lettuce client) is the precedent this follows rather than a new posture. The COUNTER endpoint
+     * ships at 1000ms in {@code application.yml} since v1 qualification (26 September 2026): a 280ms
+     * counter-store stall timed out at 250ms and, through the breaker, refused ten seconds of capped
+     * traffic ({@code CounterStallToleranceTest}).
      */
     public record Node(String host,
                        @org.springframework.boot.context.properties.bind.DefaultValue("6379") int port,

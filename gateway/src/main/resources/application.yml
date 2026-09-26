@@ -316,9 +316,12 @@ pointsman:
       host: ${REDIS_COUNTER_HOST:localhost}
       port: ${REDIS_COUNTER_PORT:6379}
       password: ${REDIS_COUNTER_PASSWORD:}
-      # The reserve script is single-digit milliseconds against a healthy Redis, so 250ms is
-      # twenty to fifty times headroom.
-      command-timeout-ms: ${REDIS_COUNTER_COMMAND_TIMEOUT_MS:250}
+      # The reserve script is single-digit milliseconds against a healthy Redis. 1000 ms, not the
+      # cache's 250: v1 qualification (26 Sep 2026) saw the counter store stop answering for about
+      # 280 ms once in a 12-hour run; at 250 ms that timed out, opened the breaker and refused ten
+      # seconds of capped traffic. A sub-second stall is now ridden through; a hanging store is still
+      # bounded at one second (CounterStallToleranceTest pins both sides).
+      command-timeout-ms: ${REDIS_COUNTER_COMMAND_TIMEOUT_MS:1000}
       mode: ${REDIS_COUNTER_MODE:standalone}
       nodes: ${REDIS_COUNTER_NODES:}
     pool:

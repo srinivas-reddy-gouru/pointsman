@@ -43,6 +43,13 @@ services:
       - everysec
       - --maxmemory-policy
       - noeviction
+      # Free expired and deleted keys in the background (v1 qualification, 26 Sep 2026). Each counter keeps one
+      # settlement dedupe set per hour (<counter>:applied:<hour>, 180,000 members / 15 MB at 50 RPS), and Redis 7.4
+      # frees an expired set on its main thread: 15-28 ms measured per set, growing with the request rate.
+      - --lazyfree-lazy-expire
+      - "yes"
+      - --lazyfree-lazy-server-del
+      - "yes"
       - --aclfile
       - /etc/redis/users.acl
       - --protected-mode

@@ -52,20 +52,23 @@ public class RedisBreaker {
      *  ({@code pointsman.redis.breaker.failure-threshold}, lifted 2026-09-02). */
     static final int FAILURE_THRESHOLD = 5;
 
-    /** Shipped open window before one probe is admitted ({@code pointsman.redis.breaker.open-ms}). */
-    static final long OPEN_MILLIS = 10_000L;
+    /** Shipped open window before one probe is admitted ({@code pointsman.redis.breaker.open-ms}). One second since
+     *  v1 qualification (26 September 2026): with budgets failing closed, the open window is how long capped traffic
+     *  is refused after a stall, and ten seconds turned one 280 ms counter-store stall into 445 refusals. A real
+     *  outage is re-probed every second, one probe at a time. */
+    static final long OPEN_MILLIS = 1_000L;
 
     private final int failureThreshold;
     private final long openMillis;
 
-    /** The shipped breaker: five failures, ten seconds. */
+    /** The shipped breaker: five failures, one second. */
     public RedisBreaker() {
         this(FAILURE_THRESHOLD, OPEN_MILLIS);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public RedisBreaker(@org.springframework.beans.factory.annotation.Value("${pointsman.redis.breaker.failure-threshold:5}") int failureThreshold,
-                        @org.springframework.beans.factory.annotation.Value("${pointsman.redis.breaker.open-ms:10000}") long openMillis) {
+                        @org.springframework.beans.factory.annotation.Value("${pointsman.redis.breaker.open-ms:1000}") long openMillis) {
         if (failureThreshold < 1 || openMillis < 1) {
             throw new IllegalArgumentException("pointsman.redis.breaker.failure-threshold and open-ms must be "
                     + "positive, were " + failureThreshold + " / " + openMillis);

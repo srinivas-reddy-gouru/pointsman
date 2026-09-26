@@ -33,11 +33,11 @@ import org.springframework.web.reactive.function.client.WebClient;
 class LiftedSmallKnobsTest {
 
     @Test
-    @DisplayName("Redis breaker: five failures / 10s shipped; a configured threshold is what opens it")
+    @DisplayName("Redis breaker: five failures / 1s shipped (10s until the v1 ruling of 26 Sep 2026); a configured threshold is what opens it")
     void redisBreaker() {
         RedisBreaker shipped = new RedisBreaker();
         assertThat(shipped.failureThreshold()).isEqualTo(5);
-        assertThat(shipped.openMillis()).isEqualTo(10_000L);
+        assertThat(shipped.openMillis()).isEqualTo(1_000L);
 
         RedisBreaker tight = new RedisBreaker(2, 1L);
         for (int i = 0; i < 2; i++) {

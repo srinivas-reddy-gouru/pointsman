@@ -104,10 +104,12 @@ How long any one Redis command may take before it is abandoned. Lettuce's own de
 - `REDIS_CACHE_MODE` - defaults to `standalone`.
 - `REDIS_CACHE_NODES` - defaults to empty.
 
-- `REDIS_COUNTER_COMMAND_TIMEOUT_MS` - defaults to `250`.
+The counter store's budget is 1000 ms since v1 qualification (26 Sep 2026): a 280 ms counter stall at 250 ms opened the breaker and refused ten seconds of capped traffic.
+
+- `REDIS_COUNTER_COMMAND_TIMEOUT_MS` - defaults to `1000`.
 - `REDIS_CACHE_COMMAND_TIMEOUT_MS` - defaults to `250`.
 
-Both endpoints are guarded by a circuit breaker as well: five consecutive health failures (connection refused, pool exhaustion, command timeout) stop the calls for ten seconds, then one probe. Its state is on /actuator/health under counterStore. The policy service (the bandit's learner). POLICY_SERVICE_URL is the shared address; POINTSMAN_BANDIT_POLICY_SERVICE_URL narrows it for the bandit alone, and falls back to the shared one when unset.
+Both endpoints are guarded by a circuit breaker as well: five consecutive health failures (connection refused, pool exhaustion, command timeout) stop the calls for one second (POINTSMAN_REDIS_BREAKER_OPEN_MS), then one probe. Its state is on /actuator/health under counterStore. The policy service (the bandit's learner). POLICY_SERVICE_URL is the shared address; POINTSMAN_BANDIT_POLICY_SERVICE_URL narrows it for the bandit alone, and falls back to the shared one when unset.
 
 - `POLICY_SERVICE_URL` - defaults to `http://policy-service:8081`.
 - `POINTSMAN_BANDIT_POLICY_SERVICE_URL` - defaults to empty.
@@ -452,10 +454,10 @@ The counter store. Off runs the limiter in-process, which is correct for a singl
 
 - `POINTSMAN_REDIS_ENABLED` - defaults to `true`.
 
-The counter-store breaker in front of every Redis counter call: consecutive health failures (timeouts, connection loss) that open it, and how long it fast-fails before admitting one probe. Open means rate limits fail open and budgets fail closed through the ledger; this decides how fast a sick Redis stops costing every request its command timeout. Compiled in at 5 / 10s until 2026-09-02.
+The counter-store breaker in front of every Redis counter call: consecutive health failures (timeouts, connection loss) that open it, and how long it fast-fails before admitting one probe. Open means rate limits fail open and budgets fail closed through the ledger; this decides how fast a sick Redis stops costing every request its command timeout. Compiled in at 5 / 10s until 2026-09-02; the window is 1s since v1 qualification (26 Sep 2026), because with budgets failing closed it is how long capped traffic is refused after a stall.
 
 - `POINTSMAN_REDIS_BREAKER_FAILURE_THRESHOLD` - defaults to `5`.
-- `POINTSMAN_REDIS_BREAKER_OPEN_MS` - defaults to `10000`.
+- `POINTSMAN_REDIS_BREAKER_OPEN_MS` - defaults to `1000`.
 
 The total /v1 requests in flight. Virtual threads removed the accidental brake a fixed thread pool used to provide, so this bound is explicit.
 
