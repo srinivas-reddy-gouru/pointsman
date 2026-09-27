@@ -1,5 +1,5 @@
 /**
- * The wordmark slot: a geometric gate/threshold mark, and whose console this is.
+ * The wordmark slot: the Pointsman branching-route mark, and whose console this is.
  *
  * <p>The mark is constant; the NAME beside it is not. A member of one organization sees that
  * organization, and whoever runs the platform sees "Pointsman" - see {@code useTenantName} for why
@@ -16,17 +16,10 @@ export function Wordmark({ compact = false, name, pending = false }: {
 }) {
   return (
     <div className="flex items-center gap-2.5 select-none">
-      <svg width="24" height="24" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="wm-g" x1="0" y1="0" x2="26" y2="26">
-            <stop stopColor="var(--color-primary)" />
-            <stop offset="1" stopColor="var(--color-aurora-violet)" />
-          </linearGradient>
-        </defs>
-        <rect x="3.5" y="3.5" width="19" height="19" rx="6" stroke="url(#wm-g)" strokeWidth="2" />
-        <path d="M13 3.5V22.5" stroke="url(#wm-g)" strokeWidth="2" opacity=".35" />
-        <circle cx="18.5" cy="13" r="2.4" fill="url(#wm-g)" />
-      </svg>
+      <span className="pointsman-brand-mark" aria-hidden="true">
+        <img className="pointsman-mark-light" src="/brand/pointsman-mark.svg" width="32" height="32" alt="" />
+        <img className="pointsman-mark-dark" src="/brand/pointsman-mark-dark.svg" width="32" height="32" alt="" />
+      </span>
       {!compact && (pending
         ? <span aria-hidden className="h-4 w-24 animate-pulse rounded bg-hairline" />
         : <span className="truncate text-base font-semibold tracking-tight text-ink"

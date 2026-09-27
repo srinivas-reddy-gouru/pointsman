@@ -23,6 +23,8 @@ export const PAGE_IDENTITY: Record<string, Identity> = {
   belief: { icon: Sparkles, eyebrow: "Adaptive intelligence" },
   convergence: { icon: ArrowLeftRight, eyebrow: "Adaptive intelligence" },
   "guardrail-health": { icon: ShieldCheck, eyebrow: "Safety intelligence" },
+  audit: { icon: ScanLine, eyebrow: "Control-plane accountability" },
+  "budget-trust": { icon: ShieldCheck, eyebrow: "Recovery visibility" },
   organizations: { icon: Building2, eyebrow: "Workspace administration" },
   apps: { icon: Blocks, eyebrow: "Application workspace" },
   users: { icon: Users, eyebrow: "People & access" },

@@ -1,3 +1,4 @@
+import GroupBuilder from "@/pages/control/GroupBuilder";
 import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
@@ -52,9 +53,9 @@ export default function ControlRouting() {
   // ?tab=rehearse deep-links a view, same philosophy as the canvas's shareable probe: state
   // worth sending a colleague is state a URL can carry. Params seed only; clicking still rules.
   const [params] = useSearchParams();
-  const [tab, setTab] = useState<"flow" | "config" | "rehearse">(() => {
+  const [tab, setTab] = useState<"flow" | "config" | "rehearse" | "groups">(() => {
     const t = params.get("tab");
-    return t === "config" || t === "rehearse" ? t : "flow";
+    return t === "config" || t === "rehearse" || t === "groups" ? t : "flow";
   });
 
   if (q.isError) return <QueryProblem title="Could not load routing" onRetry={() => void q.refetch()} />;
@@ -80,9 +81,10 @@ export default function ControlRouting() {
         <TabButton active={tab === "rehearse"} onClick={() => setTab("rehearse")} id="routing-tab-rehearse">
           Try a change
         </TabButton>
+        <TabButton active={tab === "groups"} onClick={() => setTab("groups")} id="routing-tab-groups">Create group</TabButton>
       </div>
 
-      {tab === "flow" ? <FlowTab entries={entries} />
+      {tab === "groups" ? <GroupBuilder entries={entries} /> : tab === "flow" ? <FlowTab entries={entries} />
         : tab === "config" ? <ConfigTab entries={entries} />
         : <RehearseTab entries={entries} />}
     </div>

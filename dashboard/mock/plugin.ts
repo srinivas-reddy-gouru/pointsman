@@ -43,6 +43,12 @@ export function mockApi(): Plugin {
         if (url === "/admin/auth/login") return send(F.ME);
         if (url === "/admin/auth/logout") { res.statusCode = 204; return res.end(); }
 
+        if (url === "/admin/audit") {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const row = { id: "sample-audit-1", occurred_at: "2026-09-27T02:20:00Z", actor: "demo-admin", action: "provider.update", target_type: "provider", target_id: "sample-provider", detail: { enabled: true, note: "Sample event for UI preview" } };
+          return send(Number(query.get("page") ?? 0) > 0 || (query.get("target") && query.get("target") !== row.target_id) || (query.get("since") && new Date(query.get("since")!).getTime() > new Date(row.occurred_at).getTime()) ? [] : [row]);
+        }
+        if (url === "/admin/budget/trust") return send([{ tag: "sample-budget", generation: 3, state: "FENCED", activation: "PENDING" }]);
         if (url === "/admin/control/effective") return send(F.CONTROL_EFFECTIVE);
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);

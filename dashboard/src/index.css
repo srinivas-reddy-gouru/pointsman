@@ -381,3 +381,8 @@ body {
 }
 .canvas-inspector-drawer { left: auto; right: 12px; top: 12px; bottom: 12px; translate: none; width: calc(100vw - 24px); max-width: 480px; max-height: none; border-radius: 19px; padding: 28px; }
 .canvas-inspector-drawer > header { padding-right: 20px; }
+
+.pointsman-brand-mark { display: inline-flex; flex-shrink: 0; width: 32px; height: 32px; }
+.pointsman-mark-dark { display: none; }
+.console-sidebar .pointsman-mark-light { display: none; }
+.console-sidebar .pointsman-mark-dark { display: block; }

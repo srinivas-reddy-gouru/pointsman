@@ -1,0 +1,69 @@
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Download, Plus } from "lucide-react";
+import { models as modelApi, providers as providerApi } from "@/lib/registry";
+import { type ConfigEntry } from "@/lib/control";
+import { type GroupDraft, exportGroupDraft, groupDraftErrors } from "@/lib/groupDraft";
+import { parseGroups } from "@/pages/control/routeSim";
+import { STRATEGY_CATALOG } from "@/pages/control/strategyCatalog";
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
+import { Button } from "@/components/ui/button";
+import { Link } from "react-router-dom";
+
+const blank = (): GroupDraft => ({ name: "", strategy: "priority", description: "", when: "", downgradeTo: "", learnedWeights: false, sessionAffinity: false, candidates: [] });
+export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
+  const modelsQ = useQuery({ queryKey: ["models"], queryFn: modelApi.list });
+  const providersQ = useQuery({ queryKey: ["providers"], queryFn: providerApi.list });
+  const [draft, setDraft] = useState<GroupDraft>(blank);
+  const [review, setReview] = useState(false);
+  const groups = parseGroups(entries);
+  const names = groups.map(g => g.name);
+  const models = modelsQ.data ?? [];
+  const usable = models.filter(m => m.enabled && providersQ.data?.some(p => p.name === m.provider_name && p.enabled));
+  const errors = groupDraftErrors(draft, models, names);
+  if (draft.candidates.some(c => !usable.some(m => m.id === c.modelId))) errors.push("A selected provider is unavailable or disabled. Review the registry before export.");
+  const verified = modelsQ.isSuccess && !modelsQ.isError && providersQ.isSuccess && !providersQ.isError;
+  const yaml = verified && errors.length === 0 ? exportGroupDraft(draft, models, names) : "";
+  const dirty = JSON.stringify(draft) !== JSON.stringify(blank());
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn); return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const change = (patch: Partial<GroupDraft>) => { setDraft(d => ({ ...d, ...patch })); setReview(false); };
+  return <div className="space-y-5">
+    <section className="collection-toolbar"><h2 className="font-semibold">Create a routing group</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-ink-soft">Give a set of models one request name. Build a local draft, review the YAML, then merge and deploy it. Groups require a gateway restart; this form does not save or activate them.</p><p className="mt-2 text-xs text-ink-faint">Drafts are not saved. Export before changing tabs or leaving this page.</p></section>
+    {modelsQ.isLoading || providersQ.isLoading ? <QueryLoading label="Reading the model registry..." /> : null}
+    {(modelsQ.isError || providersQ.isError) && <QueryProblem title="Could not verify the registry for this draft" onRetry={() => { void modelsQ.refetch(); void providersQ.refetch(); }} />}
+    <div className="grid gap-5 xl:grid-cols-[1.2fr_1fr]">
+      <section className="rounded-2xl border border-hairline bg-white p-6 space-y-5" aria-label="Group draft">
+        <label className="block text-sm font-medium">Group name<input className="studio-select mt-2 block w-full" value={draft.name} onChange={e => change({ name: e.target.value })} placeholder="support-chat" /></label>
+        <label className="block text-sm font-medium">Description<input className="studio-select mt-2 block w-full" value={draft.description} onChange={e => change({ description: e.target.value })} placeholder="What this group is for" /></label>
+        <label className="block text-sm font-medium">Selection strategy<select className="studio-select mt-2 block w-full" value={draft.strategy} onChange={e => change({ strategy: e.target.value })}>{STRATEGY_CATALOG.map(s => <option key={s.name}>{s.name}</option>)}</select></label>
+        <p className="text-xs leading-6 text-ink-soft">{STRATEGY_CATALOG.find(s => s.name === draft.strategy)?.summary}</p>
+        {STRATEGY_CATALOG.find(s => s.name === draft.strategy)?.kind === "external" && <p className="rounded-lg bg-warn/10 p-3 text-xs leading-6 text-warn">Jev also requires classifier configuration and tenant opt-in. This draft does not enable either or validate live classification.</p>}
+        <fieldset><legend className="text-sm font-medium">Models in this group</legend><p className="my-2 text-xs text-ink-faint">Selection order is priority order. Deselect and reselect to move a model to the end. Weights are relative, not guaranteed percentages.</p>
+          {usable.map(m => { const selected = draft.candidates.find(c => c.modelId === m.id); return <div key={m.id} className="flex flex-wrap items-center gap-3 border-b border-hairline py-3">
+            <label className="min-w-0 flex-1 text-xs"><input type="checkbox" checked={!!selected} onChange={e => change({ candidates: e.target.checked ? [...draft.candidates, { modelId: m.id, weight: "1" }] : draft.candidates.filter(c => c.modelId !== m.id) })} /> <span className="break-all">{m.provider_name} / {m.model_id}</span></label>
+            {selected && <label className="text-[11px] text-ink-faint">Weight<input aria-label={`Weight for ${m.model_id}`} type="number" min="1" max="2147483647" className="studio-select ml-2 w-20" value={selected.weight} onChange={e => change({ candidates: draft.candidates.map(c => c.modelId === m.id ? { ...c, weight: e.target.value } : c) })} /></label>}
+          </div>; })}
+          {verified && usable.length === 0 && <p className="text-xs">No enabled provider/model pairs. <Link className="text-primary-deep" to="/connect/models">Register models first.</Link></p>}
+        </fieldset>
+        <details><summary className="cursor-pointer text-sm font-medium text-primary-deep">Conditions and fallback</summary><div className="mt-4 space-y-4">
+          <label className="block text-xs">Condition (SpEL)<input className="studio-select mt-2 block w-full" value={draft.when} onChange={e => change({ when: e.target.value })} /></label><p className="text-xs text-ink-faint">Optional advanced expression. This builder does not execute or validate SpEL; validate the condition on your deployment.</p>
+          <label className="block text-xs">Fallback group<select className="studio-select mt-2 block w-full" value={draft.downgradeTo} onChange={e => change({ downgradeTo: e.target.value })}><option value="">No group downgrade</option>{names.map(n => <option key={n}>{n}</option>)}</select></label>
+          <label className="block text-xs"><input type="checkbox" checked={draft.learnedWeights} onChange={e => change({ learnedWeights: e.target.checked })} /> Use learned weights (requires the learning subsystem)</label>
+          <label className="block text-xs"><input type="checkbox" checked={draft.sessionAffinity} onChange={e => change({ sessionAffinity: e.target.checked })} /> Enable session affinity (requires the gateway affinity settings)</label>
+        </div></details>
+      </section>
+      <section className="rounded-2xl border border-hairline bg-white p-6 self-start space-y-4"><span className="studio-eyebrow">LOCAL DRAFT | RESTART REQUIRED</span><h2 className="text-lg font-semibold">Review the route</h2>
+        <div className="rounded-xl bg-primary-wash p-4"><span className="text-xs text-ink-soft">Your application requests</span><code className="mt-2 block break-all text-primary-deep">{JSON.stringify({ model: draft.name || "your-group-name" })}</code></div>
+        <ol className="list-decimal space-y-2 pl-5 text-xs">{draft.candidates.map(c => { const m = models.find(m => m.id === c.modelId); return <li key={c.modelId} className="break-all">{m ? `${m.provider_name} / ${m.model_id}` : "Unavailable model"} <span className="text-ink-faint">(weight {c.weight})</span></li>; })}</ol>
+        <Button disabled={!yaml} onClick={() => setReview(true)}><Plus aria-hidden />Review configuration</Button>
+        {errors.length > 0 && <ul className="space-y-2 text-xs text-ink-soft">{errors.map(e => <li key={e}>{e}</li>)}</ul>}
+        {review && yaml && <><label className="block text-xs">Group configuration<textarea className="mt-2 h-72 w-full rounded-xl border border-hairline bg-surface p-3 font-data text-xs" readOnly value={yaml} /></label><Button variant="outline" onClick={() => { const url = URL.createObjectURL(new Blob([yaml], { type: "application/yaml" })); const a = document.createElement("a"); a.href = url; a.download = `${draft.name}-group.yaml`; a.click(); URL.revokeObjectURL(url); }}><Download aria-hidden />Download group draft</Button><p className="text-xs leading-6 text-ink-faint">Merge with existing groups, validate the configuration, restart the gateway, then verify this name in Current settings and test with an authorized key. Export does not prove runtime readiness.</p></>}
+        <p className="text-xs text-ink-faint">{names.length} existing groups. Existing group definitions are never overwritten here.</p>
+      </section>
+    </div>
+  </div>;
+}

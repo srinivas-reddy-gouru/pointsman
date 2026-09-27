@@ -328,3 +328,25 @@ Mock browser checks covered desktop layout, stage inspector opening/closing on d
 phone, and all three workspaces at 325 CSS pixels without main/document overflow. Computed
 styles confirmed signal animation on selected routing cables and hidden moving strokes after
 pause. Reduced-motion suppression was reviewed in CSS; no full accessibility audit is claimed.
+
+## Capability review and operator workflow additions
+
+The [coverage review](UI-COVERAGE-REVIEW.md) maps actual frontend/backend workflows, compares
+five gateway products using official documentation, and prioritizes remaining product gaps.
+This console does not expose every gateway function.
+
+- Routing's **Create group** tab builds and reviews a local YAML fragment from the registry.
+  Export does not apply configuration; merge, validation, restart and effective-state checks
+  remain necessary. Review is invalidated on edits; unavailable registry reads block export.
+- **Audit history** adds target/time filters, 50-event pagination and inspectable event details.
+- **Budget trust** adds the recorded trust inventory and investigation guidance, without
+  attestation or fence mutation. Recorded trust is distinct from current store availability.
+- The original Pointsman branching-route mark is refined and installed in the shared sidebar /
+  login wordmark and favicon, with light/dark variants and an exportable wordmark lockup.
+
+Verification: 735 dashboard tests across 67 files, TypeScript, ESLint and production build.
+Browser checks used the explicitly labeled mock preview, including group review, audit and
+trust pages, with no document overflow at the narrow viewport. No qualification gateway,
+remote server or provider was contacted. Real authenticated backend integration remains a
+release check on a disposable instance. The build retains Vite's large-chunk advisory;
+route-level code splitting is a performance follow-up, not silently suppressed here.

@@ -101,6 +101,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Analytics", path: "/observe/analytics" },
       // Slice 3b: the flat spend-vs-budget ops view — org-scoped for a tenant, cross-tenant for an operator
       { label: "Budget usage", path: "/observe/budget-usage" },
+      { label: "Budget trust", path: "/observe/budget-trust", visible: isGlobalAdmin },
       { label: "Requests", path: "/observe/requests" },
       // P6a: the bandit decision feed — org-labeled (the tenant column is the org), so every role sees
       // their own learning-routed decisions; an operator sees cross-tenant.
@@ -137,8 +138,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // (AdminController.createOrganization), so anyone below it would 403 on the first node.
       { label: "Set up an organization", path: "/admin-area/setup",
         visible: (me) => me.role === "ADMIN" },
-      // "Accounts" and "Audit log" return when their pages land (audit is captured on every mutation —
-      // admin_audit_events — and awaits a reader). Dead nav items are lying controls (M-NAV-NO-DEAD-ITEMS).
+      { label: "Audit history", path: "/admin-area/audit", visible: isGlobalAdmin },
+      // Account lifecycle management remains a follow-up to onboarding.
     ],
   },
 ];

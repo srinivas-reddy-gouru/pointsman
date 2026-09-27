@@ -1,3 +1,5 @@
+import AuditLog from "@/pages/admin/AuditLog";
+import BudgetTrust from "@/pages/observe/BudgetTrust";
 /**
  * The route table: every real page, by path.
  *
@@ -59,6 +61,8 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,
   "/observe/budget-usage": BudgetUsage,
+  "/observe/budget-trust": BudgetTrust,
+  "/admin-area/audit": AuditLog,
   "/observe/learning": Learning,
   "/observe/belief": BeliefState,
   "/observe/convergence": Convergence,

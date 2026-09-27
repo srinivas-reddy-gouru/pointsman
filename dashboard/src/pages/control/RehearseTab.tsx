@@ -62,7 +62,7 @@ export default function RehearseTab({ entries }: { entries: ConfigEntry[] }) {
         <p data-testid="rehearse-honesty">
           <b className="font-medium text-ink">A rehearsal, not an editor.</b> Nothing here writes
           anywhere - routing lives in gateway config, so applying a change still means editing the
-          file and refreshing. What this answers first is the question that matters before that
+          file and restarting the gateway. What this answers first is the question that matters before that
           edit: <b className="font-medium text-ink">which requests would go somewhere else?</b>{" "}
           Probes trace configuration and send nothing.
         </p>

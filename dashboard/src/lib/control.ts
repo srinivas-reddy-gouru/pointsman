@@ -32,6 +32,7 @@ export interface GroupValue {
   when: string | null;
   description: string | null;
   learned_weights: boolean | null;
+  session_affinity?: boolean | null;
 }
 
 /** UX-4 — one param's server-side declaration, made beside the rule's read path. The editor
