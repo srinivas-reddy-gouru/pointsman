@@ -174,12 +174,12 @@ describe("NO-LYING-CONTROLS (the phase's load-bearing pin)", () => {
     }
   });
 
-  it("the badge vocabulary renders: boot shows 'set in gateway config' with the mono key", async () => {
+  it("the badge vocabulary renders: boot explains the required restart and preserves the technical key", async () => {
     renderPage(ControlCache);
     await screen.findAllByTestId("config-row");
     const badges = screen.getAllByTestId("mutability-badge");
-    expect(badges.some((b) => b.textContent === "set in gateway config")).toBe(true);
-    expect(badges.some((b) => b.textContent === "live")).toBe(true);
+    expect(badges.some((b) => b.textContent === "Restart required")).toBe(true);
+    expect(badges.some((b) => b.textContent === "Runtime setting")).toBe(true);
     expect(screen.getByText("pointsman.cache.l1.max-size")).toBeInTheDocument();   // the mono key
   });
 });

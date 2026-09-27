@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { ConfigRow } from "@/components/control/ConfigEntry";
+import { SETTING_GUIDES, parseDraft, settingTitle } from "@/lib/configStudio";
+import { readableValue, SETTING_LABELS } from "@/lib/settingPresentation";
+import type { ConfigEntry } from "@/lib/control";
+const entry = (key: string, value: unknown): ConfigEntry => ({ key, value, mutability: "boot", source: "yaml", description: "Provider wait after failures." });
+
+describe("operator-facing configuration language", () => {
+  it("names every statically reported setting intentionally", () => {
+    const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../gateway/src/main/java/dev/pointsman/gateway/api/admin/ControlEffectiveService.java"), "utf8");
+    const keys = [...source.matchAll(/out\.add\(entry\("([^"]+)"/g)].map(m => m[1]).filter(k => !k.endsWith("."));
+    expect(keys.length).toBeGreaterThan(40);
+    for (const key of keys) expect(SETTING_LABELS[key] ?? SETTING_GUIDES[key]?.title, key).toBeTruthy();
+  });
+  it.each([
+    ["pointsman.routing.cooldown-seconds", 30, "30 seconds"],
+    ["pointsman.ratelimit.rpm-window-millis", 60000, "1 minute"],
+    ["pointsman.ratelimit.rpm-window-millis", 1500, "1,500 ms"],
+    ["pointsman.cache.l1.max-weight-bytes", 67108864, "64 MiB"],
+    ["pointsman.ratelimit.global-budget-micros", 1200000, "$1.2 USD"],
+    ["pointsman.ratelimit.global-budget-micros", null, "Uncapped"],
+    ["pointsman.ratelimit.global-budget-micros", 0, "$0 USD"],
+    ["pointsman.routing.capacity-threshold", 0.8, "80%"],
+    ["pointsman.cache.modalities.text.threshold", 0.95, "0.95"],
+    ["pointsman.cache.model-key", null, "Not set"],
+  ])("formats %s without changing the underlying value", (key, value, expected) => {
+    const e = entry(key as string, value);
+    expect(readableValue(e)).toBe(expected);
+    expect(e.value).toBe(value);
+  });
+  it("preserves user-defined group identities and does not turn friendly labels into write permissions", () => {
+    expect(settingTitle("pointsman.routing.groups.chat.quality")).toBe("Routing group: chat.quality");
+    expect(settingTitle("pointsman.jev.allowed-tenant-count")).toBe("Organizations opted into Jev");
+    expect(parseDraft(entry("pointsman.jev.allowed-tenant-count", 3), "4").error).toBeTruthy();
+  });
+  it("leads with readable language and reveals the exact key and value on demand", async () => {
+    render(<ConfigRow entry={entry("pointsman.routing.cooldown-seconds", 30)} />);
+    expect(screen.getByText("Provider recovery delay")).toBeVisible();
+    expect(screen.getByText("30 seconds")).toBeVisible();
+    expect(screen.getByText("Restart required")).toBeVisible();
+    expect(screen.getByText("pointsman.routing.cooldown-seconds")).not.toBeVisible();
+    await userEvent.click(screen.getByText("Technical details"));
+    expect(screen.getByText("pointsman.routing.cooldown-seconds")).toBeVisible();
+    expect(screen.getByText("30")).toBeVisible();
+  });
+});

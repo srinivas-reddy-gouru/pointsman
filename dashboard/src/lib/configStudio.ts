@@ -1,3 +1,4 @@
+import { descriptiveTitle } from "@/lib/settingPresentation";
 import { stringify } from "yaml";
 import type { ConfigEntry, EffectiveConfig } from "@/lib/control";
 
@@ -27,7 +28,7 @@ export const SETTING_GUIDES: Record<string, Guide> = {
 };
 
 export function settingTitle(key: string): string {
-  return SETTING_GUIDES[key]?.title ?? key.replace(/^pointsman\./, "").replace(/[.-]/g, " ");
+  return SETTING_GUIDES[key]?.title ?? descriptiveTitle(key);
 }
 
 export function settingValue(value: unknown): string {

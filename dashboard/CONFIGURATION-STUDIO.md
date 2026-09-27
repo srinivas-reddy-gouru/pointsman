@@ -193,3 +193,50 @@ candidate to preview this UI. No remote load or soak run is part of this dashboa
 
 No gateway estate, load test, provider call or remote deployment was started for this work.
 The running qualification candidate and its results are outside this verification record.
+
+## Follow-up: human names before deployment keys
+
+The normal settings list now leads with intentional labels such as **Provider recovery delay**,
+**Default model selection**, and **Organization-wide spending ceiling**. Application badges
+say **Restart required**, **Operator refresh**, or **Runtime setting**. Technical keys and exact
+JSON values live in collapsed **Technical details**, and exact-key search still finds settings.
+Exports continue to use the original keys and raw units.
+
+Read displays format known durations, byte ceilings and monetary micro-units. Examples:
+`60000` milliseconds becomes `1 minute`, `67108864` bytes becomes `64 MiB`, and `1200000`
+micro-dollars becomes `$1.2 USD`. Similarity stays a cosine score; it is never labeled as a
+percentage probability. Only declared nullable ceiling fields say Uncapped. Unknown absence
+says Not set. Display metadata is separate from the write/export allowlist.
+
+The production UI references show complementary patterns:
+
+| Reference | Documented pattern | Pointsman application |
+| --- | --- | --- |
+| [Cloudflare caching](https://developers.cloudflare.com/ai-gateway/features/caching/) | Dashboard Settings exposes Cache Responses; API and per-request headers remain documented separately. | Lead with an understandable operation; retain exact deployment vocabulary in technical details. |
+| [LiteLLM model comparison](https://docs.litellm.ai/docs/proxy/model_compare_ui) | Model selectors and basic parameters; additional model-specific options under advanced parameters. | Keep frequent decisions visible and make technical depth optional. |
+| [Portkey conditional routing](https://docs1.portkey.ai/docs/product/ai-gateway/conditional-routing) | Config creation and IDs, JSON examples and a tree representation. | Keep an inspectable configuration representation alongside the guided interaction. |
+
+These conclusions are based on official documentation, not a claim that every competitor
+screen was inspected in a signed-in account. Pointsman's next product distinction should be
+explaining the **effect, scope, activation method and verification** of a setting together.
+Hiding its key alone is not enough; neither is adding an Apply button without a supported API.
+
+### Live preview connection decision
+
+A read-only inventory found no local gateway containers/listeners. The only remote gateway
+container was `v1qual-g7r-12h-gateway-1`, in the active qualification stack. No gateway HTTP
+request, dashboard login, probe or polling connection was made. The preview remains explicitly
+mocked. A live dashboard would introduce management reads and could allow mutation/probe
+traffic that the qualification workload did not schedule.
+
+Use a separately isolated development instance for live UI work, or wait until the entire
+qualification chain releases the candidate, including any automatic follow-up run. At that
+point, recheck the actual endpoint, use authenticated access through the local proxy/tunnel,
+and disable mock mode. Do not reuse qualification stores for an exploratory UI instance, expose
+management ports publicly, bypass authentication, or label fixture data as live telemetry.
+
+Follow-up validation: **706 tests passed in 64 files**, TypeScript and ESLint passed, production
+build passed with the same existing warnings. New coverage verifies intentional names for all
+statically projected backend keys, display conversions, nullable limits, retained identifiers,
+collapsed technical details, and separation of labels from write permissions. Browser checks
+confirmed exact-key search and disclosure of the original value beside the readable display.

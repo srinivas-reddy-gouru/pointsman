@@ -3,8 +3,9 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ArrowUpRight, Check, ChevronRight, Copy, Download, FlaskConical, Layers3, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
 import { control, type ConfigEntry, type EffectiveConfig } from "@/lib/control";
+import { readableValue } from "@/lib/settingPresentation";
 import { CONFIG_AREAS, SETTING_GUIDES, exportDraft, flattenConfig, parseDraft, reviewDraft, settingTitle, settingValue, type ConfigArea, type Drafts } from "@/lib/configStudio";
-import { ConfigCard, MutabilityBadge, ValueView } from "@/components/control/ConfigEntry";
+import { ConfigCard, MutabilityBadge, SettingTechnicalDetails } from "@/components/control/ConfigEntry";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,7 +108,7 @@ function Studio({ config, fetchedAt, fetching, verified, refresh }: { config: Ef
         <div className="max-h-[480px] overflow-y-auto border-b border-hairline p-2 lg:border-b-0 lg:border-r" aria-label="Settings">
           {visible.map((entry) => <button key={entry.key} type="button" aria-pressed={current?.key === entry.key} onClick={() => setSelected(entry.key)}
             className={cn("studio-setting-row", current?.key === entry.key && "studio-setting-selected")}>
-            <span className="min-w-0"><span className="block text-[13px] font-medium capitalize">{settingTitle(entry.key)}</span><span className="mt-1 block truncate font-data text-[10px] text-ink-faint">{entry.key}</span></span>
+            <span className="min-w-0"><span className="block text-[13px] font-medium capitalize">{settingTitle(entry.key)}</span><span className="mt-1 block text-[11px] text-ink-faint">{entry.mutability === "boot" ? "Restart required" : entry.mutability === "refreshable" ? "Operator refresh" : "Runtime setting"}</span></span>
             <span className="flex shrink-0 items-center gap-2">{drafts[entry.key] && <span className="size-1.5 rounded-full bg-primary" aria-label="Has draft change" />}<ChevronRight className="size-3.5 text-ink-faint" aria-hidden /></span>
           </button>)}
         </div>
@@ -133,18 +134,19 @@ function SettingDetail({ entry, draft, onChange, onRemove }: { entry: ConfigEntr
   const path = CONFIG_AREAS.find((a) => a.id === entry.area)?.path ?? "/control/canvas";
   return <div className="min-w-0 p-5 sm:p-7">
     <div className="flex flex-wrap items-center justify-between gap-2"><span className="studio-eyebrow">SETTING DETAILS</span><MutabilityBadge mutability={entry.mutability} /></div>
-    <h3 className="mt-4 text-xl font-semibold capitalize tracking-tight">{settingTitle(entry.key)}</h3><code className="mt-2 block break-all font-data text-[11px] text-ink-faint">{entry.key}</code>
-    <p className="mt-4 text-sm leading-6 text-ink-soft">{entry.description}</p>
-    <div className="mt-5 rounded-xl border border-hairline bg-surface p-4"><span className="text-[11px] font-medium uppercase tracking-wider text-ink-faint">Current value</span><div className="mt-2 max-h-40 overflow-auto break-words font-data text-lg"><ValueView value={entry.value} /></div><p className="mt-2 text-xs text-ink-faint">{entry.source === "env-override" ? "Environment override" : entry.source === "yaml" ? "Gateway configuration" : "Built-in default"}{guide?.unit ? ` | ${guide.unit}` : ""}</p></div>
+    <h3 className="mt-4 text-xl font-semibold capitalize tracking-tight">{settingTitle(entry.key)}</h3>
+    <p className="mt-4 text-sm leading-6 text-ink-soft">{guide?.effect ?? entry.description}</p>
+    <div className="mt-5 rounded-xl border border-hairline bg-surface p-4"><span className="text-[11px] font-medium uppercase tracking-wider text-ink-faint">Current value</span><div className="mt-2 max-h-40 overflow-auto break-words font-data text-lg">{readableValue(entry)}</div><p className="mt-2 text-xs text-ink-faint">{entry.source === "env-override" ? "Environment override" : entry.source === "yaml" ? "Gateway configuration" : "Built-in default"}{guide?.unit ? ` | ${guide.unit}` : ""}</p></div>
     {editable ? <div className="mt-5">
-      <label htmlFor="studio-value" className="text-sm font-medium">Try a different value <span className="ml-1 text-xs font-normal text-primary-deep">Local draft</span></label>
+      <label htmlFor="studio-value" className="text-sm font-medium">Try a different value{guide?.unit ? ` (${guide.unit})` : ""} <span className="ml-1 text-xs font-normal text-primary-deep">Local draft</span></label>
       {typeof entry.value === "boolean" ? <select id="studio-value" value={draft?.raw ?? String(entry.value)} onChange={(e) => onChange(e.target.value)} className="studio-select mt-2 w-full"><option value="true">On</option><option value="false">Off</option></select>
         : <Input id="studio-value" className="mt-2 font-data" inputMode="decimal" value={draft?.raw ?? String(entry.value)} onChange={(e) => onChange(e.target.value)} aria-invalid={!!parsed?.error} aria-describedby="studio-value-help" />}
       <p id="studio-value-help" className={cn("mt-2 text-xs leading-5", parsed?.error ? "text-danger" : "text-ink-soft")}>{parsed?.error ?? guide.effect}</p>
       {conflict && <p role="alert" className="mt-3 text-xs text-danger">The gateway value changed after this draft began. Discard this draft and review the new baseline.</p>}
       {draft && <Button variant="ghost" size="sm" className="mt-2" onClick={onRemove}><RotateCcw aria-hidden />Reset to current value</Button>}
       <p className="mt-4 border-t border-hairline pt-3 text-xs leading-5 text-ink-faint">{entry.mutability === "boot" ? "Apply through operator configuration and restart the gateway." : entry.mutability === "refreshable" ? "Apply through operator configuration and the documented refresh procedure." : "This value supports an operator runtime update. This studio prepares a file; it does not call management endpoints."} Fetch current values after applying to verify the result.</p>
-    </div> : <div className="mt-5"><p className="text-xs leading-5 text-ink-soft">This structured or derived value is inspect-only here. Use its dedicated tools to understand or configure it.</p><Button asChild variant="link" className="mt-2 px-0"><Link to={path}>Open dedicated tools<ArrowRight aria-hidden /></Link></Button></div>}
+    </div> : <div className="mt-5"><p className="text-xs leading-5 text-ink-soft">This setting is inspect-only in the studio. Use its dedicated tools to understand or configure it.</p><Button asChild variant="link" className="mt-2 px-0"><Link to={path}>Open dedicated tools<ArrowRight aria-hidden /></Link></Button></div>}
+    <SettingTechnicalDetails entry={entry} includeDescription />
   </div>;
 }
 

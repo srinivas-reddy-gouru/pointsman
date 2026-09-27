@@ -1,5 +1,6 @@
 import type { ConfigEntry as Entry, Mutability, Source } from "@/lib/control";
 import { cn } from "@/lib/utils";
+import { readableValue } from "@/lib/settingPresentation";
 import { settingTitle } from "@/lib/configStudio";
 
 /**
@@ -15,13 +16,13 @@ import { settingTitle } from "@/lib/configStudio";
  */
 
 const MUTABILITY: Record<Mutability, { label: string; className: string }> = {
-  boot: { label: "set in gateway config", className: "bg-surface text-ink-soft" },
-  refreshable: { label: "refreshable", className: "bg-primary-wash text-primary-deep" },
-  live: { label: "live", className: "bg-ok/10 text-ok" },
+  boot: { label: "Restart required", className: "bg-surface text-ink-soft" },
+  refreshable: { label: "Operator refresh", className: "bg-primary-wash text-primary-deep" },
+  live: { label: "Runtime setting", className: "bg-ok/10 text-ok" },
 };
 
 const SOURCE: Record<Source, string> = {
-  yaml: "from application.yml",
+  yaml: "deployment configuration",
   default: "built-in default",
   "env-override": "environment override",
 };
@@ -43,18 +44,30 @@ export function ConfigRow({ entry }: { entry: Entry }) {
     <div data-testid="config-row" className="config-value-row border-b border-hairline px-4 py-4 last:border-b-0">
       <p className="mb-1.5 text-sm font-medium capitalize text-ink">{settingTitle(entry.key)}</p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <code className="break-all font-data text-[11px] text-ink-faint">{entry.key}</code>
         <span className="ml-auto flex items-center gap-1.5">
           <MutabilityBadge mutability={entry.mutability} />
           <span className="text-[10.5px] text-ink-faint">{SOURCE[entry.source]}</span>
         </span>
       </div>
       <div className="mt-1.5 font-data text-sm text-ink">
-        <ValueView value={entry.value} />
+        {readableValue(entry)}
       </div>
       <p className="mt-1 text-[12.5px] text-ink-soft">{entry.description}</p>
+      <SettingTechnicalDetails entry={entry} />
     </div>
   );
+}
+
+/** Exact identifiers and wire values remain available, but do not lead the reading experience. */
+export function SettingTechnicalDetails({ entry, includeDescription = false }: { entry: Entry; includeDescription?: boolean }) {
+  return <details className="mt-3 text-xs text-ink-soft">
+    <summary className="cursor-pointer rounded py-1 font-medium">Technical details</summary>
+    <dl className="mt-2 space-y-3 rounded-lg border border-hairline bg-surface p-3">
+      <div><dt className="text-ink-faint">Configuration key</dt><dd className="mt-1 break-all font-data">{entry.key}</dd></div>
+      <div><dt className="text-ink-faint">Exact reported value</dt><dd className="mt-1 max-h-48 overflow-auto break-words font-data"><pre className="whitespace-pre-wrap">{JSON.stringify(entry.value, null, 2)}</pre></dd></div>
+      {includeDescription && <div><dt className="text-ink-faint">Gateway description</dt><dd className="mt-1 leading-5">{entry.description}</dd></div>}
+    </dl>
+  </details>;
 }
 
 /** Values render honestly: null = "uncapped / not set", objects as compact definition lists. */
