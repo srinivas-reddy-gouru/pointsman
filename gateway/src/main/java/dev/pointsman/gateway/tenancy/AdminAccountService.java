@@ -83,8 +83,26 @@ public class AdminAccountService {
      */
     @Transactional
     public AdminAccount updateUser(UUID userId, Boolean enabled, String newRawPassword) {
+        // Acquire the shared administrator locks BEFORE loading the target: concurrent disables
+        // must decide from committed state, not a previously loaded entity or an unlocked count.
+        List<AdminAccount> globalAdmins = Boolean.FALSE.equals(enabled)
+                ? users.lockGlobalAdministrators() : List.of();
         AdminAccount account = users.findById(userId)
                 .orElseThrow(() -> AdminException.notFound("No account with id " + userId));
+        if (Boolean.FALSE.equals(enabled) && account.isEnabled()) {
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.isAuthenticated() && account.getUsername().equals(auth.getName())) {
+                throw AdminException.conflict("You cannot disable your own signed-in account");
+            }
+            if (account.getRole() == Role.ADMIN && account.getOrgId() == null
+                    && globalAdmins.stream().filter(AdminAccount::isEnabled).count() <= 1) {
+                throw AdminException.conflict("At least one enabled global administrator must remain");
+            }
+        }
+        if (newRawPassword != null && (newRawPassword.isBlank() || newRawPassword.length() < 12
+                || newRawPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72)) {
+            throw AdminException.badRequest("Password must have at least 12 characters and at most 72 UTF-8 bytes");
+        }
         boolean enabledChanged = enabled != null && account.isEnabled() != enabled;
         if (enabled != null) {
             account.setEnabled(enabled);

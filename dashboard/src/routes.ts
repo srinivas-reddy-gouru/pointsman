@@ -1,3 +1,10 @@
+import RecoveryAssistant from "@/pages/observe/RecoveryAssistant";
+import Investigate from "@/pages/observe/Investigate";
+import JevSetup from "@/pages/control/JevSetup";
+import Delivery from "@/pages/control/Delivery";
+import GetStarted from "@/pages/connect/GetStarted";
+import Memberships from "@/pages/admin/Memberships";
+import Accounts from "@/pages/admin/Accounts";
 import AuditLog from "@/pages/admin/AuditLog";
 import BudgetTrust from "@/pages/observe/BudgetTrust";
 /**
@@ -44,6 +51,13 @@ import OnboardPeople from "@/pages/admin/OnboardPeople";
 import OrgSetup from "@/pages/admin/OrgSetup";
 
 export const PAGES: Record<string, React.ComponentType> = {
+  "/observe/recovery": RecoveryAssistant,
+  "/observe/investigate": Investigate,
+  "/control/jev": JevSetup,
+  "/control/delivery": Delivery,
+  "/connect/start": GetStarted,
+  "/admin-area/members": Memberships,
+  "/admin-area/accounts": Accounts,
   "/connect/providers": Providers,
   "/connect/models": Models,
   "/connect/catalog": ModelCatalog,

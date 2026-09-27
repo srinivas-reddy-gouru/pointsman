@@ -1,7 +1,7 @@
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,7 @@ export default function AppsList() {
 
   const columns: Column<AppRow>[] = [
     { key: "name", label: "App", sortKey: "name", render: (a) => <NameCell name={a.name} id={a.id} /> },
+    { key: "members", label: "Access", render: (a) => <Link className="text-primary-deep text-xs" onClick={e => e.stopPropagation()} to={`/admin-area/members?app=${encodeURIComponent(a.id)}`}>Members</Link> },
     { key: "users", label: "Users", align: "right", render: (a) => <CountCell n={a.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (a) => <CountCell n={a.keys_count} /> },
     { key: "limits", label: "Limits", render: (a) => <LimitCell eff={a.effective_limits} rollup={a.rollup} jobRan={!!q.data?.rollup_as_of} /> },

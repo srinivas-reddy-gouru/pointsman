@@ -12,6 +12,10 @@ import java.util.UUID;
  */
 public interface ProviderDispatchRepository extends JpaRepository<ProviderDispatch, Long> {
 
+    /** Bounded operator read, correlated by server request identity AND tenant. */
+    org.springframework.data.domain.Slice<ProviderDispatch> findByRequestIdAndOrgIdOrderBySequenceNo(
+            UUID requestId, UUID orgId, org.springframework.data.domain.Pageable pageable);
+
     boolean existsByDispatchId(UUID dispatchId);
 
     /** Every send for one client request, in send order. */

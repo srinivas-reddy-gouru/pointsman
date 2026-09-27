@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
 import { useMemo, useRef, useState } from "react";
@@ -181,8 +182,8 @@ export default function Requests() {
 /** The ledger row's story — only-present fields, and BOTH trace states designed. */
 function RequestDetail({ r }: { r: LedgerRequest }) {
   const failed = (r.status ?? 200) >= 400;
-  const fields: [string, React.ReactNode][] = [];
-  fields.push(["Status", failed
+  const fields: [string, React.ReactNode][] = [["Ledger ID", String(r.id)]];
+  fields.push(["Status", r.status == null ? <span>Unrecorded</span> : failed
     ? <span className="font-data text-danger">{r.status} | {r.error_type ?? "error"}</span>
     : <span className="font-data text-ok">{r.status ?? 200}</span>]);
   if (r.model) fields.push([failed ? "Requested model" : "Served model", <span className="font-data">{r.model}</span>]);
@@ -194,7 +195,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
     fields.push(["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>]);
     fields.push([r.cache_hit ? "Cost" : "Cost (real spend)",
       r.cache_hit
-        ? <span>none - <span className="text-ok">served from the semantic cache</span></span>
+        ? <span>none - <span className="text-ok">served from cache</span></span>
         : <span className="font-data">${Number(r.cost_usd).toFixed(6)}</span>]);
   }
   // only-present scope fields (null = the scope doesn't apply to the key)
@@ -204,6 +205,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
 
   return (
     <div className="space-y-4">
+      <Link className="text-sm text-primary-deep" to={`/observe/investigate?id=${r.id}`}>Open investigation workspace</Link>
       <dl className="space-y-2">
         {fields.map(([label, value], i) => (
           <div key={label} className="animate-drop-in flex items-baseline gap-3"

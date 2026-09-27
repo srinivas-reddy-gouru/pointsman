@@ -59,6 +59,14 @@ export function mockApi(): Plugin {
           return send({ providers: F.PROVIDERS, models: F.MODELS });
         }
         if (url === "/admin/observe/metrics/overview") return send(F.METRICS_OVERVIEW);
+        if (/^\/admin\/observe\/requests\/\d+\/dispatches$/.test(url)) return send({request_id:null,correlation_available:false,page:0,has_next:false,items:[]});
+        if (/^\/admin\/observe\/requests\/\d+$/.test(url)) {
+          const found = F.REQUESTS.items.find(r => r.id === Number(url.split("/").at(-1)));
+          return found ? send(found) : send({error:{message:"No sample request with that ID",type:"not_found_error"}},404);
+        }
+        if (/^\/admin\/apps\/[^/]+\/members$/.test(url) && req.method === "GET") return send([]);
+        if (/^\/admin\/apps\/[^/]+$/.test(url) && req.method === "GET") return send({id:url.split("/").at(-1),org_id:"org-acme",name:"Sample workspace",status:"ACTIVE"});
+        if ((/^\/admin\/users\/[^/]+$/.test(url) && req.method === "PATCH") || url.endsWith("/attest") || (/^\/admin\/apps\/[^/]+\/members/.test(url) && req.method !== "GET")) return send({error:{message:"This visual preview does not persist account, membership or recovery changes. Use a disposable integration instance to test mutations.",type:"mock_not_implemented"}},501);
         if (url === "/admin/observe/requests") return send(F.REQUESTS);
         if (url === "/admin/observe/analytics/overview") return send(F.ANALYTICS_OVERVIEW);
         if (url === "/admin/observe/analytics/groupby") return send(F.ANALYTICS_GROUPBY);

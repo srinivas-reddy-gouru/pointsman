@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 
 export interface LedgerRequest {
   id: number;
+  request_id?: string | null;
   org_id: string;
   app_id: string | null;
   user_id: string | null;
@@ -29,6 +30,8 @@ export interface LedgerRequest {
   /** Receipt → response committed. Null on pre-V14 rows — never invented. */
   latency_ms: number | null;
 }
+
+export interface DispatchPage { request_id:string|null; correlation_available:boolean; page:number; has_next:boolean; items:{dispatch_id:string;sequence:number;rung:number;attempt:number;provider:string;model:string;outcome:string;http_status:number|null;error_class:string|null;cost_usd:number|null;usage_provenance:string;dispatched_at:string;finished_at:string|null}[] }
 
 export interface RequestPage {
   items: LedgerRequest[];
@@ -61,6 +64,7 @@ export const observe = {
     if (filters.size !== undefined) q.set("size", String(filters.size));
     return api<RequestPage>(`/admin/observe/requests?${q}`);
   },
+  dispatches: (id:number,page:number) => api<DispatchPage>(`/admin/observe/requests/${id}/dispatches?page=${page}&size=25`),
   request: (id: number) => api<LedgerRequest>(`/admin/observe/requests/${id}`),
 };
 

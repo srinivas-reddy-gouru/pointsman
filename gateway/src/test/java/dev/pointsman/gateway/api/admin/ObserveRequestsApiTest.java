@@ -55,6 +55,8 @@ class ObserveRequestsApiTest {
     @Autowired OrganizationRepository orgs;
     @Autowired UsageEventRepository usageEvents;
     @Autowired PasswordEncoder passwordEncoder;
+    @Autowired dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatches;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private UUID orgA;
     private UUID orgB;
@@ -64,6 +66,7 @@ class ObserveRequestsApiTest {
 
     @BeforeEach
     void seed() {
+        dispatches.deleteAll();
         usageEvents.deleteAll();
         users.deleteAll();
         users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
@@ -208,5 +211,42 @@ class ObserveRequestsApiTest {
     /** Strips the probed id out of the error body so foreign vs missing compare byte-identical. */
     private static String normalize(String body, long id) {
         return body == null ? "" : body.replace(String.valueOf(id), "<id>");
+    }
+
+    @Test
+    void dispatchHistoryUsesInternalIdentityAndTenantWithBoundedPages() {
+        UUID request = UUID.randomUUID();
+        jdbc.update("update usage_events set request_id = ? where id = ?", request, rowA1);
+        for (int sequence = 1; sequence <= 3; sequence++) {
+            dispatches.save(new dev.pointsman.gateway.tenancy.ProviderDispatch(UUID.randomUUID(), request, sequence,
+                    0, sequence, sequence == 3 ? orgB : orgA, null, null, null, "openai", "model-" + sequence,
+                    UUID.randomUUID(), false, java.time.Instant.now(), null,
+                    dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN, null, null, null, null, null, "UNKNOWN"));
+        }
+        var first = as("ta-a").getForEntity(url("/admin/observe/requests/" + rowA1 + "/dispatches?size=1"), Map.class);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getBody().get("request_id")).isEqualTo(request.toString());
+        assertThat(first.getBody().get("correlation_available")).isEqualTo(true);
+        assertThat(first.getBody().get("has_next")).isEqualTo(true);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) first.getBody().get("items");
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().get("model")).isEqualTo("model-1");
+        assertThat(rows.getFirst().get("cost_usd")).isNull();
+        assertThat(rows.getFirst()).doesNotContainKey("provider_credential_id");
+        var second = as("ta-a").getForEntity(url("/admin/observe/requests/" + rowA1 + "/dispatches?size=1&page=1"), Map.class);
+        assertThat(second.getBody().get("has_next")).isEqualTo(false);
+        assertThat(((List<Map<String,Object>>)second.getBody().get("items")).getFirst().get("model")).isEqualTo("model-2");
+    }
+
+    @Test
+    void dispatchHistoryKeepsForeignAndMissingIdsIndistinguishableAndLegacyExplicit() {
+        var foreign = as("ta-a").getForEntity(url("/admin/observe/requests/" + rowB1 + "/dispatches"), String.class);
+        var missing = as("ta-a").getForEntity(url("/admin/observe/requests/999999999/dispatches"), String.class);
+        assertThat(foreign.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(normalize(foreign.getBody(), rowB1)).isEqualTo(normalize(missing.getBody(), 999999999L));
+        var legacy = as("ta-a").getForEntity(url("/admin/observe/requests/" + rowA2 + "/dispatches"), Map.class);
+        assertThat(legacy.getBody().get("correlation_available")).isEqualTo(false);
+        assertThat((List<?>)legacy.getBody().get("items")).isEmpty();
     }
 }

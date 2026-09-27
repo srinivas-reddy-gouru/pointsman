@@ -8,5 +8,6 @@ export const operator = {
     if (since) query.set("since", since);
     return api<AuditEvent[]>(`/admin/audit?${query}`);
   },
+  attest: (tag: string, body: import("@/lib/recovery").Attestation) => api<{tag:string;generation:number}>(`/admin/budget/trust/${encodeURIComponent(tag)}/attest`, {method:"POST",body}),
   trust: () => api<BudgetTrustRow[]>("/admin/budget/trust"),
 };

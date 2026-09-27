@@ -15,6 +15,11 @@ public interface AdminAccountRepository extends JpaRepository<AdminAccount, UUID
     /** Whether an account with this login name already exists (used by the bootstrap seeder). */
     boolean existsByUsername(String username);
 
+    /** Stable lock order serializes deactivation decisions, including two concurrent admins. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select a from AdminAccount a where a.role = dev.pointsman.gateway.tenancy.Role.ADMIN and a.orgId is null order by a.id")
+    List<AdminAccount> lockGlobalAdministrators();
+
     /** Lists all accounts scoped to a given org (TENANT_ADMIN + VIEWER members). */
     List<AdminAccount> findByOrgId(UUID orgId);
 }

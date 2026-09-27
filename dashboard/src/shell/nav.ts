@@ -52,6 +52,7 @@ export const NAV_SECTIONS: NavSection[] = [
       // ADMIN-only (cosmetic — the @PreAuthorize is the real gate). API keys
       // stay visible to everyone in the section: they're org/workspace-scoped,
       // genuinely the caller's own.
+      { label: "Get started", path: "/connect/start" },
       { label: "Providers", path: "/connect/providers", visible: isGlobalAdmin },
       { label: "Models", path: "/connect/models", visible: isGlobalAdmin },
       { label: "Model catalog", path: "/connect/catalog" },
@@ -68,6 +69,8 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: SlidersHorizontal,
     visible: isOrgManager,
     pages: [
+      { label: "Configuration delivery", path: "/control/delivery", visible: isGlobalAdmin },
+      { label: "Jev setup", path: "/control/jev", visible: isGlobalAdmin },
       { label: "Configuration studio", path: "/control/studio", visible: isGlobalAdmin },
       // P5a (RULED): engine config is operator-global — the P4b Overview logic. All four are
       // ADMIN-only (D1 cosmetic; the server gate is real); the section auto-drops for others.
@@ -102,6 +105,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // Slice 3b: the flat spend-vs-budget ops view — org-scoped for a tenant, cross-tenant for an operator
       { label: "Budget usage", path: "/observe/budget-usage" },
       { label: "Budget trust", path: "/observe/budget-trust", visible: isGlobalAdmin },
+      { label: "Investigate request", path: "/observe/investigate" },
+      { label: "Budget recovery", path: "/observe/recovery", visible: isGlobalAdmin },
       { label: "Requests", path: "/observe/requests" },
       // P6a: the bandit decision feed — org-labeled (the tenant column is the org), so every role sees
       // their own learning-routed decisions; an operator sees cross-tenant.
@@ -138,6 +143,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // (AdminController.createOrganization), so anyone below it would 403 on the first node.
       { label: "Set up an organization", path: "/admin-area/setup",
         visible: (me) => me.role === "ADMIN" },
+      { label: "Login accounts", path: "/admin-area/accounts", visible: isGlobalAdmin },
+      { label: "Workspace members", path: "/admin-area/members" },
       { label: "Audit history", path: "/admin-area/audit", visible: isGlobalAdmin },
       // Account lifecycle management remains a follow-up to onboarding.
     ],

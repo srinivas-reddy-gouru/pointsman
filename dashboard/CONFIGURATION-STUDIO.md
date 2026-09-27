@@ -350,3 +350,44 @@ trust pages, with no document overflow at the narrow viewport. No qualification 
 remote server or provider was contacted. Real authenticated backend integration remains a
 release check on a disposable instance. The build retains Vite's large-chunk advisory;
 route-level code splitting is a performance follow-up, not silently suppressed here.
+
+## Completed workflow implementation
+
+The [implementation record](GAP-IMPLEMENTATION-PLAN.md) details the seven planned workflow
+areas and release boundaries. Added pages provide first-request onboarding, login-account
+controls, workspace memberships, reviewed configuration delivery/rollback, Jev setup and
+evaluation imports, exact-request investigation, and evidence-based recovery attestation.
+Studio drafts can now be carried into delivery review, and configuration coverage identifies
+which projected settings support authoring.
+
+Backend changes are limited to account safety and authorized provider-attempt reads. Global
+administrator disables serialize; self-disable and removal of the last enabled global
+administrator are rejected. Physical attempts correlate by internal request UUID and
+organization after ledger authorization. No database migration or request-path change is
+introduced. These changes are not deployed to the running qualification gateway.
+
+### Final local verification
+
+- Dashboard: **782 tests across 70 files**, all passed.
+- TypeScript, ESLint, and production build: **passed**. The existing large-chunk build
+  advisory remains (approximately 1.58 MB minified main JavaScript); it was not suppressed.
+- Combined targeted backend run: **46 tests, zero failures/errors/skips**. This comprises
+  38 behavioral tests and 8 documentation guards, all inventoried from the same final
+  Surefire report directory. It is not the full backend estate.
+- Backend classes: AdminApiIntegrationTest (13), ObserveRequestsApiTest (8),
+  WorkspaceScopeSecurityTest (7), AdminAuthzGuardTest (1), AdminAccountSafetyTest (6),
+  AdminAccountSafetyPostgresTest (1), TenancyRepositoryTest (2), ClaudeMdGuardTest (3),
+  ConfigReferenceTest (5). The concurrent-admin test ran against a disposable local
+  PostgreSQL 16 container, not H2 or a mocked repository.
+- Generated repository map refreshed; configuration-reference generation made no change.
+- Browser review used only the labeled mock preview at localhost:5182. Account, membership,
+  request investigation, recovery, Jev, onboarding and delivery views were inspected;
+  narrow-screen document overflow checks passed at 325 CSS pixels. Unrecorded and error
+  states were kept distinct. Local API/component tests exercise confirmation, conflicts,
+  authorization and mutation contracts; browser inspection is not a live gateway drill.
+
+No SSH connection, server deployment, shared-store access, provider/classifier call, load
+generation or running-gateway restart was performed. No remote push was made. The active
+qualification run remains independent. Before shipping, integrate after that run is released,
+run the merged backend estate, and rehearse deployment/rollback and recovery on a disposable
+instance. Live Jev quality and operational recovery are not qualified by these UI tests.

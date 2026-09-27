@@ -172,3 +172,28 @@ two endpoints are the phase-1 way to establish one. Both are operator-only (root
 | `GET /internal/thread-info` | Virtual-thread diagnostics. Basic ADMIN - run: 401 without credentials, despite an older code comment claiming this surface is open. *Run.* |
 | `POST /actuator/env` / `POST /actuator/refresh` | The writable environment (Basic ADMIN): how runtime-tunable values move without a restart - the cache threshold retune is the worked example in [the cache how-to](../how-to/tune-the-semantic-cache.md). *Run.* |
 | `GET /actuator/health` `/info` `/prometheus` | Open on purpose: an unauthenticated 401 probe reads as a dead instance, and the scrape endpoint feeds Prometheus. *Run.* |
+
+## Correlated provider dispatch history
+
+`GET /admin/observe/requests/{id}/dispatches?page=0&size=25` returns physical provider
+sends for an authorized ledger record. `{id}` is the numeric ledger ID, not a caller-supplied
+request header. Authorization and foreign/missing-ID behavior match the ledger detail
+endpoint. The query uses the stored internal request UUID and organization together.
+
+The response carries `request_id`, `correlation_available`, `items`, `page`, and `has_next`.
+Page size is bounded to 1–100. Each item includes dispatch UUID, sequence/rung/attempt,
+provider/model, recorded outcome, optional HTTP status/error class/cost, usage provenance,
+and dispatch/finish timestamps. Credential IDs and secrets are not returned. Unknown usage
+is not zero. A legacy row without the internal UUID returns `correlation_available: false`;
+a currently empty list can also reflect journal-delivery lag and must not be treated as proof
+that no provider send occurred. Ledger list/detail entries additionally expose nullable
+`request_id` for this correlation.
+
+## Account update safety
+
+`PATCH /admin/users/{userId}` retains its existing root-owner authorization. Disabling the
+signed-in account or the final enabled global administrator returns 409. Competing global
+administrator deactivations serialize on ordered row locks before checking remaining access.
+Password replacements must contain at least 12 characters and at most 72 UTF-8 bytes;
+invalid replacements return 400. Password values are never written into the audit detail.
+These rules affect account updates, not the separate account-creation contract.

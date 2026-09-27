@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router-dom";
 /**
  * Observe → Requests (P4a): the client hits the right params; the page renders the ledger
  * honestly — the failures caveat is ON the page, the detail shows only-present fields, and
@@ -49,7 +50,7 @@ function pageOf(items: unknown[]) {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}><Requests /></QueryClientProvider>);
+  return render(<QueryClientProvider client={qc}><MemoryRouter><Requests /></MemoryRouter></QueryClientProvider>);
 }
 
 beforeEach(() => {
@@ -136,7 +137,7 @@ describe("the Requests page", () => {
     expect(handle).toHaveTextContent(/tracing was not enabled for this request/i);
     expect(handle).not.toHaveTextContent(/routing narrative/i);
     // cache hit → no invented cost
-    expect(screen.getByText(/served from the semantic cache/i)).toBeInTheDocument();
+    expect(screen.getByText(/served from cache/i)).toBeInTheDocument();
   });
 
   it("only-present scope fields: null app/user render nothing", async () => {

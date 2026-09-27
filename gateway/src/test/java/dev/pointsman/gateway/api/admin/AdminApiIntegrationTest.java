@@ -350,4 +350,30 @@ class AdminApiIntegrationTest {
                 .getForEntity(url("/admin/usage?org=" + orgId), Map.class);
         assertThat(forbidden.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
+
+    @Test
+    void accountDisableRejectsTheSignedInAdministratorOverHttp() throws Exception {
+        var account = users.findByUsername("admin").orElseThrow();
+        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url("/admin/users/" + account.getId())))
+                .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("admin:pw".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Content-Type", "application/json")
+                .method("PATCH", java.net.http.HttpRequest.BodyPublishers.ofString("{\"enabled\":false}"))
+                .build();
+        var response = java.net.http.HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(409);
+        assertThat(users.findById(account.getId()).orElseThrow().isEnabled()).isTrue();
+    }
+
+    @Test
+    void accountPasswordValidationRejectsShortReplacementOverHttp() throws Exception {
+        var account = users.findByUsername("admin").orElseThrow();
+        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url("/admin/users/" + account.getId())))
+                .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("admin:pw".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Content-Type", "application/json")
+                .method("PATCH", java.net.http.HttpRequest.BodyPublishers.ofString("{\"password\":\"short\"}"))
+                .build();
+        var response = java.net.http.HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(passwordEncoder.matches("pw", users.findById(account.getId()).orElseThrow().getPasswordHash())).isTrue();
+    }
 }

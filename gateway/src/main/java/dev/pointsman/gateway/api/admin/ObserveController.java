@@ -26,7 +26,7 @@ import java.util.UUID;
  * <p><b>Naming honesty:</b> operators think in "requests", so the path says requests — the
  * SOURCE is the usage LEDGER ({@code usage_events}): ONE row per client data-plane request,
  * FINAL status (Phase A widened it — successes AND terminal failures, with error_type and
- * latency). The ladder's attempt-by-attempt story stays in traces (O-6), never here. The one
+ * latency). Physical sends are available from the correlated dispatch endpoint; richer routing and guardrail spans stay in traces. The one
  * remaining boundary: PRE-IDENTITY failures (401s, bad keys) have no org to attribute to and
  * live in metrics/logs only.
  *
@@ -44,10 +44,13 @@ public class ObserveController {
 
     private final UsageEventRepository usageEvents;
     private final ControlPlaneAuthz authz;
+    private final dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatches;
 
-    public ObserveController(UsageEventRepository usageEvents, ControlPlaneAuthz authz) {
+    public ObserveController(UsageEventRepository usageEvents, ControlPlaneAuthz authz,
+                             dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatches) {
         this.usageEvents = usageEvents;
         this.authz = authz;
+        this.dispatches = dispatches;
     }
 
     /**
@@ -93,6 +96,10 @@ public class ObserveController {
      */
     @GetMapping("/requests/{id}")
     public RequestLedgerEntry getRequest(@PathVariable long id) {
+        return RequestLedgerEntry.from(visibleEvent(id));
+    }
+
+    private UsageEvent visibleEvent(long id) {
         UsageEvent event = usageEvents.findById(id)
                 .orElseThrow(() -> AdminException.notFound("unknown request " + id));
         authz.requireAtLeastOrNotFound("observe.request",
@@ -102,9 +109,43 @@ public class ObserveController {
                 authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER)
                         && authz.oldOrgVisibilityRule(event.getOrgId()),
                 "unknown request " + id);
-        return RequestLedgerEntry.from(event);
+        return event;
     }
 
+
+    /** Read physical attempts only after the same anti-probing authorization as the ledger detail. */
+    @GetMapping("/requests/{id}/dispatches")
+    public DispatchPage getDispatches(@PathVariable long id,
+                                      @RequestParam(defaultValue = "0") int page,
+                                      @RequestParam(defaultValue = "25") int size) {
+        UsageEvent event = visibleEvent(id);
+        int boundedPage = Math.max(0, page);
+        if (event.getRequestId() == null) return new DispatchPage(null, false, List.of(), boundedPage, false);
+        var result = dispatches.findByRequestIdAndOrgIdOrderBySequenceNo(event.getRequestId(), event.getOrgId(),
+                PageRequest.of(boundedPage, Math.min(MAX_PAGE_SIZE, Math.max(1, size))));
+        return new DispatchPage(event.getRequestId(), true, result.getContent().stream().map(DispatchEntry::from).toList(),
+                boundedPage, result.hasNext());
+    }
+
+    public record DispatchPage(@JsonProperty("request_id") UUID requestId,
+                               @JsonProperty("correlation_available") boolean correlationAvailable,
+                               List<DispatchEntry> items, int page, @JsonProperty("has_next") boolean hasNext) { }
+
+    /** No credential identifiers or secrets are exposed. Unknown usage stays null. */
+    public record DispatchEntry(@JsonProperty("dispatch_id") UUID dispatchId, int sequence,
+                                int rung, int attempt, String provider, String model, String outcome,
+                                @JsonProperty("http_status") Integer httpStatus,
+                                @JsonProperty("error_class") String errorClass,
+                                @JsonProperty("cost_usd") BigDecimal costUsd,
+                                @JsonProperty("usage_provenance") String usageProvenance,
+                                @JsonProperty("dispatched_at") Instant dispatchedAt,
+                                @JsonProperty("finished_at") Instant finishedAt) {
+        static DispatchEntry from(dev.pointsman.gateway.tenancy.ProviderDispatch d) {
+            return new DispatchEntry(d.getDispatchId(), d.getSequenceNo(), d.getRungNo(), d.getTryNo(),
+                    d.getProvider(), d.getModel(), d.getOutcome().name(), d.getHttpStatus(), d.getErrorClass(),
+                    d.getCostUsd(), d.getUsageProvenance(), d.getDispatchedAt(), d.getFinishedAt());
+        }
+    }
 
     // ── DTOs (snake_case like the rest of /admin/**) ───────────────────────────
 
@@ -119,7 +160,7 @@ public class ObserveController {
     /**
      * One usage-ledger row — every field is REAL (recorded at request end); nothing here is
      * derived or reconstructed. {@code trace_id} is null when tracing was off for that request;
-     * the routing narrative (resolution, rung path, attempts) lives in the trace, not Postgres.
+     * the richer routing narrative lives in traces; provider sends are separately exposed from their durable dispatch records.
      * Failure rows (status &gt;= 400) carry error_type and tokens 0 / cost 0 (billed amounts —
      * ruled); {@code latency_ms} is null on pre-V14 rows, never invented.
      */
@@ -140,13 +181,14 @@ public class ObserveController {
             @JsonProperty("created_at") Instant createdAt,
             Integer status,
             @JsonProperty("error_type") String errorType,
-            @JsonProperty("latency_ms") Long latencyMs) {
+            @JsonProperty("latency_ms") Long latencyMs,
+            @JsonProperty("request_id") UUID requestId) {
 
         static RequestLedgerEntry from(UsageEvent e) {
             return new RequestLedgerEntry(e.getId(), e.getOrgId(), e.getAppId(), e.getUserId(),
                     e.getApiKeyId(), e.getModel(), e.getProvider(), e.getPromptTokens(),
                     e.getCompletionTokens(), e.getTotalTokens(), e.getCostUsd(), e.isCacheHit(),
-                    e.getTraceId(), e.getCreatedAt(), e.getStatus(), e.getErrorType(), e.getLatencyMs());
+                    e.getTraceId(), e.getCreatedAt(), e.getStatus(), e.getErrorType(), e.getLatencyMs(), e.getRequestId());
         }
     }
 }

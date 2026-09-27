@@ -24,7 +24,7 @@ describe("D1 - registry nav items are ADMIN-only", () => {
     // registry editors above it - a member who cannot configure a model still needs to
     // find one.
     expect(labels(ADMIN)).toEqual(
-      ["Providers", "Models", "Model catalog", "Playground", "API keys", "Import"]);
+      ["Get started", "Providers", "Models", "Model catalog", "Playground", "API keys", "Import"]);
   });
 
   it("a TENANT_ADMIN does NOT see Providers/Models but DOES see API keys", () => {
@@ -46,6 +46,6 @@ describe("D1 - registry nav items are ADMIN-only", () => {
     const connectForMember = visibleSections(MEMBER).find((s) => s.key === "connect");
     expect(connectForMember).toBeTruthy();
     expect(connectForMember!.pages.map((p) => p.label))
-      .toEqual(["Model catalog", "Playground", "API keys"]);
+      .toEqual(["Get started", "Model catalog", "Playground", "API keys"]);
   });
 });
