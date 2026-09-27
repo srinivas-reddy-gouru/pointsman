@@ -31,5 +31,5 @@ export function QueryProblem({ title, stale = false, onRetry }: {
 }
 
 export function QueryLoading({ label }: { label: string }) {
-  return <div role="status" className="my-6 rounded-(--radius-card) border border-hairline bg-surface p-6 text-sm text-ink-soft">{label}</div>;
+  return <div role="status" aria-busy="true" className="my-6 rounded-(--radius-card) border border-hairline bg-ground p-6 text-sm text-ink-soft"><p>{label}</p><div aria-hidden className="mt-5 grid gap-3 sm:grid-cols-3">{[1, 2, 3].map((n) => <div key={n} className="h-16 animate-pulse rounded-xl bg-surface" />)}</div></div>;
 }

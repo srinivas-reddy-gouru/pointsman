@@ -156,6 +156,46 @@ body {
     0 4px 18px -6px rgb(161 119 255 / 0.30);
 }
 
+/* Configuration studio: expressive learning surfaces, quiet operating surfaces.
+   Shared tokens and classes keep the treatment consistent across every page. */
+.console-sidebar { background: #f7f8fb; }
+.console-topbar { border-bottom: 1px solid var(--color-hairline); }
+.console-main { background: linear-gradient(180deg, #f8f9fc 0, var(--color-ground) 320px); }
+.console-main h1 { letter-spacing: -0.035em; }
+.console-table tbody > tr:hover { background: var(--color-surface); }
+.console-table th { padding-block: 0.85rem; font-size: 10px; letter-spacing: 0.09em; }
+.console-table td { padding-block: 0.95rem; }
+.config-value-row { transition: background-color var(--duration-fast) var(--ease-out); }
+.config-value-row:hover { background: var(--color-surface); }
+.studio-page { max-width: 1280px; margin-inline: auto; }
+.studio-eyebrow { display: flex; align-items: center; gap: 0.6rem; font-size: 10px; font-weight: 600; letter-spacing: 0.11em; color: var(--color-primary-deep); }
+.studio-hero { position: relative; isolation: isolate; overflow: hidden; padding: clamp(22px, 3vw, 38px); border: 1px solid #dfe5f4; border-radius: 24px; background: linear-gradient(120deg, #fff 20%, #f2f6ff 75%, #f0f7f6); }
+.studio-hero-map { position: absolute; right: 36px; top: 48px; align-items: center; opacity: 0.85; }
+.studio-hero-map i { display: block; width: 25px; height: 1px; background: #bdcceb; }
+.studio-map-node { display: block; padding: 10px 12px; border: 1px solid #dce4f5; border-radius: 10px; background: #fff; font-size: 10px; color: var(--color-ink-soft); }
+.studio-map-hub { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 16px; border: 1px solid #c4d4f8; border-radius: 18px; background: #fff; color: var(--color-primary); box-shadow: 0 12px 30px -15px #809dd9; }
+.studio-map-hub small { font-size: 10px; font-weight: 500; }
+@media (min-width: 1024px) and (max-width: 1399px) { .studio-hero-map { opacity: 0.14; right: 20px; } }
+.studio-area { display: block; text-align: left; border: 1px solid var(--color-hairline); border-radius: 16px; background: var(--color-ground); padding: 18px 20px; transition: border-color var(--duration-fast), transform var(--duration-fast), box-shadow var(--duration-fast); }
+.studio-area:hover { transform: translateY(-2px); border-color: #b3c6f7; box-shadow: var(--shadow-card); }
+.studio-area-selected { border-color: var(--color-primary); box-shadow: inset 0 3px var(--color-primary); }
+.studio-workbench { overflow: hidden; border: 1px solid var(--color-hairline); border-radius: 18px; background: var(--color-ground); box-shadow: var(--shadow-card); }
+.studio-setting-row { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 14px 12px; border-radius: 10px; transition: background-color var(--duration-fast); }
+.studio-setting-row:hover { background: var(--color-surface); }
+.studio-setting-selected { background: var(--color-primary-wash) !important; color: var(--color-primary-deep); }
+.studio-select { min-height: 40px; border: 1px solid var(--color-hairline); border-radius: var(--radius-control); background: var(--color-ground); padding: 8px 12px; font-size: 12px; color: var(--color-ink); }
+.studio-callout { padding: 20px 24px; border: 1px solid var(--color-hairline); border-radius: 16px; background: var(--color-ground); }
+.studio-icon { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 12px; background: var(--color-primary-wash); color: var(--color-primary-deep); flex-shrink: 0; }
+.studio-lab { display: grid; gap: 28px; border: 1px solid var(--color-hairline); border-radius: 18px; background: var(--color-surface); padding: 24px; }
+@media (min-width: 1000px) { .studio-lab { grid-template-columns: minmax(210px, 0.75fr) minmax(0, 1.8fr); padding: 28px; gap: 36px; } }
+.studio-textarea { display: block; width: 100%; min-height: 84px; resize: vertical; border: 1px solid var(--color-hairline); border-radius: 10px; background: var(--color-ground); padding: 12px; font-size: 12px; font-weight: 400; line-height: 1.7; color: var(--color-ink); }
+.studio-range { width: 100%; height: 24px; accent-color: var(--color-primary); cursor: pointer; }
+.studio-review-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; border: 1px solid var(--color-hairline); border-radius: 16px; padding: 16px 20px; background: var(--color-ground); }
+.studio-review-bar-active { position: sticky; bottom: 0; z-index: 5; border-color: #c3d3f7; box-shadow: 0 -6px 30px #22336f0c; }
+.studio-draft-count { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 11px; background: var(--color-primary-wash); color: var(--color-primary-deep); font-family: var(--font-mono); }
+.studio-nav-launch { display: flex; align-items: center; gap: 8px; border: 1px solid #d6e1f8; border-radius: 11px; padding: 12px 10px; color: var(--color-primary-deep); background: linear-gradient(110deg, #fff, #eef3fe); font-size: 11px; font-weight: 500; transition: box-shadow var(--duration-fast); }
+.studio-nav-launch:hover { box-shadow: var(--shadow-card); }
+
 /* ── aurora drift (the "moment" motion; calm under reduced-motion) ── */
 @keyframes aurora-drift-a {
   0%, 100% { transform: translate3d(0, 0, 0) scale(1); }

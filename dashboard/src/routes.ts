@@ -22,6 +22,7 @@ import Playground from "@/pages/connect/Playground";
 import Keys from "@/pages/connect/Keys";
 import Import from "@/pages/connect/Import";
 import ControlCanvas from "@/pages/control/Canvas";
+import ConfigurationStudio from "@/pages/control/ConfigurationStudio";
 import ControlRouting from "@/pages/control/Routing";
 import ControlGuardrails from "@/pages/control/Guardrails";
 import ControlBudgets from "@/pages/control/Budgets";
@@ -48,6 +49,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/connect/keys": Keys,
   "/connect/import": Import,
   "/control/canvas": ControlCanvas,
+  "/control/studio": ConfigurationStudio,
   "/control/routing": ControlRouting,
   "/control/guardrails": ControlGuardrails,
   "/control/budgets": ControlBudgets,

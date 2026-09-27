@@ -1,5 +1,6 @@
 import type { ConfigEntry as Entry, Mutability, Source } from "@/lib/control";
 import { cn } from "@/lib/utils";
+import { settingTitle } from "@/lib/configStudio";
 
 /**
  * P5a — the badge vocabulary, designed ONCE and reused by all four Control pages.
@@ -16,7 +17,7 @@ import { cn } from "@/lib/utils";
 const MUTABILITY: Record<Mutability, { label: string; className: string }> = {
   boot: { label: "set in gateway config", className: "bg-surface text-ink-soft" },
   refreshable: { label: "refreshable", className: "bg-primary-wash text-primary-deep" },
-  live: { label: "live", className: "bg-ok/10 text-[#0c8a67]" },
+  live: { label: "live", className: "bg-ok/10 text-ok" },
 };
 
 const SOURCE: Record<Source, string> = {
@@ -39,9 +40,10 @@ export function MutabilityBadge({ mutability }: { mutability: Mutability }) {
  *  this component renders no inputs, no switches, no buttons (M-LYING-TOGGLE's target). */
 export function ConfigRow({ entry }: { entry: Entry }) {
   return (
-    <div data-testid="config-row" className="border-b border-hairline px-4 py-3 last:border-b-0">
+    <div data-testid="config-row" className="config-value-row border-b border-hairline px-4 py-4 last:border-b-0">
+      <p className="mb-1.5 text-sm font-medium capitalize text-ink">{settingTitle(entry.key)}</p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <code className="font-data text-xs text-ink">{entry.key}</code>
+        <code className="break-all font-data text-[11px] text-ink-faint">{entry.key}</code>
         <span className="ml-auto flex items-center gap-1.5">
           <MutabilityBadge mutability={entry.mutability} />
           <span className="text-[10.5px] text-ink-faint">{SOURCE[entry.source]}</span>

@@ -270,3 +270,19 @@ describe("first run", () => {
     expect(screen.queryByTestId("first-run")).toBeNull();
   });
 });
+
+
+describe("trace snapshot consistency", () => {
+  it("retains the traced tool requirement until the operator traces again", async () => {
+    renderPage();
+    await screen.findByText("2/2 enabled");
+    await userEvent.click(screen.getByTestId("probe-trace"));
+    const before = (await screen.findByTestId("verdict-capability")).textContent;
+    await userEvent.click(screen.getByTestId("probe-tools"));
+    expect(screen.getByTestId("verdict-capability").textContent).toBe(before);
+    expect(screen.getByRole("status")).toHaveTextContent("Inputs changed");
+    await userEvent.click(screen.getByTestId("probe-trace"));
+    expect(screen.queryByText(/Inputs changed/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("verdict-capability").textContent).not.toBe(before);
+  });
+});

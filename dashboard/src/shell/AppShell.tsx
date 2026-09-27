@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary, PageFallback } from "@/components/ErrorBoundary";
-import { LogOut, Menu, Search } from "lucide-react";
+import { ArrowUpRight, LogOut, Menu, Search, SlidersHorizontal } from "lucide-react";
+import { WorkspaceTools } from "@/shell/WorkspaceTools";
 import { useAuth } from "@/auth/AuthContext";
 import { activeNavPath, visibleSections } from "@/shell/nav";
 import { Wordmark } from "@/shell/Wordmark";
@@ -79,16 +80,18 @@ export default function AppShell() {
   }
 
   return (
-    <div className="flex h-full">
+    <div className="console-shell flex h-full">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ground focus:p-3">Skip to content</a>
-      <aside className="hidden w-60 shrink-0 flex-col border-r border-hairline bg-surface/60 md:flex">
-        <div className="px-5 pb-5 pt-5"><Wordmark name={tenant.name} pending={tenant.pending} /></div>
+      <aside className="console-sidebar hidden w-60 shrink-0 flex-col border-r border-hairline md:flex">
+        <div className="px-5 pb-5 pt-6"><Wordmark name={tenant.name} pending={tenant.pending} /><p className="mt-2 pl-[34px] text-[10px] font-medium uppercase tracking-[0.16em] text-ink-faint">AI gateway console</p></div>
+        {me.role === "ADMIN" && <Link to="/control/studio" className="studio-nav-launch mx-3 mb-5"><SlidersHorizontal className="size-4" aria-hidden /><span>Make config make sense</span><ArrowUpRight className="ml-auto size-3.5" aria-hidden /></Link>}
         {navigation()}
+        <div className="border-t border-hairline px-5 py-4 text-[11px] leading-5 text-ink-faint">Understand the decision.<br /><span className="text-ink-soft">Stay in control.</span></div>
       </aside>
 
       {/* ── main column ── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="shrink-0 bg-ground">
+        <header className="console-topbar shrink-0 bg-ground">
           <div className="flex min-h-16 items-center justify-between gap-3 px-4 py-2 md:px-6">
             <div className="flex min-w-0 items-center gap-3">
               <Dialog open={menuOpen} onOpenChange={setMenuOpen}>
@@ -107,6 +110,7 @@ export default function AppShell() {
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+              <WorkspaceTools me={me} pathname={pathname} />
               <AccountBadge me={me} />
               <Button variant="ghost" size="sm" onClick={onLogout} aria-label="Log out">
                 <LogOut aria-hidden /><span className="hidden sm:inline">Log out</span>
@@ -119,7 +123,7 @@ export default function AppShell() {
           <AuroraHairline />
         </header>
 
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-auto bg-ground p-4 sm:p-6 lg:p-8">
+        <main id="main-content" tabIndex={-1} className="console-main min-w-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
           {/* the motion system: a route change is a quick fade + 4px settle,
               not an instant swap — the key remounts the page wrapper so
               animate-page-in replays per navigation (reduced-motion: instant).

@@ -68,6 +68,7 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: SlidersHorizontal,
     visible: isOrgManager,
     pages: [
+      { label: "Configuration studio", path: "/control/studio", visible: isGlobalAdmin },
       // P5a (RULED): engine config is operator-global — the P4b Overview logic. All four are
       // ADMIN-only (D1 cosmetic; the server gate is real); the section auto-drops for others.
       // P7-polish note: a TENANT_ADMIN's own-org limits should eventually surface read-only

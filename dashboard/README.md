@@ -32,11 +32,18 @@ server publicly. The mock middleware is excluded from production builds.
 ## Working in the dashboard
 
 - **Connect:** configure providers and models, issue virtual keys, try Chat Completions.
-- **Control:** inspect routing and guardrails, configure caching and budgets.
+- **Control:** explore settings in the Configuration studio, trace requests, rehearse routing,
+  manage guardrails and limits, and probe cache matching.
 - **Observe:** gateway health, organization analytics, requests and learning outcomes.
 - **Admin:** organizations, scopes and people. Entries depend on the signed-in role.
 
-Use **Find a page** to filter navigation. Below 768 CSS pixels, navigation moves into a
+Use **Find a page** to filter navigation, or **Cmd/Ctrl+K** to search pages by task.
+**Page guide** explains the purpose, next actions and limits of each page.
+The [Configuration studio guide](CONFIGURATION-STUDIO.md) covers local drafts, cache
+experiments, budget examples, validation boundaries and the design research.
+
+Use the studio at `/control/studio` with an administrator account. Draft export does not
+apply configuration. Keep the existing dedicated editors for live budget and guardrail changes. Below 768 CSS pixels, navigation moves into a
 keyboard-accessible dialog. **Skip to content** bypasses navigation for keyboard users.
 Overview and Requests support pause/resume and manual refresh; Requests pauses automatic
 refresh while inspecting details or browsing older pages. The displayed fetch time identifies

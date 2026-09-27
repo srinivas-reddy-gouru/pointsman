@@ -4,7 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle, Archive, BookOpen, ChevronDown, ChevronRight, CircleHelp, Play, TrainFront,
 } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import RehearseTab from "@/pages/control/RehearseTab";
 import { control, type ConfigEntry, type GroupValue } from "@/lib/control";
 import { ConfigCard, ConfigRow } from "@/components/control/ConfigEntry";
@@ -63,6 +64,7 @@ export default function ControlRouting() {
       <header>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Routing</h1>
         <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">{WHAT_IS_ROUTING.lead}</p>
+        <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=routing">Explore configuration drafts</Link></Button>
       </header>
 
       <div role="tablist" aria-label="Routing views" className="flex gap-1 border-b border-hairline">

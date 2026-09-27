@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Check, Play } from "lucide-react";
+import { ArrowRight, Check, Play, SlidersHorizontal } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { QueryProblem } from "@/components/observe/QueryStatus";
 import { cn } from "@/lib/utils";
 import { control, type EffectiveConfig } from "@/lib/control";
 import { providers as providersApi, models as modelsApi } from "@/lib/registry";
@@ -28,9 +30,9 @@ import LadderWhatIf from "@/pages/control/LadderWhatIf";
  * side-effect-free walk of the real chain. Everything else is derived client-side under routeSim's
  * discipline: what cannot be checked honestly says so, and no stage ever shows an invented green.
  *
- * <p><b>Why the pipeline is a flex row and not the routeGraph canvas.</b> The pitch imagined
+ * <p><b>Why the pipeline uses ordered cards rather than the routeGraph canvas.</b> The pitch imagined
  * reusing RouteFlow's pan/zoom machinery, but that geometry exists for BRANCHING graphs - cables,
- * ports, drag. A pipeline is linear; pan and zoom would add chrome and nothing else. The stage
+ * ports, drag. A pipeline is linear; numbered cards keep the order legible across viewport sizes. The stage
  * nodes keep RouteFlow's visual vocabulary so the two read as one family.
  */
 
@@ -72,7 +74,7 @@ export default function Canvas() {
    * click a fresh key, so re-tracing after a config edit refetches rather than replaying a cache.
    */
   const [tracedProbe, setTracedProbe] = useState<
-    { model: string; headers: Record<string, string>; message: string; n: number } | null
+    { model: string; headers: Record<string, string>; message: string; wantsTools: boolean; n: number } | null
   >(() => params.get("trace") !== "1" ? null : {
     model: params.get("model") ?? "",
     headers: ((): Record<string, string> => {
@@ -80,6 +82,7 @@ export default function Canvas() {
       return t && TASK_TYPES.includes(t) ? { "X-Task-Type": t } : {};
     })(),
     message: params.get("message") ?? "Summarize our Q3 incident report in three bullets.",
+    wantsTools: params.get("tools") === "1",
     n: 0,
   });
   const traced = tracedProbe != null;
@@ -105,7 +108,10 @@ export default function Canvas() {
     [tracedProbe, config],
   );
 
-  const probe: Probe = { model, taskType, message, wantsTools, headers: taskType ? { "X-Task-Type": taskType } : {} };
+  const currentProbe: Probe = { model, taskType, message, wantsTools, headers: taskType ? { "X-Task-Type": taskType } : {} };
+  const probe: Probe = tracedProbe ? { ...tracedProbe, taskType: tracedProbe.headers["X-Task-Type"] ?? "" } : currentProbe;
+  const changedSinceTrace = tracedProbe && (tracedProbe.model !== model || tracedProbe.message !== message
+    || tracedProbe.wantsTools !== wantsTools || (tracedProbe.headers["X-Task-Type"] ?? "") !== taskType);
   const verdicts = assembleVerdicts({
     probe,
     sim,
@@ -118,7 +124,7 @@ export default function Canvas() {
   });
 
   function trace() {
-    setTracedProbe((prev) => ({ model, headers: probe.headers, message, n: (prev?.n ?? -1) + 1 }));
+    setTracedProbe((prev) => ({ model, headers: currentProbe.headers, message, wantsTools, n: (prev?.n ?? -1) + 1 }));
   }
 
   /* first run: keys_count rows may be null (unknown) - only claim a sum built from real numbers */
@@ -138,6 +144,7 @@ export default function Canvas() {
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Canvas</h1>
         <span className="font-data text-[12px] text-ink-faint">the request's journey, end to end</span>
+        <Button asChild variant="outline" size="sm" className="ml-auto"><Link to="/control/studio"><SlidersHorizontal aria-hidden />Configuration studio</Link></Button>
       </div>
       <p className="mb-4 max-w-[72ch] text-[13.5px] leading-relaxed text-ink-soft">
         Every request travels these nine stages in this order. Each stage is a module you can
@@ -146,22 +153,28 @@ export default function Canvas() {
       </p>
 
       {showFirstRun && <FirstRun steps={steps} />}
+      {configQ.isError && <QueryProblem title="Could not fetch configuration for the trace" stale={!!config} onRetry={() => void configQ.refetch()} />}
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+        <span className="mr-1 text-ink-faint">Start with an example</span>
+        <Button variant="outline" size="sm" onClick={() => { setModel(groups[0]?.name ?? ""); setTaskType("summarize"); setWantsTools(false); setMessage("Summarize our incident report in three bullets."); }}>Summarization</Button>
+        <Button variant="outline" size="sm" onClick={() => { setModel(groups[0]?.name ?? ""); setTaskType("code"); setWantsTools(true); setMessage("Find the failing deployment using the available tools."); }}>Tool-using request</Button>
+      </div>
 
       {/* ── the probe ── */}
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-(--radius-control) border border-hairline bg-surface px-3 py-2.5">
         <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-faint">Probe</span>
-        <input list="canvas-models" data-testid="probe-model" value={model}
+        <input list="canvas-models" aria-label="Model or routing group" data-testid="probe-model" value={model}
           onChange={(e) => setModel(e.target.value)} placeholder="model or group name"
           className="w-44 rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40" />
         <datalist id="canvas-models">
           {groups.map((g) => <option key={g.name} value={g.name}>group</option>)}
           {(modelsQ.data ?? []).map((m) => <option key={m.id} value={m.model_id} />)}
         </datalist>
-        <select data-testid="probe-tasktype" value={taskType} onChange={(e) => setTaskType(e.target.value)}
+        <select aria-label="Task type" data-testid="probe-tasktype" value={taskType} onChange={(e) => setTaskType(e.target.value)}
           className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
           {TASK_TYPES.map((t) => <option key={t} value={t}>{t === "" ? "no task type" : `X-Task-Type: ${t}`}</option>)}
         </select>
-        <input data-testid="probe-message" value={message} onChange={(e) => setMessage(e.target.value)}
+        <input aria-label="Trace message" data-testid="probe-message" value={message} onChange={(e) => setMessage(e.target.value)}
           placeholder="the message the guardrails will see"
           className="min-w-56 flex-1 rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40" />
         <label className="flex items-center gap-1.5 text-[12px] text-ink-soft">
@@ -170,29 +183,30 @@ export default function Canvas() {
             className="size-3.5 accent-[var(--color-primary)]" />
           asks for tools
         </label>
-        <button type="button" data-testid="probe-trace" onClick={trace} disabled={!config}
+        <button type="button" data-testid="probe-trace" onClick={trace} disabled={!config || configQ.isError || dryRunQ.isFetching}
           className="inline-flex items-center gap-1.5 rounded-(--radius-control) bg-primary px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40">
           <Play aria-hidden className="size-3.5" /> Trace
         </button>
         <span className="text-[11px] text-ink-faint">traces configuration - sends nothing*</span>
       </div>
+      {changedSinceTrace && <p role="status" className="mb-3 rounded-lg border border-warn/20 bg-warn/5 px-3 py-2 text-xs text-warn">Inputs changed. The results below belong to your last trace; trace again to update them.</p>}
 
       {/* ── the pipeline ── */}
-      <div className="overflow-x-auto pb-1">
-        <div className={cn("flex min-w-[1080px] items-stretch", traced && "traced")} data-testid="pipeline">
+      <div className="pb-1">
+        <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-3", traced && "traced")} data-testid="pipeline">
           {STAGES.map((s, i) => {
             const v = verdicts[s.id];
             return (
               <div key={s.id} className="relative flex-1">
-                {i > 0 && <div aria-hidden className="absolute -left-[7px] top-9 h-px w-[14px] bg-hairline" />}
                 <button type="button" data-testid={`stage-${s.id}`}
                   onClick={() => setSelected(selected === s.id ? null : s.id)}
                   aria-expanded={selected === s.id}
                   className={cn(
-                    "relative z-[1] mr-[14px] block h-full w-[calc(100%-14px)] rounded-(--radius-control) border bg-ground px-2.5 py-2 text-left transition-colors last:mr-0",
+                    "relative block h-full min-h-28 w-full rounded-xl border bg-ground p-4 text-left transition-colors",
                     selected === s.id ? "border-primary/50 bg-primary-wash" : "border-hairline hover:bg-surface",
                   )}>
-                  <div className="text-[12px] font-semibold tracking-tight text-ink">{s.name}</div>
+                  <div className="mb-2 flex items-center justify-between gap-2"><span className="font-data text-[10px] text-ink-faint">STAGE {String(i + 1).padStart(2, "0")}</span>{i < STAGES.length - 1 && <ArrowRight aria-hidden className="size-3 text-ink-faint" />}</div>
+                  <div className="text-sm font-semibold tracking-tight text-ink">{s.name}</div>
                   <div className="mt-0.5 min-h-[16px] font-data text-[10.5px] leading-snug text-ink-faint">
                     <Vital id={s.id} config={config}
                       providers={providersQ.data ?? null} models={modelsQ.data ?? null}

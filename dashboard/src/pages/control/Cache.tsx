@@ -1,5 +1,8 @@
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { control, type CacheProbeResponse } from "@/lib/control";
 import { ApiError } from "@/lib/api";
@@ -34,10 +37,10 @@ export default function ControlCache() {
       <header>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Cache</h1>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
-          Two tiers: L1 answers the exact same question from process memory in microseconds;
-          L2 answers paraphrases by cosine similarity over embeddings. Same question twice
-          never pays twice.
+          L1 reuses exact matches in process memory. L2 can reuse semantically similar prompts
+          when the threshold, verifier and request contract allow it.
         </p>
+        <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=cache">Explore the cache sandbox<ArrowRight aria-hidden /></Link></Button>
       </header>
 
       <ReadingGuide summary="Why a chat workload's hit rate looks low, and why that is the cache working">

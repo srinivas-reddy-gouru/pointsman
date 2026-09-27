@@ -84,11 +84,11 @@ export const CONTROL_EFFECTIVE = {
   cache: [
     entry("pointsman.cache.enabled", true, "boot", "the two-tier cache's master switch", "default"),
     entry("pointsman.cache.l1.max-size", 10000, "boot", "L1 entries held in process", "default"),
-    entry("pointsman.cache.l1.ttl-seconds", 300, "boot", "L1 entry lifetime", "default"),
+    entry("pointsman.cache.l1.ttl-minutes", 15, "boot", "L1 entry lifetime", "default"),
     entry("pointsman.cache.modalities.text.threshold", 0.92, "live",
       "L2 cosine match floor - tunable at runtime via the operator's actuator flow"),
-    entry("pointsman.cache.l2.ttl-seconds", 3600, "boot", "L2 vector entry lifetime", "default"),
-    entry("pointsman.cache.model-ttl-hours", 24, "boot", "per-model cache lifetime cap", "default"),
+    entry("pointsman.cache.l2.ttl-hours", 1, "boot", "L2 vector entry lifetime", "yaml"),
+    entry("pointsman.cache.model-ttl-hours", {}, "boot", "per-model cache lifetime overrides", "default"),
   ],
 };
 

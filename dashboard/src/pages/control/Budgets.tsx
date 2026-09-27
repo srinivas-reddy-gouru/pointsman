@@ -8,6 +8,7 @@ import { ConfigCard } from "@/components/control/ConfigEntry";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { Button } from "@/components/ui/button";
+import { ArrowRight } from "lucide-react";
 
 /**
  * Control › Budgets & limits — three layers, honestly separated (P5a):
@@ -35,6 +36,7 @@ export default function ControlBudgets() {
           (on <Link to="/connect/keys" className="font-medium text-primary-deep hover:underline">API keys</Link>).
           A request must clear all three.
         </p>
+        <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=budgets">Try a spending scenario<ArrowRight aria-hidden /></Link></Button>
       </header>
 
       <ConfigCard title="Organization limits - the editable layer">
@@ -80,4 +82,3 @@ function cap(v: number | null) {
 function uncapped() {
   return <span className="text-ink-faint">uncapped</span>;
 }
-

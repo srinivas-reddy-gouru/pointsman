@@ -1,0 +1,195 @@
+# Configuration studio and dashboard experience
+
+This change makes configuration easier to understand and explore while preserving the
+existing gateway and policy APIs. It is isolated on `feat/configuration-studio`, based on
+qualification commit `99ec5482`. It does not change or restart the qualification deployment.
+
+## Product direction
+
+Combine a calm operator console with interactive explanations where an action has a useful
+observable consequence. Dense tables remain quiet and readable. Configuration has an
+outcome-first entry point: routing, guardrails, budgets and cache. Motion marks selection
+and state changes; it does not decorate telemetry or imply activity.
+
+The intended journey is:
+
+1. **Explore:** read the effective value, provenance, purpose and application mode.
+2. **Try:** use a local draft, routing rehearsal, budget example or explicit cache probe.
+3. **Review:** compare baseline and proposed values; resolve invalid or stale drafts.
+4. **Export or save:** use a reviewed partial YAML file for deployment settings, or the
+   existing authorized editor for supported live policy changes.
+5. **Verify:** fetch effective settings again and inspect actual behavior after application.
+
+## What is implemented
+
+### Shared console, every registered page
+
+- Consistent navigation, headings, working surfaces, table treatment and loading states.
+- Cmd/Ctrl+K search by page name, purpose or task. Results use existing role visibility.
+- A page guide with purpose, three next actions, limitations and relevant links.
+- Existing mobile navigation, keyboard focus, dialogs and reduced-motion behavior retained.
+- Global mock banner remains explicit; production bundles exclude the mock middleware.
+
+These are shared improvements across the console. The detailed interactive redesign centers
+on configuration and Canvas; this change does not replace every existing specialized editor
+or analytics visualization.
+
+### Configuration studio: `/control/studio`
+
+Administrator-facing view of the existing `/admin/control/effective` response. Every reported
+setting can be searched across the four areas and filtered by application mode. Details show
+its technical key, description, fetched value and source, including environment overrides.
+
+A reviewed allowlist supports boolean and numeric drafts for cache enablement, minimum prompt
+length, exact-cache entry ceiling/lifetime, semantic lifetime/threshold, refresh-on-hit,
+fallback attempt cap/tier-up, smart routing and the guardrail chain. Other values remain
+inspect-only with links to dedicated tools. Derived counts and structured projections are
+never treated as writable configuration just because their JSON shape is simple.
+
+Drafts are held only in the Studio page's memory. Switching areas and refreshing values keeps
+them; leaving the page clears them. The page tells the operator to export before leaving and
+registers a browser unload warning while drafts exist. No browser storage contains drafts,
+credentials or prompts. Persistent multi-page drafts are not implemented.
+
+Review includes baseline/proposal, application mode and environment precedence warnings.
+Export is blocked for empty, invalid, missing or changed-baseline settings, and after a failed
+configuration refresh. Failed refresh retains the user's draft. Export creates a **partial**
+YAML property map, with explicit NOT APPLIED and deployment-validation comments; it does not
+replace an entire application configuration or call a mutation endpoint.
+
+Client validation covers reviewed type/range limits, including Java integer bounds. Server
+startup validation, cross-property rules and operator deployment checks remain authoritative.
+The UI cannot prevent a remote configuration change after its latest fetch. There is no
+atomic compare-and-apply or server-side draft validation API in this change.
+
+### Cache experiment
+
+Two labeled prompts are sent only on **Measure this pair**, through the existing API client
+and `/admin/cache/probe` implementation. The UI warns that a configured hosted embedder may
+receive the text. The probe does not write cache entries. It is not auto-run on page load or
+window focus.
+
+A keyboard-operable native slider compares the measured similarity to a local trial threshold.
+This is a score comparison, not a promised cache hit: verifier results and the complete cache
+contract still matter. Edited prompts make the previous measurement explicitly stale. Probe
+failures and unmeasured similarity remain visible. Adding a threshold creates a draft only.
+In mock preview the score is fixture output, identified by the global sample-data banner.
+
+### Budget planning sandbox
+
+Example cap, spend and daily-rate fields update remaining funds, the used percentage and a
+simple days estimate. The page explicitly identifies these as example inputs. It excludes
+pending reservations, price changes and budget resets. Blank, negative and nonfinite values
+are invalid. A link takes the operator to the existing real budget editor.
+
+### Canvas and configuration pages
+
+Canvas uses nine ordered, responsive cards rather than a cramped horizontal strip. Example
+requests help start a trace. All editable probe fields have accessible labels. Results retain
+the traced input snapshot, including the tools requirement, and changed inputs prompt a new
+trace. Configuration-read errors are visible and prevent starting a new trace.
+
+Routing, Cache and Budgets link directly to the relevant studio area. Existing read-only
+configuration rows gain readable titles while retaining technical keys and mutability badges.
+Existing live guardrail and budget editors retain their server semantics.
+
+## Page coverage and intent
+
+| Page | Main operator question addressed by its guide |
+| --- | --- |
+| Providers | What can this gateway call, and what does enabled prove? |
+| Models | Are capabilities, prices and token metadata correct? |
+| Model catalog | What can my caller request? |
+| Playground | What happened on an actual provider request? |
+| API keys | Does this application have the intended scope and limits? |
+| Import | What registry changes will this import make? |
+| Configuration studio | What is running, and what would I change? |
+| Canvas | Where does a request go through the gateway? |
+| Routing | How are selection and fallback determined? |
+| Guardrails | Which rule runs at which stage and scope? |
+| Budgets & limits | Which ceiling actually applies? |
+| Cache | Why might an answer be reused? |
+| Data retention | What data remains, and for how long? |
+| Overview | Is the operating picture fresh and complete? |
+| Analytics | What explains workload and cost distribution? |
+| Budget usage | Which ownership scope is near its ceiling? |
+| Requests | What evidence explains an individual request? |
+| Learning | How do selected and served models differ? |
+| Belief state | What evidence supports a learner estimate? |
+| Convergence | How is routing changing over comparable windows? |
+| Guardrail health | Are guardrails degraded or failing? |
+| Organizations and hierarchy drill | How are access and limits inherited? |
+| Scope tree | How far will a parent policy change reach? |
+| Onboard people | What access does this teammate need? |
+| Organization setup | What order brings an organization online safely? |
+
+Guidance links are role-filtered. Server authorization remains the boundary; sidebar hiding
+is not a permission mechanism.
+
+## Research and design decisions
+
+- [Carbon form guidance](https://carbondesignsystem.com/components/form/usage/) informs
+  visible labels, helper text and actionable validation beside the field.
+- [Carbon slider guidance](https://carbondesignsystem.com/components/slider/usage/) informs
+  the use of a slider for exploring a numeric range; the exact numeric setting remains
+  editable and reviewable separately.
+- [W3C slider pattern](https://www.w3.org/WAI/ARIA/apg/patterns/slider/) and
+  [ARIA practices](https://www.w3.org/WAI/ARIA/apg/practices/) support native semantics,
+  named controls and keyboard operation. We use an HTML range input instead of implementing
+  a custom drag-only interaction.
+- [Cloudflare's AI dashboard onboarding update](https://developers.cloudflare.com/changelog/post/2026-02-19-ai-dashboard-experience-improvements/)
+  is a reference for making the next useful action apparent. The Pointsman application here
+  is task search, page guidance and direct paths from explanation to tools.
+- [Portkey's load-balancing documentation](https://docs1.portkey.ai/docs/product/ai-gateway/load-balancing)
+  is a routing-product reference. Pointsman's rehearsal continues to expose its own actual
+  routing model; no competitor behavior is presented as implemented functionality.
+
+These are design references, not evidence that the UI outperforms another gateway. A useful
+subsequent usability study would give new operators three tasks: explain a fallback, prepare
+a cache-threshold change, and find the effective budget for a key. Observe completion time,
+wrong turns and whether they can correctly state when a change becomes active.
+
+## Validation and release boundary
+
+Run from `dashboard/`:
+
+```bash
+npm run type-check
+npm run lint
+npm test -- --maxWorkers=2
+npm run build
+npm run dev:mock -- --host 127.0.0.1 --port 5182 --strictPort
+```
+
+Automated checks cover draft types/ranges, typed YAML, refused projections, baseline conflicts,
+failed refresh retention and export blocking, explicit reset, cross-area search, page-guide
+coverage, role-filtered keyboard search, and trace snapshot consistency. Existing editor,
+authorization presentation, API, cache-probe and rendering tests remain in the full suite.
+
+Browser review covers desktop/narrow layout, native keyboard slider operation, demo cache
+measurement and review-dialog content. This local preview uses synthetic fixtures; it does
+not qualify live gateway permissions, persistence, providers or performance.
+
+Before merging into a release, review this branch against the then-current main, serve its
+production assets on a disposable gateway, and smoke-test administrator and non-administrator
+sessions with real read APIs and one explicit cache probe. Confirm environment-overridden
+configuration remains correctly labeled. Do not rebuild or restart the running qualification
+candidate to preview this UI. No remote load or soak run is part of this dashboard change.
+
+
+### Local verification record
+
+- Full dashboard suite: **693 passed across 63 files**, including 20 new tests.
+- TypeScript, ESLint and production build: passed.
+- Mock browser smoke: all 24 administrator navigation destinations rendered their expected
+  main heading at 390 CSS pixels without document-level horizontal overflow. Tenant-only
+  retention is covered by the automated suite, not that administrator browser traversal.
+- Desktop studio and phone cache/Canvas layouts visually inspected; cache measurement,
+  keyboard threshold adjustment, draft review and the zero-daily-spend example exercised.
+- After final copy/link refinements, focused studio/Canvas/charset checks rerun.
+- Build warnings remain: the existing eagerly bundled app exceeds Vite's 500 kB chunk
+  advisory, and the existing Vite config needs migration for a future native config loader.
+  They do not fail the current build. This work adds no dependency or lockfile change.
+
+No gateway estate, load test, provider call or remote deployment was started for this work.
+The running qualification candidate and its results are outside this verification record.
