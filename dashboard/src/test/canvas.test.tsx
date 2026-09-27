@@ -116,6 +116,19 @@ beforeEach(() => {
 });
 
 describe("the pipeline", () => {
+  it("pauses the conceptual signals without tracing or sending the message", async () => {
+    renderPage();
+    await screen.findByTestId("pipeline");
+    const map = screen.getByRole("region", { name: "Request journey" });
+    expect(map).toHaveTextContent("not live traffic");
+    await userEvent.click(screen.getByRole("button", { name: "Pause signal animation" }));
+    expect(map).toHaveAttribute("data-motion", "false");
+    expect(dryRunMock).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId("stage-route"));
+    expect(screen.getByTestId("stage-panel")).toHaveTextContent("Open Routing");
+    expect(dryRunMock).not.toHaveBeenCalled();
+  });
+
   it("renders all nine stages in journey order, with live vitals", async () => {
     renderPage();
     const pipeline = await screen.findByTestId("pipeline");
@@ -129,9 +142,9 @@ describe("the pipeline", () => {
     expect(await within(pipeline).findByText("v412")).toBeInTheDocument();
   });
 
-  it("says it traces configuration and sends nothing, and names the one exception", async () => {
+  it("names the gateway policy dry run and promises only that no provider call is made", async () => {
     renderPage();
-    expect(await screen.findByText(/traces configuration - sends nothing/)).toBeInTheDocument();
+    expect(await screen.findByText(/No provider call.*includes a gateway policy dry run/)).toBeInTheDocument();
     expect(screen.getByText(/the server's\s+own dry run/)).toBeInTheDocument();
   });
 

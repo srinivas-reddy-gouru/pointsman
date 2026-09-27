@@ -283,3 +283,48 @@ No live qualification gateway was contacted. Preview remains sample data.
 
 The separate development-instance/release smoke described above remains necessary before
 shipping these assets. Do not replace or restart the candidate in an active soak to preview it.
+
+## Follow-up: explain, explore and trace
+
+Three workspaces now have explicit, different purposes:
+
+| Workspace | User question | Interaction | Boundary |
+| --- | --- | --- | --- |
+| Configuration Studio | What does this setting do, and what would I change? | Read the baseline, explore selected local drafts, review/export a difference. | No deployment or live configuration write. |
+| Request Canvas | Where in the gateway does this concern belong? | Follow the conceptual journey, inspect a stage, describe and trace a sample request. | Trace sends the message to the gateway guardrail dry run; it does not call a provider. Unknown runtime facts stay unknown. |
+| Routing | Why would this request take this model-selection path? | Change a model/group and headers, inspect the simulated decision path, use the existing rehearsal tools. | The diagram uses configuration simulation, not a recorded provider execution. |
+
+For example, investigate unexpected reuse by inspecting Cache in Canvas, opening Cache's
+settings, then trying a reviewed threshold draft in Studio. To understand a group's model
+selection, use Routing and inspect its conditions and strategy. Providers/Models remain the
+registry; Requests and Analytics remain observation pages. These workspaces link that work
+together rather than creating competing editors.
+
+### Design changes
+
+- Shared task navigation across all three pages explains their roles before any interaction.
+- Studio replaces its decorative request illustration with a session panel showing actual
+  setting and local-draft counts, plus the path from inspection to review and deployment.
+- Canvas connects the nine existing stage cards, adds explanatory icons/questions, and opens
+  a side inspector. Desktop and phone preserve the same logical/keyboard stage order.
+- Routing leads with its interactive decision map, keeps the existing simulated topology,
+  and adds moving strokes only on the computed highlighted path. Reset layout restores
+  dragged nodes. All existing plain-text step explanations remain available.
+- Both diagrams have pause controls and suppress signal motion for reduced-motion users.
+  Labels distinguish conceptual flow and simulation from real traffic. The animations add
+  no polling, timers, provider calls or configuration writes.
+
+Verification is local to this dashboard worktree. No qualification host or gateway was
+contacted, restarted or changed; the browser uses explicitly labeled sample data.
+
+Validation for this follow-up: **712 dashboard tests passed across 64 files**, TypeScript,
+ESLint and production build passed. Added regressions cover signals only on the computed
+routing path, pause controls without sending a dry run, workspace identities, and session
+counts reflecting real local drafts. After the final inspector snapshot/empty-state copy,
+Canvas and rendered-charset checks and the production build were rerun. Existing Vite
+chunk-size and future config-loader advisories remain.
+
+Mock browser checks covered desktop layout, stage inspector opening/closing on desktop and
+phone, and all three workspaces at 325 CSS pixels without main/document overflow. Computed
+styles confirmed signal animation on selected routing cables and hidden moving strokes after
+pause. Reduced-motion suppression was reviewed in CSS; no full accessibility audit is claimed.

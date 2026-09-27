@@ -262,6 +262,21 @@ describe("the four pages", () => {
     expect(labels).toContain("Individual models");
   });
 
+  it("Routing: animated signals follow only the simulated path and can be paused", async () => {
+    flow();
+    const graph = await screen.findByTestId("route-flow");
+    expect(graph).toHaveTextContent("highlighted path is simulated");
+    expect(graph.querySelectorAll('[data-on="false"] .route-signal')).toHaveLength(0);
+    expect(graph.querySelectorAll('[data-on="true"] .route-signal').length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: "Pause signal animation" }));
+    expect(graph).toHaveAttribute("data-motion", "false");
+    await userEvent.click(screen.getByRole("button", { name: "Play signal animation" }));
+    expect(graph).toHaveAttribute("data-motion", "true");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "a-model-nobody-registered");
+    expect(graph.querySelector('[data-cable="ask>answer"]')).not.toBeInTheDocument();
+    expect(graph.querySelectorAll('[data-on="false"] .route-signal')).toHaveLength(0);
+  });
+
   it("Routing: the flow is a diagram, and hovering a step explains that step", async () => {
     // The diagram IS the trace, not a picture beside it - so hovering step 2 must describe what
     // happened to THIS request at step 2, not a generic caption.

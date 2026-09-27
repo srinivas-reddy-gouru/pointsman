@@ -1,3 +1,4 @@
+import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
@@ -61,7 +62,8 @@ export default function ControlRouting() {
   const entries = q.data.routing;
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-5">
+    <div className="mx-auto max-w-[1380px] space-y-5">
+      <ControlWorkspaces active="routing" />
       <header>
         <PageTitle page="routing" className="text-2xl font-semibold tracking-tight text-ink">Routing</PageTitle>
         <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">{WHAT_IS_ROUTING.lead}</p>
@@ -104,8 +106,8 @@ function TabButton({ active, onClick, id, children }: {
 function FlowTab({ entries }: { entries: ConfigEntry[] }) {
   return (
     <div className="space-y-5">
-      <Primer />
       <Walkthrough entries={entries} />
+      <Primer />
 
       <div>
         <h2 className="text-[15px] font-semibold text-ink">The four stages, one by one</h2>
@@ -199,14 +201,14 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
 
   return (
     <section data-testid="routing-walkthrough"
-      className="overflow-hidden rounded-(--radius-card) border border-hairline bg-ground shadow-(--shadow-card)">
+      className="routing-lab overflow-hidden rounded-(--radius-card) border border-hairline bg-ground shadow-(--shadow-card)">
       <header className="border-b border-hairline px-4 py-3.5">
         <h2 className="flex items-center gap-2 text-[15px] font-semibold text-ink">
           <Play aria-hidden className="size-4 text-primary-deep" />
           Try it: build a request and see where it goes
         </h2>
         <p className="mt-1 max-w-[70ch] text-[12.5px] leading-relaxed text-ink-soft">
-          Ask for a group or a single model, switch on a header, then hover any box to see what
+          Ask for a group or a single model, switch on a header, then select any node to see what
           happens there. The route your request takes is drawn on the chart.{" "}
           <b className="font-medium text-ink">Nothing is sent</b> - this reads the settings on this
           page and explains them. No request reaches a provider and nothing is charged.

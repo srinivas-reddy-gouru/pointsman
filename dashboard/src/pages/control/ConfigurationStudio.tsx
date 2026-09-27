@@ -1,3 +1,4 @@
+import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -58,19 +59,25 @@ function Studio({ config, fetchedAt, fetching, verified, refresh }: { config: Ef
   function remove(key: string) { setDrafts((old) => { const next = { ...old }; delete next[key]; return next; }); }
 
   return <div className="studio-page space-y-7">
+    <ControlWorkspaces active="studio" />
     <header className="studio-hero">
-      <div className="relative z-10 max-w-2xl">
+      <div className="studio-intro-copy relative z-10">
         <div className="studio-eyebrow"><span className="flex size-6 items-center justify-center rounded-lg bg-primary/10"><SlidersHorizontal className="size-3.5" aria-hidden /></span> CONFIGURE WITH CONFIDENCE</div>
         <h1 className="mt-4 text-3xl font-semibold tracking-[-0.045em] text-ink sm:text-[38px]">Your gateway. <span className="text-ink-soft">Less guesswork.</span></h1>
-        <p className="mt-3 max-w-xl text-sm leading-6 text-ink-soft">Explore what is running, try a different value, and see exactly what would change. Start with the outcome you want.</p>
+        <p className="mt-3 max-w-xl text-sm leading-6 text-ink-soft">Your configuration workbench. Understand the current values, explore a local draft, then review a deployable difference. Nothing is applied from this page.</p>
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <Button asChild><Link to="/control/canvas"><FlaskConical aria-hidden />Trace a request<ArrowUpRight aria-hidden /></Link></Button>
           <span className="text-xs text-ink-soft">Drafts are local | gateway settings stay unchanged</span>
         </div>
       </div>
-      <div className="studio-hero-map hidden lg:flex" aria-hidden>
-        <span className="studio-map-node">Request</span><i /><span className="studio-map-hub"><SlidersHorizontal className="size-5" /><small>Your policy</small></span><i /><div className="space-y-3"><span className="studio-map-node">Right model</span><span className="studio-map-node">Clear limits</span><span className="studio-map-node">Useful evidence</span></div>
-      </div>
+      <aside className="studio-session" aria-label="Configuration draft workflow">
+        <div className="studio-session-heading"><span className="studio-eyebrow">YOUR WORK SESSION</span><span className="studio-local-badge">Local only</span></div>
+        <ol>
+          <li><span className="session-step">01</span><div><strong>Understand the baseline</strong><p>{all.length} reported settings | {verified ? "Latest fetch succeeded" : "Fetch needs attention"}</p></div></li>
+          <li><span className="session-step">02</span><div><strong>Try a different value</strong><p>{rows.length} draft change{rows.length === 1 ? "" : "s"} | gateway unchanged</p></div></li>
+          <li><span className="session-step">03</span><div><strong>Review, then deploy</strong><p>Export a partial configuration. Apply it using the setting's activation method.</p></div></li>
+        </ol>
+      </aside>
     </header>
 
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label="Configuration areas">

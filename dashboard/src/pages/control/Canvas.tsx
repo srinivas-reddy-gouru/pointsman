@@ -1,8 +1,11 @@
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { SignalMotion } from "@/components/control/SignalMotion";
+import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Check, Play, SlidersHorizontal } from "lucide-react";
+import { ArrowRight, Check, Play, SlidersHorizontal, Fingerprint, KeyRound, Boxes, Gauge, ShieldCheck, DatabaseZap, Route, PlugZap, BrainCircuit } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { cn } from "@/lib/utils";
@@ -21,13 +24,12 @@ import LadderWhatIf from "@/pages/control/LadderWhatIf";
 /**
  * Control > Canvas - the configuration revamp's centerpiece (Phase 1).
  *
- * <p>Control's home stops being a menu and becomes the pipeline itself: the nine stages every
- * request travels, each carrying a live vital, each opening its module's story and a link to its
- * editor. On top sits the standing probe - describe a request and trace it, and every stage
+ * <p>A conceptual map of nine gateway concerns. Refusals and cache hits can exit early;
+ * stage order is illustrated, not measured. Each node opens an inspector with the module's
+ * explanation and a link to its settings. On top sits the standing probe - describe a request and trace it, and every stage
  * answers with what current configuration says it would do.
  *
- * <p><b>It traces configuration and sends nothing</b> - with one deliberate exception: the
- * guardrail stage's answer comes from {@code POST /admin/guardrails/dry-run}, the server's own
+ * <p><b>No provider call is made.</b> The guardrail stage sends the trace message to {@code POST /admin/guardrails/dry-run}, the server's own
  * side-effect-free walk of the real chain. Everything else is derived client-side under routeSim's
  * discipline: what cannot be checked honestly says so, and no stage ever shows an invented green.
  *
@@ -36,6 +38,9 @@ import LadderWhatIf from "@/pages/control/LadderWhatIf";
  * ports, drag. A pipeline is linear; numbered cards keep the order legible across viewport sizes. The stage
  * nodes keep RouteFlow's visual vocabulary so the two read as one family.
  */
+
+const STAGE_ICONS = [Fingerprint, KeyRound, Boxes, Gauge, ShieldCheck, DatabaseZap, Route, PlugZap, BrainCircuit];
+const STAGE_HINTS = ["Who is calling?", "What can they access?", "Can the model handle it?", "Is there room to proceed?", "Does the policy allow it?", "Can an answer be reused?", "Which model should serve?", "Where is the call sent?", "What can the router learn?"];
 
 const TASK_TYPES = ["", "code", "summarize", "extract", "chat", "reasoning"];
 
@@ -47,6 +52,7 @@ const CHIP: Record<StageVerdict["status"], string> = {
 };
 
 export default function Canvas() {
+  const [motion, setMotion] = useState(true);
   const configQ = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
   const providersQ = useQuery({ queryKey: ["providers"], queryFn: providersApi.list });
   const modelsQ = useQuery({ queryKey: ["models"], queryFn: modelsApi.list });
@@ -138,7 +144,8 @@ export default function Canvas() {
   const selectedMeta = STAGES.find((s) => s.id === selected);
 
   return (
-    <div className="mx-auto max-w-[1160px]">
+    <div className="canvas-workspace mx-auto max-w-[1280px]">
+      <ControlWorkspaces active="canvas" />
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
         Control <span aria-hidden>/</span> <span className="font-medium text-ink">Canvas</span>
       </div>
@@ -148,9 +155,9 @@ export default function Canvas() {
         <Button asChild variant="outline" size="sm" className="ml-auto"><Link to="/control/studio"><SlidersHorizontal aria-hidden />Configuration studio</Link></Button>
       </div>
       <p className="mb-4 max-w-[72ch] text-[13.5px] leading-relaxed text-ink-soft">
-        Every request travels these nine stages in this order. Each stage is a module you can
-        configure - click one to see its story and open its editor. To find out what your
-        configuration would do to a request, describe one below and trace it.
+        See the gateway as a connected system. Select a stage to understand its role, or describe a
+        request to inspect what the current configuration can tell you. This is a conceptual
+        journey: refusals and cache hits can exit early; not every request reaches every stage.
       </p>
 
       {showFirstRun && <FirstRun steps={steps} />}
@@ -162,7 +169,7 @@ export default function Canvas() {
       </div>
 
       {/* ── the probe ── */}
-      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-(--radius-control) border border-hairline bg-surface px-3 py-2.5">
+      <div className="canvas-probe mb-4 flex flex-wrap items-center gap-2 rounded-(--radius-control) border border-hairline bg-surface px-3 py-2.5">
         <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-faint">Probe</span>
         <input list="canvas-models" aria-label="Model or routing group" data-testid="probe-model" value={model}
           onChange={(e) => setModel(e.target.value)} placeholder="model or group name"
@@ -188,26 +195,29 @@ export default function Canvas() {
           className="inline-flex items-center gap-1.5 rounded-(--radius-control) bg-primary px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40">
           <Play aria-hidden className="size-3.5" /> Trace
         </button>
-        <span className="text-[11px] text-ink-faint">traces configuration - sends nothing*</span>
+        <span className="text-[11px] text-ink-faint">No provider call | includes a gateway policy dry run*</span>
       </div>
       {changedSinceTrace && <p role="status" className="mb-3 rounded-lg border border-warn/20 bg-warn/5 px-3 py-2 text-xs text-warn">Inputs changed. The results below belong to your last trace; trace again to update them.</p>}
 
       {/* ── the pipeline ── */}
-      <div className="pb-1">
-        <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-3", traced && "traced")} data-testid="pipeline">
+      <section className="journey-map" aria-label="Request journey" data-motion={motion}>
+        <div className="signal-toolbar"><div><h2>Inside the gateway</h2><p>Conceptual map | signals illustrate order, not live traffic</p></div><SignalMotion playing={motion} onChange={setMotion} /></div>
+        <div className={cn("journey-grid", traced && "traced")} data-testid="pipeline">
           {STAGES.map((s, i) => {
             const v = verdicts[s.id];
+            const Icon = STAGE_ICONS[i];
             return (
-              <div key={s.id} className="relative flex-1">
+              <div key={s.id} className={`journey-cell journey-cell-${i + 1}`}>
                 <button type="button" data-testid={`stage-${s.id}`}
                   onClick={() => setSelected(selected === s.id ? null : s.id)}
                   aria-expanded={selected === s.id}
+                  aria-haspopup="dialog"
                   className={cn(
-                    "relative block h-full min-h-28 w-full rounded-xl border bg-ground p-4 text-left transition-colors",
+                    "journey-node relative block h-full w-full rounded-xl border bg-ground p-4 text-left transition-colors",
                     selected === s.id ? "border-primary/50 bg-primary-wash" : "border-hairline hover:bg-surface",
                   )}>
-                  <div className="mb-2 flex items-center justify-between gap-2"><span className="font-data text-[10px] text-ink-faint">STAGE {String(i + 1).padStart(2, "0")}</span>{i < STAGES.length - 1 && <ArrowRight aria-hidden className="size-3 text-ink-faint" />}</div>
-                  <div className="text-sm font-semibold tracking-tight text-ink">{s.name}</div>
+                  <div className="mb-2 flex items-center justify-between gap-2"><span className="font-data text-[10px] text-ink-faint">STAGE {String(i + 1).padStart(2, "0")}</span><span className="text-[10px] text-primary-deep">Inspect</span></div>
+                  <div className="journey-node-title"><span className="journey-node-icon"><Icon aria-hidden size={19} /></span><div><span className="text-sm font-semibold tracking-tight text-ink">{s.name}</span><p>{STAGE_HINTS[i]}</p></div></div>
                   <div className="mt-0.5 min-h-[16px] font-data text-[10.5px] leading-snug text-ink-faint">
                     <Vital id={s.id} config={config}
                       providers={providersQ.data ?? null} models={modelsQ.data ?? null}
@@ -224,23 +234,29 @@ export default function Canvas() {
                     )}
                   </div>
                 </button>
+                {i < STAGES.length - 1 && <svg className="journey-connector" viewBox="0 0 32 10" preserveAspectRatio="none" aria-hidden>
+                  <path d="M0 5 H32" className="signal-base" /><path d="M0 5 H32" className="signal-packet" />
+                  <path d="M25 1 L30 5 L25 9" className="signal-arrow" />
+                </svg>}
               </div>
             );
           })}
         </div>
-      </div>
-      <p className="mt-1 text-[11px] text-ink-faint">
-        * one exception, and it is the honest one: the guardrail verdict comes from the server's
-        own dry run - a walk of the real chain with no side effects - because this page never
-        simulates guardrails client-side.
+        <div className="journey-legend"><span>Select a stage to open its inspector</span><span>Trace results: passed | warning | stopped | unknown</span></div>
+      </section>
+      <p className="mt-3 text-[11px] text-ink-faint">
+        * The guardrail verdict uses the server's own dry run. It sends your trace message to the
+        gateway for policy evaluation, with no provider call. The other stages explain configuration;
+        unknown runtime facts remain unknown.
       </p>
 
       {/* ── the selected stage ── */}
       {selectedMeta && (
-        <section data-testid="stage-panel"
-          className="mt-4 rounded-(--radius-card) border border-hairline bg-ground p-4">
+        <Dialog open onOpenChange={(open) => { if (!open) setSelected(null); }}>
+        <DialogContent data-testid="stage-panel" className="canvas-inspector-drawer">
+          <p className="studio-eyebrow mb-5">STAGE INSPECTOR | CONFIGURATION VIEW</p>
           <header className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-[15px] font-semibold tracking-tight text-ink">{selectedMeta.name}</h2>
+            <DialogTitle>{selectedMeta.name}</DialogTitle>
             {selectedMeta.configPath && (
               <Link to={selectedMeta.configPath}
                 className="inline-flex items-center gap-1 text-[12.5px] font-medium text-primary underline-offset-2 hover:underline">
@@ -248,7 +264,19 @@ export default function Canvas() {
               </Link>
             )}
           </header>
-          <p className="max-w-[78ch] text-[13px] leading-relaxed text-ink-soft">{selectedMeta.story}</p>
+          <DialogDescription className="max-w-[78ch] text-[13px] leading-relaxed text-ink-soft">{selectedMeta.story}</DialogDescription>
+
+          <div className="mt-6 rounded-xl border border-hairline bg-surface p-4">
+            <p className="text-[10px] uppercase tracking-wider text-ink-faint">Configuration snapshot</p>
+            <p className="mt-2 font-data text-sm"><Vital id={selectedMeta.id} config={config}
+              providers={providersQ.data ?? null} models={modelsQ.data ?? null}
+              belief={beliefQ.data ?? null} orgCount={orgsQ.data?.total_items ?? null} /></p>
+          </div>
+          {!traced && <div className="mt-5 rounded-xl border border-dashed border-hairline p-5">
+            <Play aria-hidden className="mb-3 size-5 text-primary-deep" />
+            <h3 className="text-sm font-medium">No request traced yet</h3>
+            <p className="mt-2 text-xs leading-6 text-ink-soft">Close this inspector, describe a request and choose Trace. The configuration explanation and available policy results will appear here. Runtime facts this page cannot verify remain unknown.</p>
+          </div>}
 
           {traced && (
             <div className="mt-3 rounded-(--radius-control) bg-surface px-3.5 py-3">
@@ -312,7 +340,8 @@ export default function Canvas() {
               <LimitGates orgs={orgs} />
             </div>
           )}
-        </section>
+        </DialogContent>
+        </Dialog>
       )}
     </div>
   );

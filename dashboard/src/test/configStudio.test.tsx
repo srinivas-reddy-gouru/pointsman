@@ -55,6 +55,22 @@ function mountStudio() {
 }
 
 describe("configuration studio interaction", () => {
+  it("explains its workspace and updates the local session count from real drafts", async () => {
+    vi.spyOn(control, "effective").mockResolvedValue(config);
+    const client = mountStudio();
+    const input = await screen.findByLabelText(/Try a different value/);
+    const session = screen.getByRole("complementary", { name: "Configuration draft workflow" });
+    expect(session).toHaveTextContent("2 reported settings");
+    expect(session).toHaveTextContent("0 draft changes");
+    const nav = screen.getByRole("navigation", { name: "Choose a control workspace" });
+    expect(within(nav).getAllByRole("link")).toHaveLength(3);
+    expect(within(nav).getByRole("link", { name: /Configuration Studio/ })).toHaveAttribute("aria-current", "page");
+    await userEvent.clear(input); await userEvent.type(input, "0.99");
+    expect(session).toHaveTextContent("1 draft change");
+    expect(session).toHaveTextContent("gateway unchanged");
+    client.clear();
+  });
+
   it("reviews a local draft and retains it when refresh fails, while blocking export", async () => {
     const read = vi.spyOn(control, "effective").mockResolvedValue(config);
     const user = userEvent.setup();

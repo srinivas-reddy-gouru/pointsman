@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { SignalMotion } from "@/components/control/SignalMotion";
+import { useEffect, useId, useRef, useState } from "react";
 import { CircleDashed, Maximize2, Minus, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SimPath, SimStep } from "@/pages/control/routeSim";
@@ -43,6 +44,8 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
   selected: number;
   onSelect: (stage: number) => void;
 }) {
+  const [motion, setMotion] = useState(true);
+  const arrowId = useId();
   const byStage = new Map(steps.map((s) => [s.stage, s]));
   const live = livePath(path);
   const active = byStage.get(selected) ?? null;
@@ -115,7 +118,8 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
   const hidden: NodeId = path.rejected ? "answer" : "rejected";
 
   return (
-    <div data-testid="route-flow">
+    <div data-testid="route-flow" className="routing-graph" data-motion={motion}>
+      <div className="signal-toolbar"><div><h3>Decision map</h3><p>Scenario preview | highlighted path is simulated | no provider calls</p></div><SignalMotion playing={motion} onChange={setMotion} /></div>
       <div
         ref={viewportRef}
         onWheel={onWheel}
@@ -123,7 +127,7 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
           if ((e.target as HTMLElement).closest("[data-node]")) return;
           drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y, moved: false };
         }}
-        className="relative h-[366px] cursor-grab overflow-hidden bg-surface/40 active:cursor-grabbing"
+        className="route-graph-viewport relative h-[430px] cursor-grab overflow-hidden active:cursor-grabbing"
         style={{
           backgroundImage: "radial-gradient(var(--color-hairline) 1px, transparent 1px)",
           backgroundSize: `${22 * view.z}px ${22 * view.z}px`,
@@ -136,7 +140,7 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
           {/* Cables sit under the cards, so a card never hides behind its own wire. */}
           <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1} aria-hidden>
             <defs>
-              <marker id="rf-tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5"
+              <marker id={arrowId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5"
                 orient="auto-start-reverse">
                 <path d="M0,1 L9,5 L0,9" fill="none" stroke="var(--color-primary)" strokeWidth={1.8}
                   strokeLinecap="round" strokeLinejoin="round" />
@@ -155,7 +159,9 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
                     strokeWidth={on ? 2.4 : 1.4}
                     strokeDasharray={c.loop ? "5 5" : undefined}
                     opacity={!on && c.loop ? 0.5 : 1}
-                    markerEnd={on ? "url(#rf-tip)" : undefined} />
+                    markerEnd={on ? `url(#${arrowId})` : undefined} />
+                  {on && <path d={d} className="route-signal" fill="none" stroke="var(--color-primary-deep)"
+                    strokeWidth={3.2} strokeDasharray="5 27" strokeLinecap="round" />}
                 </g>
               );
             })}
@@ -185,6 +191,9 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
             <Minus className="size-3.5" />
           </IconBtn>
           <IconBtn label="Fit to view" onClick={fit}><Maximize2 className="size-3.5" /></IconBtn>
+          <button type="button" className="px-2 text-xs text-ink-soft" onClick={() => {
+            setPos(Object.fromEntries(NODES.map((n) => [n.id, { x: n.x, y: n.y }]))); fit();
+          }}>Reset layout</button>
         </div>
 
         <div className="pointer-events-none absolute bottom-3 left-3 text-[10.5px] text-ink-faint">
@@ -274,7 +283,7 @@ function NodeCard({ node, step, on, selected, onSelect, onDragStart, wasDragged 
         }
       }}
       className={cn(
-        "absolute flex select-none items-start gap-2 rounded-xl border bg-ground px-2.5 py-2.5",
+        "route-node absolute flex select-none items-start gap-2 rounded-xl border bg-ground px-2.5 py-2.5",
         "outline-none transition-[box-shadow,border-color]",
         interactive && "cursor-grab active:cursor-grabbing",
         end ? "border-ok/60 shadow-[0_1px_2px_rgb(20_24_60/0.05),0_8px_20px_-10px_rgb(23_179_137/0.4)]"
