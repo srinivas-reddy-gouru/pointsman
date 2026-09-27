@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -52,7 +53,7 @@ export default function BeliefState() {
         Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Belief state</span>
       </div>
       <div className="mb-2 flex items-baseline gap-2.5 flex-wrap">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Belief state</h1>
+        <PageTitle page="belief" className="text-[23px] font-semibold tracking-tight text-ink">Belief state</PageTitle>
         <span className="font-data text-[12px] text-ink-faint">registry.current() | in-memory</span>
       </div>
       <p className="mb-3 max-w-[68ch] text-[15px] font-medium leading-relaxed text-ink">

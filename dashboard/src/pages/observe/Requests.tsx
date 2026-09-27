@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
 import { useMemo, useRef, useState } from "react";
 import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
@@ -64,7 +65,7 @@ export default function Requests() {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">Requests</h1>
+          <PageTitle page="requests" className="text-2xl font-semibold tracking-tight text-ink">Requests</PageTitle>
           <p className="mt-1 text-sm text-ink-soft">Every request, from the usage ledger - what ran, what it cost, what failed.</p>
         </div>
         {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (

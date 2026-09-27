@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -73,7 +74,7 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
   return (
     <div className="mx-auto max-w-[720px] pb-16">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Your guardrails</h1>
+        <PageTitle page="guardrails" className="text-2xl font-semibold tracking-tight text-ink">Your guardrails</PageTitle>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
           You start from your operator's baseline - the <b className="text-ink">floor</b> - and can
           only make a rule <b className="text-ink">stricter</b>, never looser. A rule the operator{" "}

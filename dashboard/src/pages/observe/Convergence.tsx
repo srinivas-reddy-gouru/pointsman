@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -67,7 +68,7 @@ export default function Convergence() {
         Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Convergence</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Convergence</h1>
+        <PageTitle page="convergence" className="text-[23px] font-semibold tracking-tight text-ink">Convergence</PageTitle>
         <span className="font-data text-[12px] text-ink-faint">GET /admin/ops/convergence</span>
       </div>
       <p className="mb-3 max-w-[68ch] text-[15px] font-medium leading-relaxed text-ink">

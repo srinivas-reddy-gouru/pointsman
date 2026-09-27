@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
 import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
 import { useQuery } from "@tanstack/react-query";
@@ -38,7 +39,7 @@ export default function Overview() {
   return (
     <div>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Overview</h1>
+        <PageTitle page="overview" className="text-2xl font-semibold tracking-tight text-ink">Overview</PageTitle>
         <p className="mt-1 text-sm text-ink-soft">Gateway health across all tenants - the operator's view, from Prometheus.</p>
       </div>
 
@@ -177,7 +178,7 @@ function Stat({ label, value, unit, tone, delay }: {
   label: string; value: string; unit: string; tone?: "danger"; delay: number;
 }) {
   return (
-    <div className="animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)"
+    <div className="metric-panel animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)"
       style={{ animationDelay: `${delay}ms` }}>
       <div className="text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">{label}</div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -190,7 +191,7 @@ function Stat({ label, value, unit, tone, delay }: {
 
 function ChartCard({ title, children, delay }: { title: string; children: React.ReactNode; delay: number }) {
   return (
-    <div className="animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)"
+    <div className="chart-panel animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)"
       style={{ animationDelay: `${delay}ms` }}>
       <div className="mb-2 text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">{title}</div>
       {children}

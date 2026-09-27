@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -29,7 +30,7 @@ export default function ControlBudgets() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Budgets &amp; limits</h1>
+        <PageTitle page="budgets" className="text-2xl font-semibold tracking-tight text-ink">Budgets &amp; limits</PageTitle>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
           Three layers: engine-wide ceilings (gateway config), per-organization limits
           (editable here - they're database truth), and per-key limits

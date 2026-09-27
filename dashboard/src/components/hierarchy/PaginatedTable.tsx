@@ -88,7 +88,7 @@ export function PaginatedTable<T>({
   return (
     <div>
       {/* toolbar */}
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className="collection-toolbar mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         {toolbarStart}
         {searchPlaceholder && <div className="relative max-w-[340px] flex-1">
           <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-[15px] -translate-y-1/2 text-ink-faint" />
@@ -106,7 +106,7 @@ export function PaginatedTable<T>({
       </div>
 
       {/* table card */}
-      <div className="relative overflow-hidden rounded-(--radius-card) border border-hairline">
+      <div className="data-surface relative overflow-hidden rounded-(--radius-card) border border-hairline">
         {isLoading && data && <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 animate-pulse bg-primary/40" />}
         {initialLoading ? (
           <div role="status" className="p-6 text-sm text-ink-soft">Loading {noun}...</div>
@@ -116,7 +116,7 @@ export function PaginatedTable<T>({
             : <div>{empty}</div>
         ) : (
           <div className={cn("overflow-x-auto", isLoading && "opacity-55 transition-opacity")}>
-            <table className="w-full border-collapse text-[13.5px]">
+            <table className="console-table w-full border-collapse text-[13.5px]">
               <thead>
                 <tr className="border-b border-hairline bg-surface text-left">
                   {columns.map((c) => {

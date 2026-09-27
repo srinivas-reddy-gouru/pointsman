@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useId, useMemo, useState } from "react";
 import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
@@ -64,7 +65,7 @@ export default function Analytics() {
     <div>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">Analytics</h1>
+          <PageTitle page="analytics" className="text-2xl font-semibold tracking-tight text-ink">Analytics</PageTitle>
           <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger - no external backend required.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">

@@ -99,7 +99,7 @@ export function ConfigCard({ title, entries, children }: {
   title: string; entries?: Entry[]; children?: React.ReactNode;
 }) {
   return (
-    <section className="rounded-(--radius-card) border border-hairline bg-ground shadow-(--shadow-card)">
+    <section className="config-panel rounded-(--radius-card) border border-hairline bg-ground shadow-(--shadow-card)">
       <h2 className="border-b border-hairline px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
         {title}
       </h2>

@@ -1,7 +1,9 @@
+import { EntityMark, InventorySummary } from "@/components/workspace/InventorySummary";
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { LayoutGrid, List, Plus } from "lucide-react";
 import { AuroraWash } from "@/components/AuroraWash";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -23,6 +25,7 @@ export default function Providers() {
   const list = useQuery({ queryKey: ["providers"], queryFn: providers.list });
   const modelList = useQuery({ queryKey: ["models"], queryFn: models.list });
 
+  const [view, setView] = useState<"cards" | "table">("cards");
   const [mode, setMode] = useState<"list" | "wizard">("list");
   const [editing, setEditing] = useState<Provider | null>(null);
   const [creating, setCreating] = useState(false);
@@ -48,7 +51,7 @@ export default function Providers() {
   });
 
   if (list.isLoading) return <QueryLoading label="Loading providers..." />;
-  if (list.isError) return <div><h1 className="text-2xl font-semibold">Providers</h1>
+  if (list.isError) return <div><PageTitle page="providers" className="text-2xl font-semibold">Providers</PageTitle>
     <QueryProblem title="Could not load providers" onRetry={() => void list.refetch()} /></div>;
 
   const rows = list.data ?? [];
@@ -89,7 +92,61 @@ export default function Providers() {
     <div>
       <PageHeader onAdd={() => setCreating(true)} addLabel="Add provider" />
 
-      <RegistryTable className="mt-6" head={
+      <InventorySummary items={[
+        { label: "Registered providers", value: rows.length, note: "Your upstream inventory" },
+        { label: "Enabled for routing", value: rows.filter(p => p.enabled).length, note: "Configured state, not a health verdict" },
+        { label: "Previously probed", value: rows.filter(p => p.probe_status != null).length, note: "Inspect the recorded result below" },
+      ]} />
+      <div className="collection-toolbar mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div><h2 className="text-sm font-semibold">Provider library</h2><p className="mt-1 text-xs text-ink-faint">Endpoints, credentials and connection checks</p></div>
+        <div className="view-switch" aria-label="Provider layout">
+          <Button variant="ghost" size="sm" aria-pressed={view === "cards"} onClick={() => setView("cards")}><LayoutGrid aria-hidden />Cards</Button>
+          <Button variant="ghost" size="sm" aria-pressed={view === "table"} onClick={() => setView("table")}><List aria-hidden />Table</Button>
+        </div>
+      </div>
+      {view === "cards" ? (
+        <div className="provider-grid mt-4">
+          {rows.map(p => (
+            <article className="provider-card" key={p.id}>
+              <div className="flex items-start justify-between gap-3">
+                <EntityMark name={p.name} />
+                <Switch checked={p.enabled} aria-label={`${p.name} enabled`}
+                  disabled={toggle.isPending} onCheckedChange={() => toggle.mutate(p)} />
+              </div>
+              <button className="provider-name mt-5 text-left text-lg font-semibold tracking-tight hover:text-primary-deep"
+                onClick={() => setEditing(p)}>{p.name}</button>
+              <p className="mt-1 break-all font-data text-[11px] text-ink-faint">
+                {p.base_url ?? "Adapter-managed endpoint"}
+              </p>
+              <div className="provider-facts">
+                <div><span>Adapter</span><strong>{p.adapter_type}</strong></div>
+                <div><span>Registered models</span>
+                  <strong>{modelList.isError || !modelList.data ? "Unavailable" : modelCount(p.name)}</strong>
+                </div>
+              </div>
+              <div className="provider-status flex flex-wrap gap-2">
+                <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} />
+                <ProbeChip status={p.probe_status} probedAt={p.probe_at} />
+              </div>
+              <div className="provider-actions">
+                <Button variant="outline" size="sm"
+                  disabled={probe.isPending && probe.variables?.id === p.id} onClick={() => probe.mutate(p)}>
+                  {probe.isPending && probe.variables?.id === p.id ? "Testing..." : "Test"}
+                </Button>
+                <Button variant="ghost" size="sm" aria-label={`Configure ${p.name}`}
+                  onClick={() => setEditing(p)}>Configure</Button>
+                {p.adapter_type === "openai_compatible" ? (
+                  <Button variant="ghost" size="sm" className="ml-auto text-danger"
+                    onClick={() => setDeleting(p)}>Delete</Button>
+                ) : (
+                  <span className="ml-auto text-[11px] text-ink-faint"
+                    title="Code-backed provider - disable it instead of deleting">built-in</span>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : <RegistryTable className="mt-4" head={
         <>
           <Th>Name</Th><Th>Adapter</Th><Th>Credential</Th><Th>Probe</Th>
           <Th className="text-center">Enabled</Th><Th />
@@ -133,7 +190,7 @@ export default function Providers() {
             </Td>
           </tr>
         ))}
-      </RegistryTable>
+      </RegistryTable>}
 
       {/* create / edit dialog (working form) */}
       <Dialog open={creating || !!editing} onOpenChange={(o) => { if (!o) { setCreating(false); setEditing(null); } }}>
@@ -172,9 +229,9 @@ export default function Providers() {
 
 function PageHeader({ onAdd, addLabel, hideAdd }: { onAdd: () => void; addLabel?: string; hideAdd?: boolean }) {
   return (
-    <div className="flex items-center justify-between">
+    <div className="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Providers</h1>
+        <PageTitle page="providers" className="text-2xl font-semibold tracking-tight text-ink">Providers</PageTitle>
         <p className="mt-1 text-sm text-ink-soft">The upstreams the gateway routes to.</p>
       </div>
       {!hideAdd && <Button onClick={onAdd}><Plus aria-hidden /> {addLabel}</Button>}

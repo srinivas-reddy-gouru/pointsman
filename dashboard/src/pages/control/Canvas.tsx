@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -142,7 +143,7 @@ export default function Canvas() {
         Control <span aria-hidden>/</span> <span className="font-medium text-ink">Canvas</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Canvas</h1>
+        <PageTitle page="canvas" className="text-[23px] font-semibold tracking-tight text-ink">Canvas</PageTitle>
         <span className="font-data text-[12px] text-ink-faint">the request's journey, end to end</span>
         <Button asChild variant="outline" size="sm" className="ml-auto"><Link to="/control/studio"><SlidersHorizontal aria-hidden />Configuration studio</Link></Button>
       </div>

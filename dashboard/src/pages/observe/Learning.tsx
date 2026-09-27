@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -71,7 +72,7 @@ export default function Learning() {
         Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Learning</span>
       </div>
       <div className="mb-4">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Learning</h1>
+        <PageTitle page="learning" className="text-[23px] font-semibold tracking-tight text-ink">Learning</PageTitle>
         <p className="mt-1 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
           Every bandit-routed decision - what the router believed, which model it drew, and how the outcome
           scored. Click a row for the two whys: the belief snapshot and the reward breakdown.

@@ -1,18 +1,18 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   Gateway UI — the design system (P1b), as Tailwind v4 @theme tokens.
+   Gateway UI — shared workspace design, as Tailwind v4 @theme tokens.
 
    THE DENSITY RULE (the system's core principle — every future page obeys it):
    the denser the information, the whiter the surface.
      · WORKING pages (tables, forms, dense data) → white ground, gradient as
        ACCENT only: a wash behind the header, a glow on the active nav item,
-       blue on primary actions.
+       violet-blue on primary actions.
      · MOMENT screens (login, empty states, wizard payoffs) → full-bleed pale
        aurora wash emerging from white (<AuroraWash/>), content floating on it.
    ONE system with a density dial, not two moods. See dashboard/DESIGN.md.
 
    Color discipline:
-     · --color-primary is the ONLY color with a job: buttons, links, active
-       states, focus rings. Never decorate with it.
+     · --color-primary identifies actions, links, active states and focus.
+       Tinted workspace icons identify purpose, never health.
      · aurora-sky/mint/violet appear ONLY inside gradient washes and signature
        moments — never as solid UI, never on buttons, never co-equal thirds.
        They are light, not paint.
@@ -31,22 +31,18 @@
 @theme {
   /* ── ground: 90% of working pixels ── */
   --color-ground: #ffffff;          /* the white room */
-  --color-surface: #fafbfc;         /* near-white: cards, wells, table stripes */
-  --color-hairline: #e9ebf0;        /* borders — never darker than this */
+  --color-surface: #f5f7fb;         /* near-white: cards, wells, table stripes */
+  --color-hairline: #e3e7ef;        /* borders — never darker than this */
 
   /* ── ink ── */
-  --color-ink: #0a0a0a;             /* near-black, never pure */
+  --color-ink: #182132;             /* near-black, never pure */
   --color-ink-soft: #5a5e6e;        /* secondary text */
   --color-ink-faint: #686d7d;       /* secondary captions: readable on white and surface */
 
-  /* ── THE blue (the only color with a job) ──
-     #3565f0: the ~#3B6EF6 family, tuned one notch deeper so white button
-     text passes WCAG AA (4.9:1 vs the original's 4.42:1 near-miss). The
-     single CTA must be the anchor the eye trusts — never the palest thing
-     on screen. */
-  --color-primary: #3565f0;         /* buttons, active states, focus rings */
-  --color-primary-deep: #2b55d9;    /* links on white, hover (6.2:1) */
-  --color-primary-wash: #eef3fe;    /* selected/hover fills */
+  /* ── primary violet-blue: actions, selection and focus ── */
+  --color-primary: #4f46e5;         /* buttons, active states, focus rings */
+  --color-primary-deep: #4338ca;    /* links on white, hover */
+  --color-primary-wash: #eeedff;    /* selected/hover fills */
   --color-blue-soft: #a9c3fb;       /* the OUT half of stacked token bars — data only */
 
   /* ── status (working-page semantics; used sparingly) ── */
@@ -216,3 +212,91 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Workspace edition: dark navigation, light instruments. Surface contrast gives the
+   data hierarchy without inventing health signals or animating decorative charts. */
+.console-sidebar { background: #151b2b; border-color: #252d40; padding-inline: 4px; }
+.console-sidebar .text-ink, .console-brand .text-ink { color: #f3f5ff; }
+.console-sidebar .text-ink-soft { color: #bbc5db; }
+.console-sidebar .text-ink-faint { color: #939fba; }
+.console-sidebar .border-hairline { border-color: #30394d; }
+.console-sidebar input { background: #20283b; color: #eef2ff; border-color: #303b53; }
+.console-sidebar input::placeholder { color: #a3afc5; }
+.console-sidebar nav { scrollbar-color: #45516b transparent; scrollbar-width: thin; }
+.console-sidebar nav a { color: #b9c4db; font-size: 12.5px; padding-block: 9px; border: 1px solid transparent; }
+.console-sidebar nav a:hover { background: #252e43; color: #fff; }
+.console-sidebar nav a[aria-current="page"] { background: #34375b; color: #eeedff; border-color: #525482; box-shadow: none; }
+.console-sidebar nav a[aria-current="page"] svg { color: #bcb7ff; }
+.console-sidebar .studio-nav-launch { background: linear-gradient(115deg, #2a3152, #252d43); color: #e0e1ff; border-color: #444a70; padding-block: 14px; }
+.console-footer { background: #121827; }
+.console-topbar { background: #ffffffee; }
+.console-main { background: #f1f4f9; padding-top: 32px; }
+.workspace-page { padding-bottom: 24px; }
+.page-heading { display: flex; align-items: center; gap: 15px; margin-bottom: 9px; min-width: 0; }
+.page-heading-icon { display: flex; align-items: center; justify-content: center; width: 52px; height: 52px; flex-shrink: 0; background: linear-gradient(145deg, #fff, #edefff); border: 1px solid #d9def1; border-radius: 16px; color: var(--color-primary-deep); box-shadow: 0 3px 7px #27326508; }
+.page-heading-icon svg { width: 25px; height: 25px; }
+.page-eyebrow { color: var(--color-ink-faint); font-size: 10px; font-weight: 600; letter-spacing: 0.13em; line-height: 1.5; text-transform: uppercase; margin-bottom: 4px; }
+.page-heading h1 { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.15; font-weight: 600; letter-spacing: -0.045em; margin: 0; }
+.page-heading + p { max-width: 80ch; line-height: 1.7; margin-top: 10px; }
+.workspace-page header { margin-bottom: 24px; }
+.workspace-page .studio-workbench header { margin-bottom: 0; }
+.workspace-page [role="tablist"] { display: flex; flex-wrap: wrap; gap: 4px; width: fit-content; max-width: 100%; border: 1px solid #dfe3ef; border-radius: 13px; background: #e9edf5; padding: 4px; }
+.workspace-page [role="tab"] { border: 0; border-radius: 9px; padding: 9px 15px; font-size: 12px; color: var(--color-ink-soft); }
+.workspace-page [role="tab"][aria-selected="true"] { background: #fff; color: var(--color-primary-deep); box-shadow: 0 1px 4px #1b275914; }
+.data-surface { background: #fff; border-color: #e0e5ef; box-shadow: 0 3px 16px #27344b05; border-radius: 16px; }
+.console-table thead tr { background: #f7f9fc; }
+.console-table th { padding: 15px 18px; text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 500; color: #677188; }
+.console-table td { padding: 17px 18px; }
+.console-table tbody > tr:hover { background: #f8f9ff; }
+.collection-toolbar { padding: 15px 18px; background: #fff; border: 1px solid var(--color-hairline); border-radius: 14px; }
+.inventory-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; margin-top: 28px; }
+.inventory-stat { min-width: 0; background: #fff; border: 1px solid var(--color-hairline); border-radius: 17px; padding: 19px 22px; }
+.inventory-stat dt { font-size: 12px; font-weight: 500; color: var(--color-ink-soft); }
+.inventory-stat svg { color: #a3abc0; }
+.inventory-value { margin-top: 17px; font-family: var(--font-mono); font-size: 32px; line-height: 1; letter-spacing: -0.06em; color: var(--color-ink); }
+.inventory-stat p { margin-top: 10px; font-size: 11px; color: var(--color-ink-faint); line-height: 1.6; }
+.provider-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 18px; }
+.provider-card { min-width: 0; padding: 24px; border: 1px solid #dfe4ef; border-radius: 19px; background: #fff; box-shadow: 0 4px 14px #27344b04; transition: border-color var(--duration-fast), box-shadow var(--duration-fast); }
+.provider-card:hover { border-color: #bbbce9; box-shadow: 0 8px 24px #333d6709; }
+.entity-mark { display: inline-flex; align-items: center; justify-content: center; width: 45px; height: 45px; border-radius: 13px; background: #efedff; border: 1px solid #dfdcfb; color: #5145a8; font-family: var(--font-mono); font-weight: 600; font-size: 15px; }
+.provider-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 24px 0 18px; padding-top: 18px; border-top: 1px solid var(--color-hairline); }
+.provider-facts span { display: block; color: var(--color-ink-faint); font-size: 10px; }
+.provider-facts strong { display: block; margin-top: 6px; overflow-wrap: anywhere; font-weight: 500; font-family: var(--font-mono); font-size: 11px; }
+.provider-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--color-hairline); }
+.view-switch { display: flex; border-radius: 10px; background: #edf0f6; padding: 3px; }
+.view-switch button[aria-pressed="true"] { color: var(--color-primary-deep); background: #fff; box-shadow: 0 1px 3px #27344b12; }
+.metric-panel { position: relative; overflow: hidden; padding: 23px; min-height: 130px; }
+.metric-panel::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: #cac8fa; }
+.metric-panel .text-2xl { font-size: 31px; letter-spacing: -0.05em; line-height: 1.4; }
+.chart-panel { padding: 24px; }
+.chart-panel > div:first-child { margin-bottom: 22px; font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.refresh-toolbar { border: 1px solid var(--color-hairline); border-radius: 12px; background: #fff; padding: 6px 8px 6px 14px; }
+.config-panel > h2 { padding: 17px 20px; background: #f9faff; border-radius: 16px 16px 0 0; text-transform: none; font-size: 14px; letter-spacing: -0.01em; }
+.studio-hero { border-color: #d8dcf2; background: linear-gradient(115deg,#fff 25%,#eceeff 75%,#e9f5f5); padding: 36px; }
+.studio-workbench { box-shadow: 0 5px 25px #27344b06; }
+.studio-area { padding: 21px 23px; }
+.studio-lab { background: #f9faff; border-color: #dce2f1; }
+@media (max-width: 1200px) { .provider-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+@media (max-width: 640px) {
+  .console-main { padding-top: 22px; }
+  .page-heading { gap: 12px; }
+  .page-heading-icon { width: 42px; height: 42px; border-radius: 12px; }
+  .page-heading-icon svg { width: 21px; height: 21px; }
+  .page-heading h1 { font-size: 25px; }
+  .page-eyebrow { font-size: 9px; letter-spacing: 0.1em; }
+  .inventory-summary { grid-template-columns: 1fr; gap: 8px; margin-top: 20px; }
+  .inventory-stat { padding: 14px 17px; display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 12px; }
+  .inventory-stat svg { display: none; }
+  .inventory-value { margin-top: 0; font-size: 26px; grid-column: 2; grid-row: 1 / 3; }
+  .inventory-stat p { margin-top: 3px; }
+  .provider-grid { grid-template-columns: 1fr; }
+  .provider-card { padding: 21px; }
+  .studio-hero { padding: 24px; }
+  .studio-area { padding: 16px; }
+  .metric-panel { padding: 17px; }
+}
+
+.provider-status > span { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+.provider-name { max-width: 100%; overflow-wrap: anywhere; }

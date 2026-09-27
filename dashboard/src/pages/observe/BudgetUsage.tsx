@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -69,7 +70,7 @@ export default function BudgetUsage() {
       </div>
       <div className="mb-5 flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-[23px] font-semibold tracking-tight text-ink">Budget usage</h1>
+          <PageTitle page="budget-usage" className="text-[23px] font-semibold tracking-tight text-ink">Budget usage</PageTitle>
           <p className="mt-1 max-w-[66ch] text-[13.5px] leading-relaxed text-ink-soft">
             Spend against effective budget across the estate - who's over, who's near, who's top. Edit the
             limits in <b className="text-ink">Control / Budgets &amp; limits</b>; watch them here.

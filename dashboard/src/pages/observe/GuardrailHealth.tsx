@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -48,7 +49,7 @@ export default function GuardrailHealth() {
         Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Guardrail health</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Guardrail health</h1>
+        <PageTitle page="guardrail-health" className="text-[23px] font-semibold tracking-tight text-ink">Guardrail health</PageTitle>
         <span className="font-data text-[12px] text-ink-faint">
           GET /admin/ops/guardrails/health | last {windowLabel(hours)}
         </span>

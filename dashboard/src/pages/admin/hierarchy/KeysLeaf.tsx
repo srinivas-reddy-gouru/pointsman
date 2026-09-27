@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -119,9 +120,9 @@ export default function KeysLeaf() {
   const header = (
     <div className="mb-5 flex items-end justify-between">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">
+        <PageTitle page="keys" className="text-2xl font-semibold tracking-tight text-ink">
           {parent === "user" ? "Keys" : "Standalone keys"}
-        </h1>
+        </PageTitle>
         <p className="mt-1 text-[13.5px] text-ink-soft">
           {parent === "user"
             ? <>Keys <b className="text-ink">attributed to {userEmail}</b> - they inherit the user's limits.</>

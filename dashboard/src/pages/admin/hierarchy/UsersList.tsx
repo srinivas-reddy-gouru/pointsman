@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -68,7 +69,7 @@ export default function UsersList() {
       <Breadcrumbs crumbs={crumbs} />
       <div className="mb-5 flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">Users</h1>
+          <PageTitle page="users" className="text-2xl font-semibold tracking-tight text-ink">Users</PageTitle>
           <p className="mt-1 text-[13.5px] text-ink-soft">
             Users under <b className="text-ink">{appName}</b> - the identities whose limits a key inherits.
           </p>

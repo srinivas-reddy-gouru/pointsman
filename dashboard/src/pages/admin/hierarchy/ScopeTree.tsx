@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ChevronRight, FolderTree, Info, Trash2 } from "lucide-react";
@@ -152,7 +153,7 @@ export default function ScopeTree() {
   return (
     <div className="mx-auto max-w-[1180px]">
       <header className="mb-4">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Scope tree</h1>
+        <PageTitle page="scopes" className="text-[23px] font-semibold tracking-tight text-ink">Scope tree</PageTitle>
         <p className="mt-1 max-w-[72ch] text-[13.5px] text-ink-soft">{WHAT_IS_A_SCOPE.lead}</p>
       </header>
 

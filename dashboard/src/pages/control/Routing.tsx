@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -62,7 +63,7 @@ export default function ControlRouting() {
   return (
     <div className="mx-auto max-w-[1180px] space-y-5">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Routing</h1>
+        <PageTitle page="routing" className="text-2xl font-semibold tracking-tight text-ink">Routing</PageTitle>
         <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">{WHAT_IS_ROUTING.lead}</p>
         <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=routing">Explore configuration drafts</Link></Button>
       </header>

@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -53,7 +54,7 @@ export default function OrganizationsRoster() {
       <Breadcrumbs crumbs={[{ label: "Organizations" }]} />
       <div className="mb-5 flex items-end justify-between">
         <div>
-          <h1 className="text-[23px] font-semibold tracking-tight text-ink">Organizations</h1>
+          <PageTitle page="organizations" className="text-[23px] font-semibold tracking-tight text-ink">Organizations</PageTitle>
           <p className="mt-1 text-[13.5px] text-ink-soft">Every tenant on this gateway. Drill in to manage its apps and keys.</p>
           <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
         </div>

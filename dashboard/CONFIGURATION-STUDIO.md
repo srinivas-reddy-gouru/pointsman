@@ -240,3 +240,46 @@ build passed with the same existing warnings. New coverage verifies intentional 
 statically projected backend keys, display conversions, nullable limits, retained identifiers,
 collapsed technical details, and separation of labels from write permissions. Browser checks
 confirmed exact-key search and disclosure of the original value beside the readable display.
+
+## Follow-up: modern workspace presentation
+
+The visual redesign now spans Connect, Control, Observe and Admin, including the
+organization/app/user/key hierarchy and tenant-specific settings. A dark desktop navigation
+rail separates destinations from the light workspace; each principal page has a purpose
+label, icon and consistent heading. Studio and Login retain their custom introductions.
+
+The deeper layout changes are:
+
+- **Providers:** card library with a table alternative, inventory summaries, credential and
+  probe state, and existing Test/Configure/Delete actions. A failed model inventory displays
+  Unavailable; an enabled provider is explicitly not a health assertion.
+- **Models:** registry and provider-coverage summaries above the grouped model tables.
+- **Observation:** stronger metric hierarchy, chart panels, refresh controls and shared data
+  tables. Existing pause, refresh and unavailable-data behavior remains intact.
+- **Configuration:** clearer panel grouping, tab treatment and workspace identity around
+  the existing plain-language settings, technical disclosures and interactive studio.
+- **Administration:** consistent headings, collection toolbars and locally scrolling tables.
+- **Import:** wrapping header actions and a stacked progress rail on phones. The old negative
+  outer margin overflowed the workspace at narrow widths and has been removed.
+
+No backend, gateway configuration, new API polling, dependency or lockfile change is included.
+No live qualification gateway was contacted. Preview remains sample data.
+
+### Validation
+
+- Full dashboard suite: **709 passing tests across 64 files**. Three added provider tests
+  cover switching layouts without writes, opening the existing editor, and unavailable model
+  counts when the supporting inventory read fails.
+- After the final Import layout adjustment and provider markup cleanup, **24 focused tests**
+  passed across Providers and Import. TypeScript, ESLint and the production build passed.
+- All 24 administrator navigation destinations were traversed in the mock browser at
+  **325 CSS pixels**; expected headings were checked and workspace overflow was inspected.
+  Import was repaired and rechecked at that width. Dense tables retain their own scroll area.
+- Desktop Provider, Overview and Cache layouts were visually inspected. Mobile navigation
+  search, card/table switching and the existing provider editor were exercised. No provider
+  test or configuration mutation was sent to a real gateway.
+- Existing Vite chunk-size and future config-loader warnings remain. This is UI validation,
+  not an additional gateway qualification gate or a full accessibility audit.
+
+The separate development-instance/release smoke described above remains necessary before
+shipping these assets. Do not replace or restart the candidate in an active soak to preview it.

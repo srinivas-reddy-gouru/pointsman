@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AuroraWash } from "@/components/AuroraWash";
@@ -100,19 +101,19 @@ export default function Import() {
   }
 
   return (
-    <div className="relative -m-8 min-h-full overflow-hidden px-10 pb-32 pt-0">
+    <div className="relative min-h-full overflow-hidden rounded-2xl px-3 pb-16 pt-0 sm:px-6 sm:pb-24">
       <AuroraField />
 
       <div className="relative mx-auto max-w-[980px]">
         {/* ── toolbar ── */}
-        <div className="flex items-end justify-between pb-2 pt-9">
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-2 pt-6">
           <div>
-            <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-ink">Import</h1>
+            <PageTitle page="import" className="text-[26px] font-semibold tracking-[-0.02em] text-ink">Import</PageTitle>
             <p className="mt-1 max-w-[62ch] text-[13.5px] text-ink-soft">
               Providers and models from one file - reviewed line by line before anything applies.
             </p>
           </div>
-          <div className="flex gap-2.5">
+          <div className="flex flex-wrap gap-2.5">
             <GlassButton asChild>
               <a href="/import-template.yaml" download>Download template</a>
             </GlassButton>
@@ -180,14 +181,14 @@ function Rail({ step }: { step: Step }) {
     { n: 1, label: "Provide a file" }, { n: 2, label: "Review the plan" }, { n: 3, label: "Apply" },
   ];
   return (
-    <div className="mb-6 mt-6 flex items-center">
+    <div className="mb-6 mt-6 flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-0">
       {nodes.map((node, i) => {
         const done = step > node.n;
         const on = step === node.n;
         return (
           <span key={node.n} className="contents">
             {i > 0 && (
-              <span className="relative mx-3.5 h-0.5 flex-1 overflow-hidden rounded-full bg-hairline">
+              <span className="relative mx-3.5 hidden h-0.5 flex-1 overflow-hidden rounded-full bg-hairline sm:block">
                 {step > i && <span className="absolute inset-0"
                   style={{ background: "linear-gradient(90deg, var(--color-aurora-mint), var(--color-primary))" }} />}
               </span>
@@ -223,7 +224,7 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
 }) {
   return (
     <div className="rounded-[14px] border border-hairline bg-white/70 p-6 shadow-(--shadow-card) backdrop-blur-lg">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-[58ch] text-sm text-ink-soft">
           Upload a config file or paste it below - JSON or YAML, the API's own shapes.
         </p>

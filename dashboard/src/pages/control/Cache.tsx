@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -35,7 +36,7 @@ export default function ControlCache() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Cache</h1>
+        <PageTitle page="cache" className="text-2xl font-semibold tracking-tight text-ink">Cache</PageTitle>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
           L1 reuses exact matches in process memory. L2 can reuse semantically similar prompts
           when the threshold, verifier and request contract allow it.

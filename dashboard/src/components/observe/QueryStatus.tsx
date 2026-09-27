@@ -6,7 +6,7 @@ export function RefreshControls({ updatedAt, fetching, live, onLiveChange, onRef
   updatedAt: number; fetching: boolean; live: boolean; disabled?: boolean;
   onLiveChange: (live: boolean) => void; onRefresh: () => void;
 }) {
-  return <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+  return <div className="refresh-toolbar flex flex-wrap items-center gap-2 text-xs text-ink-soft">
     <span>{updatedAt ? `Fetched ${new Date(updatedAt).toLocaleTimeString()}` : "No data fetched yet"}</span>
     <span className="text-ink-faint">{live ? "Auto-refresh every 10s" : "Auto-refresh paused"}</span>
     <Button variant="ghost" size="sm" disabled={disabled} onClick={() => onLiveChange(!live)}>

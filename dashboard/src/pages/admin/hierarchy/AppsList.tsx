@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -61,7 +62,7 @@ export default function AppsList() {
       <Breadcrumbs crumbs={crumbs} />
       <div className="mb-5 flex items-end justify-between">
         <div>
-          <h1 className="text-[23px] font-semibold tracking-tight text-ink">Apps</h1>
+          <PageTitle page="apps" className="text-[23px] font-semibold tracking-tight text-ink">Apps</PageTitle>
           <p className="mt-1 text-[13.5px] text-ink-soft">
             Apps under <b className="text-ink">{orgName}</b>. Each app groups the users and keys of one product surface.
           </p>

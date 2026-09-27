@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -65,7 +66,7 @@ function RetentionPage({ orgId }: { orgId: string }) {
 
   return (
     <div className="mx-auto max-w-[660px] pb-16">
-      <h1 className="text-[20px] font-medium tracking-tight text-ink">Data retention</h1>
+      <PageTitle page="retention" className="text-[20px] font-medium tracking-tight text-ink">Data retention</PageTitle>
       <p className="mt-1 text-[13px] text-ink-soft">
         Scope: your organization | what's kept, for how long, and who decides
       </p>

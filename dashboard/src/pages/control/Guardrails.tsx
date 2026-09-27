@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -140,7 +141,7 @@ function CalmGuardrails() {
 
   return (
     <div className="mx-auto max-w-[680px] pb-16">
-      <h1 className="text-[20px] font-medium tracking-tight text-ink">Guardrails</h1>
+      <PageTitle page="guardrails" className="text-[20px] font-medium tracking-tight text-ink">Guardrails</PageTitle>
       {/* the doctrine — the story the old page never told (the operator's own G-C, narrated) */}
       <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft" data-testid="doctrine">
         <b className="font-medium text-ink">New checks ship off by design.</b> Turn one on in

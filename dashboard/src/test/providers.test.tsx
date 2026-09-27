@@ -202,3 +202,30 @@ describe("Ruling B - curated quirks editor", () => {
     });
   });
 });
+
+
+describe("provider workspace views", () => {
+  it("switches between cards and the table without changing the registry", async () => {
+    stub([PROVIDER()]); renderWith(<Providers />);
+    await screen.findByRole("button", { name: "Configure deepseek" });
+    expect(screen.getByRole("button", { name: "Cards" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Table" }));
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "deepseek enabled" })).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Cards" }));
+    expect(screen.getByRole("button", { name: "Configure deepseek" })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+  it("opens the real edit form from a provider card", async () => {
+    stub([PROVIDER()]); renderWith(<Providers />);
+    await userEvent.click(await screen.findByRole("button", { name: "Configure deepseek" }));
+    expect(screen.getByRole("heading", { name: "Edit deepseek" })).toBeInTheDocument();
+  });
+  it("reports unavailable model counts instead of inventing zero on a failed inventory read", async () => {
+    stub([PROVIDER()]);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init: RequestInit = {}) => url.endsWith("/admin/registry/models") ? Promise.resolve(json(503, {})) : original(url, init));
+    renderWith(<Providers />);
+    expect(await screen.findByText("Unavailable")).toBeInTheDocument();
+  });
+});

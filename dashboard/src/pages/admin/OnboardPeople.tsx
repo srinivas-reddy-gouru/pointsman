@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -133,7 +134,7 @@ export default function OnboardPeople() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <header className="mb-4">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Onboard people</h1>
+        <PageTitle page="onboard" className="text-[23px] font-semibold tracking-tight text-ink">Onboard people</PageTitle>
         <p className="mt-1 max-w-[72ch] text-[13.5px] text-ink-soft">
           Create sign-ins for a group of people and put each of them somewhere in your scope tree,
           in one pass.

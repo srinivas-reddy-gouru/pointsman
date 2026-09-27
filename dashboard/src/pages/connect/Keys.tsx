@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
@@ -217,7 +218,7 @@ function Header({ onAdd, hideAdd }: { onAdd: () => void; hideAdd?: boolean }) {
   return (
     <div className="flex items-center justify-between">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">API keys</h1>
+        <PageTitle page="keys" className="text-2xl font-semibold tracking-tight text-ink">API keys</PageTitle>
         <p className="mt-1 text-sm text-ink-soft">How your apps reach the gateway - scoped, budgeted, revocable.</p>
       </div>
       {!hideAdd && <Button onClick={onAdd}><Plus aria-hidden /> Create a key</Button>}

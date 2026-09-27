@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Boxes, Check, Copy, KeyRound, Search, TriangleAlert } from "lucide-react";
@@ -58,7 +59,7 @@ export default function ModelCatalog() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <header className="mb-4">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Model catalog</h1>
+        <PageTitle page="catalog" className="text-[23px] font-semibold tracking-tight text-ink">Model catalog</PageTitle>
         <p className="mt-1 max-w-[72ch] text-[13.5px] text-ink-soft">
           Everything you can ask this gateway for, what each one costs, and the exact name to put in
           your request.

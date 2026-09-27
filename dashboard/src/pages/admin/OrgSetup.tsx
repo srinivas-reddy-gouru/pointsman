@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Copy, TriangleAlert } from "lucide-react";
@@ -69,7 +70,7 @@ export default function OrgSetup() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <header className="mb-4">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Set up an organization</h1>
+        <PageTitle page="setup" className="text-[23px] font-semibold tracking-tight text-ink">Set up an organization</PageTitle>
         <p className="mt-1 max-w-[72ch] text-[13.5px] text-ink-soft">
           Describe a customer's organizations, apps, people and keys in one document, review exactly
           what it would create, then create it. The document is reviewable before it runs and can be

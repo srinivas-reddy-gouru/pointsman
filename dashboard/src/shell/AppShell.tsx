@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary, PageFallback } from "@/components/ErrorBoundary";
 import { ArrowUpRight, LogOut, Menu, Search, SlidersHorizontal } from "lucide-react";
+import { navigationIcon } from "@/shell/pageIdentity";
 import { WorkspaceTools } from "@/shell/WorkspaceTools";
 import { useAuth } from "@/auth/AuthContext";
 import { activeNavPath, visibleSections } from "@/shell/nav";
@@ -63,15 +64,15 @@ export default function AppShell() {
             <section.icon className="size-3.5" aria-hidden />{section.label}
           </div>
           <ul className="space-y-0.5">
-            {section.pages.map((page) => <li key={page.path}>
+            {section.pages.map((page) => { const Icon = navigationIcon(page.path); return <li key={page.path}>
               <Link to={page.path} aria-current={active === page.path ? "page" : undefined}
                 onClick={() => { setMenuOpen(false); setSearch(""); }}
-                className={cn("relative block rounded-(--radius-control) px-3 py-2 text-sm transition-colors",
+                className={cn("console-nav-link relative flex items-center gap-3 rounded-(--radius-control) px-3 py-2 text-sm transition-colors",
                   active === page.path ? "bg-primary-wash font-medium text-primary-deep nav-active-glow"
                     : "text-ink-soft hover:bg-surface hover:text-ink")}>
-                {page.labelFor?.(account) ?? page.label}
+                <Icon className="size-4 shrink-0" strokeWidth={1.7} aria-hidden /><span>{page.labelFor?.(account) ?? page.label}</span>
               </Link>
-            </li>)}
+            </li>; })}
           </ul>
         </div>)}
         {matchingSections.length === 0 && <p role="status" className="px-2 text-sm text-ink-soft">No pages match. Try a different name.</p>}
@@ -82,11 +83,11 @@ export default function AppShell() {
   return (
     <div className="console-shell flex h-full">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ground focus:p-3">Skip to content</a>
-      <aside className="console-sidebar hidden w-60 shrink-0 flex-col border-r border-hairline md:flex">
-        <div className="px-5 pb-5 pt-6"><Wordmark name={tenant.name} pending={tenant.pending} /><p className="mt-2 pl-[34px] text-[10px] font-medium uppercase tracking-[0.16em] text-ink-faint">AI gateway console</p></div>
+      <aside className="console-sidebar hidden w-64 shrink-0 flex-col border-r border-hairline md:flex">
+        <div className="console-brand px-5 pb-6 pt-7"><Wordmark name={tenant.name} pending={tenant.pending} /><p className="mt-2 pl-[34px] text-[10px] font-medium uppercase tracking-[0.16em] text-ink-faint">AI gateway console</p></div>
         {me.role === "ADMIN" && <Link to="/control/studio" className="studio-nav-launch mx-3 mb-5"><SlidersHorizontal className="size-4" aria-hidden /><span>Make config make sense</span><ArrowUpRight className="ml-auto size-3.5" aria-hidden /></Link>}
         {navigation()}
-        <div className="border-t border-hairline px-5 py-4 text-[11px] leading-5 text-ink-faint">Understand the decision.<br /><span className="text-ink-soft">Stay in control.</span></div>
+        <div className="console-footer border-t border-hairline px-5 py-4 text-[11px] leading-5 text-ink-faint">Understand the decision.<br /><span className="text-ink-soft">Stay in control.</span></div>
       </aside>
 
       {/* ── main column ── */}
@@ -132,7 +133,7 @@ export default function AppShell() {
               stay alive, and navigating anywhere remounts a fresh boundary —
               the nav IS the retry. (Render-phase errors only — see
               components/ErrorBoundary for the scope-honesty note.) */}
-          <div key={pathname} className="mx-auto max-w-[1600px] animate-page-in">
+          <div key={pathname} className="workspace-page mx-auto max-w-[1480px] animate-page-in" data-workspace={currentSection?.key}>
             <ErrorBoundary fallback={(caught) => <PageFallback caught={caught} pathname={pathname} />}>
               <Outlet />
             </ErrorBoundary>

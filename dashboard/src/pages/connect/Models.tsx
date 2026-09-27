@@ -1,3 +1,5 @@
+import { InventorySummary } from "@/components/workspace/InventorySummary";
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -84,6 +86,11 @@ export default function Models() {
     <div>
       <Header onAdd={() => setCreating(true)} disabled={noProviders} />
 
+      <InventorySummary items={[
+        { label: "Registered models", value: rows.length, note: "Models in the gateway registry" },
+        { label: "Enabled models", value: rows.filter(m => m.enabled).length, note: "Access and lifecycle rules still apply" },
+        { label: "Provider coverage", value: Object.keys(grouped).length, note: "Providers represented in this inventory" },
+      ]} />
       <div className="mt-6 space-y-8">
         {Object.entries(grouped).map(([providerName, group]) => (
           <div key={providerName}>
@@ -208,7 +215,7 @@ function Header({ onAdd, disabled }: { onAdd: () => void; disabled: boolean }) {
   return (
     <div className="flex items-center justify-between">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Models</h1>
+        <PageTitle page="models" className="text-2xl font-semibold tracking-tight text-ink">Models</PageTitle>
         <p className="mt-1 text-sm text-ink-soft">The models your providers serve.</p>
       </div>
       <Button onClick={onAdd} disabled={disabled}><Plus aria-hidden /> Add model</Button>

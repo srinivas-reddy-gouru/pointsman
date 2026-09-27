@@ -1,3 +1,4 @@
+import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CornerDownLeft, Play, TriangleAlert } from "lucide-react";
@@ -155,7 +156,7 @@ export default function Playground() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <header className="mb-4">
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">Playground</h1>
+        <PageTitle page="playground" className="text-[23px] font-semibold tracking-tight text-ink">Playground</PageTitle>
         <p className="mt-1 max-w-[72ch] text-[13.5px] text-ink-soft">
           Send a real request through the gateway and see exactly what it did with it - which model
           it picked, whether the cache answered, and whether it had to fall back.

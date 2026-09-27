@@ -15,7 +15,7 @@ export function RegistryTable({
   className?: string;
 }) {
   return (
-    <div className={cn("relative overflow-x-auto rounded-(--radius-card) border border-hairline", className)}>
+    <div className={cn("data-surface relative overflow-x-auto rounded-(--radius-card) border border-hairline", className)}>
       <table className="console-table w-full border-collapse text-sm">
         <thead>
           <tr className="border-b border-hairline bg-surface text-left text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">
