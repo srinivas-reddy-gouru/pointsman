@@ -1,56 +1,160 @@
 # Pointsman documentation
 
-Start with the task you want to complete. These pages describe the current gateway;
-[design history and research](project/README.md) are kept separately.
+Pointsman sits between your application and the AI models it calls. It gives you
+one place to manage provider connections, application access, spending and routing.
+These guides take you from your first request to configuring and operating the
+gateway for your own workload.
+
+[Get started](tutorial/README.md) · [Providers](#providers-and-models) ·
+[Routing](#routing) · [Keys and budgets](#keys-and-budgets) ·
+[Deployment](#deployment-and-operations) · [API reference](#api-and-configuration-reference)
+
+## Getting started
+
+If this is your first time using an AI gateway, begin with the
+[product overview](../README.md#what-is-pointsman). You do not need to configure
+adaptive routing to make your first request.
+
+| Step | What you will do |
+|---|---|
+| **1. Run Pointsman** | Follow the [quickstart](tutorial/README.md) to configure credentials, start the local stack and check that it is ready. |
+| **2. Make your first request** | The same walkthrough creates a virtual key and sends a Chat Completions request through the gateway. |
+| **3. Check your application's needs** | Read [API compatibility](reference/compatibility.md) for supported request fields, streaming behavior and provider differences. |
+| **4. Add your own controls** | Choose the guides below for providers, routing, budgets and guardrails. |
+
+The local walkthrough is for evaluation. Use the deployment guide before exposing
+the gateway to other users. Pointsman's v1.0 Chat Completions qualification is
+still in progress; [release status](launch-status.md) documents its evidence and scope.
+
+## Providers and models
+
+A **provider** is the service Pointsman calls to run a model. A **model** is an
+entry you make available to applications, with its provider connection and
+capabilities. Start with one working provider, then add more as your use case grows.
+
+- [Add a provider and model](how-to/add-a-provider-and-a-model.md): register the connection, test it and make it available.
+- [Add or rotate a provider credential](how-to/add-a-second-provider-key.md): manage multiple upstream keys and verify which credential served a request.
+- [Check adapter capabilities](explanation/modules/providers.md#request-controls-by-adapter): understand which controls each adapter forwards.
+- [Review API compatibility](reference/compatibility.md): check the gateway contract as well as the upstream model's support.
+
+## Routing
+
+Routing chooses which eligible model serves a request. You can call a specific
+model, distribute traffic across a group, or opt into a strategy that uses learned
+outcomes or task classification. The default group strategy is weighted-random;
+learning is not enabled automatically.
+
+| You want to… | Guide |
+|---|---|
+| Split traffic or gradually introduce a model | [Configure traffic weights](how-to/split-traffic-between-models.md) |
+| Choose a strategy and understand fallback | [Routing strategies](routing-strategies.md) |
+| Use feedback to improve future model choices | [Enable outcome learning](how-to/turn-on-outcome-learning.md) |
+| Understand what feedback can teach the router | [How the router learns](explanation/how-the-router-learns.md) |
+| Classify a task before choosing from ranked models | [Opt-in Jev routing](how-to/jev-routing.md), including data-export consent, bounds and evaluation |
+
+## Keys and budgets
+
+An application's **virtual key** is issued by Pointsman. It is separate from the
+provider API key and can carry access restrictions and spending limits. Configure
+these controls around the applications and teams that use the gateway.
+
+- [Issue keys and set budgets](how-to/issue-keys-and-set-budgets.md).
+- [Build a team hierarchy](how-to/build-a-team-hierarchy.md).
+- [Understand authentication and tenancy](auth-and-tenancy.md).
+- [Understand limits, reservations and refusal behavior](gateway-controls.md).
+
+## Caching and guardrails
+
+Caching can reuse eligible responses to avoid another provider call. Guardrails
+apply configured checks to request or response content. Both need settings that
+match your application's tolerance for reuse and refusals.
+
+- [Tune the semantic cache](how-to/tune-the-semantic-cache.md) and understand [context isolation and trade-offs](semantic-cache.md).
+- [Write and enforce a guardrail](how-to/write-and-enforce-a-guardrail.md), starting in monitor mode.
+- [Look up guardrail behavior](guardrails.md), including supported rules and failure handling.
+
+## Dashboard and request troubleshooting
+
+Start with the [illustrated dashboard tour](tutorial/dashboard.md): connect a provider,
+create a routing group, understand Studio and Canvas, and investigate a request.
+The screenshots show sample data from the real interface in demo mode.
+
+The dashboard brings provider, key, budget and routing workflows together with
+request inspection. It can also help prepare file-based configuration changes;
+exporting a configuration does not deploy it.
+
+- [Open the dashboard through the quickstart](tutorial/README.md).
+- [Investigate a request](how-to/diagnose-a-request.md) using recorded usage and request identifiers.
+- [Read response headers](reference/response-headers.md) to understand routing and cache behavior.
+- [Inspect the admin API](reference/admin-api.md) when automating an operator workflow.
+
+<a id="run-and-operate"></a>
+
+## Deployment and operations
+
+Moving from a local trial to a shared gateway involves persistent state, secret
+management, resource limits and recovery procedures. Work through these guides
+before a rollout.
+
+| Task | Guide |
+|---|---|
+| Prepare a deployment | [Deployment guide](how-to/deploy.md) |
+| Understand multiple gateway instances | [Multi-instance operation](multi-instance.md) |
+| Plan upgrades and recovery | [Operating notes](operating-notes.md) and [changelog](CHANGELOG.md) |
+| Review trust boundaries | [Security posture](security.md) |
+| Investigate a known limitation | [Known issues](known-issues.md) |
+
+<a id="look-up-a-detail"></a>
+
+## API and configuration reference
+
+Use reference pages when you already know the setting or endpoint you need.
+For a walkthrough, choose a task guide above.
+
+- [Application API](reference/client-api.md): authentication, complete request examples, streaming, model discovery, feedback and errors.
+- [Chat Completions compatibility](reference/compatibility.md).
+- [Configuration guide](how-to/configure-pointsman.md): where settings live, when changes activate and how to verify them.
+- [Configuration keys and defaults](reference/configuration.md).
+- [Operational limits, units and saturation behavior](reference/operational-limits.md).
+- [Response headers](reference/response-headers.md).
+- [Admin API](reference/admin-api.md).
+
+[All reference pages →](reference/README.md) · [All task guides →](how-to/README.md)
+
+<a id="understand-the-system"></a>
+
+## Architecture and deeper explanations
+
+Start with the [request-flow diagram](architecture.svg) to see how a request moves
+through the gateway. The [deployment diagram](architecture-deployment.svg) shows
+the services and stores around it.
+
+- [Architecture guide](explanation/c4-model.md) and [module flows](explanation/modules/README.md).
+- [Learning loop](explanation/how-the-router-learns.md) and [routing mathematics](explanation/the-bandit.md).
+- [Authentication and tenancy](auth-and-tenancy.md), [semantic caching](semantic-cache.md) and [gateway controls](gateway-controls.md).
+
+[All explanations →](explanation/README.md)
 
 ## Evaluate
 
+These pages explain the evidence behind the release and performance claims.
+Each result applies to the revision, workload and configuration named in its report.
+
 | Question | Read |
 |---|---|
-| What is Pointsman? | [Product overview](../README.md) |
-| What is ready for the launch? | [Launch status and open work](launch-status.md) |
-| What is completed and what should we test next? | [Production-readiness checklist](production-readiness.md) |
-| Who runs the remaining tests? | [Current execution plan](project/plans/production-launch-execution-2026-09-20.md) and [operator commands](project/plans/qualification-operator-handoff-2026-09-20.md) |
-| Will my client and provider work? | [API compatibility](reference/compatibility.md) |
-| What do the performance claims measure? | [Benchmarks and evidence](benchmarks.md) |
-| How is it built? | [C4 architecture](explanation/c4-model.md) and [module flows](explanation/modules/README.md) |
-
-## Run and operate
-
-1. [Quickstart](tutorial/README.md): boot the stack, create a key and send a completion.
-2. [Add a provider](how-to/add-a-provider-and-a-model.md) and [set budgets](how-to/issue-keys-and-set-budgets.md).
-3. [Deploy deliberately](how-to/deploy.md): credentials, persistence, resource sizing and rollout checks.
-4. [Diagnose a request](how-to/diagnose-a-request.md) and [operate multiple instances](multi-instance.md).
-5. [Upgrade safely](operating-notes.md), checking the [changelog](CHANGELOG.md) and [known issues](known-issues.md).
-
-[All task guides →](how-to/README.md)
-
-## Look up a detail
-
-- [Configuration and defaults](reference/configuration.md)
-- [Operational limits, units and saturation behavior](reference/operational-limits.md)
-- [Chat Completions compatibility](reference/compatibility.md)
-- [Response headers](reference/response-headers.md)
-- [Admin API](reference/admin-api.md)
-
-[Reference index →](reference/README.md)
-
-## Understand the system
-
-| Topic | Explanation |
-|---|---|
-| Routing | [Strategies](routing-strategies.md), [learning loop](explanation/how-the-router-learns.md), [bandit math](explanation/the-bandit.md), [task classification with Jev (opt-in)](how-to/jev-routing.md) |
-| Caching | [Semantic cache, context isolation and tradeoffs](semantic-cache.md) |
-| Identity | [Auth and tenancy](auth-and-tenancy.md) |
-| Governance | [Limits and budgets](gateway-controls.md), [guardrails](guardrails.md) |
-| Operations | [Multi-instance behavior](multi-instance.md), [security](security.md) |
-
-[Explanation index →](explanation/README.md)
+| What is ready, and what is still being validated? | [Launch status](launch-status.md) and [production-readiness checklist](production-readiness.md) |
+| What do the performance numbers measure? | [Benchmarks and reproduction details](benchmarks.md) |
+| What is planned for future versions? | [Roadmap](ROADMAP.md) |
+| Where are the maintainer test instructions? | [Execution plan](project/plans/production-launch-execution-2026-09-20.md) and [operator handoff](project/plans/qualification-operator-handoff-2026-09-20.md); these are dated working records. |
 
 ## Contribute
 
-Read [CONTRIBUTING.md](../CONTRIBUTING.md) for setup and checks. The
-[roadmap](ROADMAP.md) describes future work; it is not a capability list.
-The [project record](project/README.md) holds proposals, historical benchmarks,
-research and maintainer process. Existing subject-page URLs are retained so links
-from issues and earlier discussions continue to work.
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) for development setup and checks.
+[SECURITY.md](../SECURITY.md) explains how to report a vulnerability privately.
+Design proposals, historical research and maintainer process live in the
+[project record](project/README.md).
+
+Existing guide paths are preserved so links from issues and earlier discussions
+continue to work.
+
+[Documentation authoring and future website publishing](authoring.md)

@@ -71,7 +71,7 @@ export default function RecoveryAssistant() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="budget-trust">Budget recovery assistant</PageTitle>
+        <PageTitle page="recovery">Budget recovery assistant</PageTitle>
         <p className="text-sm text-ink-soft">
           Review durable evidence before attesting balances. This workflow can
           reopen spending.

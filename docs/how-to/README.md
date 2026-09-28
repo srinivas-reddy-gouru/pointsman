@@ -8,6 +8,7 @@ Begin with the [quickstart](../tutorial/README.md) for a running stack. Individu
 record their own examples and validation; a documentation refresh does not represent
 a new live-provider run.
 
+- [Configure Pointsman](configure-pointsman.md) - environment, YAML and runtime records; worked examples, activation, verification and rollback.
 - [Prepare a deployment](deploy.md) - network boundaries, persistence, resource sizing and rollout validation.
 - [Add a provider and a model](add-a-provider-and-a-model.md) - any OpenAI-compatible vendor as
   a database row: create disabled, probe, enable, prove a request landed there.

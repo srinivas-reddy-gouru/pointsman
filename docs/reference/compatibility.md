@@ -12,9 +12,13 @@ are separate requirements. Check your actual client and model before rollout.
 |---|---|
 | `POST /v1/chat/completions` | Nonstreaming JSON and streaming SSE, subject to the controls below. |
 | `GET /v1/models` | Model discovery. |
+| `GET /v1/models/{id}` | One caller-available entry; unknown or disallowed entries return 404. |
 | `POST /v1/feedback` | Pointsman outcome feedback, with decision ownership/provenance checks. |
 | Responses, embeddings, audio, batch, rerank | Not implemented as gateway APIs. |
 | MCP or tool execution | Not implemented. The gateway does not execute tools. |
+
+For authentication, curl examples, response fields and errors, see the
+[application API guide](client-api.md).
 
 Use a Pointsman virtual key in `Authorization: Bearer ...`. Admin authentication is
 a separate surface; see the [admin API](admin-api.md).

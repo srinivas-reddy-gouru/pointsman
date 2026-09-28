@@ -25,7 +25,7 @@ export default function Investigate() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="requests">Request investigation</PageTitle>
+        <PageTitle page="investigate">Request investigation</PageTitle>
         <p className="text-sm text-ink-soft">
           Start with one recorded request. Preserve observed facts and follow
           its identifiers.

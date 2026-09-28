@@ -1,5 +1,12 @@
 # Admin API reference
 
+[Documentation](../README.md) / Reference / Admin API
+
+Use this reference to automate dashboard operations. For an illustrated introduction,
+start with the [dashboard tour](../tutorial/dashboard.md); for model requests from
+your application, use the separate [application API](client-api.md).
+
+
 Every administrative surface, from the controllers at HEAD. Each entry: what it does, the
 request and response shapes, and what it refuses - because this gateway refuses deliberately,
 and a refusal you can look up is a bug you do not file. Endpoints marked *run* were executed

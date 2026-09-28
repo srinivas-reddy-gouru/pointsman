@@ -89,7 +89,7 @@ export default function Accounts() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="users">Login accounts</PageTitle>
+        <PageTitle page="accounts">Login accounts</PageTitle>
         <p className="text-sm text-ink-soft">
           Manage people who sign in to this console. These are separate from
           application users and API keys.

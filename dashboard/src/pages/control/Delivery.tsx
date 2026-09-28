@@ -70,7 +70,7 @@ export default function Delivery() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="routing">Configuration delivery</PageTitle>
+        <PageTitle page="delivery">Configuration delivery</PageTitle>
         <p className="text-sm text-ink-soft">
           Review a change, carry its baseline and rollback values, then verify
           the deployed result.

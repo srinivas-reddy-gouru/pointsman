@@ -42,7 +42,7 @@ export default function GetStarted() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="providers">Your first verified request</PageTitle>
+        <PageTitle page="start">Your first verified request</PageTitle>
         <p className="text-sm text-ink-soft">
           Connect a provider, choose a model, issue a scoped key, test
           explicitly, then inspect the recorded outcome.

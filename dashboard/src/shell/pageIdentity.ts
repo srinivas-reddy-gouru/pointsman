@@ -1,7 +1,14 @@
-import { Activity, ArrowLeftRight, BarChart3, Blocks, BookOpen, Boxes, BrainCircuit, Building2, CircleGauge, DatabaseZap, FileInput, Fingerprint, Gauge, GitBranch, KeyRound, Network, Play, PlugZap, Route, ScanLine, ShieldCheck, SlidersHorizontal, Sparkles, Timer, UserPlus, Users, Workflow, type LucideIcon } from "lucide-react";
+import { ContactRound, LifeBuoy, PackageCheck, Rocket, Search, Tags, UsersRound, Activity, ArrowLeftRight, BarChart3, Blocks, BookOpen, Boxes, BrainCircuit, Building2, CircleGauge, DatabaseZap, FileInput, Fingerprint, Gauge, GitBranch, KeyRound, Network, Play, PlugZap, Route, ScanLine, ShieldCheck, SlidersHorizontal, Sparkles, Timer, UserPlus, Users, Workflow, type LucideIcon } from "lucide-react";
 
 type Identity = { icon: LucideIcon; eyebrow: string };
 export const PAGE_IDENTITY: Record<string, Identity> = {
+  start: { icon: Rocket, eyebrow: "First request" },
+  delivery: { icon: PackageCheck, eyebrow: "Configuration rollout" },
+  jev: { icon: Tags, eyebrow: "Task classification" },
+  investigate: { icon: Search, eyebrow: "Request investigation" },
+  recovery: { icon: LifeBuoy, eyebrow: "Budget recovery" },
+  accounts: { icon: ContactRound, eyebrow: "Console access" },
+  members: { icon: UsersRound, eyebrow: "Workspace membership" },
   providers: { icon: PlugZap, eyebrow: "Model infrastructure" },
   models: { icon: Boxes, eyebrow: "Model infrastructure" },
   catalog: { icon: BookOpen, eyebrow: "Discover & compare" },

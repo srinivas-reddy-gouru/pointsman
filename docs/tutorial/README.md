@@ -108,6 +108,8 @@ sampling. [Cache behavior and tuning →](../semantic-cache.md)
 ## 5. Open the dashboard and choose a next step
 
 Open [localhost:3001](http://localhost:3001) and log in with the same admin account.
+Follow the [dashboard tour with screenshots](dashboard.md) to understand providers,
+routing groups, Configuration Studio, Canvas and request investigation.
 Inspect the provider/model catalog and request usage, then:
 
 - [Issue a key with a budget](../how-to/issue-keys-and-set-budgets.md).

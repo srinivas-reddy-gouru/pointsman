@@ -62,7 +62,7 @@ export default function Memberships() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="users">Workspace members</PageTitle>
+        <PageTitle page="members">Workspace members</PageTitle>
         <p className="text-sm text-ink-soft">
           Grant access to one application workspace. Memberships are separate
           from scope grants and application users.

@@ -54,7 +54,7 @@ export default function JevSetup() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="learning">Jev setup & evaluation</PageTitle>
+        <PageTitle page="jev">Jev setup & evaluation</PageTitle>
         <p className="text-sm text-ink-soft">
           Classify the task, then rank only models already eligible for the
           request.

@@ -4,9 +4,10 @@
 is the name of the setting that does X" for someone who already knows they want X. If you are
 trying to work out what you want, the explanation pages are the better door.
 
+- [Application API](client-api.md) - authentication, JSON and streaming requests, model discovery, feedback, response fields and errors.
 - [API compatibility](compatibility.md) - launch endpoints, accepted controls, refusals and streaming boundaries.
-- [Configuration](configuration.md) - every setting the gateway reads, with its shipped default.
-  Generated from `docker/.env.example` and tested against it, so the two cannot drift.
+- [Configuration workflow](../how-to/configure-pointsman.md) - choose the right configuration surface, apply a change and verify its activation.
+- [Environment reference](configuration.md) - settings catalogued in `docker/.env.example`, with their documented defaults. Generated and tested against that source; it is not an exhaustive catalogue of all typed Spring configuration.
 - [Operational limits](operational-limits.md) - resource budgets, timeouts, units, saturation behavior and L1 sizing.
 - [Response headers](response-headers.md) - every header a completion carries, and the condition
   under which it appears. The conditions matter: several are absent on an ordinary request.
