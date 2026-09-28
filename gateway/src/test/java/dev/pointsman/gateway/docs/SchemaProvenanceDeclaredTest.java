@@ -34,6 +34,9 @@ class SchemaProvenanceDeclaredTest {
     static final Path TESTS = Path.of("src", "test", "java");
     static final String MARKER = "SCHEMA: entity-generated on Postgres";
     static final List<String> MARKED_BY_RULING = List.of(
+            // row-lock serialization (SELECT ... FOR UPDATE) of the last-global-administrator rule through the real
+            // repository and service: a dialect behaviour, not a migration constraint (b0c3fdf1)
+            "AdminAccountSafetyPostgresTest",
             "AdminAuditQueryPostgresTest", "ApiKeyPostgresPersistenceTest");
 
     @Test

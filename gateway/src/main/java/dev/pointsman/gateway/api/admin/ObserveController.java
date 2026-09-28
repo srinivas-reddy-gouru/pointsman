@@ -96,20 +96,33 @@ public class ObserveController {
      */
     @GetMapping("/requests/{id}")
     public RequestLedgerEntry getRequest(@PathVariable long id) {
-        return RequestLedgerEntry.from(visibleEvent(id));
+        UsageEvent event = findEvent(id);
+        // The seam call stays IN the handler: AuthzSeamRuleTest recognises a ControlPlaneAuthz call only
+        // from the handler itself, never through a helper (its ruled narrowness).
+        authz.requireAtLeastOrNotFound("observe.request", targetKind(event), event.getOrgId(), requiredRole(event),
+                oldRule(event), "unknown request " + id);
+        return RequestLedgerEntry.from(event);
     }
 
-    private UsageEvent visibleEvent(long id) {
-        UsageEvent event = usageEvents.findById(id)
+    /** The not-found half of anti-probing: requireAtLeastOrNotFound answers the same 404 for a row the caller
+     *  may not see. */
+    private UsageEvent findEvent(long id) {
+        return usageEvents.findById(id)
                 .orElseThrow(() -> AdminException.notFound("unknown request " + id));
-        authz.requireAtLeastOrNotFound("observe.request",
-                event.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, event.getOrgId(),
-                event.getOrgId() == null ? dev.pointsman.gateway.core.grant.Role.ADMIN
-                        : dev.pointsman.gateway.core.grant.Role.VIEWER,   // the ruled null-org degradation
-                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER)
-                        && authz.oldOrgVisibilityRule(event.getOrgId()),
-                "unknown request " + id);
-        return event;
+    }
+
+    private static TargetKind targetKind(UsageEvent event) {
+        return event.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG;
+    }
+
+    private static dev.pointsman.gateway.core.grant.Role requiredRole(UsageEvent event) {
+        return event.getOrgId() == null ? dev.pointsman.gateway.core.grant.Role.ADMIN
+                : dev.pointsman.gateway.core.grant.Role.VIEWER;   // the ruled null-org degradation
+    }
+
+    private boolean oldRule(UsageEvent event) {
+        return authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER)
+                && authz.oldOrgVisibilityRule(event.getOrgId());
     }
 
 
@@ -118,7 +131,9 @@ public class ObserveController {
     public DispatchPage getDispatches(@PathVariable long id,
                                       @RequestParam(defaultValue = "0") int page,
                                       @RequestParam(defaultValue = "25") int size) {
-        UsageEvent event = visibleEvent(id);
+        UsageEvent event = findEvent(id);
+        authz.requireAtLeastOrNotFound("observe.request", targetKind(event), event.getOrgId(), requiredRole(event),
+                oldRule(event), "unknown request " + id);
         int boundedPage = Math.max(0, page);
         if (event.getRequestId() == null) return new DispatchPage(null, false, List.of(), boundedPage, false);
         var result = dispatches.findByRequestIdAndOrgIdOrderBySequenceNo(event.getRequestId(), event.getOrgId(),

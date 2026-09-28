@@ -77,6 +77,7 @@ class IdentityFanOutTest {
     @Autowired dev.pointsman.gateway.tenancy.AdminAuditEventRepository auditEvents;
     @Autowired dev.pointsman.gateway.core.store.LimitRuleRepository limitRules;
     @Autowired dev.pointsman.gateway.control.ControlVersionRepository controlVersions;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
@@ -276,6 +277,10 @@ class IdentityFanOutTest {
     void accountDisableAndReEnablePropagateToItsPersonalKeysOnAnotherInstance() throws Exception {
         dev.pointsman.gateway.tenancy.AdminAccount owner = adminAccountsRepo.save(
                 new dev.pointsman.gateway.tenancy.AdminAccount("fanout-owner", "hash", dev.pointsman.gateway.tenancy.Role.ADMIN));
+        // A second enabled global administrator: disabling the owner must not be refused by the
+        // last-global-administrator rule (b0c3fdf1), which is not what this test is about.
+        adminAccountsRepo.save(new dev.pointsman.gateway.tenancy.AdminAccount("fanout-keeper", "hash",
+                dev.pointsman.gateway.tenancy.Role.ADMIN));
         dev.pointsman.gateway.tenancy.AdminAccountService accountService =
                 new dev.pointsman.gateway.tenancy.AdminAccountService(adminAccountsRepo,
                         org.springframework.security.crypto.password.NoOpPasswordEncoder.getInstance(),
@@ -302,12 +307,15 @@ class IdentityFanOutTest {
             assertThat(resolverB.resolve(personal.rawKey()).orElseThrow().active()).isTrue();
             assertThat(resolverB.resolve(service.rawKey()).orElseThrow().active()).isTrue();
 
-            accountService.updateUser(owner.getId(), false, null);
+            // The service is built by hand (no Spring proxy), so its @Transactional does not apply; run each call
+            // in the transaction the proxy gives it in production - its administrator row lock requires one.
+            var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+            tx.executeWithoutResult(s -> accountService.updateUser(owner.getId(), false, null));
             awaitActive(resolverB, personal.rawKey(), false, "personal key inactive after owner disable");
             // the service key is untouched - no owner, no fourth parent, no fan-out membership
             assertThat(resolverB.resolve(service.rawKey()).orElseThrow().active()).isTrue();
 
-            accountService.updateUser(owner.getId(), true, null);
+            tx.executeWithoutResult(s -> accountService.updateUser(owner.getId(), true, null));
             awaitActive(resolverB, personal.rawKey(), true, "personal key active after owner re-enable");
         } finally {
             listenerB.stop();
