@@ -59,11 +59,20 @@ import java.util.Map;
 public class GatewayExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GatewayExceptionHandler.class);
+    private static final dev.pointsman.gateway.observability.RateLimitedLog JOURNAL_REFUSAL_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
 
     // ObjectProvider: the ledger hook is ADDITIVE — MVC slice tests (and any context without
     // the tenancy layer) must still boot the advice; absent beans mean the hook no-ops.
     private final org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.tenancy.UsageRecorder> usageRecorder;
     private final org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.observability.GatewayTracing> tracing;
+    /** Diagnostic only (follow-up 2): stage timing of journal-admission refusals. Optional, so slices boot without it. */
+    private dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRefusalDiagnostics(dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics) {
+        this.refusalDiagnostics = refusalDiagnostics;
+    }
 
     public GatewayExceptionHandler(
             org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.tenancy.UsageRecorder> usageRecorder,
@@ -80,24 +89,32 @@ public class GatewayExceptionHandler {
      * org to attribute to and stay in metrics/logs (the ruled boundary). Same fail-safe as the
      * recorder itself: never affects the response being written.
      */
-    private void recordFailureToLedger(jakarta.servlet.http.HttpServletRequest request,
+    /** @return what happened to the row, for the refusal diagnostics only: written, skipped, refused or failed. */
+    private String recordFailureToLedger(jakarta.servlet.http.HttpServletRequest request,
                                        int status, String type, String code, String model) {
         try {
             if (request == null || !request.getRequestURI().startsWith("/v1/")) {
-                return;
+                return "skipped";
             }
             if (Boolean.TRUE.equals(request.getAttribute(
                     dev.pointsman.gateway.pipeline.RequestAdmission.SETTLED_ATTRIBUTE))) {
-                return;   // R2: the controller already settled what the provider billed; one row, not two
+                return "skipped";   // R2: the controller already settled what the provider billed; one row, not two
+            }
+            if (Boolean.TRUE.equals(request.getAttribute(
+                    dev.pointsman.gateway.pipeline.RequestAdmission.CLEAN_JOURNAL_REFUSAL_ATTRIBUTE))) {
+                // Follow-up 3: a typed journal-admission refusal with no provider obligation. Its row would be a new
+                // journal identity that could be admitted and hold this response until storage recovers; the refusal
+                // is proven without it (response id, RELEASED reservations). The response itself is unchanged.
+                return "skipped";
             }
             var auth = org.springframework.security.core.context.SecurityContextHolder
                     .getContext().getAuthentication();
             if (!(auth instanceof dev.pointsman.gateway.identity.ApiKeyAuthentication apiKey)) {
-                return;   // the boundary: no identity, no row
+                return "skipped";   // the boundary: no identity, no row
             }
             var recorder = usageRecorder.getIfAvailable();
             if (recorder == null) {
-                return;   // slice context without the tenancy layer — the hook is additive
+                return "skipped";   // slice context without the tenancy layer — the hook is additive
             }
             Object start = request.getAttribute(
                     dev.pointsman.gateway.observability.RequestCorrelationFilter.REQUEST_START_MS);
@@ -106,8 +123,20 @@ public class GatewayExceptionHandler {
             recorder.recordFailure(apiKey.identity(), model, status,
                     code != null ? code : type, latency, trace == null ? null : trace.currentTraceId(),
                     dev.pointsman.gateway.tenancy.RequestIdentity.of(request));   // V52: the request's identity
+            return "written";
+        } catch (dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException e) {
+            if (!e.admissionRefused()) {
+                log.warn("Failure-ledger recording skipped (non-fatal): {}", e.getMessage());
+                return "failed";
+            }
+            // A request the journal refused at admission has its failure row refused for the same reason: one line a
+            // minute with the suppressed count, not one per refused request (bounded-journal round).
+            String suffix = JOURNAL_REFUSAL_LOG.allow("journal");
+            if (suffix != null) log.warn("Failure-ledger recording skipped (non-fatal): {}{}", e.getMessage(), suffix);
+            return "refused";
         } catch (Exception e) {
             log.warn("Failure-ledger recording skipped (non-fatal): {}", e.getMessage());
+            return "failed";
         }
     }
 
@@ -194,9 +223,21 @@ public class GatewayExceptionHandler {
                 && !amu.attemptedModels().isEmpty()) {
             ledgerModel = amu.attemptedModels().get(0);
         }
-        recordFailureToLedger(request, ex.getHttpStatus(), ex.getErrorType(), ex.getCode(), ledgerModel);
+        long rowStart = System.nanoTime();
+        String rowOutcome = recordFailureToLedger(request, ex.getHttpStatus(), ex.getErrorType(), ex.getCode(), ledgerModel);
+        if (refusalDiagnostics != null
+                && dev.pointsman.gateway.observability.JournalRefusalDiagnostics.isAdmissionRefusal(ex)) {
+            refusalDiagnostics.completedSync(request, rowOutcome, System.nanoTime() - rowStart);   // diagnostic only
+        }
         // Log at WARN for retryable (transient), ERROR for non-retryable (client/auth issues)
-        if (ex.isRetryable()) {
+        if (ex instanceof dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException unavailable
+                && unavailable.admissionRefused()) {
+            // Refused at journal admission (io_saturated, capacity, epoch ring): counted per request by
+            // admission_refused{reason}; logged once a minute with the suppressed count, not once per refusal.
+            String suffix = JOURNAL_REFUSAL_LOG.allow("refused");
+            if (suffix != null) log.error("Non-retryable provider error [{}]: {}{}", ex.getClass().getSimpleName(),
+                    ex.getMessage(), suffix);
+        } else if (ex.isRetryable()) {
             log.warn("Provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
         } else {
             log.error("Non-retryable provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());

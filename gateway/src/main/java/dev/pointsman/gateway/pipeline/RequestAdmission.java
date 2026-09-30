@@ -70,6 +70,17 @@ public class RequestAdmission {
 
     private static final Logger log = LoggerFactory.getLogger(RequestAdmission.class);
 
+    /**
+     * Follow-up 3 (28 Sep 2026, Codex ruling on e5bf16e1): request attribute set when this request ended in a TYPED
+     * journal-admission refusal ({@code UsageJournal.isAdmissionRefusal}) with no provider obligation of its own - no
+     * upstream bill, nothing settled. Its optional failure-ledger row is then SKIPPED: that row would be a new journal
+     * identity that could be admitted into the saturated journal and hold the refusal (or the stream's settlement) until
+     * storage recovers, and the refusal is already proven by the response id and the RELEASED reservations. The response,
+     * the reservation release (abandon), the slot release, the id header and the metrics are unchanged. Such refusals
+     * intentionally have NO usage-ledger row.
+     */
+    public static final String CLEAN_JOURNAL_REFUSAL_ATTRIBUTE = "pointsman.cleanJournalRefusal";
+
     /** Request attribute set once a request that left by throwing has ALREADY settled what the
      *  provider billed ({@link Admission#settleBilled}), so the exception handler's failure-row
      *  hook does not add a zero row on top of it. One row per request, as the accounting gate pins. */
@@ -819,6 +830,10 @@ public class RequestAdmission {
         }
 
         public void settle(ExecutionResult result, RoutingOutcome servedOutcome, Long latencyMs) {
+            if (settled.get()) {
+                return;
+            }
+            secureLedgerIdentity(result);   // R8: may refuse - and then NOTHING is settled, so abandon() releases
             if (!settled.compareAndSet(false, true)) {
                 return;
             }
@@ -843,6 +858,10 @@ public class RequestAdmission {
          */
         public void settleBilled(ExecutionResult result, RoutingOutcome servedOutcome,
                                  int status, String errorType, Long latencyMs) {
+            if (settled.get()) {
+                return;
+            }
+            secureLedgerIdentity(result);   // R8: may refuse - and then NOTHING is settled, so abandon() releases
             if (!settled.compareAndSet(false, true)) {
                 return;
             }
@@ -886,6 +905,22 @@ public class RequestAdmission {
             if (slot != null) {
                 slot.release();
             }
+        }
+
+        /**
+         * Bounded-journal round (R8): a settlement that made no provider send (a cache hit, a coalesced delivery) has no
+         * journal record yet, so its row would be the request's FIRST - a new identity the journal may refuse at
+         * admission. Secure it (the request intent) while nothing is settled: a refusal throws here, the admission is
+         * still unsettled, and the caller's {@link #abandon()} releases the reservation (manifest rows RELEASED) instead
+         * of a reconcile whose record never lands. An upstream result already holds its intent (written at its first
+         * dispatch). Also called by the controller before it announces a cache hit, so a refused hit carries no
+         * {@code X-Cache} header. No-op where no row would be written.
+         */
+        public void secureLedgerIdentity(ExecutionResult result) {
+            if (bundle == null || result == null || result.upstream() || result.servedModel() == null) {
+                return;
+            }
+            usageRecorder.secureRequestIdentity(bundle, requestIdentity, result.servedModel());
         }
 
         /** Persists the durable {@code usage_events} row (async, fail-safe) from the settlement

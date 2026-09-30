@@ -545,7 +545,13 @@ or beyond that monotonic deadline. TICKER_STOPPED and CLIENTS_DRAINED remain
 unsuccessful partial receipts; SEALED names the exact CSV hash and ledger-drain
 result. A missing or unfinished receipt cannot qualify a prospective run.
 
-The CSV appends `scheduled_at_ms`, `scheduled_elapsed_ns`, `started_elapsed_ns`.
+The CSV appends `scheduled_at_ms`, `scheduled_elapsed_ns`, `started_elapsed_ns`. Capture contract v2 (28 Sep 2026) appends one more column
+last, `gateway_request_id`: the response's `X-Pointsman-Request-ID`, the UUID the ledger, dispatch and reservation rows
+carry. It is empty when no response headers arrived (a disconnect, a timeout, an aborted `syc` request) - that attempt
+is unjoinable, never given a synthetic id - and `invalid` when a header arrived that is not a UUID. Every consumer reads
+the file by column name; `SoakScenario.OutcomeLog.HEADER_V1` is the pre-v2 header. The v2 capture
+(`evidence-capture.sh`) also exports `limit_rules.csv`, `scopes.csv` and `api_keys.csv` (non-secret columns) in the
+ledger's snapshot, the configuration a reservation-set check derives its expectations from.
 Schedule wall time is start-wall plus monotonic elapsed milliseconds, not a second
 wall-clock reading. Actual starts retain `started_at_ms`; latency still measures
 HTTP execution. Warmup carries -1 in the three new fields. Measured work is tied

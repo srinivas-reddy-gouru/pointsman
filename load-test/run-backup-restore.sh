@@ -17,6 +17,7 @@
 # they are recorded in verdicts.tsv and the script exits 1 at the end. Infrastructure failures exit
 # immediately.
 set -Eeuo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/journal-records.sh"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="${RESTORE_PROJECT:-pointsman-backup-restore}"
@@ -166,10 +167,10 @@ provider_count() {
     "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count'
 }
 
-journal_pending() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' '; }
+journal_pending() { journal_scan "$JOURNAL_DIR" count --selector pending; }
 # V52: a settled request leaves its request entry and its serving send's dispatch entry; count them apart.
-journal_request_entries() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) ! -name '*.dispatch.*' | wc -l | tr -d ' '; }
-journal_dispatch_entries() { find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.dispatch.*' | wc -l | tr -d ' '; }
+journal_request_entries() { journal_scan "$JOURNAL_DIR" count --selector request; }
+journal_dispatch_entries() { journal_scan "$JOURNAL_DIR" count --selector dispatch; }
 
 wait_journal_drained() {
   for _ in $(seq 1 120); do
@@ -182,7 +183,7 @@ wait_journal_drained() {
 
 # Sorted "sha256  filename" lines for every file in a journal directory.
 journal_manifest() {
-  (cd "$1" && find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs -r sha256sum)
+  journal_scan "$1" manifest
 }
 
 # Reset the (stopped) gateway's journal volume to the failure-point copy.
@@ -346,7 +347,7 @@ verify_restored() {
     # Q05.08: a truncated journal record (the first half of the held record, under a fresh name) must be set aside
     # intact and named, and must not stop the rest of the journal.
     TRUNCATED_NAME="$(cat /proc/sys/kernel/random/uuid).json"
-    held_record="$(find "$JOURNAL_DIR" -maxdepth 1 -name "$HELD_EVENT_ID.json" | head -1)"
+    held_record="$(journal_scan "$JOURNAL_DIR" paths --name "$HELD_EVENT_ID.json" | sed -n '1p')"
     head -c "$(( $(wc -c <"$held_record") / 2 ))" "$held_record" >"$JOURNAL_DIR/$TRUNCATED_NAME"
     chown --reference="$held_record" "$JOURNAL_DIR/$TRUNCATED_NAME"
     TRUNCATED_SHA="$(sha256sum <"$JOURNAL_DIR/$TRUNCATED_NAME" | cut -d' ' -f1)"
@@ -587,7 +588,7 @@ check window.held_request_client_status 200 "$(cat "$EVIDENCE_DIR/held-status.tx
 held_file=""
 for _ in $(seq 1 80); do
   # V52: select the request entry by suffix; the send's .dispatch.json sits beside it.
-  held_file="$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.json' ! -name '*.dispatch.json' -print -quit)"
+  held_file="$(journal_scan "$JOURNAL_DIR" paths --selector request-settled | sed -n '1p')"
   test -n "$held_file" && break
   sleep 0.1
 done
@@ -602,7 +603,7 @@ check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_
 # V52: the held request names its serving send; that send's settled dispatch entry is held beside it.
 HELD_DISPATCH_ID="$(jq -er '.attemptId' "$held_file")"
 check window.held_dispatch_entry_present yes \
-  "$([ -f "$JOURNAL_DIR/$HELD_EVENT_ID.$HELD_DISPATCH_ID.dispatch.json" ] && echo yes || echo no)"
+  "$([ "$(journal_scan "$JOURNAL_DIR" count --name "$HELD_EVENT_ID.$HELD_DISPATCH_ID.dispatch.json")" = 1 ] && echo yes || echo no)"
 
 # The failure point: gateway stops with the held entry still on its journal volume.
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
@@ -639,11 +640,11 @@ if [ "${RESTORE_V1:-false}" = true ]; then
   # those counters and is held, never acknowledged (EVIDENCE_HELD, slice S3 review) - while its usage and dispatch rows
   # are delivered (checked below). Exactly that one record may remain.
   check restore-a.q0508.truncated_record_set_aside_intact "$TRUNCATED_SHA" \
-    "$(sha256sum <"$JOURNAL_DIR/$TRUNCATED_NAME.unreadable" 2>/dev/null | cut -d' ' -f1)"
+    "$(journal_scan "$JOURNAL_DIR" paths --selector quarantine --name "$TRUNCATED_NAME*.unreadable" | xargs -r sha256sum | cut -d' ' -f1)"
   check restore-a.q0508.truncated_record_named_in_log yes \
-    "$(compose logs --no-color gateway 2>/dev/null | grep -q "$TRUNCATED_NAME could not be parsed and was set aside" && echo yes || echo no)"
+    "$(compose logs --no-color gateway 2>/dev/null | grep -q "$TRUNCATED_NAME could not be parsed and was preserved in quarantine" && echo yes || echo no)"
   check restore-a.journal_holds_only_the_held_record "$HELD_EVENT_ID.json" \
-    "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) -printf '%f\n' | sort | paste -sd' ' -)"
+    "$(journal_scan "$JOURNAL_DIR" names | sort | paste -sd' ' -)"
 else
   check restore-a.journal_drained_into_restored_db 0 "$(journal_pending)"
 fi
@@ -693,7 +694,7 @@ if [ "${RESTORE_V1:-false}" = true ]; then
   # those counters and is held, never acknowledged (EVIDENCE_HELD, slice S3 review) - while its usage and dispatch rows
   # are delivered (checked below). Exactly that one record may remain.
   check restore-b.journal_holds_only_the_held_record "$HELD_EVENT_ID.json" \
-    "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) -printf '%f\n' | sort | paste -sd' ' -)"
+    "$(journal_scan "$JOURNAL_DIR" names | sort | paste -sd' ' -)"
 else
   check restore-b.journal_drained_into_restored_db 0 "$(journal_pending)"
 fi

@@ -32,11 +32,30 @@ class SoakOutcomeLogTest {
     @Test
     @DisplayName("the header names every column the reconciliation joins on, plus the cohort")
     void headerCarriesTheJoinKeyAndCohort() {
-        assertThat(SoakScenario.OutcomeLog.HEADER.split(",", -1))
+        assertThat(SoakScenario.OutcomeLog.HEADER_V1.split(",", -1))
                 .containsExactly("client_request_id", "cohort", "phase", "replica", "started_at_ms",
                         "latency_ms", "http_status", "error_code", "id_echoed", "cache_header",
                         "stream_chunks", "stream_done", "cancelled", "prompt_chars",
                         "scheduled_at_ms", "scheduled_elapsed_ns", "started_elapsed_ns");
+    }
+
+    @Test
+    @DisplayName("capture v2 appends gateway_request_id and moves no existing column")
+    void captureV2AppendsTheGatewayIdentityLast() {
+        assertThat(SoakScenario.OutcomeLog.HEADER).isEqualTo(SoakScenario.OutcomeLog.HEADER_V1 + ",gateway_request_id");
+    }
+
+    @Test
+    @DisplayName("the recorded gateway id is the response's UUID, empty without one, 'invalid' when malformed")
+    void theGatewayIdIsRecordedOnlyFromAWellFormedResponseHeader() {
+        java.util.function.Function<java.util.Map<String, List<String>>, String> of = m ->
+                SoakScenario.gatewayRequestId(java.net.http.HttpHeaders.of(m, (k, v) -> true));
+        String id = java.util.UUID.randomUUID().toString();
+        assertThat(of.apply(java.util.Map.of("X-Pointsman-Request-ID", List.of(id)))).isEqualTo(id);
+        assertThat(of.apply(java.util.Map.of())).as("no response header: unjoinable, never synthesised").isEmpty();
+        assertThat(SoakScenario.gatewayRequestId(null)).isEmpty();
+        assertThat(of.apply(java.util.Map.of("X-Pointsman-Request-ID", List.of("req-1234")))).isEqualTo("invalid");
+        assertThat(of.apply(java.util.Map.of("X-Pointsman-Request-ID", List.of("a,b")))).isEqualTo("invalid");
     }
 
     @Test
@@ -68,8 +87,8 @@ class SoakOutcomeLogTest {
     void rowsAreWrittenAndCounted(@TempDir Path dir) throws Exception {
         Path target = dir.resolve("nested").resolve("client-outcomes.csv");
         SoakScenario.OutcomeLog.openAt(target);
-        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,MEASURED,A,1700000000000,42,200,(none),yes,MISS,0,no,no,60,1700000000000,0,0");
-        SoakScenario.OutcomeLog.record("lts-r-rep-B-2,rep,MEASURED,B,1700000000001,7,200,(none),yes,HIT,0,no,no,60,1700000000001,1000000,1000000");
+        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,MEASURED,A,1700000000000,42,200,(none),yes,MISS,0,no,no,60,1700000000000,0,0," + java.util.UUID.randomUUID());
+        SoakScenario.OutcomeLog.record("lts-r-rep-B-2,rep,MEASURED,B,1700000000001,7,200,(none),yes,HIT,0,no,no,60,1700000000001,1000000,1000000," + java.util.UUID.randomUUID());
         SoakScenario.OutcomeLog.close();
 
         List<String> lines = Files.readAllLines(target);
@@ -85,7 +104,7 @@ class SoakOutcomeLogTest {
         int expected = SoakScenario.OutcomeLog.HEADER.split(",", -1).length;
         Path target = dir.resolve("client-outcomes.csv");
         SoakScenario.OutcomeLog.openAt(target);
-        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,WARMUP,A,1700000000000,42,-1,HttpTimeoutException,no,(absent),0,no,no,60,-1,-1,-1");
+        SoakScenario.OutcomeLog.record("lts-r-new-A-1,new,WARMUP,A,1700000000000,42,-1,HttpTimeoutException,no,(absent),0,no,no,60,-1,-1,-1,");
         SoakScenario.OutcomeLog.close();
 
         assertThat(Files.readAllLines(target).get(1).split(",", -1)).hasSize(expected);

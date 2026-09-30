@@ -14,6 +14,13 @@ from a running gateway.
   it when reporting a problem. A caller may supply one and it is used verbatim when it is 1 to 128
   characters of letters, digits, `.`, `_` or `-`; anything else is replaced by a generated id, which
   is the one echoed here (review finding 8.15: an unbounded value reached every log line).
+- `X-Pointsman-Request-ID` - the gateway's own identity for this request, a UUID minted on receipt and
+  set before anything else can refuse it, so it is on refusals (401, 503 `overloaded`, 503
+  `accounting_unavailable`) and on streams as well as on answers. It is the value the usage ledger, the provider
+  dispatch records and the budget reservation rows are keyed by, so it joins your record of an attempt to the
+  gateway's even when the request left no ledger row. Never taken from the request: a value you send in this
+  header is ignored, and reusing an `X-Request-ID` does not reuse it. A client that disconnects before the response
+  headers arrive never sees it; that attempt cannot be joined.
 - `X-Requested-Model` - the model string exactly as you sent it, after whitespace stripping. This
   is what you asked for, not what answered.
 - `X-Cache` - `MISS`, `HIT-L1`, or `HIT-L2`. L1 is the in-process exact-match tier; L2 is the

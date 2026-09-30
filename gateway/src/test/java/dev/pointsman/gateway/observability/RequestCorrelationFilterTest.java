@@ -246,6 +246,64 @@ class RequestCorrelationFilterTest {
         assertThat(MDC.get(RequestCorrelationFilter.MDC_TENANT_ID)).isNull();
     }
 
+    // ── X-Pointsman-Request-ID: the gateway-minted identity, response-only ────────────────────────────
+
+    @Test
+    void theGatewayRequestIdHeaderCarriesTheSameUuidAsTheRequestAttribute() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> headerDuringChain = new AtomicReference<>();
+        // Set BEFORE the chain runs, so a downstream filter that refuses (intake, auth) still returns it.
+        filter.doFilter(request, response, (req, res) -> headerDuringChain.set(
+                ((MockHttpServletResponse) res).getHeader(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER)));
+
+        Object attribute = request.getAttribute(RequestCorrelationFilter.GATEWAY_REQUEST_ID);
+        assertThat(attribute).isInstanceOf(java.util.UUID.class);
+        assertThat(response.getHeader(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER)).isEqualTo(attribute.toString());
+        assertThat(headerDuringChain.get()).as("set before downstream filters run").isEqualTo(attribute.toString());
+        assertThat(response.getHeaders(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER)).hasSize(1);
+    }
+
+    @Test
+    void anIncomingGatewayRequestIdHeaderIsIgnoredNeverAdopted() throws Exception {
+        String forged = "11111111-2222-3333-4444-555555555555";
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER, forged);
+        request.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, forged);   // even as the correlation id
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, noopChain());
+
+        String returned = response.getHeader(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER);
+        assertThat(returned).isNotEqualTo(forged);
+        assertThat(request.getAttribute(RequestCorrelationFilter.GATEWAY_REQUEST_ID).toString()).isEqualTo(returned);
+        assertThat(response.getHeader(RequestCorrelationFilter.REQUEST_ID_HEADER))
+                .as("X-Request-ID behaviour unchanged: an accepted caller value is echoed").isEqualTo(forged);
+    }
+
+    @Test
+    void aReusedCorrelationIdStillGetsADistinctGatewayRequestIdPerRequest() throws Exception {
+        Set<String> ids = new HashSet<>();
+        for (int i = 0; i < 3; i++) {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, "reused-id");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            filter.doFilter(request, response, noopChain());
+            assertThat(response.getHeader(RequestCorrelationFilter.REQUEST_ID_HEADER)).isEqualTo("reused-id");
+            ids.add(response.getHeader(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER));
+        }
+        assertThat(ids).hasSize(3);
+    }
+
+    @Test
+    void theGatewayRequestIdHeaderSurvivesAChainThatThrows() {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        assertThatThrownBy(() -> filter.doFilter(request, response, (req, res) -> { throw new ServletException("refused"); }))
+                .isInstanceOf(ServletException.class);
+        assertThat(response.getHeader(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER))
+                .isEqualTo(request.getAttribute(RequestCorrelationFilter.GATEWAY_REQUEST_ID).toString());
+    }
+
     // ── Filter order ──────────────────────────────────────────────────────────
 
     @Test

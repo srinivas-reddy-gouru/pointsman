@@ -41,10 +41,15 @@ remain in control.
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status:** we are preparing the v1.0 Chat Completions release, and
-qualification is still in progress. See the [release status](docs/launch-status.md)
-for the documented evidence and remaining work. The performance measurements
-below describe earlier versions and specific test configurations.
+**Release status — 30 September 2026:** the v1.0 Chat Completions candidate has
+passed its twelve-hour qualification at 50 requests per second: 2.16 million
+measured attempts completed, accounting reconciled, and every resource and service
+check passed. This includes intentional cancellation scenarios, not just successful
+responses. The [qualification record](docs/project/record/qualification-12h-2026-09-30.md)
+identifies the exact tested snapshot and configuration. Main also includes newer
+dashboard and admin work; the combined revision still needs integration verification.
+The 24-hour run and remaining release gates are pending. See
+[release status](docs/launch-status.md) for the full scope and limitations.
 
 <a id="try-it-locally"></a>
 <a id="five-minutes"></a>
@@ -208,6 +213,12 @@ open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 
 ## Measured behavior
 
+The latest sustained result is the
+[accepted twelve-hour qualification](docs/project/record/qualification-12h-2026-09-30.md)
+on the named candidate. It measures reliability under a controlled workload; it is
+not a maximum-throughput result or a live-provider invoice audit. The latency
+measurements below are historical results from a different revision and profile.
+
 Measured on 13 September 2026 at source `c2654045`, on a Hetzner CPX62 KVM VM
 (16 vCPUs). Generator, stores, provider stub and gateway shared the machine.
 Auth, limits, guardrails and MiniLM caching were enabled; logging was INFO and
@@ -241,6 +252,10 @@ access controls, budgets, caching and observability. Start with the
 [supported-provider matrix](docs/reference/compatibility.md). Production adoption
 should begin with a staged rollout; the [launch report](docs/launch-status.md)
 documents tested workloads and outstanding validation.
+
+The accepted twelve-hour snapshot is preserved in commit
+[`cd084707`](https://github.com/srinivas-reddy-gouru/pointsman/commit/cd08470792def595e6d5d9347d6c341aa045fdc2).
+Its pass is a release milestone, not an unqualified production-readiness claim.
 
 - Chat Completions, model listing and feedback are the launch API surface. There is
   no Responses API, embeddings API, audio API, batch API or MCP gateway.

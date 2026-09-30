@@ -1,0 +1,165 @@
+# Journal epoch directories (L7 candidate)
+
+This repair is awaiting qualification. It does not close G07 or change any memory, pressure,
+latency, accounting or endurance threshold. The historical failures remain failures.
+
+## What changes
+
+Each new request identity is assigned to one bounded directory under the existing durable journal volume.
+The record protocol remains file write → file fsync → atomic rename → containing-directory fsync.
+All records for an identity stay in that directory. Existing records may settle when admission is full.
+Replay serializes with that identity's writer; it skips a busy identity without blocking unrelated work.
+Snapshots carry directory-incarnation objects so a reused slot name cannot validate an old snapshot.
+
+The directory ring uses `s00` through the configured last hexadecimal slot. New directories become usable
+only after the journal root has been fsynced. One prepared directory and one creation operation may exist;
+a timed-out waiter does not cancel that operation or create another worker. Directory retirement requires
+no mapped identities, no in-flight pins, an empty listing, successful rmdir and a root fsync. Failures retain
+the slot. Thus held records or cleanup failures eventually refuse NEW accounting identities, instead of
+creating an unbounded sequence of directories. Retained epochs include creating/removing states.
+
+The request-side index removes speculative filesystem probes/unlinks for nonexistent intent files.
+Failed replacement before rename preserves the previous PRESENT record. After rename, a directory-fsync
+failure leaves the new record indexed for replay. Quarantine-rename uncertainty retains the identity and
+requires restart/reconciliation; it must not be reported as delivered.
+
+## Configuration
+
+All settings below have the `POINTSMAN_USAGE_JOURNAL_` environment prefix, are documented in
+`docker/.env.example`, and are forwarded by the standard Docker Compose service.
+
+| Suffix | Default | Meaning |
+|---|---:|---|
+| `EPOCH_IDENTITIES` | 1024 | Maximum cumulative new identities assigned to one epoch |
+| `MAX_RETAINED_EPOCHS` | 32 | Ring directory limit, 2–256; every lifecycle state counts |
+| `EPOCH_MAX_AGE_MS` | 60000 | Soft age rotation when another durable directory is ready |
+| `EPOCH_CREATE_WAIT_MS` | 250 | Admission waiter deadline; not a filesystem I/O cancellation guarantee |
+| `NAME_BUDGET_BYTES` | 268435456 | Startup ceiling for the configured namespace-memory estimate |
+
+The startup estimate is `E × R × (3 + 2D) × 320`, with D equal to fallback attempts multiplied by the
+largest retry count in the initialized retry registry (including its default). At D=10 this is 241,172,480
+bytes (230 MiB). The coefficient is a Linux allocation estimate, **not a portable memory guarantee**.
+Legacy files, quarantine, positive records, JVM, filesystem and other kernel memory still consume resources.
+Changing provider retry configurations dynamically would require revalidating this estimate; the release
+configuration uses the registry's startup instances. The configured limits are ignored when the journal is disabled.
+
+The maintenance cadence is 200 ms; it affects cleanup latency, not the number of directories permitted.
+Shutdown waits up to 10 s for the worker. If filesystem work or record leases remain active, shutdown refuses
+to release ownership. The process must fully exit before a successor opens its volume.
+
+## Bounded journal I/O
+
+Every journal filesystem unit - a record's open, write, fsync, atomic rename and directory fsync; an unlink or
+rename with its directory fsync; a quarantine; a replay read - holds one of `IO_CONCURRENCY` permits (default 16)
+from its first filesystem call until the last one has returned or thrown. Nothing inside the unit changed: the
+protocol, its ordering and its acknowledgement boundaries are the ones above. Units beyond the bound park in
+arrival order (a fair queue, so replay is not starved) without holding a carrier thread or a descriptor. A wait
+is never timed out and is not ended by an interrupt; a permit is never released while its unit can still mutate
+the journal.
+
+A NEW request identity - a request's first record, a cache hit's row, a pre-dispatch failure row - is refused
+while `IO_ADMISSION_WAITING` units (default 64) are already waiting: 503 `accounting_unavailable`, counted as
+`admission_refused{reason="io_saturated"}`, decided under the index lock before any file, index entry or epoch
+admission exists, and before any provider send. This is the same boundary `journal-max-entries` refuses at.
+Settlements, dispatch records, deletions and replay are never refused; they wait. A request that settles without a
+provider send (a cache hit, a coalesced delivery) first secures its journal identity with a request intent, before the
+hit is announced and before anything settles: a refusal there is a clean 503 whose reservation is released, never a
+settled admission whose record could not land. This costs a cache hit one more record and one more unlink.
+
+**A clean journal refusal has no usage-ledger row, by design** (28 September, follow-up 3). When a request is refused
+at journal admission and holds no provider obligation of its own - nothing sent upstream, nothing settled; a direct
+request refused at its first record, a refused cache hit, a coalesced follower whose delivery was refused, a stream
+refused before its provider stream started - the gateway does NOT attempt its optional failure row. That row would be
+another new identity: usually refused again, but when a place had just freed, admitted and then left waiting for a
+stalled filesystem permit, holding the 503 (or the stream's settlement) until storage recovered. The client's response,
+the reservation release, the concurrency release, `X-Pointsman-Request-ID` and the metrics are unchanged, and a
+coalesced follower refused while settling an output-policy block keeps its 400. The refusal is still accountable per
+request: the response id joins the RELEASED reservation rows, with no dispatch and no charge. Ordinary journal I/O
+failures, partially written records, upstream bills and already-owed settlements keep their failure rows and their
+existing error handling.
+
+What the two numbers bound, and what they do not (corrected 28 September after review finding F3): they bound journal
+filesystem UNITS - at most `IO_CONCURRENCY` in a filesystem call, and new identities refused while `IO_ADMISSION_WAITING`
+units hold or wait for a queue place. They do not bound requests. A new identity that needs an epoch to be created waits
+for that creation BEFORE the admission point, so those waiters are not counted as queued; their wait is bounded in time
+by `EPOCH_CREATE_WAIT_MS` (refused `epoch_create_timeout`), not in number (pinned by
+`JournalIoBoundTest.callersWaitingForEpochCreationAreOutsideTheIoAdmissionCount`). Units of identities already
+admitted - settlements, dispatch records, deletions - join the queue unconditionally, so the queue itself can exceed
+`IO_ADMISSION_WAITING`; their number is bounded by `journal-max-entries`, not by these settings. The request-level bound
+is a separate control at ingress: `pointsman.intake.max-in-flight` (default 256) sheds `/v1` requests with 503
+`overloaded`. It bounds concurrent HTTP request lifecycles; work that outlives one - a stream's settlement continuing
+after the client timed out or disconnected - is not counted by it (corrected 28 September, follow-up 2). An earlier revision of this page said the bound on blocked requests was the admission bound plus the
+concurrency plus requests already past admission; that was not a proven bound and is withdrawn.
+
+| Suffix | Default | Meaning |
+|---|---:|---|
+| `IO_CONCURRENCY` | 16 | Journal filesystem units running at once, 1-256; about two descriptors per unit. It limits how many journal units block in the kernel at once; it does not bound the JDK carrier pool, which other blocking work also grows and which keeps compensating carriers after a burst |
+| `IO_ADMISSION_WAITING` | 64 | Waiting units at which new identities are refused, 1-100000 |
+
+Epoch creation and removal (one maintenance thread), replay's directory listing and per-record `stat` (one thread)
+and the quarantine gauge are not gated. Each runs on one thread, so each adds at most one ungated unit, and gating epoch
+creation would put it behind the saturated queue that admissions are waiting on. (An earlier revision said gating could
+deadlock; it could not - an admission waits for creation before it reserves a place and holds no permit while it
+waits, and a permit holder never waits for an epoch - so the reason is latency, not a lock cycle.) Under storage
+that stays slow, the bound turns accumulation into explicit refusals; it does not make slow storage fast. Group
+commit is not implemented.
+
+## Upgrade, corruption and downgrade
+
+Use one durable volume per replica. Stop the old owner before starting this candidate. Root-level legacy
+records remain readable and replayable; new identities use epochs. Existing legacy identities settle in
+place. No bulk flat-layout conversion occurs. Boot plans recovery before deleting any competing record.
+A valid settled record supersedes its intent only after durability validation. Identical settlements are
+deduplicated. Conflicting bytes, malformed competing settlements or an identity split between surviving
+directories refuse startup with the originals unchanged. This deliberately replaces the earlier proposal
+to quarantine conflicts and continue; silently releasing that accounting is unsafe.
+
+Malformed standalone replay records move intact to `q/` with collision-resistant names. Quarantine is
+never automatically erased. Keep the volume and reconcile it against the ledger and reservation manifest.
+A zero pending gauge only means no replayable records; it does not resolve quarantine. Unknown files and
+unreadable inventories must not be interpreted as an empty journal.
+
+Downgrading to a root-only reader is safe only after stopping the gateway and verifying a drained volume:
+
+```bash
+bash load-test/journal-drain-check.sh /absolute/path/to/stopped-journal
+```
+
+This uses a nonblocking POSIX record lock compatible with Java FileChannel (not `flock`). It refuses a live
+owner, missing lock, symlink, unknown entry, temporary record, carried reservation or quarantine evidence.
+Keep the gateway stopped between this check and the downgrade. Empty known epoch directories can remain.
+If any obligation remains, use the newer reader to reconcile/drain it; do not flatten or delete the volume.
+
+## Observe and investigate
+
+- `gateway_usage_journal_epochs{state}` and `gateway_usage_journal_retained_limit`: capacity and lifecycle.
+- `gateway_usage_journal_admission_refused_total{reason}`: capacity, exhausted ring, creation failure/timeout.
+- `gateway_usage_journal_epoch_removals_total` / `epoch_removal_failures_total{reason}`: reclamation progress.
+- `gateway_usage_journal_index_repairs_total{kind}`: adopted or vanished externally observed records.
+- `gateway_usage_journal_quarantine_records`: unresolved evidence; negative means inventory unavailable.
+- `gateway_usage_journal_io_active`, `_io_queued`, `_io_permits`: permits in use, units waiting, the bound.
+- `gateway_usage_journal_admission_duration_seconds{outcome,reason}`: how long a NEW identity's admission decision took
+  (the index lock and any wait for epoch creation), admitted or refused. Diagnostic, fixed buckets.
+- `gateway_journal_refusal_stage_seconds{stage,path,outcome}`: where a request refused at journal admission spent its
+  time - `to_refusal` (receipt to the refusal surfacing), `abandon` (releasing its admission), `failure_row` (its
+  failure row; `outcome` is `skipped` for a clean journal refusal - the row is intentionally not attempted - and
+  written/refused/failed where one was attempted) and `total`. Refusals slower than 1 s
+  are also sampled to the log at most once a second, with the `X-Pointsman-Request-ID` value on the line, never as a
+  label.
+- `gateway_usage_journal_io_wait_seconds` and `gateway_usage_journal_io_duration_seconds{op}` (`record`, `delete`,
+  `move`, `quarantine`, `replay_read`): time waiting for a permit and time holding one.
+- `gateway_usage_journal_identities`: identities holding records or leases.
+- `gateway_requests_accepted_outstanding` and `gateway_stream_settlements_in_flight`: accepted requests not yet
+  settled, and settlements running. Both are observation gauges, not admission caps: nothing refuses a request
+  because of them.
+- Existing pending, delivery, replay failure and held-settlement metrics remain relevant.
+
+Prometheus rules warn when half the ring stays retained for ten minutes, warn on `io_saturated` refusals
+(`JournalIoSaturated`: journal storage slower than the arrival rate), and alert on other non-capacity admission
+refusals or quarantine. Inspect held reservations, delivery failures, the volume's permissions and free space.
+Do not relieve pressure by deleting accounting evidence. A failed tmp write may retain a nonempty epoch
+until boot recovery removes its incomplete temporary file; that consumes a bounded slot and must be investigated.
+
+`load-test/journal-records.py` supports strict root/epoch inventory, selectors, checksums and the drain check.
+Live counts are observations, not atomic accounting snapshots. Freeze or stop writers for evidence capture.
+The reconciler reads both layouts and refuses unknown directories or hidden quarantine obligations.

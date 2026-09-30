@@ -14,6 +14,7 @@
 # Redis reset/recovery is deliberately absent: it is an acceptance test of the budget-recovery design.
 # Assertion failures are recorded in verdicts.tsv and the script exits 1 at the end.
 set -Eeuo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/journal-records.sh"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="${OUTAGE_PROJECT:-pointsman-outage}"
@@ -80,7 +81,7 @@ cleanup() {
   compose unpause postgres >/dev/null 2>&1 || true
   [ "${OUTAGE_V1:-false}" = true ] && { compose unpause redis-counter >/dev/null 2>&1 || true; }
   docker rm -f "$PROJECT-nomount" >/dev/null 2>&1 || true
-  test -n "${JOURNAL_DIR:-}" && chmod 0755 "$JOURNAL_DIR" 2>/dev/null || true
+  test -n "${JOURNAL_MODES:-}" && test -f "$JOURNAL_MODES" && restore_journal_modes || true
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || true
   compose logs --no-color gateway postgres >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || true
   if [ "$KEEP_STACK" != 1 ]; then
@@ -143,7 +144,12 @@ scenario_provider_count() {
     "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count'
 }
 
-journal_pending() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' '; }
+restore_journal_modes() {
+  while IFS=' ' read -r mode path; do
+    if [ -d "$path" ]; then chmod "$mode" "$path" || return 1; fi
+  done < "$JOURNAL_MODES"
+}
+journal_pending() { journal_scan "$JOURNAL_DIR" count --selector pending; }
 
 # fire <scenario> <class> <api-key>: one request; appends "class status seconds curl_exit" to the scenario's results.
 fire() {
@@ -449,8 +455,8 @@ record journal-full.statuses "$(awk '$1 == "full-capped" { n[$2]++ } END { for (
 check journal-full.served_until_limit "$ROOM" "$(awk '$1 == "full-capped" && $2 == 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
 # V52: capacity counts client requests; each held request also holds its sends' dispatch entries.
 check journal-full.request_entries_at_limit "$JOURNAL_LIMIT" \
-  "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) ! -name '*.dispatch.*' | wc -l | tr -d ' ')"
-record journal-full.dispatch_entries_at_limit "$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.dispatch.*' | wc -l | tr -d ' ')"
+  "$(journal_scan "$JOURNAL_DIR" count --selector request)"
+record journal-full.dispatch_entries_at_limit "$(journal_scan "$JOURNAL_DIR" count --selector dispatch)"
 check journal-full.refusals_never_dispatched "$ROOM" "$((provider_after - provider_before))"
 refused="$(awk '$1 == "full-capped" && $2 != 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
 check journal-full.refusals 3 "$refused"
@@ -464,11 +470,16 @@ recover_and_account journal-full
 prepare journal-unwritable
 original_mode="$(stat -c '%a' "$JOURNAL_DIR")"
 record journal-unwritable.original_mode "$original_mode"
+JOURNAL_MODES="$EVIDENCE_DIR/journal-unwritable/directory-modes.txt"
+printf '%s %s\n' "$original_mode" "$JOURNAL_DIR" > "$JOURNAL_MODES"
+# Close root creation first, then every existing epoch/quarantine directory.
 chmod 0555 "$JOURNAL_DIR"
+find "$JOURNAL_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%m %p\n' >> "$JOURNAL_MODES"
+while IFS=' ' read -r mode path; do chmod 0555 "$path"; done < "$JOURNAL_MODES"
 provider_before="$(provider_count)"
 for i in 1 2 3; do fire journal-unwritable unwritable-capped "${WARM_CAPPED[0]}"; done
 provider_after="$(provider_count)"
-chmod "$original_mode" "$JOURNAL_DIR"
+restore_journal_modes
 record journal-unwritable.statuses "$(awk '$1 == "unwritable-capped" { n[$2]++ } END { for (k in n) printf "%s:%s ", k, n[k] }' "$EVIDENCE_DIR/journal-unwritable/results.txt")"
 check journal-unwritable.all_refused 3 "$(awk '$1 == "unwritable-capped" && $2 == 503' "$EVIDENCE_DIR/journal-unwritable/results.txt" | wc -l | tr -d ' ')"
 check journal-unwritable.never_dispatched 0 "$((provider_after - provider_before))"

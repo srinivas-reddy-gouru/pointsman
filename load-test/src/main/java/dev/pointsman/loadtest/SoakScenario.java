@@ -444,10 +444,12 @@ public final class SoakScenario {
         String code = "(none)";
         String echoed = "";
         String xCache = "(absent)";
+        String gatewayId = "";
         try {
             HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
             long micros = (System.nanoTime() - start) / 1_000;
             status = res.statusCode();
+            gatewayId = gatewayRequestId(res.headers());
             echoed = res.headers().firstValue("X-Request-ID").orElse("");
             xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
             if (record) {
@@ -481,7 +483,8 @@ public final class SoakScenario {
             OutcomeLog.record("%s,%s,%s,%s,%d,%d,%d,%s,%s,%s,0,no,no,%d".formatted(
                     clientRequestId, cohort, record ? "MEASURED" : "WARMUP", replica, startedAt,
                     (System.nanoTime() - start) / 1_000_000, status, code.replace(',', ';'),
-                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';'), content.length()) + (record ? measuredTiming.columns(tick, start) : ",-1,-1,-1"));
+                    echoed.equals(clientRequestId) ? "yes" : "no", xCache.replace(',', ';'), content.length()) + (record ? measuredTiming.columns(tick, start) : ",-1,-1,-1")
+                    + "," + gatewayId);
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
@@ -514,6 +517,7 @@ public final class SoakScenario {
         String code = "(none)";
         String echoed = "";
         String xCache = "(absent)";
+        String gatewayId = "";
         MixedWorkload.StreamRead stream = MixedWorkload.StreamRead.NONE;
         boolean aborted = false;
         try {
@@ -522,6 +526,7 @@ public final class SoakScenario {
                 try {
                     HttpResponse<String> res = future.get(SYNC_ABORT_MS, TimeUnit.MILLISECONDS);
                     status = res.statusCode();
+                    gatewayId = gatewayRequestId(res.headers());
                     echoed = res.headers().firstValue("X-Request-ID").orElse("");
                     xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                     if (status < 200 || status >= 300) code = FaultScenario.errorCode(res.body());
@@ -533,6 +538,7 @@ public final class SoakScenario {
             } else if (cohort.streaming()) {
                 HttpResponse<java.io.InputStream> res = HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream());
                 status = res.statusCode();
+                gatewayId = gatewayRequestId(res.headers());
                 echoed = res.headers().firstValue("X-Request-ID").orElse("");
                 xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 if (status == 200) {
@@ -547,6 +553,7 @@ public final class SoakScenario {
             } else {
                 HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
                 status = res.statusCode();
+                gatewayId = gatewayRequestId(res.headers());
                 echoed = res.headers().firstValue("X-Request-ID").orElse("");
                 xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 if (status < 200 || status >= 300) {
@@ -589,7 +596,7 @@ public final class SoakScenario {
                     status, code.replace(',', ';'), echoed.equals(clientRequestId) ? "yes" : "no",
                     xCache.replace(',', ';'), stream.chunks(), stream.done() ? "yes" : "no",
                     stream.cancelled() || aborted ? "yes" : "no", promptChars)
-                    + (record ? measuredTiming.columns(tick, start) : ",-1,-1,-1"));
+                    + (record ? measuredTiming.columns(tick, start) : ",-1,-1,-1") + "," + gatewayId);
             (record ? completed : warmupCompleted).incrementAndGet();
             inFlight.decrementAndGet();
         }
@@ -1519,6 +1526,19 @@ public final class SoakScenario {
      * within [A-Za-z0-9._-]{1,128} and SILENTLY REGENERATES anything outside it, which would replace the key with
      * a random UUID and leave client_request_id holding an id the harness never recorded.
      */
+    /** The response's gateway identity for the outcome row (capture v2): a UUID, "" when absent, "invalid" otherwise. */
+    static String gatewayRequestId(java.net.http.HttpHeaders headers) {
+        if (headers == null) return "";
+        var value = headers.firstValue("X-Pointsman-Request-ID");
+        if (value.isEmpty()) return "";
+        try {
+            java.util.UUID id = java.util.UUID.fromString(value.get().trim());
+            return id.toString().equals(value.get().trim().toLowerCase(java.util.Locale.ROOT)) ? id.toString() : "invalid";
+        } catch (IllegalArgumentException e) {
+            return "invalid";
+        }
+    }
+
     static String clientRequestId(String cohort, String replica, long n) {
         return "lts-%s-%s-%s-%d".formatted(RUN_ID, cohort, replica, n);
     }
@@ -1541,8 +1561,14 @@ public final class SoakScenario {
      * it had both.
      */
     static final class OutcomeLog {
-        static final String HEADER = "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
+        /** Capture contract v1: every run before 28 September 2026 (follow-up 2). Consumers read columns by NAME. */
+        static final String HEADER_V1 = "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,"
                 + "http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars,scheduled_at_ms,scheduled_elapsed_ns,started_elapsed_ns";
+        /** Capture contract v2: v1 plus a TRAILING {@code gateway_request_id} - the response's X-Pointsman-Request-ID,
+         *  the gateway-minted UUID its ledger, dispatch and reservation rows carry. Empty when no response headers
+         *  arrived (a disconnect, a timeout, a client abort): that attempt is unjoinable, never given a synthetic id;
+         *  {@code invalid} when a header arrived that is not a UUID. Appended, so no existing column moves. */
+        static final String HEADER = HEADER_V1 + ",gateway_request_id";
         static final int FLUSH_EVERY = Integer.parseInt(env("SOAK_OUTCOME_FLUSH_EVERY", "1000"));
         static final boolean ENABLED = !env("SOAK_CLIENT_OUTCOMES", "on").equals("off");
 

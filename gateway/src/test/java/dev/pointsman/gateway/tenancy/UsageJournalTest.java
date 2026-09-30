@@ -19,7 +19,23 @@ class UsageJournalTest {
     private final UsageEventRepository repo = mock(UsageEventRepository.class);
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
-    private UsageJournal open(int limit) throws Exception { return new UsageJournal(repo, meters, directory.toString(), limit); }
+    private final java.util.List<UsageJournal> opened = new java.util.ArrayList<>();
+    @org.junit.jupiter.api.AfterEach void closeJournals() throws Exception {
+        for (UsageJournal journal : opened) journal.close();
+    }
+    private UsageJournal open(int limit) throws Exception { return open(limit, 100, 1000); }
+    private UsageJournal open(int limit, int batch, long interval) throws Exception {
+        UsageJournal journal = new UsageJournal(repo, meters, directory.toString(), limit, batch, interval);
+        opened.add(journal); return journal;
+    }
+    private Path record(String name) throws Exception {
+        try (var paths = Files.walk(directory, 2)) {
+            return paths.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().equals(name)
+                    || (name.endsWith(".unreadable") && p.getFileName().toString().startsWith(name.substring(0, name.length() - 11))
+                        && p.getFileName().toString().endsWith(".unreadable")))
+                    .findFirst().orElse(directory.resolve(name));
+        }
+    }
     private UsageEvent event(UUID attempt) {
         return new UsageEvent(null, null, null, UUID.randomUUID(), "model", "provider",
                 10, 20, 30, new BigDecimal("0.123456"), false, "trace", 200, null, 42L,
@@ -79,7 +95,7 @@ class UsageJournalTest {
      *  the journal filled. A pass now drains the backlog, the batch size only sizing each round. (Adapted: this test used
      *  to pin one batch per pass.) */
     @Test void aReplayPassDrainsTheWholeBacklogInConfiguredBatches() throws Exception {
-        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
+        try (var ignored = new AutoClose(open(10, 1, 1000))) {
             ignored.journal.append(event(UUID.randomUUID()));
             ignored.journal.append(event(UUID.randomUUID()));
             ignored.journal.append(event(UUID.randomUUID()));
@@ -99,15 +115,15 @@ class UsageJournalTest {
     @Test void anUnreadableRecordIsSetAsideIntactAndTheRestOfTheJournalStillDelivers() throws Exception {
         String corrupt = UUID.randomUUID() + ".json";
         byte[] truncated = "{\"eventId\":\"0b1e2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d\",\"model\":\"mod".getBytes();
-        Files.write(directory.resolve(corrupt), truncated);
-        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
+        Files.write(record(corrupt), truncated);
+        try (var ignored = new AutoClose(open(10, 1, 1000))) {
             for (int i = 0; i < 5; i++) ignored.journal.append(event(UUID.randomUUID()));
 
             for (int pass = 0; pass < 3; pass++) ignored.journal.replay();
 
             verify(repo, times(5)).saveAndFlush(any());
-            assertThat(Files.exists(directory.resolve(corrupt))).as("no longer listed for replay").isFalse();
-            Path aside = directory.resolve(corrupt + ".unreadable");
+            assertThat(Files.exists(record(corrupt))).as("no longer listed for replay").isFalse();
+            Path aside = record(corrupt + ".unreadable");
             assertThat(aside).as("kept, not deleted").exists();
             assertThat(Files.readAllBytes(aside)).as("byte for byte").isEqualTo(truncated);
             assertThat(meters.counter("gateway.usage.journal.unreadable").count()).isEqualTo(1.0);
@@ -121,7 +137,7 @@ class UsageJournalTest {
         assertThat(UsageJournal.class.getMethod("replay")
                 .isAnnotationPresent(org.springframework.scheduling.annotation.Scheduled.class))
                 .as("replay must not be a job on the shared scheduler").isFalse();
-        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 100, 20))) {
+        try (var ignored = new AutoClose(open(10, 100, 20))) {
             var replayThread = new java.util.concurrent.atomic.AtomicReference<String>();
             when(repo.saveAndFlush(any())).thenAnswer(inv -> {
                 replayThread.set(Thread.currentThread().getName());
@@ -136,7 +152,7 @@ class UsageJournalTest {
     }
 
     @Test void aFailedDeliveryStopsThePassAndLeavesTheRestDurable() throws Exception {
-        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
+        try (var ignored = new AutoClose(open(10, 1, 1000))) {
             ignored.journal.append(event(UUID.randomUUID()));
             ignored.journal.append(event(UUID.randomUUID()));
             ignored.journal.append(event(UUID.randomUUID()));
@@ -264,10 +280,10 @@ class UsageJournalTest {
         byte[] intent;
         try (var ignored = new AutoClose(open(10))) {
             attempt = ignored.journal.begin(TestBundles.expiringAt(null), "model", "provider", null);
-            intent = Files.readAllBytes(directory.resolve(attempt + ".intent"));
+            intent = Files.readAllBytes(record(attempt + ".intent"));
             ignored.journal.append(event(attempt));
         }
-        Files.write(directory.resolve(attempt + ".intent"), intent);
+        Files.write(record(attempt + ".intent"), intent);
         try (var ignored = new AutoClose(open(10))) {
             ignored.journal.replay();
             var saved = org.mockito.ArgumentCaptor.forClass(UsageEvent.class);
@@ -618,9 +634,9 @@ class UsageJournalTest {
         UsageJournal journal = open(10);
         UUID request = UUID.randomUUID();
         journal.append(settling(request));
-        assertThat(Files.exists(directory.resolve(request + ".json"))).isTrue();
+        assertThat(Files.exists(record(request + ".json"))).isTrue();
         journal.delivered(request);
-        assertThat(Files.exists(directory.resolve(request + ".json"))).isFalse();
+        assertThat(Files.exists(record(request + ".json"))).isFalse();
         assertThat(journal.pending()).isZero();
         journal.delivered(request);   // idempotent: a second call finds nothing and fails nothing
         assertThat(meters.counter("gateway.usage.journal.failures").count()).isZero();
@@ -644,12 +660,12 @@ class UsageJournalTest {
         UsageJournal off = open(10);   // restarted with the manifest off: no delivery at all
         off.replay();
         verify(repo).saveAndFlush(any());   // the ledger row landed the ordinary way
-        assertThat(Files.exists(directory.resolve(request + ".json"))).as("the settled record is done").isFalse();
-        assertThat(Files.exists(directory.resolve(request + ".reservation"))).as("the obligation is carried over durably").isTrue();
+        assertThat(Files.exists(record(request + ".json"))).as("the settled record is done").isFalse();
+        assertThat(Files.exists(record(request + ".reservation"))).as("the obligation is carried over durably").isTrue();
         assertThat(off.pending()).as("still pending work, still counted").isEqualTo(1);
         assertThat(meters.counter("gateway.usage.journal.reservations_carried").count()).isEqualTo(1);
         off.replay();
-        assertThat(Files.exists(directory.resolve(request + ".reservation"))).as("a pass with the manifest off never deletes it").isTrue();
+        assertThat(Files.exists(record(request + ".reservation"))).as("a pass with the manifest off never deletes it").isTrue();
         off.close();
 
         UsageJournal on = open(10);   // restarted with the manifest on
@@ -672,12 +688,12 @@ class UsageJournalTest {
      *  reached the usage record. */
     @Test
     void carriedObligationsNeverConsumeTheBatchOrdinaryRecordsNeed() throws Exception {
-        UsageJournal journal = new UsageJournal(repo, meters, directory.toString(), 1000, 1, 1000);   // batch of ONE
+        UsageJournal journal = open(1000, 1, 1000);   // batch of ONE
         journal.setDispatchRepository(dispatches);
         for (int i = 0; i < 250; i++) {
             UUID request = UUID.randomUUID();
             journal.append(settling(request));
-            Files.move(directory.resolve(request + ".json"), directory.resolve(request + ".reservation"));
+            Files.move(record(request + ".json"), record(request + ".json").resolveSibling(request + ".reservation"));
         }
         UUID ordinary = UUID.randomUUID();
         journal.append(event(ordinary));
@@ -687,8 +703,8 @@ class UsageJournalTest {
         journal.replay();   // manifest off: no delivery at all; a batch of one, twice (the pass continues while a batch is full)
         verify(repo, times(1)).saveAndFlush(any());
         verify(dispatches, times(1)).saveAndFlush(any());
-        assertThat(Files.exists(directory.resolve(ordinary + ".json"))).as("the usage record delivered").isFalse();
-        assertThat(Files.exists(directory.resolve(dispatchRequest + "." + dispatchId + ".dispatch.json"))).as("the dispatch record delivered").isFalse();
+        assertThat(Files.exists(record(ordinary + ".json"))).as("the usage record delivered").isFalse();
+        assertThat(Files.exists(record(dispatchRequest + "." + dispatchId + ".dispatch.json"))).as("the dispatch record delivered").isFalse();
         assertThat(journal.pending()).as("the 250 carried obligations are all still there").isEqualTo(250);
     }
 
@@ -707,8 +723,8 @@ class UsageJournalTest {
         journal.append(event(behind));
         journal.replay();
         assertThat(delivery.delivered).containsExactly(held);
-        assertThat(Files.exists(directory.resolve(held + ".json"))).as("kept: the only evidence for its counters").isTrue();
-        assertThat(Files.exists(directory.resolve(behind + ".json"))).as("the record behind it was delivered").isFalse();
+        assertThat(Files.exists(record(held + ".json"))).as("kept: the only evidence for its counters").isTrue();
+        assertThat(Files.exists(record(behind + ".json"))).as("the record behind it was delivered").isFalse();
         assertThat(meters.counter("gateway.usage.journal.replay_failures").count()).isZero();
         assertThat(meters.counter("gateway.usage.journal.settlements_held").count()).isEqualTo(1);
         journal.replay();

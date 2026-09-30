@@ -15,6 +15,7 @@
 #
 # Usage: retention-diagnostics.sh <evidence-dir> <label>
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/journal-records.sh"
 cd "$(dirname "$0")"
 
 E="${1:?evidence directory}"; LABEL="${2:-sample}"
@@ -114,10 +115,13 @@ timeout 20 docker compose -p "${PROJECT:-fault}" exec -T postgres \
 for port in 8080 8081; do
   d="out/journal-$port"
   if [ -d "$d" ]; then
-    printf 'journal-%s pending records: %s (intents: %s, settled: %s)\n' "$port" \
-      "$(find "$d" -maxdepth 1 -type f \( -name '*.json' -o -name '*.intent' \) 2>/dev/null | wc -l)" \
-      "$(find "$d" -maxdepth 1 -type f -name '*.intent' 2>/dev/null | wc -l)" \
-      "$(find "$d" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l)" >> "$OUT/journal-backlog.txt"
+    if pending="$(journal_scan "$d" count --selector pending)" &&
+       intents="$(journal_scan "$d" count --selector intent)" &&
+       settled="$(journal_scan "$d" count --selector settled)"; then
+      printf 'journal-%s pending records: %s (intents: %s, settled: %s)\n' "$port" "$pending" "$intents" "$settled" >> "$OUT/journal-backlog.txt"
+    else
+      echo "journal-$port inventory UNKNOWN: inspection failed" >> "$OUT/journal-backlog.txt"
+    fi
   else
     echo "journal-$port directory absent - backlog NOT measured (not a backlog of zero)" >> "$OUT/journal-backlog.txt"
   fi

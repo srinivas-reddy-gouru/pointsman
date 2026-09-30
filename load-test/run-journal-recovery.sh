@@ -5,6 +5,7 @@
 # proves observed replay through a post-dispatch database outage and bounded 503 admission while
 # PostgreSQL is down before an uncached virtual key can be resolved.
 set -Eeuo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/journal-records.sh"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="${JOURNAL_PROJECT:-pointsman-journal-recovery}"
@@ -101,8 +102,8 @@ printf '%s\n' "$journal_dir" >"$EVIDENCE_DIR/journal-host-path.txt"
 
 for attempt in $(seq 1 200); do
   # V52: the request intent (<request_id>.intent) and the send's dispatch intent are separate files.
-  intent="$(find "$journal_dir" -maxdepth 1 -type f -name '*.intent' ! -name '*.dispatch.intent' -print -quit)"
-  dispatch_intent="$(find "$journal_dir" -maxdepth 1 -type f -name '*.dispatch.intent' -print -quit)"
+  intent="$(journal_scan "$journal_dir" paths --selector request-intent | sed -n '1p')"
+  dispatch_intent="$(journal_scan "$journal_dir" paths --selector dispatch-intent | sed -n '1p')"
   received="$(curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count')"
   if [ -n "$intent" ] && [ -n "$dispatch_intent" ] && [ "$received" -ge 1 ]; then
     break
@@ -170,7 +171,7 @@ test "$dispatch_id" = "$(jq -er '.dispatchId' "$EVIDENCE_DIR/dispatch-intent-bef
   && test "$dispatch_prompt" = null && test "$dispatch_cost" = null \
   || { echo "recovered dispatch row is not the interrupted send as UNKNOWN with unknown usage" >&2; exit 1; }
 
-pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' ')"
+pending="$(journal_scan "$journal_dir" count --selector pending)"
 printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-replay.txt"
 test "$pending" = 0 || { echo "journal did not drain after recovery" >&2; exit 1; }
 
@@ -229,7 +230,7 @@ test "$db_client_rc" = 0 && test "$db_status" = 200 \
   || { echo "provider success did not reach the client during database outage: exit=$db_client_rc status=$db_status" >&2; exit 1; }
 
 for attempt in $(seq 1 80); do
-  observed_journal="$(find "$journal_dir" -maxdepth 1 -type f -name '*.json' ! -name '*.dispatch.json' -print -quit)"
+  observed_journal="$(journal_scan "$journal_dir" paths --selector request-settled | sed -n '1p')"
   test -n "$observed_journal" && break
   sleep 0.1
 done
@@ -282,7 +283,7 @@ test "$dispatch_id" = "$observed_attempt_id" && test "$dispatch_request_id" = "$
   && test "$dispatch_cost" = 0.000035 \
   || { echo "observed dispatch row does not match the request row's serving send" >&2; exit 1; }
 
-pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' ')"
+pending="$(journal_scan "$journal_dir" count --selector pending)"
 printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-db-replay.txt"
 test "$pending" = 0 || { echo "journal did not drain after database recovery" >&2; exit 1; }
 

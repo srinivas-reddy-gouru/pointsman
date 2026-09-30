@@ -494,6 +494,106 @@ class BudgetEndToEndTest {
         assertThat(row.getRequestId()).as("it carries the request's identity").isNotNull();
     }
 
+    @Autowired
+    dev.pointsman.gateway.tenancy.UsageJournal journal;
+
+    @Autowired
+    io.micrometer.core.instrument.MeterRegistry meters;
+
+    /**
+     * Bounded-journal round (28 September 2026): a stream refused because the journal's I/O queue is full is a 503
+     * accounting_unavailable before any provider send, like its synchronous twin. That is not a settlement failure
+     * (nothing was dispatched, nothing is left to settle), so it must not count as one or log one stack trace per refused
+     * stream. Follow-up 3 (Codex ruling on e5bf16e1): its optional failure row - a new journal identity - is no longer
+     * attempted at all (it used to be refused, or, when a place had freed, admitted and left waiting for storage), so the
+     * journal sees exactly ONE admission refusal for the request: its intent.
+     */
+    @Test
+    void aStreamRefusedByASaturatedJournalIsA503BeforeAnySendAndNotASettlementFailure() throws Exception {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "10")));
+        stubModel("gpt-e2e-a");
+        String marker = "stream-io-saturated-" + key;
+        var refused = meters.counter("gateway.usage.journal.admission_refused", "reason", "io_saturated");
+        var settlementFailures = meters.counter("gateway.stream.settlement.failures");
+        double refusedBefore = refused.count(), failuresBefore = settlementFailures.count();
+        ResponseEntity<String> response;
+        try (var saturated = dev.pointsman.gateway.tenancy.JournalSaturation.saturate(journal)) {
+            response = chat("gpt-e2e-a", marker, 50, true);
+            // the request's own intent is refused; then its stream settlement completes WITHOUT a failure-row attempt
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (refused.count() - refusedBefore < 1 && System.currentTimeMillis() < deadline) Thread.sleep(20);
+            var outstanding = meters.find("gateway.requests.accepted_outstanding").gauge();
+            while (outstanding != null && outstanding.value() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(20);
+            assertThat(outstanding == null ? 0 : outstanding.value()).as("the refused stream's settlement finished").isZero();
+            assertThat(refused.count() - refusedBefore).as("only the intent was refused: no failure-row attempt")
+                    .isEqualTo(1);
+        }
+        assertThat(response.getStatusCode().value()).isEqualTo(503);
+        assertThat(response.getBody()).contains("accounting_unavailable");
+        assertThat(settlementFailures.count()).as("a refusal is not a settlement failure").isEqualTo(failuresBefore);
+        openAiMock.verify(0, com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(urlEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing(marker)));
+        assertThat(dispatchRows.findAll().stream().filter(d -> key.equals(d.getApiKeyId())).toList())
+                .as("no send was recorded for it").isEmpty();
+    }
+
+    /** R8: forces a cache hit inside one test; every other test sees the real cache (the spy is reset after each test). */
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    dev.pointsman.gateway.cache.CacheService cacheSpy;
+
+    @Autowired
+    com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+
+    /**
+     * Bounded-journal round, R8 (l7bj-1): a cache hit's ledger row is the request's FIRST journal record. Refused at
+     * journal admission AFTER the admission had settled, it stranded the request's reservation (manifest rows left
+     * ADMITTED) and answered 503 while announcing X-Cache: HIT. The hit now secures its journal identity before it is
+     * announced or settled: a refusal is a clean 503 accounting_unavailable, with no hit header and no cache row, and
+     * the admission's model reservation is released (the counter returns to zero).
+     */
+    @Test
+    void aCacheHitRefusedByASaturatedJournalIsAClean503AndReleasesItsReservation() throws Exception {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "10")));
+        UUID ruleId = seedModelCostRule(key, "gpt-e2e-a");
+        String marker = "cache-hit-io-saturated-" + key;
+        var cached = objectMapper.readValue("""
+                {"id":"c1","object":"chat.completion","created":1700000000,"model":"gpt-e2e-a",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":40,"completion_tokens":60,"total_tokens":100}}""",
+                dev.pointsman.gateway.api.dto.ChatCompletionResponse.class);
+        org.mockito.Mockito.doReturn(dev.pointsman.gateway.cache.CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached))
+                .when(cacheSpy).lookup(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any());   // this test only: the spy is reset after each test
+
+        ResponseEntity<String> healthyHit = chat("gpt-e2e-a", marker, 100);
+        assertThat(healthyHit.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(healthyHit.getHeaders().getFirst("X-Cache")).as("a genuine hit").isEqualTo("HIT-L2");
+
+        var refused = meters.counter("gateway.usage.journal.admission_refused", "reason", "io_saturated");
+        double refusedBefore = refused.count();
+        ResponseEntity<String> hit;
+        try (var saturated = dev.pointsman.gateway.tenancy.JournalSaturation.saturate(journal)) {
+            hit = chat("gpt-e2e-a", marker, 100);
+        }
+        assertThat(refused.count() - refusedBefore).as("the hit's identity was refused").isGreaterThanOrEqualTo(1);
+        assertThat(hit.getStatusCode().value()).isEqualTo(503);
+        assertThat(hit.getBody()).contains("accounting_unavailable");
+        assertThat(hit.getHeaders().getFirst("X-Cache")).as("a refused hit is not announced as a hit").isNull();
+        long counter = -1;
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < deadline && (counter = sumCostCounters(ruleId.toString())) != 0) Thread.sleep(50);
+        assertThat(counter).as("hits cost nothing: the refused hit's model reservation is released").isZero();
+        deadline = System.currentTimeMillis() + 8_000;
+        while (System.currentTimeMillis() < deadline && usageEvents.findAll().stream()
+                .noneMatch(e -> key.equals(e.getApiKeyId()) && e.isCacheHit())) Thread.sleep(100);
+        Thread.sleep(1_500);   // a second cache row, if one were written, has time to land
+        assertThat(usageEvents.findAll().stream().filter(e -> key.equals(e.getApiKeyId()) && e.isCacheHit()).count())
+                .as("one cache row: the healthy hit's; none for the refused hit").isEqualTo(1);
+    }
+
     @Test
     void budgetDeniesOverCapViaRedisCounterAndTheLedgerOracleSumsTheWriterRows() throws Exception {
         // A key with ONLY a $0.25 budget (rpm/tpm/concurrency unlimited → those dimensions pass trivially).

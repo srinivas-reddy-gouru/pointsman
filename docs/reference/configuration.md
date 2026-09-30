@@ -670,6 +670,34 @@ Delay after each journal replay pass and before its first pass, milliseconds.
 
 - `POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS` - defaults to `1000`.
 
+L7 journal namespace: bounded epoch directories; see docs/operations/journal-epochs.md. An epoch admits at most this many identities before rotation. Existing identities may settle.
+
+- `POINTSMAN_USAGE_JOURNAL_EPOCH_IDENTITIES` - shipped as `1024`.
+
+Includes OPEN, PREPARED, CLOSED, CREATING and failed-removal directories; 2..256.
+
+- `POINTSMAN_USAGE_JOURNAL_MAX_RETAINED_EPOCHS` - shipped as `32`.
+
+Age-based rotation is opportunistic when a durable prepared epoch exists.
+
+- `POINTSMAN_USAGE_JOURNAL_EPOCH_MAX_AGE_MS` - shipped as `60000`.
+
+Limits admission waiting for creation; DOES NOT cancel kernel filesystem I/O.
+
+- `POINTSMAN_USAGE_JOURNAL_EPOCH_CREATE_WAIT_MS` - shipped as `250`.
+
+Startup estimate ceiling: E * R * (3 + 2 * max-dispatches) * 320 bytes. This is an estimate, not a kernel/cgroup memory guarantee. Unknown/quarantined evidence is separate.
+
+- `POINTSMAN_USAGE_JOURNAL_NAME_BUDGET_BYTES` - shipped as `268435456`.
+
+Journal filesystem units (record write+fsync+rename+dir fsync, delete, move, replay read) running at once; 1..256. Bounds journal descriptors (about 2 per unit) and journal units blocked in the kernel, not the JDK carrier pool; waiters park in arrival order, never time out. Bounds journal units, not requests (see pointsman.intake.max-in-flight).
+
+- `POINTSMAN_USAGE_JOURNAL_IO_CONCURRENCY` - defaults to `16`.
+
+Units that may wait for a journal I/O permit before a NEW request identity is refused (503 accounting_unavailable, before any provider send); settlements and replay are never refused. 1..100000.
+
+- `POINTSMAN_USAGE_JOURNAL_IO_ADMISSION_WAITING` - defaults to `64`.
+
 Send each physical provider request's dispatch id upstream as X-Pointsman-Dispatch-Id (a random UUID with no tenant information), so provider-side logs join to provider_dispatches. false sends no header.
 
 - `POINTSMAN_USAGE_DISPATCH_HEADER_ENABLED` - defaults to `true`.

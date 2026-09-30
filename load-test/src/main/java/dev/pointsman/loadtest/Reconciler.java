@@ -1155,16 +1155,20 @@ public final class Reconciler {
                                                Map<String, Map<String, String>> pendingByDispatch,
                                                JournalState state, Report report) {
         List<Path> files;
-        try (var paths = Files.list(dir)) {
-            files = paths.sorted().toList();
+        try {
+            files = journalFiles(dir);
         } catch (IOException e) {
-            report.add("journal_not_captured", NOTE, "journal-" + replica + " unreadable: " + e);
+            report.inputProblems.add("journal-" + replica + " namespace unreadable: " + e);
             return false;
         }
         for (Path file : files) {
             String name = file.getFileName().toString();
+            String where = "journal-" + replica + "/" + dir.relativize(file);
+            if (name.endsWith(".unreadable") || file.getParent().getFileName().toString().equals("q")) {
+                report.add("journal_record_unreadable", UNEXPLAINED, where + " (quarantine evidence retained)");
+                continue;
+            }
             if (!isRecord(name)) continue;                       // journal.lock, *.tmp
-            String where = "journal-" + replica + "/" + name;
             report.add("journal_pending_record", NOTE, where);
 
             JsonNode record;
@@ -1302,7 +1306,32 @@ public final class Reconciler {
         return differing;
     }
 
-    private static boolean isRecord(String name) { return name.endsWith(".json") || name.endsWith(".intent"); }
+    private static boolean isRecord(String name) {
+        return name.endsWith(".json") || name.endsWith(".intent") || name.endsWith(".reservation");
+    }
+
+    /** Same bounded namespace as the writer. Unknown paths and symlinks cannot hide obligations. */
+    private static List<Path> journalFiles(Path root) throws IOException {
+        List<Path> files = new ArrayList<>();
+        if (Files.isSymbolicLink(root)) throw new IOException("symlink journal " + root);
+        try (var walk = Files.walk(root, 2)) {
+            for (Path p : walk.sorted().toList()) {
+                if (p.equals(root)) continue;
+                var attrs = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                String name = p.getFileName().toString();
+                if (attrs.isDirectory() && p.getParent().equals(root)
+                        && (name.matches("s[0-9a-f]{2}") || name.equals("q"))) continue;
+                if (!attrs.isRegularFile()) throw new IOException("unknown/symlink journal entry " + p);
+                if (!(isRecord(name) || name.endsWith(".tmp") || name.endsWith(".unreadable")
+                        || (p.getParent().equals(root) && name.equals("journal.lock"))
+                        || p.getParent().getFileName().toString().equals("q")))
+                    throw new IOException("unknown journal entry " + p);
+                files.add(p);
+            }
+        }
+        return files;
+    }
 
     private static String stripSuffix(String name) {
         int dot = name.indexOf('.');

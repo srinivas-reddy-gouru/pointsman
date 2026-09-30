@@ -20,12 +20,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.locks.ReentrantLock;
 
 /** Per-instance durable delivery journal. Contains usage metadata, never prompts or credentials.
  * A persistent local volume and a filesystem supporting atomic rename/fsync are required.
@@ -41,13 +37,22 @@ import java.util.concurrent.locks.ReentrantLock;
  * time, and on Java 21 each request waiting for the monitor held a virtual-thread carrier: with the journal on, a
  * replica served about 30 requests per second and requests whose Redis replies had arrived could not resume. Now
  * only the slot index - how many pending record files each identity has - is guarded, by a short lock that does no
- * I/O. A slot is reserved before its record is written and released if the write fails, so concurrent writers never
- * exceed capacity. The write, force, atomic rename and directory force run concurrently and still complete before the
- * method returns. One identity's records are written by the request that owns it, in order; different identities never
- * share a file name.
+ * I/O. L7 additionally serializes writers and replay per identity and pins each directory incarnation. A failed
+ * replacement keeps its previous record; only an empty identity can release its slot. Different identities can
+ * write/force concurrently. Directory creation has one worker and bounded admission waiters; empty closed epochs
+ * are removed before their bounded slot names are reused.
+ *
+ * <p><b>Bounded I/O (28 September).</b> "Concurrently" had no upper bound: under a 50 ms storage delay about 150 units
+ * blocked at once, each holding a descriptor and a compensating carrier, while new requests kept arriving. At most
+ * {@code journal-io-concurrency} filesystem units now run; the rest wait in arrival order, and a NEW request identity is
+ * refused (503 accounting_unavailable, before any provider send) while {@code journal-io-admission-waiting} units wait.
+ * Settlements are never refused and never time out. The bound is on journal units, not requests: callers waiting for
+ * epoch creation and settlements of admitted identities are outside the admission count, and concurrent HTTP request
+ * lifecycles (not settlement work that outlives a client disconnect) are bounded at ingress by
+ * {@code pointsman.intake.max-in-flight}. See {@link JournalIoLimiter}.
  */
 @Component
-public class UsageJournal {
+public class UsageJournal implements AutoCloseable {
     private final UsageEventRepository repository;
     private final MeterRegistry meters;
     private final Path directory;
@@ -84,10 +89,9 @@ public class UsageJournal {
     private FileChannel lockChannel;
     private FileLock lock;
 
-    /** Pending record files per identity: exactly the files ending {@code .json} or {@code .intent}, counted by the
-     *  name prefix before the first dot. Built from the directory at boot, then kept by every write and delete. */
-    private final Map<String, Integer> slots = new HashMap<>();
-    private final ReentrantLock slotLock = new ReentrantLock();
+    /** Indexed .json/.intent/.reservation records, serialized per identity and pinned to an epoch incarnation.
+     * Quarantine is retained separately and must never be mistaken for delivered accounting. */
+    private JournalEpochStore store;
 
     /** Test seam: runs after a record's bytes are written and before they are forced. */
     interface FlushGate { void beforeFlush(String base); }
@@ -134,7 +138,35 @@ public class UsageJournal {
                         @Value("${pointsman.usage.journal-directory:}") String directory,
                         @Value("${pointsman.usage.journal-max-entries:10000}") int maxEntries,
                         @Value("${pointsman.usage.journal-replay-batch-size:100}") int replayBatchSize,
-                        @Value("${pointsman.usage.journal-replay-interval-ms:1000}") long replayIntervalMs) throws IOException {
+                        @Value("${pointsman.usage.journal-replay-interval-ms:1000}") long replayIntervalMs,
+                        @Value("${pointsman.usage.journal-epoch-identities:1024}") int epochIdentities,
+                        @Value("${pointsman.usage.journal-max-retained-epochs:32}") int retainedEpochs,
+                        @Value("${pointsman.usage.journal-epoch-max-age-ms:60000}") long epochAgeMs,
+                        @Value("${pointsman.usage.journal-epoch-create-wait-ms:250}") long epochWaitMs,
+                        @Value("${pointsman.usage.journal-name-budget-bytes:268435456}") long nameBudget,
+                        @Value("${pointsman.fallback.max-attempts:5}") int fallbackAttempts,
+                        io.github.resilience4j.retry.RetryRegistry retries,
+                        @Value("${pointsman.usage.journal-io-concurrency:16}") int ioConcurrency,
+                        @Value("${pointsman.usage.journal-io-admission-waiting:64}") int ioAdmissionWaiting) throws IOException {
+        this(repository, meters, directory, maxEntries, replayBatchSize, replayIntervalMs,
+                directory.isBlank() ? JournalEpochStore.Options.defaults()
+                        : new JournalEpochStore.Options(epochIdentities, retainedEpochs, epochAgeMs, epochWaitMs,
+                                nameBudget, dispatchLimit(fallbackAttempts, retries), ioConcurrency, ioAdmissionWaiting));
+    }
+
+    private static int dispatchLimit(int fallbackAttempts, io.github.resilience4j.retry.RetryRegistry retries) {
+        int maximum = retries.getDefaultConfig().getMaxAttempts();
+        for (var retry : retries.getAllRetries()) maximum = Math.max(maximum, retry.getRetryConfig().getMaxAttempts());
+        return Math.multiplyExact(Math.max(1, fallbackAttempts), maximum);
+    }
+
+    public UsageJournal(UsageEventRepository repository, MeterRegistry meters, String directory, int maxEntries,
+                        int replayBatchSize, long replayIntervalMs) throws IOException {
+        this(repository, meters, directory, maxEntries, replayBatchSize, replayIntervalMs, JournalEpochStore.Options.defaults());
+    }
+
+    UsageJournal(UsageEventRepository repository, MeterRegistry meters, String directory, int maxEntries,
+                 int replayBatchSize, long replayIntervalMs, JournalEpochStore.Options epochOptions) throws IOException {
         if (replayBatchSize < 1 || replayIntervalMs < 1)
             throw new IllegalArgumentException("pointsman.usage.journal-replay-batch-size and journal-replay-interval-ms must be positive");
         this.replayBatchSize = replayBatchSize;
@@ -163,18 +195,13 @@ public class UsageJournal {
                 lockChannel.close();
                 throw failure;
             }
-            // No active requests exist at boot: every unmatched intent is an interrupted attempt.
-            try (var paths = Files.list(this.directory)) {
-                for (Path intent : paths.filter(p -> p.toString().endsWith(".intent")).toList()) {
-                    Path settled = Path.of(intent.toString().replaceFirst("\\.intent$", ".json"));
-                    if (Files.exists(settled)) Files.delete(intent);
-                    else Files.move(intent, settled, StandardCopyOption.ATOMIC_MOVE);
-                }
-            }
-            forceDirectory();
-            try (var paths = Files.list(this.directory)) {
-                paths.map(p -> p.getFileName().toString()).filter(UsageJournal::isRecord)
-                        .forEach(name -> slots.merge(identityOf(name), 1, Integer::sum));
+            try {
+                JournalRecovery.recover(this.directory, mapper);
+                store = new JournalEpochStore(this.directory, epochOptions, maxEntries, meters);
+            } catch (IOException | RuntimeException failure) {
+                if (lock != null && lock.isValid()) lock.release();
+                lockChannel.close();
+                throw failure;
             }
             meters.gauge("gateway.usage.journal.pending", this, UsageJournal::pending);
         }
@@ -210,22 +237,16 @@ public class UsageJournal {
         }
         write(event, ".json", settlesAttemptIntent);
         try {
-            deleteRecord(directory.resolve(event.getEventId() + ".intent"));
-            if (settlesAttemptIntent != null) deleteRecord(directory.resolve(settlesAttemptIntent + ".intent"));
-            forceDirectory();
+            deleteRecord(event.getEventId() + ".intent");
+            if (settlesAttemptIntent != null) deleteRecord(settlesAttemptIntent + ".intent");
         } catch (IOException failure) { throw unavailable(failure); }
     }
 
     /** Mark a failed dispatch as uncertain. An error response is not proof of zero provider spend. */
     public void uncertain(UUID attempt) {
         if (!enabled() || attempt == null) return;
-        Path intent = directory.resolve(attempt + ".intent");
-        try {
-            if (Files.exists(intent)) {
-                // Same identity, one record file replacing another: the slot count does not move.
-                Files.move(intent, directory.resolve(attempt + ".json"), StandardCopyOption.ATOMIC_MOVE);
-                forceDirectory();
-            }
+        try (var lease = store.acquire(attempt.toString(), attempt.toString(), false)) {
+            if (lease != null) lease.move(attempt + ".intent", attempt + ".json");
         } catch (IOException failure) { throw unavailable(failure); }
     }
 
@@ -238,7 +259,9 @@ public class UsageJournal {
     public void beginRequest(IdentityBundle bundle, RequestIdentity identity, String model, String provider) {
         if (!enabled() || identity == null || identity.requestId() == null) return;
         if (bundle == null) throw new IllegalStateException("durable dispatch requires an identity bundle");
-        if (Files.exists(directory.resolve(identity.requestId() + ".intent"))) return;
+        try (var lease = store.acquire(identity.requestId().toString(), identity.requestId().toString(), false)) {
+            if (lease != null && lease.present(identity.requestId() + ".intent") != null) return;
+        } catch (IOException failure) { throw unavailable(failure); }
         UsageEvent intent = new UsageEvent(bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                 model, provider, 0, 0, 0, BigDecimal.ZERO, false, null,
                 503, "accounting_interrupted", null, null, "UPSTREAM", null, "UNKNOWN");
@@ -269,8 +292,7 @@ public class UsageJournal {
         String base = dispatchBase(settled);
         writeRecord(settled.getRequestId().toString(), base, DISPATCH_SETTLED, settled);
         try {
-            deleteRecord(directory.resolve(base + DISPATCH_INTENT));
-            forceDirectory();
+            deleteRecord(base + DISPATCH_INTENT);
         } catch (IOException failure) { throw unavailable(failure); }
     }
 
@@ -288,71 +310,38 @@ public class UsageJournal {
      *  record belongs to: capacity refuses only a record whose identity holds no slot yet, so settling or adding
      *  to a request the journal already holds is never refused - the provider has been dispatched by then. */
     private void writeRecord(String identity, String base, String suffix, Object record) {
-        Path destination = directory.resolve(base + suffix);
-        Path temporary = directory.resolve(base + ".tmp");
         String fileIdentity = identityOf(base);
-        try {
-            reserve(identity, fileIdentity);
-        } catch (IOException refused) {
-            throw unavailable(refused);   // nothing was reserved, so nothing is released
-        }
-        boolean counted = false;
-        try {
+        try (var lease = store.acquire(fileIdentity, identity, true)) {
+            Path destination = lease.directory().resolve(base + suffix);
+            Path temporary = lease.directory().resolve(base + ".tmp");
             byte[] bytes = mapper.writeValueAsBytes(record);
-            // The temporary file is truncated on open, so a write an interrupt cut short is simply written again.
-            uninterruptibly(() -> {
-                try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
-                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                    while (buffer.hasRemaining()) file.write(buffer);
-                    flushGate.beforeFlush(base);
-                    file.force(true);
-                }
-            });
-            boolean fresh = !Files.exists(destination);
-            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            // The file is in place from here on, even if forcing the directory fails. Replacing an existing record
-            // keeps the file count, so that reservation is returned below.
-            counted = fresh;
-            forceDirectory();
-        } catch (IOException failure) {
-            throw unavailable(failure);
-        } finally {
-            if (!counted) release(fileIdentity);
-        }
+            // One bounded unit (JournalIoLimiter): the permit covers open, write, force, rename and the directory force,
+            // and is released only after the last of them returned or threw. The protocol inside is unchanged.
+            try (var permit = lease.io(JournalIoLimiter.Kind.RECORD)) {
+                uninterruptibly(() -> {
+                    try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
+                            StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                        while (buffer.hasRemaining()) file.write(buffer);
+                        flushGate.beforeFlush(base);
+                        file.force(true);
+                    }
+                });
+                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                // A failed replacement before rename leaves the OLD index entry intact. After rename it
+                // is present even if force fails; the lease prevents replay until publication completes.
+                lease.present(base + suffix, destination);
+                store.gate.at("afterRename", destination);
+                JournalEpochStore.force(lease.directory());
+            }
+        } catch (IOException failure) { throw unavailable(failure); }
     }
 
-    /** Reserves one record file for {@code fileIdentity}, refusing only when {@code identity} holds no slot and every
-     *  slot is taken. The check and the reservation are one step, so concurrent writers cannot both take the last slot.
-     *  Throws with nothing reserved. */
-    private void reserve(String identity, String fileIdentity) throws IOException {
-        slotLock.lock();
-        try {
-            if (!slots.containsKey(identity) && slots.size() >= maxEntries)
-                throw new IOException("usage journal capacity exhausted");
-            slots.merge(fileIdentity, 1, Integer::sum);
-        } finally {
-            slotLock.unlock();
-        }
-    }
+    private boolean holdsSlot(String identity) { return store.holds(identity); }
 
-    private void release(String fileIdentity) {
-        slotLock.lock();
-        try {
-            slots.computeIfPresent(fileIdentity, (key, count) -> count == 1 ? null : count - 1);
-        } finally {
-            slotLock.unlock();
-        }
-    }
-
-    private boolean holdsSlot(String identity) {
-        slotLock.lock();
-        try {
-            return slots.containsKey(identity);
-        } finally {
-            slotLock.unlock();
-        }
-    }
+    void epochGate(JournalEpochStore.Gate gate) { store.gate = gate; }
+    JournalIoLimiter ioLimiter() { return store.limiter; }
+    void maintainEpochs() throws IOException { store.maintain(); }
 
     /**
      * Parses one record, or sets it aside (v1 qualification gate 5, Q05.08): a record that cannot be parsed - a truncated
@@ -369,22 +358,18 @@ public class UsageJournal {
     }
 
     private void setAside(Path record, String name, Exception why) throws IOException {
-        Path aside = record.resolveSibling(name + UNREADABLE);
-        Files.move(record, aside, StandardCopyOption.ATOMIC_MOVE);
-        release(identityOf(name));
-        forceDirectory();
+        try (var lease = store.acquire(identityOf(name), identityOf(name), false)) {
+            if (lease != null) lease.quarantine(name);
+        }
         unreadable.increment();
-        log.warn("usage journal record {} could not be parsed and was set aside intact as {}: its usage was NOT"
-                + " delivered - reconcile it from the file ({}: {})", name, aside.getFileName(),
-                why.getClass().getSimpleName(), why.getMessage());
+        log.warn("usage journal record {} could not be parsed and was preserved in quarantine; usage was NOT delivered ({}: {})",
+                name, why.getClass().getSimpleName(), why.getMessage());
     }
 
-    private void deleteRecord(Path record) throws IOException {
-        if (Files.deleteIfExists(record)) release(identityOf(record.getFileName().toString()));
-    }
-
-    private static boolean isRecord(String name) {
-        return name.endsWith(".json") || name.endsWith(".intent") || name.endsWith(RESERVATION);
+    private void deleteRecord(String name) throws IOException {
+        try (var lease = store.acquire(identityOf(name), identityOf(name), false)) {
+            if (lease != null) lease.delete(name);
+        }
     }
 
     /**
@@ -395,8 +380,7 @@ public class UsageJournal {
     public void delivered(UUID eventId) {
         if (!enabled()) return;
         try {
-            deleteRecord(directory.resolve(eventId + ".json"));
-            forceDirectory();
+            deleteRecord(eventId + ".json");
             delivered.increment();
         } catch (IOException failure) {
             failures.increment();
@@ -414,8 +398,9 @@ public class UsageJournal {
      * erase work created while it was on.
      */
     private void carryOver(Path record, UUID eventId) throws IOException {
-        Files.move(record, directory.resolve(eventId + RESERVATION), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        forceDirectory();
+        try (var lease = store.acquire(eventId.toString(), eventId.toString(), false)) {
+            if (lease != null) lease.move(record.getFileName().toString(), eventId + RESERVATION);
+        }
         reservationsCarried.increment();
     }
 
@@ -444,17 +429,11 @@ public class UsageJournal {
         return new JournalUnavailableException(failure);
     }
 
-    private void forceDirectory() throws IOException {
-        uninterruptibly(() -> {
-            try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ)) { dir.force(true); }
-        });
-    }
-
     /** Attempts an interrupted journal operation makes before it is reported unavailable. */
     private static final int INTERRUPTED_ATTEMPTS = 3;
 
     @FunctionalInterface
-    private interface JournalIo {
+    interface JournalIo {
         void run() throws IOException;
     }
 
@@ -468,7 +447,7 @@ public class UsageJournal {
      * cleared and is retried if an interrupt still closes its channel; the caller's interrupt is restored afterwards,
      * for whatever it meant to stop. Only idempotent units are wrapped: rerunning a rename would miscount the slots.
      */
-    private static void uninterruptibly(JournalIo io) throws IOException {
+    static void uninterruptibly(JournalIo io) throws IOException {
         boolean interrupted = Thread.interrupted();
         try {
             for (int attempt = 1; ; attempt++) {
@@ -485,23 +464,9 @@ public class UsageJournal {
         }
     }
 
-    public long pending() {
-        if (!enabled()) return 0;
-        try (var paths = Files.list(directory)) {
-            return paths.filter(p -> isRecord(p.toString())).count();
-        } catch (IOException e) { return maxEntries; }
-    }
+    public long pending() { return enabled() ? store.pending() : 0; }
 
-    /** The identities holding a slot: the distinct name prefixes (before the first dot) of every pending record,
-     *  request rows, request intents and dispatch records alike. What {@code journal-max-entries} bounds. */
-    Set<String> pendingIdentities() {
-        slotLock.lock();
-        try {
-            return new HashSet<>(slots.keySet());
-        } finally {
-            slotLock.unlock();
-        }
-    }
+    Set<String> pendingIdentities() { return store.pendingIdentities(); }
 
     /**
      * One replay pass: delivers batches until the journal is caught up (a batch comes back short), a delivery fails (the
@@ -550,58 +515,64 @@ public class UsageJournal {
     private int deliverBatch(String kind, boolean manifestOn) {
         int deliveredNow = 0;
         Path current = null;
-        try (var paths = Files.list(directory)) {
-            for (Path path : paths.filter(p -> p.toString().endsWith(kind)).filter(this::eligible).limit(replayBatchSize).toList()) {
-                current = path;
-                String name = path.getFileName().toString();
-                SettlementDelivery deliver = delivery;
-                byte[] bytes;
-                try {
-                    bytes = Files.readAllBytes(path);
-                } catch (java.nio.file.NoSuchFileException deliveredMeanwhile) {
-                    // Slice S3: the request thread removes a settled record the instant its delivery transaction
-                    // commits (S2), and this pass listed the record before that. Nothing that removes a record
-                    // leaves work behind, so a record gone between the listing and the read is delivered, not
-                    // failed (the first in-line run on the S3 code counted 777 of these as replay failures).
-                    continue;
-                }
-                // v1 qualification gate 5 (Q05.08): only PARSING is isolated per record (parse(): an unparseable record
-                // is set aside intact and the pass goes on); a delivery failure still aborts the pass and keeps the
-                // record for retry (the outer catch).
-                if (name.endsWith(RESERVATION)) {
-                    // A carried-over obligation: the whole settled record, run through the full delivery (the ledger
-                    // row restored if a restored database lost it); listed only with the manifest on.
-                    UsageEvent event = parse(path, name, bytes, UsageEvent.class);
-                    if (event == null) continue;
-                    if (!recordDone(event.getEventId(), deliver.deliver(event, repository))) continue;
-                } else if (name.endsWith(DISPATCH_SETTLED)) {
-                    // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
-                    ProviderDispatchRepository dispatches = dispatchRepository;
-                    if (dispatches == null) throw new IllegalStateException("dispatch record found with no dispatch repository");
-                    ProviderDispatch dispatch = parse(path, name, bytes, ProviderDispatch.class);
-                    if (dispatch == null) continue;
-                    if (!dispatches.existsByDispatchId(dispatch.getDispatchId())) dispatches.saveAndFlush(dispatch);
-                } else {
-                    UsageEvent event = parse(path, name, bytes, UsageEvent.class);
-                    if (event == null) continue;
-                    if (event.getSettlement() != null && manifestOn) {
-                        // Slice S3's S1 from the journal: the row, the charges and SETTLED in one transaction,
-                        // idempotent on the event id - a rolled-back or unacknowledged delivery lands here once.
+        try {
+            for (var ref : store.records().stream().filter(r -> r.path().toString().endsWith(kind))
+                    .filter(r -> eligible(r.path())).toList()) {
+                if (deliveredNow >= replayBatchSize) break;
+                Path path = ref.path();
+                try (var lease = store.acquire(ref)) {
+                    if (lease == null) continue;
+                    current = path;
+                    String name = path.getFileName().toString();
+                    SettlementDelivery deliver = delivery;
+                    byte[] bytes;
+                    try (var permit = lease.io(JournalIoLimiter.Kind.REPLAY_READ)) {   // released before parse/setAside
+                        bytes = Files.readAllBytes(path);
+                    } catch (java.nio.file.NoSuchFileException deliveredMeanwhile) {
+                        // Slice S3: the request thread removes a settled record the instant its delivery transaction
+                        // commits (S2), and this pass listed the record before that. Nothing that removes a record
+                        // leaves work behind, so a record gone between the listing and the read is delivered, not
+                        // failed (the first in-line run on the S3 code counted 777 of these as replay failures).
+                        continue;
+                    }
+                    // v1 qualification gate 5 (Q05.08): only PARSING is isolated per record (parse(): an unparseable record
+                    // is set aside intact and the pass goes on); a delivery failure still aborts the pass and keeps the
+                    // record for retry (the outer catch).
+                    if (name.endsWith(RESERVATION)) {
+                        // A carried-over obligation: the whole settled record, run through the full delivery (the ledger
+                        // row restored if a restored database lost it); listed only with the manifest on.
+                        UsageEvent event = parse(path, name, bytes, UsageEvent.class);
+                        if (event == null) continue;
                         if (!recordDone(event.getEventId(), deliver.deliver(event, repository))) continue;
+                    } else if (name.endsWith(DISPATCH_SETTLED)) {
+                        // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
+                        ProviderDispatchRepository dispatches = dispatchRepository;
+                        if (dispatches == null) throw new IllegalStateException("dispatch record found with no dispatch repository");
+                        ProviderDispatch dispatch = parse(path, name, bytes, ProviderDispatch.class);
+                        if (dispatch == null) continue;
+                        if (!dispatches.existsByDispatchId(dispatch.getDispatchId())) dispatches.saveAndFlush(dispatch);
                     } else {
-                        if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
-                        if (event.getSettlement() != null) {
-                            carryOver(path, event.getEventId());   // the record lives on under another name
-                            delivered.increment();
-                            deliveredNow++;
-                            continue;
+                        UsageEvent event = parse(path, name, bytes, UsageEvent.class);
+                        if (event == null) continue;
+                        if (event.getSettlement() != null && manifestOn) {
+                            // Slice S3's S1 from the journal: the row, the charges and SETTLED in one transaction,
+                            // idempotent on the event id - a rolled-back or unacknowledged delivery lands here once.
+                            if (!recordDone(event.getEventId(), deliver.deliver(event, repository))) continue;
+                        } else {
+                            if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
+                            if (event.getSettlement() != null) {
+                                carryOver(path, event.getEventId());   // the record lives on under another name
+                                delivered.increment();
+                                deliveredNow++;
+                                continue;
+                            }
                         }
                     }
+                    lease.delete(name);
+                    delivered.increment();
+                    deliveredNow++;
                 }
-                deleteRecord(path);
-                forceDirectory();
-                delivered.increment();
-                deliveredNow++;
+                if (deliveredNow >= replayBatchSize) break;
             }
             return deliveredNow;
         } catch (Exception failure) {
@@ -658,7 +629,8 @@ public class UsageJournal {
                 Thread.currentThread().interrupt();
             }
         }
-        if (lock != null) lock.release();
+        if (store != null) store.close();
+        if (lock != null && lock.isValid()) lock.release();
         if (lockChannel != null) lockChannel.close();
     }
 
@@ -668,5 +640,16 @@ public class UsageJournal {
                     503, "service_unavailable", dev.pointsman.gateway.exception.ErrorCodes.ACCOUNTING_UNAVAILABLE, cause);
         }
         @Override public boolean isRetryable() { return false; }
+        /** True when the journal refused a NEW identity (capacity, io_saturated, epoch ring): nothing was written for
+         *  it, so a request refused here was never dispatched and holds nothing to settle. False for every other
+         *  journal failure, where records may exist and recovery owns them. */
+        public boolean admissionRefused() { return getCause() instanceof JournalEpochStore.AdmissionRefused; }
+    }
+
+    /** True only for the TYPED journal-admission refusal of a new identity ({@link JournalUnavailableException} whose
+     *  cause is the store's admission refusal) - never inferred from a status or the accounting_unavailable code, and
+     *  false for every real journal I/O failure. */
+    public static boolean isAdmissionRefusal(Throwable e) {
+        return e instanceof JournalUnavailableException u && u.admissionRefused();
     }
 }

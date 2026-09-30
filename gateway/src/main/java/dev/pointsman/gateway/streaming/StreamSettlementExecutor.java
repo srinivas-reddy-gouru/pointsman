@@ -69,6 +69,15 @@ public class StreamSettlementExecutor implements SmartLifecycle {
         this.shutdownWaitMillis = shutdownWaitMillis;
     }
 
+    /** Accepted work is exported (bounded-journal round, 28 Sep 2026): the fault experiment's in-flight count was read
+     *  from the web server; this is the gateway's own count of what it accepted and has not yet settled. Optional so
+     *  that the constructor callers in tests keep working. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry meters) {
+        meters.gauge("gateway.requests.accepted_outstanding", outstanding);
+        meters.gauge("gateway.stream.settlements.in_flight", inFlight);
+    }
+
     /** One accepted request, open until its settlement (or its synchronous return) closes it. */
     public final class Ticket implements AutoCloseable {
         private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
@@ -95,7 +104,8 @@ public class StreamSettlementExecutor implements SmartLifecycle {
         return new Ticket();
     }
 
-    /** Accepted requests not yet settled (sync ones still running, streams still open or settling). */
+    /** Accepted requests not yet settled (sync ones still running, streams still open or settling). An observation
+     *  (gauge gateway.requests.accepted_outstanding), not an admission cap: nothing is refused because of it. */
     public int outstanding() {
         return outstanding.get();
     }
