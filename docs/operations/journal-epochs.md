@@ -96,6 +96,19 @@ concurrency plus requests already past admission; that was not a proven bound an
 | `IO_CONCURRENCY` | 16 | Journal filesystem units running at once, 1-256; about two descriptors per unit. It limits how many journal units block in the kernel at once; it does not bound the JDK carrier pool, which other blocking work also grows and which keeps compensating carriers after a burst |
 | `IO_ADMISSION_WAITING` | 64 | Waiting units at which new identities are refused, 1-100000 |
 
+**The v1 release profile sets `IO_ADMISSION_WAITING` to 32** (`docker/docker-compose.v1.yml`, 30 September 2026);
+the gateway default stays 64 and `IO_CONCURRENCY` stays 16. A smaller depth refuses new identities sooner while
+journal storage is slow: fewer requests wait behind a stall, holding sockets and descriptors, and more are turned
+away quickly with 503 `accounting_unavailable`. One slow-storage diagnostic per depth on the same snapshot (50 ms of added write latency for 60 s at
+50 RPS; 30 September, runs l7bjr-2 and l7bjr-3) observed, at 64 then 32: descriptor rise +71 then +39 against the
+resource policy's 64; journal queue plateau 64 then 32; refusals 2,685 then 2,706; successful requests during the
+stall 313 then 291, with their p99 latency 18.2 s then 11.5 s. Every refusal was clean in both runs: no ledger row,
+no provider send, reservation released. These are single observations, not a performance guarantee: a stall still
+degrades service. Pooled healthy-phase latency was similar in the two runs, which does not establish unchanged
+tolerance of healthy bursts; that is not separately measured. The 32 profile's own
+qualification on merged main is pending ([launch status](../launch-status.md)); until it passes, 32 is the
+qualification candidate, not a qualified default.
+
 Epoch creation and removal (one maintenance thread), replay's directory listing and per-record `stat` (one thread)
 and the quarantine gauge are not gated. Each runs on one thread, so each adds at most one ungated unit, and gating epoch
 creation would put it behind the saturated queue that admissions are waiting on. (An earlier revision said gating could

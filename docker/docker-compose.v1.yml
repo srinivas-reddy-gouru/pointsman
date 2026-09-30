@@ -25,6 +25,11 @@
 #     memory usage.
 #   * image input is not supported in this profile: exact tokenizer mode cannot count image tokens and refuses
 #     image_url content with 400 unsupported_request_control.
+#   * journal I/O admission depth 32 (selected 30 September 2026 for qualification; the gateway default stays 64):
+#     new request identities get 503 accounting_unavailable once 32 journal I/O units are waiting, instead of 64.
+#     K (journal-io-concurrency) stays 16. On a one-run slow-storage diagnostic this halved the journal queue and
+#     kept the descriptor rise inside the resource policy, at the cost of slightly more fast refusals and fewer
+#     successes while storage stalled. Qualification of this profile on merged main is pending: docs/launch-status.md.
 # Single gateway replica. Scaling the gateway needs one journal volume per replica and is outside
 # the v1 profile. Qualification status: docs/launch-status.md. Nothing here is published beyond
 # what the base file publishes; redis-counter has no host port.
@@ -78,6 +83,8 @@ services:
       REDIS_COUNTER_HOST: redis-counter
       POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
       POINTSMAN_USAGE_JOURNAL_REQUIRE_VOLUME: "true"
+      # pointsman.usage.journal-io-admission-waiting (default 64); see the header and docs/operations/journal-epochs.md.
+      POINTSMAN_USAGE_JOURNAL_IO_ADMISSION_WAITING: "32"
       POINTSMAN_BUDGET_MANIFEST_ENABLED: "true"
       POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED: "true"
       POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST: "true"

@@ -70,8 +70,10 @@ The v1.0 release profile is the overlay `docker/docker-compose.v1.yml`:
 `docker compose --env-file docker/.env -f docker/docker-compose.yml -f docker/docker-compose.v1.yml up -d`.
 It adds a separate persistent counter Redis and turns on the journal, reservation manifests,
 the reconcile applier and transaction-first delivery, with deny/enforce budget settings,
-exact tokenizer mode, a required MiniLM embedder, a one-hour L2 TTL and a 2.5-GiB gateway
-memory limit. Image input is not supported under it: exact tokenizer mode refuses `image_url`
+exact tokenizer mode, a required MiniLM embedder, a one-hour L2 TTL, a 2.5-GiB gateway
+memory limit and a journal I/O admission depth of 32 instead of the default 64 (a stall refuses
+new requests sooner; see [journal epochs](../operations/journal-epochs.md#bounded-journal-io)).
+Image input is not supported under it: exact tokenizer mode refuses `image_url`
 content with `400 unsupported_request_control`. The file lists each value and why it is
 fixed there. Its qualification status is in the
 [launch status](../launch-status.md); outside that overlay these switches stay off.
