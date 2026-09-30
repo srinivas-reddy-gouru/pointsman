@@ -163,6 +163,20 @@ HOLDER
     fi
   done
 
+  # CAPTURE CONTRACT v2 (28 Sep 2026, bounded-journal follow-up 2): the CONFIGURATION a reservation-completeness check
+  # derives each request's EXPECTED reservation set from - the limit rules, the scope tree and each key's home - in the
+  # same snapshot, so an expectation never comes from the reservation rows it checks. Non-secret columns only: no key
+  # hash, no provider credential. (The client side of v2 is the trailing gateway_request_id outcome column.)
+  echo "  capture contract: v2 (client gateway_request_id; configuration tables below)" >> "$d/manifest.txt"
+  for spec in "limit_rules|limit_rules" \
+              "scopes|(select id, parent_id, kind, path, status from scopes) s" \
+              "api_keys|(select id, org_id, scope_id, status, kind, label from api_keys) k"; do
+    t="${spec%%|*}"; sel="${spec#*|}"
+    if ! psql_csv "$snap" "$sel" > "$d/$t.csv" 2>> "$d/psql.err"; then failed="$failed $t-export;"; fi
+    csv_header_ok "$d/$t.csv" id || failed="$failed $t-header;"
+    echo "  $t: $(( $(wc -l < "$d/$t.csv" 2>/dev/null || echo 1) - 1 )) rows (configuration evidence)" >> "$d/manifest.txt"
+  done
+
   # The dump shares the snapshot, so it must run before the holder is released: the snapshot dies with it.
   if ! compose exec -T postgres pg_dump -U postgres -d pointsman -Fc ${snap:+--snapshot="$snap"} \
        > "$d/pointsman.dump" 2> "$d/pg_dump.err"; then

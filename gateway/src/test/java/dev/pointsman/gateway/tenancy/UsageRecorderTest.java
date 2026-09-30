@@ -23,6 +23,12 @@ import static org.mockito.Mockito.verify;
 
 /** Unit tests for {@link UsageRecorder} (invoked directly, so it runs synchronously). */
 class UsageRecorderTest {
+    private static boolean journalRecordExists(java.nio.file.Path root, String name) {
+        try (var paths = java.nio.file.Files.walk(root, 2)) {
+            return paths.anyMatch(p -> p.getFileName().toString().equals(name));
+        } catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
+    }
+
 
     private final UsageEventRepository repo = mock(UsageEventRepository.class);
 
@@ -162,14 +168,14 @@ class UsageRecorderTest {
         SettlementDelivery delivery = new SettlementDelivery() {
             @Override public boolean enabled() { return true; }
             @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) {
-                order.add("deliver:record-on-disk=" + java.nio.file.Files.exists(journalDir.resolve(request + ".json"))
+                order.add("deliver:record-on-disk=" + journalRecordExists(journalDir, request + ".json")
                         + ":block=" + (event.getSettlement() != null) + ":event=" + event.getEventId().equals(request));
                 return Result.SETTLED;
             }
         };
         journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, reservation());
         assertThat(order).containsExactly("deliver:record-on-disk=true:block=true:event=true");
-        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".json"))).as("S2: removed after the commit").isFalse();
+        assertThat(journalRecordExists(journalDir, request + ".json")).as("S2: removed after the commit").isFalse();
         verify(repo, never()).save(any());   // the delivery wrote the row, not the recorder
         journal.close();
     }
@@ -185,7 +191,7 @@ class UsageRecorderTest {
         };
         assertThatCode(() -> journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, reservation()))
                 .doesNotThrowAnyException();
-        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".json"))).as("the record stays for replay").isTrue();
+        assertThat(journalRecordExists(journalDir, request + ".json")).as("the record stays for replay").isTrue();
         assertThat(meters.counter("gateway.usage.settlement.delivery_failures").count()).isEqualTo(1);
         journal.close();
     }
@@ -200,7 +206,7 @@ class UsageRecorderTest {
             @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) { throw new AssertionError("nothing to settle"); }
         };
         journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, null);
-        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".json"))).as("left for the asynchronous replay").isTrue();
+        assertThat(journalRecordExists(journalDir, request + ".json")).as("left for the asynchronous replay").isTrue();
         journal.close();
     }
 
@@ -214,7 +220,7 @@ class UsageRecorderTest {
             @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) { return Result.EVIDENCE_HELD; }
         };
         journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"), served(), 200, null, "trace", 5L, reservation());
-        assertThat(java.nio.file.Files.exists(journalDir.resolve(request + ".json"))).as("never acknowledged: the evidence stays").isTrue();
+        assertThat(journalRecordExists(journalDir, request + ".json")).as("never acknowledged: the evidence stays").isTrue();
         assertThat(meters.counter("gateway.usage.settlement.evidence_held").count()).isEqualTo(1);
         journal.close();
     }

@@ -120,3 +120,42 @@ groups:
           description: "This instance recorded routing decisions that can only come from a classifier call, but counted no classifier invocation in the same window. Either the invocation counter is not being exported or the two series are being scraped differently. The decisions themselves are sound; their telemetry is not."
           runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
   # jev-rules:end
+
+  - name: journal-epochs
+    rules:
+      - alert: JournalEpochPressure
+        expr: sum without (state) (gateway_usage_journal_epochs) >= on(instance, job) (gateway_usage_journal_retained_limit / 2)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Retained journal epochs exceed half the configured ring"
+          description: "Inspect held settlements, database delivery and cleanup failures before admission is exhausted."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalEpochAdmissionRefused
+        expr: increase(gateway_usage_journal_admission_refused_total{reason!~"capacity|io_saturated"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Journal directory admission is refusing new identities"
+          description: "Existing accounting must continue to settle; inspect ring exhaustion, creation timeout or filesystem errors."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalIoSaturated
+        expr: increase(gateway_usage_journal_admission_refused_total{reason="io_saturated"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Journal storage is too slow for the arrival rate; new requests are being refused"
+          description: "Journal I/O units are waiting beyond journal-io-admission-waiting, so new request identities get 503 accounting_unavailable before any provider send. Accepted settlements continue. Inspect the journal volume's latency (io pressure, device write latency) and gateway_usage_journal_io_duration_seconds."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalQuarantineEvidence
+        expr: gateway_usage_journal_quarantine_records != 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Journal quarantine has unresolved or unreadable evidence"
+          description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
+          runbook: "docs/operations/journal-epochs.md"

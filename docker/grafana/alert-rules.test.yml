@@ -190,3 +190,31 @@ tests:
               description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
               runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
       - { eval_time: 35m, alertname: JevDependencyFailing, exp_alerts: [] }
+
+  # 9. Journal I/O saturation (bounded-journal round, 28 Sep 2026) is a storage-latency warning of its own:
+  #    io_saturated refusals fire JournalIoSaturated and NOT the ring-exhaustion critical alert; a
+  #    ring_exhausted refusal still fires JournalEpochAdmissionRefused and not JournalIoSaturated.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_journal_admission_refused_total{instance="a",job="gateway",reason="io_saturated"}'
+        values: '0 0 5 9 9 9 9 9 9 9 9'
+      - series: 'gateway_usage_journal_admission_refused_total{instance="b",job="gateway",reason="ring_exhausted"}'
+        values: '0 0 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JournalIoSaturated
+        exp_alerts:
+          - exp_labels: { alertname: JournalIoSaturated, instance: a, job: gateway, reason: io_saturated, severity: warning }
+            exp_annotations:
+              summary: "Journal storage is too slow for the arrival rate; new requests are being refused"
+              description: "Journal I/O units are waiting beyond journal-io-admission-waiting, so new request identities get 503 accounting_unavailable before any provider send. Accepted settlements continue. Inspect the journal volume's latency (io pressure, device write latency) and gateway_usage_journal_io_duration_seconds."
+              runbook: "docs/operations/journal-epochs.md"
+      - eval_time: 3m
+        alertname: JournalEpochAdmissionRefused
+        exp_alerts:
+          - exp_labels: { alertname: JournalEpochAdmissionRefused, instance: b, job: gateway, reason: ring_exhausted, severity: critical }
+            exp_annotations:
+              summary: "Journal directory admission is refusing new identities"
+              description: "Existing accounting must continue to settle; inspect ring exhaustion, creation timeout or filesystem errors."
+              runbook: "docs/operations/journal-epochs.md"
+      - { eval_time: 10m, alertname: JournalIoSaturated, exp_alerts: [] }

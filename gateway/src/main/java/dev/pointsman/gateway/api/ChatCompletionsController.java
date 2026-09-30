@@ -98,6 +98,16 @@ import java.util.concurrent.atomic.AtomicLong;
 public class ChatCompletionsController {
 
     private static final Logger log = LoggerFactory.getLogger(ChatCompletionsController.class);
+    /** A refused stream's failure row refused by the same journal saturation: one line a minute, not one per stream. */
+    private static final dev.pointsman.gateway.observability.RateLimitedLog JOURNAL_REFUSAL_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
+    /** Diagnostic only (follow-up 2): stage timing of journal-admission refusals. Optional, so slices boot without it. */
+    private dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRefusalDiagnostics(dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics) {
+        this.refusalDiagnostics = refusalDiagnostics;
+    }
 
 
     /** Default SSE timeout: 5 minutes; most LLM responses complete well under this. */
@@ -496,7 +506,7 @@ public class ChatCompletionsController {
                     try {
                         executed = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                                 servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                                gOutcome, billed);
+                                gOutcome, billed, admission);
                     } catch (RuntimeException e) {
                         reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                         throw e;                          // the admission catch settles a bill, else refunds
@@ -528,6 +538,8 @@ public class ChatCompletionsController {
                     CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
                             pipeline, req);
                     if (cached.hit()) {
+                        // R8: secure the row's journal identity BEFORE announcing the hit (a refusal is a clean 503)
+                        admission.secureLedgerIdentity(ExecutionResult.cache(cached.response().model(), cached.response().usage()));
                         setCacheHeaders(servletResponse, cached);
                         // G01's second defect: this replay ran with NO output guardrails. The cached
                         // copy was guarded when it was stored, but rules change; the sync hit path
@@ -555,7 +567,7 @@ public class ChatCompletionsController {
             try {
                 executed = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                         servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                        gOutcome, billed);
+                        gOutcome, billed, admission);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                 throw e;                          // the admission catch settles a bill, else refunds
@@ -585,8 +597,24 @@ public class ChatCompletionsController {
             // settle that bill at the client's outcome; abandon() then finds the once-guarded
             // reconcile and the slot already done and refunds nothing. If nothing was billed,
             // abandon() is the whole story: the estimate comes back, the request burn stands.
+            long surfacedAt = System.currentTimeMillis();
             settleWhatWasBilled(admission, billed, billedRouting, e);
+            // Follow-up 3: a typed journal-admission refusal with no provider obligation (nothing upstream billed,
+            // nothing settled) is a clean refusal; its optional failure row is skipped by the exception handler.
+            // abandon() below still releases the reservations and the slot, exactly as before.
+            ExecutionResult owed = billed.get();
+            if (dev.pointsman.gateway.tenancy.UsageJournal.isAdmissionRefusal(e) && !admission.isSettled()
+                    && (owed == null || !owed.upstream())) {
+                markCleanJournalRefusal();
+            }
+            long abandonStart = System.nanoTime();
             admission.abandon();
+            if (refusalDiagnostics != null) {   // diagnostic only (follow-up 2): where a journal refusal spends its time
+                var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+                refusalDiagnostics.refusedInController(
+                        attrs instanceof org.springframework.web.context.request.ServletRequestAttributes s ? s.getRequest() : null,
+                        e, surfacedAt, System.nanoTime() - abandonStart);
+            }
             throw e;
         }
     }
@@ -680,10 +708,13 @@ public class ChatCompletionsController {
                                       RouteDirectives directives,
                                       BudgetGate budgetGate,
                                       GuardrailOutcome gOutcome,
-                                      java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed) {
+                                      java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed,
+                                      RequestAdmission.Admission admission) {
         CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
                 pipeline, req);
         if (cached.hit()) {
+            // R8: secure the row's journal identity BEFORE announcing the hit (a refusal is a clean 503)
+            admission.secureLedgerIdentity(ExecutionResult.cache(cached.response().model(), cached.response().usage()));
             setCacheHeaders(servletResponse, cached);
             ChatCompletionResponse guarded = guardrailService.applyOutput(
                     cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
@@ -775,16 +806,45 @@ public class ChatCompletionsController {
             return;   // nothing reached a provider, a follower shared a leader's answer, or the
                       // success exit already settled and something threw after it: abandon() is right
         }
+        if (!result.upstream() && dev.pointsman.gateway.tenancy.UsageJournal.isAdmissionRefusal(cause)) {
+            // Follow-up 3: an unsettled delivery (a coalesced follower, a cache hit) whose journal identity was just
+            // REFUSED at admission. settleBilled() would only ask the journal again to record the error - and, if a place
+            // had freed, wait on the saturated journal with the client's response held. Nothing of its own was billed
+            // (a delivery shares the leader's charge), so return through abandon()'s release instead.
+            markCleanJournalRefusal();
+            return;
+        }
         int status = 500;
         String errorType = "internal_error";
         if (cause instanceof dev.pointsman.gateway.exception.GatewayException ge) {
             status = ge.getHttpStatus();
             errorType = ge.getCode() != null ? ge.getCode() : ge.getErrorType();
         }
-        admission.settleBilled(result, routing.get(), status, errorType, elapsedSinceReceipt());
+        try {
+            admission.settleBilled(result, routing.get(), status, errorType, elapsedSinceReceipt());
+        } catch (dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException unavailable) {
+            // R8: refused before anything settled (a delivery's identity could not be secured): the caller's
+            // abandon() releases the reservation. Settled and THEN failed to record: as before, it propagates.
+            if (admission.isSettled()) throw unavailable;
+            // Follow-up 3: the client keeps its own outcome (an output-policy 400 stays a 400), and the precise fact -
+            // this request's delivery was refused at journal admission - reaches the failure-row hook, which then does
+            // not ask the journal a third time. Only for a delivery: an upstream result's identity already exists.
+            if (unavailable.admissionRefused() && !result.upstream()) markCleanJournalRefusal();
+            return;
+        }
         var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
         if (attrs != null) {
             attrs.setAttribute(RequestAdmission.SETTLED_ATTRIBUTE, Boolean.TRUE,
+                    org.springframework.web.context.request.RequestAttributes.SCOPE_REQUEST);
+        }
+    }
+
+    /** Follow-up 3: marks the current request as a clean journal-admission refusal (see
+     *  {@link RequestAdmission#CLEAN_JOURNAL_REFUSAL_ATTRIBUTE}). Request thread only; a no-op outside a request. */
+    private static void markCleanJournalRefusal() {
+        var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (attrs != null) {
+            attrs.setAttribute(RequestAdmission.CLEAN_JOURNAL_REFUSAL_ATTRIBUTE, Boolean.TRUE,
                     org.springframework.web.context.request.RequestAttributes.SCOPE_REQUEST);
         }
     }
@@ -1417,9 +1477,36 @@ public class ChatCompletionsController {
                         // GatewayExceptionHandler, but a stream delivers it in-band and the handler never sees it, so
                         // without this the request left no row at all (mixed smoke of 16 September: 42 streams refused
                         // 503 budget_recovering at startup). One request row, uncharged, with the status the client got.
-                        usageRecorder.recordFailure(bundle, request.model(), clientStatus,
-                                streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
-                                streamTraceId, routing.requestIdentity());
+                        boolean cleanRefusal = dev.pointsman.gateway.tenancy.UsageJournal.isAdmissionRefusal(streamError.get());
+                        boolean timedRefusal = refusalDiagnostics != null && cleanRefusal;
+                        long rowStart = System.nanoTime();
+                        String rowOutcome = "written";
+                        try {
+                            // Follow-up 3: a stream refused at journal admission before any provider stream started has
+                            // no provider obligation; its optional failure row is skipped rather than admitted into the
+                            // saturated journal while this settlement (thread, journal unit, FD) waits for storage.
+                            if (cleanRefusal) {
+                                rowOutcome = "skipped";
+                            } else {
+                                usageRecorder.recordFailure(bundle, request.model(), clientStatus,
+                                        streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
+                                        streamTraceId, routing.requestIdentity());
+                            }
+                        } catch (dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException unavailable) {
+                            rowOutcome = unavailable.admissionRefused() ? "refused" : "failed";
+                            // Bounded-journal round (28 Sep 2026): a stream the journal refused (io_saturated, capacity)
+                            // has its failure row refused for the same reason. Nothing was dispatched and nothing is
+                            // left to settle, exactly as for a synchronous refusal, whose row GatewayExceptionHandler
+                            // skips non-fatally; it is not a settlement failure. The journal counts every refusal.
+                            // Any OTHER journal failure keeps the loud settlement-failure path below.
+                            if (!unavailable.admissionRefused()) throw unavailable;
+                            String suffix = JOURNAL_REFUSAL_LOG.allow("stream-refused");
+                            if (suffix != null) log.warn("[stream] failure-ledger row skipped (non-fatal; no provider stream"
+                                    + " started): {}{}", unavailable.getMessage(), suffix);
+                        } finally {
+                            if (timedRefusal) refusalDiagnostics.completedStream(receiptMs, routing.requestIdentity().requestId(),
+                                    rowOutcome, System.nanoTime() - rowStart);
+                        }
                     }
                     // The outbound tally, the FOURTH consumer of this completion and the one nothing
                     // ever wired. Only the synchronous attempt recorded to the health registry, so

@@ -19,6 +19,7 @@
 # Evidence contract as the journal drill: journal-drill-lib.sh (capture completeness gates teardown; one TERMINAL
 # line, last). Usage: EVIDENCE=<empty dir> ./run-shutdown-drill.sh   (knobs: DRILL_* below)
 set -Eeuo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/journal-records.sh"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HERE="$ROOT/load-test"
@@ -73,7 +74,7 @@ provider_count() {   # provider_count <marker fragment>
   curl -fsS -H 'Content-Type: application/json' --data "$(jq -nc --arg m "$1" '{method:"POST",urlPath:"/v1/chat/completions",bodyPatterns:[{contains:$m}]}')" \
     "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count'
 }
-journal_records() { find "$JOURNAL" -maxdepth 1 -type f \( -name '*.json' -o -name '*.intent' \) | wc -l | tr -d ' '; }
+journal_records() { journal_scan "$JOURNAL" count --selector pending; }
 
 OUTCOME_HEADER="client_request_id,cohort,phase,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars,ended_by"
 # One client. <kind> sync|stream; <cohort> the reconciler's cohort code; <kill after s> 0 = never.

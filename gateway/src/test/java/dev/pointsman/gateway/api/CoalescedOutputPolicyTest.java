@@ -40,7 +40,7 @@ class CoalescedOutputPolicyTest {
         Object result = ReflectionTestUtils.invokeMethod(controller, "completeGuarded", request, "org", null,
                 CacheService.CacheControl.DEFAULT, null, null, new org.springframework.mock.web.MockHttpServletResponse(),
                 null, Map.of(), new RoutingOutcome.Capture(), mock(PipelineContext.class), null, null,
-                new GuardrailOutcome(), billed);
+                new GuardrailOutcome(), billed, null);   // R8 admission: used only on a cache hit, and this is a share
         assertThat((Object) ReflectionTestUtils.invokeMethod(result, "response")).isSameAs(redacted);
         assertThat(billed.get().origin()).isEqualTo(ExecutionResult.Origin.COALESCED);
         assertThat(billed.get().cost()).isZero();

@@ -29,6 +29,7 @@
 # preserves the stores (TERMINAL ERROR rc=22) for `--retry-capture <stage dir>`. One terminal line, published last,
 # after verified cleanup (journal-drill-lib.sh). DRILL_BREAK_CAPTURE=<stage> is a test hook that breaks that stage's export.
 set -Eeuo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/journal-records.sh"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HERE="$ROOT/load-test"
@@ -135,7 +136,7 @@ provider_count() {
   curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' \
     "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count'
 }
-journal_records() { find "$JOURNAL" -maxdepth 1 -type f \( -name '*.json' -o -name '*.intent' \) | wc -l | tr -d ' '; }
+journal_records() { journal_scan "$JOURNAL" count --selector pending; }
 
 # One client request with its own X-Request-ID; the outcome row is the FaultScenario client-outcome format.
 fire() {   # fire <phase> <n> <content>
@@ -230,7 +231,7 @@ for n in $(seq 1 "$N_DEFER"); do fire DEFER "$n" "$MARKER deferred $n" & done
 # The trigger is gateway-side: every send journals its dispatch intent BEFORE it leaves. The fixture's received count is
 # not usable - this synchronous WireMock logs a request only when one of its ~20 threads picks it up, so earlier runs saw
 # the count complete only after responses had started returning.
-dispatch_intents() { find "$JOURNAL" -maxdepth 1 -type f -name '*.dispatch.intent' | wc -l | tr -d ' '; }
+dispatch_intents() { journal_scan "$JOURNAL" count --selector dispatch-intent; }
 for _ in $(seq 1 150); do [ "$(dispatch_intents)" -ge "$N_DEFER" ] && break; sleep 0.1; done
 sent=$(dispatch_intents)
 [ "$sent" -ge "$N_DEFER" ] || fail "defer: only $sent of $N_DEFER sends journaled their dispatch intent"
@@ -256,7 +257,7 @@ cp -a "$JOURNAL" "$S3/journal-snapshot-for-comparison"
 write_client_outcomes "$S3"
 drill_capture_quiescent "$S3" "gateway frozen by docker pause, postgres restarted with no client" || fail "failure-point capture incomplete"
 reconcile_stage "$S3"
-deferred=$(count_of "$S3" client_settlement_deferred); pending=$(ls "$S3/capture/journal-8080" | grep -Ec '\.(json|intent)$')
+deferred=$(count_of "$S3" client_settlement_deferred); pending=$(journal_scan "$S3/capture/journal-8080" count)
 echo "failure point: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S3/reconciliation.txt"); client_settlement_deferred=$deferred; journal records=$pending" | tee -a "$EVIDENCE/facts.txt"
 [ "$RECON_RC" = 0 ] || fail "failure point did not reconcile (rc=$RECON_RC)"
 [ "$deferred" = "$N_DEFER" ] || fail "failure point: $deferred deferred client settlements, expected $N_DEFER"
@@ -264,9 +265,12 @@ echo "failure point: reconcile rc=$RECON_RC $(grep -m1 '^VERDICT' "$S3/reconcili
 # ------------------------------------------------------------------------------------------------- 4 restart replica
 step RESTART
 LEFT="$EVIDENCE/leftover-copies"; mkdir -p "$LEFT"
-for f in $(ls "$JOURNAL" | grep -E '^[0-9a-f-]{36}\.json$' | head -n "$N_LEFTOVER"); do
-  base="${f%.json}"; cp -a "$JOURNAL/$f" "$LEFT/"; cp -a "$JOURNAL/$base".*.dispatch.json "$LEFT/" 2>/dev/null || true
-done
+journal_scan "$JOURNAL" paths --selector request-settled > "$EVIDENCE/leftover-source-paths.txt"
+while IFS= read -r f; do
+  base="$(basename "${f%.json}")"; cp -a "$f" "$LEFT/"
+  journal_scan "$JOURNAL" paths --selector dispatch --name "$base.*.dispatch.json" > "$EVIDENCE/leftover-dispatch-paths.txt"
+  while IFS= read -r dispatch; do cp -a "$dispatch" "$LEFT/"; done < "$EVIDENCE/leftover-dispatch-paths.txt"
+done < <(head -n "$N_LEFTOVER" "$EVIDENCE/leftover-source-paths.txt")
 [ "$(ls "$LEFT" | grep -Ec '^[0-9a-f-]{36}\.json$')" = "$N_LEFTOVER" ] || fail "could not set aside $N_LEFTOVER records"
 # THE CRASH BOUNDARY. The old process is frozen with PostgreSQL up (the capture needed it). Thawing it now would let it
 # replay before it dies, and the drill would then prove nothing about boot replay. So PostgreSQL is stopped first, the
@@ -374,7 +378,8 @@ journal, ledger_csv, dispatch_csv, clients_csv, price = sys.argv[1:6]
 ledger = list(csv.DictReader(open(ledger_csv))); dispatches = {d["dispatch_id"]: d for d in csv.DictReader(open(dispatch_csv))}
 by_event = {r["event_id"]: r for r in ledger}
 problems = []
-records = [f for f in os.listdir(journal) if f.endswith(".json") and not f.endswith(".dispatch.json")]
+files = [str(p.relative_to(journal)) for p in __import__("pathlib").Path(journal).rglob("*") if p.is_file()]
+records = [f for f in files if f.endswith(".json") and not f.endswith(".dispatch.json")]
 for f in records:
     rec = json.load(open(os.path.join(journal, f)))
     row = by_event.get(rec["eventId"])
@@ -382,7 +387,7 @@ for f in records:
     for field, col in (("attemptId", "attempt_id"), ("clientRequestId", "client_request_id"), ("usageProvenance", "usage_provenance"), ("totalTokens", "total_tokens")):
         if str(rec.get(field)) != row[col]: problems.append(f"{f}: {field} journal={rec.get(field)} committed={row[col]}")
     if Decimal(str(rec["costUsd"])) != Decimal(row["cost_usd"]): problems.append(f"{f}: cost journal={rec['costUsd']} committed={row['cost_usd']}")
-dispatch_records = [f for f in os.listdir(journal) if f.endswith(".dispatch.json")]
+dispatch_records = [f for f in files if f.endswith(".dispatch.json")]
 for f in dispatch_records:
     rec = json.load(open(os.path.join(journal, f))); d = dispatches.get(rec["dispatchId"])
     if d is None: problems.append(f"dispatch record {f} has no committed dispatch row: DISCARDED"); continue

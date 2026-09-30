@@ -34,6 +34,8 @@ import java.util.UUID;
  *   <li>The ID is echoed back to the caller via the {@value #REQUEST_ID_HEADER}
  *       response header, making it easy for clients to correlate gateway logs with
  *       their own logs.</li>
+ *   <li>The gateway-minted request UUID ({@value #GATEWAY_REQUEST_ID}) is returned in
+ *       {@value #GATEWAY_REQUEST_ID_HEADER}; an incoming value of that header is ignored.</li>
  *   <li>MDC is <strong>cleared</strong> in a {@code finally} block so the thread
  *       (whether virtual or platform) is returned to the pool clean.</li>
  * </ol>
@@ -77,6 +79,14 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
      *  value must not decide which rows share an identity. */
     public static final String GATEWAY_REQUEST_ID = "pointsman.gatewayRequestId";
 
+    /** Response header carrying {@link #GATEWAY_REQUEST_ID} (identity contract of 28 Sep 2026): the SAME UUID the
+     *  ledger row, its provider dispatches and its reservation rows are keyed by, so a caller's per-attempt record
+     *  joins to them even when the request wrote no ledger row (a refusal). Set here, before every downstream filter,
+     *  so intake, auth and journal refusals and SSE responses carry it. Response-only: an incoming header of this
+     *  name is never read, so a caller cannot choose which rows share an identity. {@value #REQUEST_ID_HEADER}
+     *  keeps its own behaviour. A client that disconnects before the response headers has no value to record. */
+    public static final String GATEWAY_REQUEST_ID_HEADER = "X-Pointsman-Request-ID";
+
     /** Request attribute: the caller's {@value #REQUEST_ID_HEADER}, only when the caller supplied one
      *  that passed {@link #ACCEPTED_ID}; absent when the gateway generated the correlation id. Stored on
      *  the usage row for reference only. */
@@ -101,12 +111,14 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
         } else {
             request.setAttribute(CLIENT_REQUEST_ID, requestId);
         }
-        request.setAttribute(GATEWAY_REQUEST_ID, UUID.randomUUID());
+        UUID gatewayRequestId = UUID.randomUUID();
+        request.setAttribute(GATEWAY_REQUEST_ID, gatewayRequestId);
 
         MDC.put(MDC_REQUEST_ID, requestId);
         MDC.put(MDC_TENANT_ID, "");   // Week 7: tenant filter overwrites this with the real tenant ID
 
         response.setHeader(REQUEST_ID_HEADER, requestId);
+        response.setHeader(GATEWAY_REQUEST_ID_HEADER, gatewayRequestId.toString());
 
         try {
             filterChain.doFilter(request, response);

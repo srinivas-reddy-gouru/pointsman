@@ -52,6 +52,21 @@ public class UsageRecorder {
         this.deliveryHeld = meters.counter("gateway.usage.settlement.evidence_held");
     }
 
+    /**
+     * Bounded-journal round (28 Sep 2026, R8): secures the client request's journal identity - its request intent,
+     * the same record a provider send writes at its first dispatch - BEFORE a settlement that makes no provider send
+     * (a cache hit, a coalesced delivery) marks anything settled. That settlement's row is otherwise the request's
+     * FIRST journal record: a new identity the journal may refuse at admission after the admission had already
+     * reconciled, which stranded the reservation (l7bj-1: all 413 refused cache hits left their 826 manifest rows ADMITTED,
+     * and the counters held their 1,018,045 micros). Throws
+     * {@link UsageJournal.JournalUnavailableException}; a no-op without the journal or a request id, or when the
+     * request already holds its intent.
+     */
+    public void secureRequestIdentity(IdentityBundle bundle, RequestIdentity identity, String model) {
+        if (bundle == null || journal == null || !journal.enabled()) return;
+        journal.beginRequest(bundle, identity, model, model == null ? null : providerName(model));
+    }
+
     /** V52: a settled provider send. Durable only with the journal: without it dispatch records are not kept. */
     public void settleDispatch(ProviderDispatch settled) {
         if (settled != null && journal != null && journal.enabled()) journal.settleDispatch(settled);

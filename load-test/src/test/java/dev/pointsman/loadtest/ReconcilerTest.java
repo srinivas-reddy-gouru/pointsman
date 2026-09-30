@@ -39,6 +39,31 @@ class ReconcilerTest {
     static final String LEDGER_OK = "E1,R1,ltc-cap-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false";
     static final String DISPATCH_OK = "D1,R1,1,OBSERVED,200,100,20,0.000100,OBSERVED";
 
+    @Test void epochSettlementIsReconciled(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Path slot = Files.createDirectory(journal(dir, "8080").resolve("s00"));
+        Files.writeString(slot.resolve("R1.D7.dispatch.json"),
+                "{\"dispatchId\":\"D7\",\"requestId\":\"R1\",\"outcome\":\"OBSERVED\",\"costUsd\":\"0.000300\"}");
+        var report = Reconciler.reconcile(dir);
+        assertThat(report.count("deferred_dispatch_settlement")).isEqualTo(1);
+        assertThat(report.qualifies()).isTrue();
+    }
+
+    @Test void unknownJournalDirectoryRefusesQualification(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Files.createDirectory(journal(dir, "8080").resolve("forgotten"));
+        assertThat(Reconciler.reconcile(dir).qualifies()).isFalse();
+    }
+
+    @Test void quarantineDoesNotMasqueradeAsDrained(@TempDir Path dir) throws IOException {
+        evidence(dir, List.of(CLIENT_OK), List.of(LEDGER_OK), List.of(DISPATCH_OK));
+        Path q = Files.createDirectory(journal(dir, "8080").resolve("q"));
+        Files.writeString(q.resolve("damaged.unreadable"), "broken");
+        var report = Reconciler.reconcile(dir);
+        assertThat(report.count("journal_record_unreadable")).isEqualTo(1);
+        assertThat(report.qualifies()).isFalse();
+    }
+
     // ---------------------------------------------------------------- green baseline
 
     @Test
@@ -62,7 +87,7 @@ class ReconcilerTest {
         // `cohort`, so every soak reconciliation would have stopped at INCOMPLETE before checking a single charge.
         Path capture = dir.resolve("capture");
         Files.createDirectories(capture);
-        write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER,
+        write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER_V1,
                 List.of("lts-r1-new-A-1,new,MEASURED,A,1700000000000,300,200,(none),yes,MISS,0,no,no,60,1700000000000,0,0"));
         write(capture.resolve("usage_events.csv"), LEDGER_HEADER,
                 List.of("E1,R1,lts-r1-new-A-1,D1,UPSTREAM,OBSERVED,200,,0.000100,120,false"));
@@ -86,7 +111,7 @@ class ReconcilerTest {
         assertThat(legacy.population("settled_pairs_matching")).isEqualTo(1);
 
         // Neither backward compatibility nor fixture repair permits padding a short row.
-        write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER, List.of(legacyRow));
+        write(dir.resolve("client-outcomes.csv"), SoakScenario.OutcomeLog.HEADER_V1, List.of(legacyRow));
         Reconciler.Report mismatched = Reconciler.reconcile(dir);
         assertThat(mismatched.inputProblems()).anyMatch(p -> p.contains("14 fields, header has 17"));
         assertThat(mismatched.verdict()).isEqualTo("INCOMPLETE");
@@ -128,7 +153,8 @@ class ReconcilerTest {
 
     // ---------------------------------------------------------------- mixed-workload cohorts
 
-    static final String SOAK_HEADER = SoakScenario.OutcomeLog.HEADER;
+    /** The mixed fixtures below are capture-v1 rows (17 fields); capture v2 is checked against them separately. */
+    static final String SOAK_HEADER = SoakScenario.OutcomeLog.HEADER_V1;
     static final String CALL = "0.000035";
 
     /** One of each cohort, each settled the way the gateway documents it. */
@@ -179,6 +205,26 @@ class ReconcilerTest {
     private static Reconciler.Report reconcileMixed(Path dir) throws IOException {
         return Reconciler.reconcile(dir, new Reconciler.Options(false, 0, "", false,
                 Reconciler.Options.DEFAULT_PRE_ADMISSION, new BigDecimal(CALL)));
+    }
+
+    @Test
+    @DisplayName("capture v2: the trailing gateway_request_id column moves nothing - the same run reconciles identically")
+    void captureV2ReconcilesExactlyAsTheSameV1Capture(@TempDir Path v1, @TempDir Path v2) throws IOException {
+        mixedEvidence(v1, List.of(), List.of(), List.of());
+        mixedEvidence(v2, List.of(), List.of(), List.of());
+        List<String> rows = Files.readAllLines(v1.resolve("client-outcomes.csv"));
+        List<String> widened = new java.util.ArrayList<>();
+        widened.add(SoakScenario.OutcomeLog.HEADER);
+        for (int i = 1; i < rows.size(); i++) {
+            // an aborted attempt had no response headers: its gateway id is empty, never synthesised
+            widened.add(rows.get(i) + "," + (rows.get(i).contains(",-1,client_abort,") ? "" : java.util.UUID.nameUUIDFromBytes(rows.get(i).getBytes())));
+        }
+        Files.write(v2.resolve("client-outcomes.csv"), widened);
+        Reconciler.Report a = reconcileMixed(v1), b = reconcileMixed(v2);
+        assertThat(b.inputProblems()).isEmpty();
+        assertThat(b.verdict()).isEqualTo(a.verdict());
+        assertThat(Reconciler.render(v2, b, false).replace(v2.toString(), "<evidence>"))
+                .isEqualTo(Reconciler.render(v1, a, false).replace(v1.toString(), "<evidence>"));
     }
 
     @Test
