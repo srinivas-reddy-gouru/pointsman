@@ -31,6 +31,14 @@ if [ -f "$EVID/reconciliation.txt" ]; then
   mv "$EVID/reconciliation.txt" "$EVID/reconciliation-$(date -u -r "$EVID/reconciliation.txt" +%Y%m%dT%H%M%SZ).txt" \
     || { echo "reconcile: could not preserve the previous reconciliation.txt"; exit 40; }
 fi
+# RECONCILE_MODE=bounded (2 October 2026) selects the partitioned engine: the same rules over hash buckets on disk
+# (RECONCILE_WORK, default the JVM's tmpdir), so the heap no longer grows with the run, and every violation and
+# unexplained key lands in reconciliation-keys/. The 24-hour run's 8.65 M reservations exhausted the in-memory
+# engine at 10 GB; the default stays the in-memory engine so frozen behaviour changes only when selected.
+if [ "${RECONCILE_MODE:-memory}" = bounded ] && [ -d "$EVID/reconciliation-keys" ]; then
+  mv "$EVID/reconciliation-keys" "$EVID/reconciliation-keys-$(date -u -r "$EVID/reconciliation-keys" +%Y%m%dT%H%M%SZ)" \
+    || { echo "reconcile: could not preserve the previous reconciliation-keys"; exit 40; }
+fi
 java -Xmx"${RECONCILE_HEAP:-2g}" -cp "target/classes:$(cat "$CP_FILE")" dev.pointsman.loadtest.Reconciler "$EVID"
 rc=$?
 # 0/30/31 are the reconciler's own verdicts; anything else means it did not run to a verdict.
