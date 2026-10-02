@@ -155,6 +155,44 @@ expired evidence. `GET /admin/quality/status` shows what every instance is actua
   voluntary ratings are self-selected and never used for qualification. Stored evidence supports
   qualification only through a sealed batch; this call does not change routing.
 
+## 5. Evidence without rating every response: the audit lane
+
+Set `POINTSMAN_QUALITY_AUDIT_ENABLED=true` and a fixed `POINTSMAN_QUALITY_AUDIT_SAMPLE_RATE` (say `0.05`).
+At serve time - before any outcome exists - that share of quality-guarded responses is SELECTED and the
+response says so: `X-Quality-Audit: selected; lane=audit; p=0.05`. Your application's validator labels
+those decisions with `lane: "audit"` and `inclusion_probability` equal to `p`. Every selection is
+recorded (`GET /admin/quality/audit`): selected, completed, ungraded, failed, expired, and selections
+DROPPED because the bounded queue was full (tallied per profile-hour). `p` is the probability of
+selection, never of a label having been obtained.
+
+To turn a window of audits into qualification evidence, pin the window FIRST: get its identity from
+`GET /admin/quality/audit-window-corpus?profile_id=&from=&to=`, put it in a spec's `corpus_sha256`
+(groups `["all"]`), register the spec, and after the window closes call
+`POST /admin/quality/epochs/{id}/seal-audit-window`. Every selection becomes a row; a selection with no
+trusted label - including one only a judge looked at - is `missing`, so the cohort is INCOMPLETE rather
+than quietly smaller. A window with any dropped selection is refused.
+
+### The optional judge (proxy only)
+
+`POINTSMAN_QUALITY_JUDGE_ENABLED=true` with an explicit provider and model, payload consent, and an
+enabled operator account. The judge reads the user turns and the answer (system and developer messages
+and tool definitions are never sent), fenced as untrusted data, with no tools, and must answer exactly
+`{"verdict": "pass"|"fail"|"abstain", "severe": bool}`; anything else is UNKNOWN. It never judges its
+own answer, it is called through the provider adapter directly (no router, cache, reward or tenant
+charge), and its verdicts land in the PROXY namespace, which never supports qualification in this
+release. Calibrate it against reviewed gold labels (false acceptance bounded) before trusting it for
+anything; even then it stays a proxy.
+
+### The operator-funded auxiliary account
+
+Judge, audit, classifier, alternative-answer and cascade attempts reserve against ONE operator account
+held in Postgres (`POINTSMAN_QUALITY_AUX_*`): every limit is fleet-wide and survives restarts. A call
+whose cost was not observed after it may have executed (a timeout, an interrupted response) keeps its
+reservation as UNKNOWN exposure - never refunded, never zero - and new attempts stop once that exposure
+passes `MAX_UNKNOWN_MICROS`. `GET /admin/quality/auxiliary` shows calls, spent, reserved and unknown
+exposure; `POST /admin/quality/auxiliary/attempts/{id}/reconcile` settles one with a reviewed amount. No
+tenant budget, usage row or invoice is touched.
+
 ## What it does not promise
 
 - No evidence means baseline routing and "quality unknown", not a cheaper model.
@@ -162,5 +200,7 @@ expired evidence. `GET /admin/quality/status` shows what every instance is actua
   not a per-answer guarantee and does not transfer to a new model version, rubric or classifier.
 - A judge's score is a proxy until a separate calibration says otherwise; prompt-injection
   mitigations reduce, not remove, the risk of a manipulated score.
+- A queued audit selection that was not yet persisted when the process died is lost; a graceful
+  shutdown persists the queue instead. Overload drops are counted, never silent.
 - A DEGRADE limit rule re-enters resolution with its substitute model: the quality boundary then
   applies only if the substitute is itself a quality-guarded group. Existing budget controls prevail.

@@ -1,0 +1,241 @@
+package dev.pointsman.gateway.quality.auxiliary;
+
+import dev.pointsman.gateway.quality.QualityProperties;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+/**
+ * Admission and settlement for operator-funded auxiliary attempts.
+ *
+ * <h2>Fleet-wide by construction</h2>
+ * {@link #reserve} is ONE conditional UPDATE on the account row: it increments calls, reservation and in-flight only
+ * if, after the increment, calls, spend (spent + reserved + unknown), concurrency and unknown exposure all stay within
+ * their limits. Two replicas racing for the last unit cannot both win, because the database applies the condition
+ * and the increment atomically. Nothing is held per process, so a restart cannot reset an allowance.
+ *
+ * <h2>Settlement never under-counts</h2>
+ * <ul>
+ *   <li>observed cost: the reservation is released and the actual cost spent;</li>
+ *   <li>unobserved after a send that may have executed (timeout, interrupted stream, crash): the reservation moves to
+ *       UNKNOWN exposure - never refunded, never zero - until an operator reconciles it;</li>
+ *   <li>proven never sent: released.</li>
+ * </ul>
+ * Settlement is idempotent: only a RESERVED attempt can settle, so a duplicate or racing settle changes nothing.
+ * Unsettled reservations past their deadline are expired to UNKNOWN by {@link #expireStale}.
+ *
+ * <p>No tenant budget, usage ledger or invoice is touched.
+ */
+public class QualityAuxLedger implements AuxAllowance {
+
+    public sealed interface Result permits Admitted, Refused {
+    }
+
+    public record Admitted(UUID attemptId, long reservedMicros) implements Result {
+    }
+
+    /** {@code reason}: aux_disabled, call_limit, spend_limit, concurrency_limit, unknown_exposure_limit. */
+    public record Refused(String reason) implements Result {
+    }
+
+    public record Snapshot(String accountId, long callsUsed, long spentMicros, long reservedMicros, long unknownMicros,
+                           int inFlight, QualityProperties.Aux limits) {
+    }
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final QualityProperties.Aux aux;
+    private final MeterRegistry meters;
+    private final Supplier<Instant> clock;
+
+    public QualityAuxLedger(JdbcTemplate jdbc, TransactionTemplate tx, QualityProperties props, MeterRegistry meters,
+                            Supplier<Instant> clock) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.aux = props.aux();
+        this.meters = meters;
+        this.clock = clock;
+    }
+
+    /** Creates the account row once; a second instance's attempt is a no-op. */
+    public void ensureAccount() {
+        if (!aux.enabled()) {
+            return;
+        }
+        Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM quality_aux_accounts WHERE account_id = ?",
+                Integer.class, aux.accountId());
+        if (exists != null && exists > 0) {
+            return;
+        }
+        try {
+            jdbc.update("INSERT INTO quality_aux_accounts (account_id, calls_used, spent_micros, reserved_micros, "
+                    + "unknown_micros, in_flight, updated_at) VALUES (?, 0, 0, 0, 0, 0, ?)", aux.accountId(), ts(clock.get()));
+        } catch (DuplicateKeyException raced) {
+            // another instance created it first: the row exists, which is all this method promises
+        }
+    }
+
+    @Override
+    public Result reserve(QualityAuxAttempt.Kind kind, String correlation) {
+        if (!aux.enabled()) {
+            return refused("aux_disabled");
+        }
+        long r = aux.reservationMicros();
+        Instant now = clock.get();
+        Result result = tx.execute(status -> {
+            int updated = jdbc.update("UPDATE quality_aux_accounts SET calls_used = calls_used + 1, "
+                            + "reserved_micros = reserved_micros + ?, in_flight = in_flight + 1, updated_at = ? "
+                            + "WHERE account_id = ? AND calls_used < ? "
+                            + "AND spent_micros + reserved_micros + unknown_micros + ? <= ? "
+                            + "AND in_flight < ? AND unknown_micros <= ?",
+                    r, ts(now), aux.accountId(), aux.maxCalls(), r, aux.maxSpendMicros(), aux.maxConcurrent(),
+                    aux.maxUnknownMicros());
+            if (updated != 1) {
+                return new Refused(whyRefused(r));
+            }
+            UUID id = UUID.randomUUID();
+            jdbc.update("INSERT INTO quality_aux_attempts (id, account_id, kind, correlation, state, reserved_micros, "
+                            + "created_at, deadline_at) VALUES (?, ?, ?, ?, 'RESERVED', ?, ?, ?)",
+                    id, aux.accountId(), kind.name(), bounded(correlation), r, ts(now),
+                    ts(now.plusMillis(aux.reservationTimeoutMs())));
+            return new Admitted(id, r);
+        });
+        if (result instanceof Refused refusal) {
+            meters.counter("pointsman.quality.aux.refused", "reason", refusal.reason()).increment();
+        } else {
+            meters.counter("pointsman.quality.aux.reserved", "kind", kind.name().toLowerCase(java.util.Locale.ROOT)).increment();
+        }
+        return result;
+    }
+
+    /**
+     * Settle one attempt. {@code actualMicros} non-null = observed cost. Null with {@code possiblySent} = the cost may
+     * exist and was not observed: UNKNOWN exposure. Null without = proven never sent: released. Returns false when the
+     * attempt was not RESERVED (already settled): idempotent.
+     */
+    @Override
+    public boolean settle(UUID attemptId, Long actualMicros, boolean possiblySent, String note) {
+        if (actualMicros != null && actualMicros < 0) {
+            throw new IllegalArgumentException("actual cost cannot be negative");
+        }
+        Instant now = clock.get();
+        Boolean done = tx.execute(status -> {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT account_id, reserved_micros FROM quality_aux_attempts WHERE id = ? AND state = 'RESERVED'", attemptId);
+            if (rows.isEmpty()) {
+                return false;
+            }
+            long r = ((Number) rows.get(0).get("reserved_micros")).longValue();
+            String account = (String) rows.get(0).get("account_id");
+            String state = actualMicros != null ? "SETTLED" : possiblySent ? "UNKNOWN" : "RELEASED";
+            int claimed = jdbc.update("UPDATE quality_aux_attempts SET state = ?, actual_micros = ?, settled_at = ?, "
+                    + "note = ? WHERE id = ? AND state = 'RESERVED'", state, actualMicros, ts(now), bounded(note), attemptId);
+            if (claimed != 1) {
+                return false;   // a racing settle won
+            }
+            if (actualMicros != null) {
+                jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, spent_micros = "
+                        + "spent_micros + ?, in_flight = in_flight - 1, updated_at = ? WHERE account_id = ?",
+                        r, actualMicros, ts(now), account);
+            } else if (possiblySent) {
+                jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, unknown_micros = "
+                        + "unknown_micros + ?, in_flight = in_flight - 1, updated_at = ? WHERE account_id = ?",
+                        r, r, ts(now), account);
+            } else {
+                jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, in_flight = "
+                        + "in_flight - 1, updated_at = ? WHERE account_id = ?", r, ts(now), account);
+            }
+            return true;
+        });
+        if (Boolean.TRUE.equals(done)) {
+            meters.counter("pointsman.quality.aux.settled", "state",
+                    actualMicros != null ? "settled" : possiblySent ? "unknown" : "released").increment();
+        }
+        return Boolean.TRUE.equals(done);
+    }
+
+    /** Reservations past their deadline become UNKNOWN exposure (conservative: they may have executed). */
+    public int expireStale() {
+        List<UUID> stale = jdbc.queryForList("SELECT id FROM quality_aux_attempts WHERE state = 'RESERVED' "
+                + "AND deadline_at < ?", UUID.class, ts(clock.get()));
+        int n = 0;
+        for (UUID id : stale) {
+            if (settle(id, null, true, "expired_unsettled")) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Operator reconciliation of an UNKNOWN attempt with a reviewed actual cost. */
+    public boolean reconcile(UUID attemptId, long actualMicros, String note) {
+        if (actualMicros < 0) {
+            throw new IllegalArgumentException("actual cost cannot be negative");
+        }
+        Instant now = clock.get();
+        Boolean done = tx.execute(status -> {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT account_id, reserved_micros FROM quality_aux_attempts WHERE id = ? AND state = 'UNKNOWN'", attemptId);
+            if (rows.isEmpty()) {
+                return false;
+            }
+            long r = ((Number) rows.get(0).get("reserved_micros")).longValue();
+            String account = (String) rows.get(0).get("account_id");
+            if (jdbc.update("UPDATE quality_aux_attempts SET state = 'SETTLED', actual_micros = ?, settled_at = ?, note = ? "
+                    + "WHERE id = ? AND state = 'UNKNOWN'", actualMicros, ts(now), bounded(note), attemptId) != 1) {
+                return false;
+            }
+            jdbc.update("UPDATE quality_aux_accounts SET unknown_micros = unknown_micros - ?, spent_micros = spent_micros "
+                    + "+ ?, updated_at = ? WHERE account_id = ?", r, actualMicros, ts(now), account);
+            return true;
+        });
+        return Boolean.TRUE.equals(done);
+    }
+
+    public Snapshot snapshot() {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM quality_aux_accounts WHERE account_id = ?",
+                aux.accountId());
+        if (rows.isEmpty()) {
+            return new Snapshot(aux.accountId(), 0, 0, 0, 0, 0, aux);
+        }
+        Map<String, Object> r = rows.get(0);
+        return new Snapshot(aux.accountId(), num(r, "calls_used"), num(r, "spent_micros"), num(r, "reserved_micros"),
+                num(r, "unknown_micros"), (int) num(r, "in_flight"), aux);
+    }
+
+    private String whyRefused(long r) {
+        Snapshot s = snapshot();
+        if (s.callsUsed() >= aux.maxCalls()) return "call_limit";
+        if (s.unknownMicros() > aux.maxUnknownMicros()) return "unknown_exposure_limit";
+        if (s.inFlight() >= aux.maxConcurrent()) return "concurrency_limit";
+        if (s.spentMicros() + s.reservedMicros() + s.unknownMicros() + r > aux.maxSpendMicros()) return "spend_limit";
+        return "account_missing";
+    }
+
+    private Refused refused(String reason) {
+        meters.counter("pointsman.quality.aux.refused", "reason", reason).increment();
+        return new Refused(reason);
+    }
+
+    private static long num(Map<String, Object> row, String key) {
+        Object v = row.get(key);
+        if (v == null) v = row.get(key.toUpperCase(java.util.Locale.ROOT));
+        return v == null ? 0 : ((Number) v).longValue();
+    }
+
+    private static Timestamp ts(Instant i) {
+        return Timestamp.from(i);
+    }
+
+    private static String bounded(String s) {
+        return s == null ? null : s.length() <= 256 ? s : s.substring(0, 256);
+    }
+}

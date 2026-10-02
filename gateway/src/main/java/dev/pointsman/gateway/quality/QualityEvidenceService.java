@@ -226,6 +226,40 @@ public class QualityEvidenceService {
         return used.incrementAndGet() <= props.submissionsPerMinute();
     }
 
+    /**
+     * Records a JUDGE verdict produced inside the gateway (audit lane) as PROXY evidence. Not reachable from the API;
+     * the facts come from the audit ticket built at serve time, not from a submitter. Idempotent: the audit job id is
+     * the external id, so a re-run of the same job is a duplicate, never a second label.
+     */
+    public void recordJudgeProxy(UUID orgId, String decisionId, String servedModel, String profileId, Long policyVersion,
+                                 String servingKey, String rubricId, String rubricVersion, QualityOutcome outcome,
+                                 boolean severe, String jobId, double inclusionProbability, String judgeIdentity) {
+        // The evaluator IS part of what the proxy evidence means: a different judge model is a different key.
+        String identity = "judge:" + judgeIdentity;
+        String evidenceKey = EvidenceKeys.evidenceKey(servingKey, rubricId, rubricVersion, QualitySource.Namespace.PROXY,
+                identity);
+        String hash = EvidenceKeys.sha256("quality-event-payload/v1", decisionId, servedModel, servingKey, rubricId,
+                rubricVersion, outcome.name(), Boolean.toString(severe), "AUDIT", String.valueOf(inclusionProbability),
+                identity, "unset");
+        Instant now = Instant.ofEpochMilli(clock.getAsLong());
+        try {
+            tx.executeWithoutResult(status -> {
+                if (events.findByOrgIdAndSourceAndSourceIdentityAndExternalIdAndRevision(orgId, QualitySource.JUDGE_PROXY,
+                        identity, jobId, 0).isPresent()) {
+                    return;
+                }
+                events.saveAndFlush(new QualityEvent(orgId, QualitySource.JUDGE_PROXY, identity, jobId, 0, decisionId,
+                        servedModel, profileId, policyVersion, servingKey, evidenceKey, rubricId, rubricVersion, outcome,
+                        severe && outcome == QualityOutcome.FAILURE,
+                        outcome == QualityOutcome.UNKNOWN ? QualityEvent.Status.UNKNOWN : QualityEvent.Status.OBSERVED,
+                        QualityEvent.Lane.AUDIT, inclusionProbability, null, hash, now, now));
+            });
+            meters.counter("pointsman.quality.evidence", "source", "judge_proxy", "disposition", "created").increment();
+        } catch (DataIntegrityViolationException duplicate) {
+            meters.counter("pointsman.quality.evidence", "source", "judge_proxy", "disposition", "duplicate").increment();
+        }
+    }
+
     /** Derived labels and independent counts for one evidence key (bounded read). */
     public Map<QualitySource.Namespace, QualityLabels.Counts> counts(UUID orgId, String evidenceKey, int maxEvents) {
         List<QualityEvent> rows = events.findByOrgIdAndEvidenceKeyOrderByIdAsc(orgId, evidenceKey,

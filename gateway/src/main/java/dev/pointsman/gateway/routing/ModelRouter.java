@@ -1176,6 +1176,9 @@ public class ModelRouter {
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
             outcome.routeConstraint(decision.constraint());
+            if (decision.constraint() != null) {
+                outcome.constrainedRequestMessages(request.messages());
+            }
             logDecision(decision, candidates);
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.strategy", decision.strategy());
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.arm", decision.candidate().id());

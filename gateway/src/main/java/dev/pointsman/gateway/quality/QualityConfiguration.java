@@ -80,6 +80,90 @@ public class QualityConfiguration {
         QualityRefreshJob qualityRefreshJob(QualityPolicySnapshot snapshot, QualityLabelCountsJob counts) {
             return new QualityRefreshJob(snapshot, counts);
         }
+
+        @Bean
+        dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger qualityAuxLedger(
+                org.springframework.jdbc.core.JdbcTemplate jdbc, TransactionTemplate tx, QualityProperties props,
+                MeterRegistry meters) {
+            var ledger = new dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger(jdbc, tx, props, meters, Instant::now);
+            try {
+                ledger.ensureAccount();
+            } catch (RuntimeException e) {
+                // the account row is created on the first successful boot; until then reservations are refused
+                org.slf4j.LoggerFactory.getLogger(QualityConfiguration.class)
+                        .warn("[quality] auxiliary account not initialised yet: {}", e.toString());
+            }
+            return ledger;
+        }
+
+        @Bean(destroyMethod = "shutdownNow")
+        java.util.concurrent.ExecutorService qualityJudgeExecutor() {
+            return java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        }
+
+        /** Present only when the operator enabled the judge; the audit lane then hands it content (with consent). */
+        @Bean
+        @ConditionalOnProperty(prefix = "pointsman.quality.judge", name = "enabled", havingValue = "true")
+        dev.pointsman.gateway.quality.judge.QualityJudgeService qualityJudgeService(
+                QualityProperties props, dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger ledger,
+                java.util.List<dev.pointsman.gateway.routing.LlmProvider> providers,
+                ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic, ModelRegistry registry,
+                java.util.concurrent.ExecutorService qualityJudgeExecutor, MeterRegistry meters) {
+            java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
+                    name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
+                            .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
+            dev.pointsman.gateway.quality.judge.QualityJudgeService.CostOf cost = response -> {
+                if (response == null || response.usage() == null || Boolean.TRUE.equals(response.usage().estimated())
+                        || !registry.snapshot().isPriced(props.judge().model())) {
+                    return null;   // not observed, or no declared price: unknown exposure, never zero
+                }
+                java.math.BigDecimal usd = dev.pointsman.gateway.tenancy.UsageCosts.cost(registry.snapshot(),
+                        props.judge().model(), response.usage(), null);
+                return usd == null ? null : usd.movePointRight(6).setScale(0, java.math.RoundingMode.CEILING);
+            };
+            return new dev.pointsman.gateway.quality.judge.QualityJudgeService(props, ledger, byName,
+                    qualityJudgeExecutor, cost, meters);
+        }
+
+        @Bean(initMethod = "start", destroyMethod = "stop")
+        dev.pointsman.gateway.quality.audit.QualityAuditService qualityAuditService(
+                QualityProperties props, dev.pointsman.gateway.quality.audit.QualityAuditJobRepository jobs,
+                org.springframework.jdbc.core.JdbcTemplate jdbc, TransactionTemplate tx,
+                ObjectProvider<dev.pointsman.gateway.quality.judge.QualityJudgeService> judge,
+                QualityEvidenceService evidence, MeterRegistry meters) {
+            return new dev.pointsman.gateway.quality.audit.QualityAuditService(props, jobs, jdbc, tx,
+                    judge.getIfAvailable(), evidence, meters, Instant::now, ThreadLocalRandom::current);
+        }
+
+        @Bean
+        QualityHousekeeping qualityHousekeeping(dev.pointsman.gateway.quality.audit.QualityAuditService audit,
+                                                dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger ledger) {
+            return new QualityHousekeeping(audit, ledger);
+        }
+    }
+
+    /** Minute-interval housekeeping: drop tallies, expired selections and stale auxiliary reservations; daily purge. */
+    public static class QualityHousekeeping {
+        private final dev.pointsman.gateway.quality.audit.QualityAuditService audit;
+        private final dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger ledger;
+
+        QualityHousekeeping(dev.pointsman.gateway.quality.audit.QualityAuditService audit,
+                            dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger ledger) {
+            this.audit = audit;
+            this.ledger = ledger;
+        }
+
+        @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+        public void minute() {
+            audit.flushDrops();
+            audit.expire();
+            ledger.expireStale();
+        }
+
+        @Scheduled(fixedDelay = 86_400_000, initialDelay = 3_600_000)
+        public void daily() {
+            audit.purge();
+        }
     }
 
     /** The background refresh: policy first, then the counts that depend on it. Never on the request path. */

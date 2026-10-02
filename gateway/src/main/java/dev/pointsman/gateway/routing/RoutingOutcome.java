@@ -285,5 +285,17 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         public dev.pointsman.gateway.routing.strategy.RouteConstraint routeConstraint() {
             return routeConstraint;
         }
+
+        /** The request's messages, kept ONLY for a constrained (quality-guarded) decision, so an audit-lane judge can
+         *  read the user turns when payload consent is on. Null otherwise; never persisted by this class. */
+        private volatile java.util.List<dev.pointsman.gateway.api.dto.ChatMessage> constrainedRequestMessages;
+
+        public void constrainedRequestMessages(java.util.List<dev.pointsman.gateway.api.dto.ChatMessage> messages) {
+            this.constrainedRequestMessages = messages;
+        }
+
+        public java.util.List<dev.pointsman.gateway.api.dto.ChatMessage> constrainedRequestMessages() {
+            return constrainedRequestMessages;
+        }
     }
 }

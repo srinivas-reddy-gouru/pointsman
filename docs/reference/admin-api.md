@@ -192,6 +192,11 @@ organization endpoints need that organization's ADMIN (legacy TENANT_ADMIN) or r
 | `POST /admin/quality/policy/promote` | `document`, `expected_version` (the active version, or null for the first), `reason`. Invalid: `400 policy_invalid`; stale expectation: `409 stale_expected_version`. Audit `quality.policy.promote`. *From code.* |
 | `POST /admin/quality/policy/rollback` | `target_version`, `expected_version`, `drop_expired`, `reason`: a NEW version from the old document, re-validated today; expired evidence or registry drift is `409 rollback_refused` unless dropped. Audit `quality.policy.rollback`. *From code.* |
 | `GET /admin/quality/policy/versions[?limit=]`, `GET /admin/quality/policy/versions/{v}` | Every version, the document on the single read. *From code.* |
+| `GET /admin/quality/audit` | The audit lane: enabled, sample rate, queued, dropped since this process started, and jobs by status. *From code.* |
+| `GET /admin/quality/audit-window-corpus?profile_id=&from=&to=` | The identity to pin as a spec's `corpus_sha256` BEFORE sealing that window. *From code.* |
+| `POST /admin/quality/epochs/{id}/seal-audit-window` | `from`, `to` (closed, half-open): every selection becomes a row, unlabelled ones `missing`; refused when the window was not the pinned one (`409 window_not_preregistered`), is still open, or had dropped selections (`409 audit_window_incomplete`). Audit `quality.epoch.seal_audit_window`. *From code.* |
+| `GET /admin/quality/auxiliary` | The operator account: calls, spent, reserved and unknown exposure against their limits; `billing_owner: operator`. *From code.* |
+| `POST /admin/quality/auxiliary/attempts/{id}/reconcile` | `actual_micros`, `note`: settles one UNKNOWN attempt with a reviewed amount. Anything else is `409 not_unknown`. Audit `quality.aux.reconcile`. *From code.* |
 
 ## Internal and actuator
 

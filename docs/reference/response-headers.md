@@ -122,6 +122,9 @@ would have expired at.
   signed, unencrypted receipt binding the organization, decision, served model, profile, policy and
   serving conditions. Cite it in `POST /v1/quality/assessments`. See
   [quality-guarded routing](../how-to/quality-guarded-routing.md).
+- `X-Quality-Audit: selected; lane=audit; p=<rate>` - only when the audit lane selected this response
+  (decided at serve time, before any outcome). The application's validator should label it; an
+  unlabelled selection makes a sealed audit cohort incomplete.
 
 ## Request headers you can send
 

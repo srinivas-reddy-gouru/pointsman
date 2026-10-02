@@ -977,7 +977,7 @@ public class ChatCompletionsController {
             }
         }
         if (qualityServe != null) {
-            qualityServe.disclose(resp, routing, servedModel, bundle, snapshot);
+            qualityServe.disclose(resp, routing, servedModel, bundle, snapshot, response);
         }
         // REQ-S10-06: span-level fallback trail (deliberately NO new ledger columns this slice).
         if (ladder != null) {

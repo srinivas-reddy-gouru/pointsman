@@ -103,17 +103,18 @@ class BeanArrivalHarnessTest {
      * none can. Exact-set: adding a gated bean means a context here reaches it or its line is
      * added with a reason, never silence.
      */
-    static final Map<String, String> UNPROVEN_HERE = new TreeMap<>(Map.of(
-            "pointsman.cache.embedder=auto", "THE SHIPPED DEFAULT, and no context test reaches it: the test profile pins embedder=hashing everywhere, and auto tries the 90MB MiniLM model with a loud hashing fallback - filed 2026-09-03",
-            "pointsman.cache.verification=none", "proven by VerifierDefaultTest",
-            "pointsman.jev.enabled=true", "proven by JevConfigurationTest: absent by default, refuses missing opt-ins, wired with explicit opt-ins; fake key, no inference",
-            "pointsman.observability.otel.enabled=true", "proven by OtelFlagMatrixTest and WithOtelTracing contexts",
-            "pointsman.observability.otel.capture-content=true", "content capture is a nested config under the otel gate; OtelFlagMatrixTest covers the gate, nobody the nested flag",
-            "pointsman.redis.enabled=true", "needs a live Redis: BootWithoutRedisTest boots the flag against an unreachable one; the Testcontainers tier proves the store",
-            "pointsman.cache.vector-backend=redis", "needs RediSearch: RedisVectorIndexBootTest and the Testcontainers cache tier",
-            "pointsman.cache.embedder=minilm", "downloads a 90MB model: gated -Dpointsman.test.minilm=true (MiniLmTextEmbedderTest)",
-            "pointsman.cache.embedder=hosted", "needs an embeddings endpoint and a declared window: HostedEmbedderTest builds it by hand",
-            "pointsman.quality.enabled=true", "proven by QualityEndToEndTest (a context with the flag on wires the strategy, snapshot and policy service and serves through them); off, a quality group refuses startup (QualityStrategyRegistrationTest)"));
+    static final Map<String, String> UNPROVEN_HERE = new TreeMap<>(Map.ofEntries(
+            Map.entry("pointsman.cache.embedder=auto", "THE SHIPPED DEFAULT, and no context test reaches it: the test profile pins embedder=hashing everywhere, and auto tries the 90MB MiniLM model with a loud hashing fallback - filed 2026-09-03"),
+            Map.entry("pointsman.cache.verification=none", "proven by VerifierDefaultTest"),
+            Map.entry("pointsman.jev.enabled=true", "proven by JevConfigurationTest: absent by default, refuses missing opt-ins, wired with explicit opt-ins; fake key, no inference"),
+            Map.entry("pointsman.observability.otel.enabled=true", "proven by OtelFlagMatrixTest and WithOtelTracing contexts"),
+            Map.entry("pointsman.observability.otel.capture-content=true", "content capture is a nested config under the otel gate; OtelFlagMatrixTest covers the gate, nobody the nested flag"),
+            Map.entry("pointsman.redis.enabled=true", "needs a live Redis: BootWithoutRedisTest boots the flag against an unreachable one; the Testcontainers tier proves the store"),
+            Map.entry("pointsman.cache.vector-backend=redis", "needs RediSearch: RedisVectorIndexBootTest and the Testcontainers cache tier"),
+            Map.entry("pointsman.cache.embedder=minilm", "downloads a 90MB model: gated -Dpointsman.test.minilm=true (MiniLmTextEmbedderTest)"),
+            Map.entry("pointsman.cache.embedder=hosted", "needs an embeddings endpoint and a declared window: HostedEmbedderTest builds it by hand"),
+            Map.entry("pointsman.quality.enabled=true", "proven by QualityEndToEndTest (a context with the flag on wires the strategy, snapshot and policy service and serves through them); off, a quality group refuses startup (QualityStrategyRegistrationTest)"),
+            Map.entry("pointsman.quality.judge.enabled=true", "proven by QualityAuditEndToEndTest (a context with the judge on, a test-only provider, payload consent and an operator account) and QualityJudgeTest")));
 
     // ---- what a gate means ------------------------------------------------------------------
 

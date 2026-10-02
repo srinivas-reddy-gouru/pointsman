@@ -28,11 +28,14 @@ import java.util.UUID;
  * @param refusal        non-null = the boundary is empty for this closed reason
  * @param epsilon        the profile's bounded exploration share inside the qualified set
  * @param orgId          the organization this request was served for, when it has one
+ * @param rubricId       the profile's rubric (what an audit of this response is judged against)
+ * @param rubricVersion  the rubric's version
  */
 public record QualityRouteConstraint(String decisionId, String group, String profileId, String profileDigest,
                                      String pipelineDigest, Long policyVersion, Set<String> qualified,
                                      java.util.Map<String, String> modelVersions, List<String> baselineChain,
-                                     String baselineReason, String refusal, double epsilon, UUID orgId)
+                                     String baselineReason, String refusal, double epsilon, UUID orgId,
+                                     String rubricId, String rubricVersion)
         implements RouteConstraint {
 
     public static final String LABEL = "quality-guarded";

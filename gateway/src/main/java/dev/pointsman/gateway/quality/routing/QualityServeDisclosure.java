@@ -56,8 +56,23 @@ public class QualityServeDisclosure {
         return g != null && RoutingStrategies.QUALITY_GUARDED.equals(RoutingStrategies.canonical(g.strategy()));
     }
 
+    /** The audit lane, when the operator enabled it (absent otherwise). */
+    private volatile dev.pointsman.gateway.quality.audit.QualityAuditService audit;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAudit(dev.pointsman.gateway.quality.audit.QualityAuditService audit) {
+        this.audit = audit;
+    }
+
     public void disclose(HttpServletResponse resp, RoutingOutcome.Capture capture, String servedModel,
                          IdentityBundle bundle, RegistrySnapshot snapshot) {
+        disclose(resp, capture, servedModel, bundle, snapshot, null);
+    }
+
+    /** {@code response} is the served answer when it exists here (synchronous paths); a stream passes null. */
+    public void disclose(HttpServletResponse resp, RoutingOutcome.Capture capture, String servedModel,
+                         IdentityBundle bundle, RegistrySnapshot snapshot,
+                         dev.pointsman.gateway.api.dto.ChatCompletionResponse response) {
         if (capture == null || !(capture.routeConstraint() instanceof QualityRouteConstraint q) || servedModel == null) {
             return;
         }
@@ -86,5 +101,24 @@ public class QualityServeDisclosure {
         seal.seal(new QualityReceipt(q.decisionId(), bundle.orgId(), servedModel, q.profileId(), q.policyVersion(),
                         servingKey, state, System.currentTimeMillis()))
                 .ifPresent(r -> resp.setHeader("X-Quality-Receipt", r));
+        var lane = audit;
+        if (lane != null && lane.enabled()) {
+            // Decided NOW, before any outcome exists; the application's validator learns the decision is in the
+            // audit sample (it must label it, or the sealed cohort is incomplete).
+            lane.select(() -> new dev.pointsman.gateway.quality.audit.QualityAuditService.Ticket(java.util.UUID.randomUUID(),
+                            bundle.orgId(), q.decisionId(), q.profileId(), q.policyVersion(), servedModel, 0.0,
+                            java.time.Instant.now(), q.rubricId(), q.rubricVersion(), servingKey,
+                            lane.wantsPayload() && response != null ? payloadOf(q, servedModel, capture, response) : null))
+                    .ifPresent(p -> resp.setHeader("X-Quality-Audit", "selected; lane=audit; p=" + p));
+        }
+    }
+
+    private dev.pointsman.gateway.quality.judge.EvidencePayload payloadOf(QualityRouteConstraint q, String servedModel,
+                                                                         RoutingOutcome.Capture capture,
+                                                                         dev.pointsman.gateway.api.dto.ChatCompletionResponse response) {
+        String answer = response.choices() == null || response.choices().isEmpty()
+                || response.choices().get(0).message() == null ? "" : response.choices().get(0).message().content();
+        return dev.pointsman.gateway.quality.judge.EvidencePayload.capture(q.decisionId(), servedModel, q.rubricId(),
+                q.rubricVersion(), capture.constrainedRequestMessages(), answer, null, props.judge().maxEvidenceChars());
     }
 }

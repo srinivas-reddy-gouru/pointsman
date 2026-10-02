@@ -66,12 +66,18 @@ public class QualityAdminController {
     private final ObjectProvider<QualityPolicySnapshot> snapshot;
     private final AdminAuditor auditor;
     private final dev.pointsman.gateway.identity.ApiKeyRepository keys;
+    private final ObjectProvider<dev.pointsman.gateway.quality.audit.QualityAuditService> audit;
+    private final ObjectProvider<dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger> auxLedger;
+    private final dev.pointsman.gateway.quality.audit.QualityAuditJobRepository auditJobs;
 
     public QualityAdminController(ControlPlaneAuthz authz, QualityProperties props, QualityValidatorRepository validators,
                                   QualityEpochService epochs, QualityEpochRepository epochRows,
                                   QualityEvidenceService evidence, ObjectProvider<QualityPolicyService> policy,
                                   ObjectProvider<QualityPolicySnapshot> snapshot, AdminAuditor auditor,
-                                  dev.pointsman.gateway.identity.ApiKeyRepository keys) {
+                                  dev.pointsman.gateway.identity.ApiKeyRepository keys,
+                                  ObjectProvider<dev.pointsman.gateway.quality.audit.QualityAuditService> audit,
+                                  ObjectProvider<dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger> auxLedger,
+                                  dev.pointsman.gateway.quality.audit.QualityAuditJobRepository auditJobs) {
         this.authz = authz;
         this.props = props;
         this.validators = validators;
@@ -82,6 +88,9 @@ public class QualityAdminController {
         this.snapshot = snapshot;
         this.auditor = auditor;
         this.keys = keys;
+        this.audit = audit;
+        this.auxLedger = auxLedger;
+        this.auditJobs = auditJobs;
     }
 
     // ── status ──────────────────────────────────────────────────────────────────
@@ -297,6 +306,104 @@ public class QualityAdminController {
                     return m;
                 })
                 .orElseThrow(() -> new QualityRefusal(404, "version_not_found", "no such policy version"));
+    }
+
+    // ── audit lane and auxiliary account (operator) ──────────────────────────────
+
+    @GetMapping("/audit")
+    public Map<String, Object> audit() {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("enabled", props.audit().enabled());
+        out.put("sample_rate", props.audit().sampleRate());
+        var lane = audit.getIfAvailable();
+        out.put("queued", lane == null ? null : lane.queued());
+        out.put("dropped_since_process_start", lane == null ? null : lane.droppedSinceStart());
+        Map<String, Long> byStatus = new LinkedHashMap<>();
+        auditJobs.countByStatus().forEach(r -> byStatus.put(String.valueOf(r[0]), ((Number) r[1]).longValue()));
+        out.put("jobs_by_status", byStatus);
+        out.put("note", "inclusion probability is the chance of SELECTION, not of a label being obtained");
+        return out;
+    }
+
+    @GetMapping("/audit-window-corpus")
+    public Map<String, Object> auditWindowCorpus(@RequestParam("profile_id") String profileId,
+                                                 @RequestParam("from") String from, @RequestParam("to") String to) {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        Instant f = instant(from);
+        Instant t = instant(to);
+        return Map.of("profile_id", profileId, "from", f.toString(), "to", t.toString(),
+                "corpus_sha256", QualityEpochService.auditWindowCorpus(profileId, f, t),
+                "use", "pin this as the spec's corpus_sha256 BEFORE sealing the window");
+    }
+
+    public record WindowRequest(@JsonProperty("from") String from, @JsonProperty("to") String to) {
+    }
+
+    @PostMapping("/epochs/{id}/seal-audit-window")
+    public Map<String, Object> sealAuditWindow(@PathVariable UUID id, @RequestBody WindowRequest req) {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        if (!props.enabled()) {
+            throw new QualityRefusal(503, "quality_disabled", "quality-guarded routing is disabled; nothing was written");
+        }
+        if (req == null) {
+            throw new QualityRefusal(400, "window_invalid", "from and to are required");
+        }
+        return epochView(epochs.sealAuditWindow(id, instant(req.from()), instant(req.to()), actor()), true);
+    }
+
+    @GetMapping("/auxiliary")
+    public Map<String, Object> auxiliary() {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        var ledger = auxLedger.getIfAvailable();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("enabled", props.aux().enabled());
+        if (ledger == null || !props.aux().enabled()) {
+            out.put("state", "disabled: no auxiliary attempt is admitted and no tenant is ever charged for one");
+            return out;
+        }
+        var snap = ledger.snapshot();
+        out.put("account_id", snap.accountId());
+        out.put("calls_used", snap.callsUsed());
+        out.put("max_calls", props.aux().maxCalls());
+        out.put("spent_micros", snap.spentMicros());
+        out.put("reserved_micros", snap.reservedMicros());
+        out.put("unknown_exposure_micros", snap.unknownMicros());
+        out.put("max_spend_micros_including_reserved_and_unknown", props.aux().maxSpendMicros());
+        out.put("max_unknown_micros", props.aux().maxUnknownMicros());
+        out.put("in_flight", snap.inFlight());
+        out.put("billing_owner", "operator");
+        return out;
+    }
+
+    public record ReconcileRequest(@JsonProperty("actual_micros") Long actualMicros, @JsonProperty("note") String note) {
+    }
+
+    @PostMapping("/auxiliary/attempts/{id}/reconcile")
+    @Transactional
+    public Map<String, Object> reconcile(@PathVariable UUID id, @RequestBody ReconcileRequest req) {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        var ledger = auxLedger.getIfAvailable();
+        if (ledger == null || !props.aux().enabled()) {
+            throw new QualityRefusal(503, "quality_disabled", "the auxiliary account is disabled");
+        }
+        if (req == null || req.actualMicros() == null || req.actualMicros() < 0 || req.note() == null || req.note().isBlank()) {
+            throw new QualityRefusal(400, "reconcile_invalid", "actual_micros (>= 0) and a note are required");
+        }
+        if (!ledger.reconcile(id, req.actualMicros(), req.note())) {
+            throw new QualityRefusal(409, "not_unknown", "only an attempt in UNKNOWN state can be reconciled");
+        }
+        auditor.record("quality.aux.reconcile", "QUALITY_AUX_ATTEMPT", id, Map.of("actual_micros", req.actualMicros(),
+                "note", req.note()));
+        return Map.of("attempt_id", id, "state", "SETTLED", "actual_micros", req.actualMicros());
+    }
+
+    private static Instant instant(String s) {
+        try {
+            return Instant.parse(s);
+        } catch (RuntimeException e) {
+            throw new QualityRefusal(400, "window_invalid", "from and to must be ISO-8601 instants");
+        }
     }
 
     @ExceptionHandler(QualityRefusal.class)

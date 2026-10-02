@@ -44,11 +44,109 @@ public class QualityEpochService {
     private final QualityEpochRepository epochs;
     private final QualityProperties props;
     private final AdminAuditor auditor;
+    private dev.pointsman.gateway.quality.audit.QualityAuditJobRepository auditJobs;
+    private dev.pointsman.gateway.quality.QualityEventRepository events;
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     public QualityEpochService(QualityEpochRepository epochs, QualityProperties props, AdminAuditor auditor) {
         this.epochs = epochs;
         this.props = props;
         this.auditor = auditor;
+    }
+
+    /** The audit-window sealing collaborators; setter-injected so unit fixtures that only adjudicate stay small. */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAuditSources(dev.pointsman.gateway.quality.audit.QualityAuditJobRepository auditJobs,
+                                dev.pointsman.gateway.quality.QualityEventRepository events,
+                                org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        this.auditJobs = auditJobs;
+        this.events = events;
+        this.jdbc = jdbc;
+    }
+
+    /**
+     * The corpus identity of an AUDIT WINDOW, pinned in the spec BEFORE the window is sealed: the profile and the
+     * half-open interval [from, to). An operator computes it when registering the spec; nothing about the window's
+     * outcomes can influence it.
+     */
+    public static String auditWindowCorpus(String profileId, java.time.Instant from, java.time.Instant to) {
+        return EvidenceKeys.sha256("audit-window/v1", profileId, from.toString(), to.toString());
+    }
+
+    /**
+     * Seal the audit-lane selections of [from, to) as this epoch's ONE batch and adjudicate it. Every selected job is a
+     * row; its outcome is the decision's derived TRUSTED label for the spec's rubric, or {@code missing} (no label, a
+     * conflict, a judge-only label, an expired job) - so an unlabelled selection makes the cohort INCOMPLETE instead of
+     * vanishing. A window with any DROPPED selection is refused: the pre-specified sample is not what was recorded.
+     */
+    @Transactional
+    public QualityEpoch sealAuditWindow(UUID epochId, java.time.Instant from, java.time.Instant to, String actor) {
+        QualityEpoch epoch = epochs.findById(epochId)
+                .orElseThrow(() -> new QualityRefusal(404, "epoch_not_found", "no such epoch"));
+        if (epoch.getStatus() != QualityEpoch.Status.REGISTERED) {
+            throw new QualityRefusal(409, "epoch_already_adjudicated", "this epoch already has its one adjudication");
+        }
+        if (from == null || to == null || !from.isBefore(to)) {
+            throw new QualityRefusal(400, "window_invalid", "from must be before to");
+        }
+        if (!to.isBefore(java.time.Instant.now())) {
+            throw new QualityRefusal(409, "window_open", "the window has not closed yet; labels may still arrive");
+        }
+        EvaluationSpec spec = parse(epoch.getSpec(), EvaluationSpec.class, "spec_malformed");
+        if (!List.of("all").equals(spec.groups())) {
+            throw new QualityRefusal(422, "spec_unsupported", "an audit window carries no subgroup labels; its spec "
+                    + "must declare groups [\"all\"]");
+        }
+        if (!auditWindowCorpus(spec.profileId(), from, to).equals(spec.corpusSha256())) {
+            throw new QualityRefusal(409, "window_not_preregistered", "the spec's corpus_sha256 is not this window's "
+                    + "identity (profile, from, to); register the window before sealing it");
+        }
+        Long drops = jdbc.queryForObject("SELECT COALESCE(SUM(dropped), 0) FROM quality_audit_drops WHERE profile_id = ? "
+                        + "AND hour_start >= ? AND hour_start < ?", Long.class, spec.profileId(),
+                java.sql.Timestamp.from(from.truncatedTo(java.time.temporal.ChronoUnit.HOURS)), java.sql.Timestamp.from(to));
+        if (drops != null && drops > 0) {
+            throw new QualityRefusal(409, "audit_window_incomplete", drops + " audit selection(s) in this window were "
+                    + "dropped under load; the recorded sample is not the pre-specified one");
+        }
+        Map<String, String> versionOf = new LinkedHashMap<>();
+        versionOf.put(spec.baseline().model(), spec.baseline().modelVersion());
+        for (EvaluationSpec.ModelRef c : spec.candidates()) {
+            if (versionOf.putIfAbsent(c.model(), c.modelVersion()) != null) {
+                throw new QualityRefusal(422, "spec_unsupported", "an audit window cannot tell two versions of "
+                        + c.model() + " apart");
+            }
+        }
+        var page = org.springframework.data.domain.PageRequest.of(0, props.maxBatchRows() + 1);
+        var selected = auditJobs.findByProfileIdAndSelectedAtGreaterThanEqualAndSelectedAtLessThanOrderBySelectedAtAsc(
+                spec.profileId(), from, to, page);
+        if (selected.size() > props.maxBatchRows()) {
+            throw new QualityRefusal(413, "batch_too_large", "the window holds more selections than max-batch-rows");
+        }
+        List<EvaluationBatch.Row> rows = new ArrayList<>();
+        for (var job : selected) {
+            String version = versionOf.get(job.getServedModel());
+            if (version == null) {
+                continue;   // served by a model outside the spec (reported by count below)
+            }
+            var label = dev.pointsman.gateway.quality.QualityLabels.derive(
+                            events.findByOrgIdAndDecisionIdOrderByIdAsc(job.getOrgId(), job.getDecisionId())).stream()
+                    .filter(l -> l.namespace() == dev.pointsman.gateway.quality.QualitySource.Namespace.TRUSTED
+                            && l.rubricId().equals(spec.rubric().id()) && l.rubricVersion().equals(spec.rubric().version()))
+                    .findFirst();
+            String outcome = label.map(l -> switch (l.verdict()) {
+                case SUCCESS -> "success";
+                case FAILURE -> "failure";
+                case CONFLICT -> "missing";
+            }).orElse("missing");
+            rows.add(new EvaluationBatch.Row(job.getId().toString(), "all", job.getServedModel(), version, outcome,
+                    label.map(l -> l.severe() && "failure".equals(outcome)).orElse(false), null));
+        }
+        EvaluationBatch batch = new EvaluationBatch(EvaluationBatch.SCHEMA, spec.corpusSha256(), rows.size(), rows);
+        QualityEpoch done = adjudicateBatch(epoch, spec, batch, actor);
+        auditor.record("quality.epoch.seal_audit_window", "QUALITY_EPOCH", epoch.getId(), Map.of(
+                "from", from.toString(), "to", to.toString(), "selected", selected.size(), "rows", rows.size(),
+                "excluded_other_models", selected.size() - rows.size()));
+        return done;
     }
 
     public record Registered(QualityEpoch epoch, boolean created) {
@@ -95,6 +193,10 @@ public class QualityEpochService {
                     + props.maxBatchRows() + ")");
         }
         EvaluationSpec spec = parse(epoch.getSpec(), EvaluationSpec.class, "spec_malformed");
+        return adjudicateBatch(epoch, spec, batch, actor);
+    }
+
+    private QualityEpoch adjudicateBatch(QualityEpoch epoch, EvaluationSpec spec, EvaluationBatch batch, String actor) {
         String batchSha = batchSha(batch);
         Adjudication result = Adjudicator.adjudicate(spec, epoch.getSpecSha256(), batch, batchSha);
         String json;

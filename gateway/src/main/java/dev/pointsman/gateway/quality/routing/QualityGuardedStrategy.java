@@ -127,7 +127,7 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         }
         return new QualityRouteConstraint(decisionId, group, profile.id(), profile.profileDigest(), pipeline,
                 loaded.version(), Set.copyOf(qualified), Map.copyOf(versions), profile.baselineChain(),
-                baselineReason, null, profile.epsilon(), org);
+                baselineReason, null, profile.epsilon(), org, profile.rubricId(), profile.rubricVersion());
     }
 
     @Override
@@ -249,7 +249,7 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
 
     private QualityRouteConstraint refused(String decisionId, String group, Long version, String reason, UUID org) {
         return new QualityRouteConstraint(decisionId, group, null, null, null, version, Set.of(), Map.of(), List.of(),
-                null, reason, 0.0, org);
+                null, reason, 0.0, org, null, null);
     }
 
     private static UUID parseOrg(String tenant) {
