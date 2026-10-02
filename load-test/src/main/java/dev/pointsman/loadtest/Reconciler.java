@@ -146,12 +146,18 @@ public final class Reconciler {
         final List<String> inputProblems = new ArrayList<>();
         boolean receiptsCaptured;
         String scope = "every retained row";
+        /** Optional: receives EVERY key of every category, so complete identities never depend on SAMPLE_LIMIT
+         *  (bounded reconciliation, 2 October 2026). Null for the in-memory reconciler, which keeps its behaviour. */
+        KeySink keySink;
+
+        interface KeySink { void accept(String category, String level, String key); }
 
         void add(String category, String level, String key) {
             declare(category, level);
             counts.merge(category, 1L, Long::sum);
             List<String> list = samples.get(category);
             if (list.size() < SAMPLE_LIMIT) list.add(key);
+            if (keySink != null) keySink.accept(category, level, key);
         }
 
         /** Declare a category that legitimately has no members, so "absent" never reads as "never looked". */
@@ -167,6 +173,8 @@ public final class Reconciler {
 
         void countIn(String bucket) { populations.merge(bucket, 1L, Long::sum); }
 
+        void setPopulation(String bucket, long value) { populations.put(bucket, value); }
+
         public int count(String category) { return (int) Math.min(Integer.MAX_VALUE, counts.getOrDefault(category, 0L)); }
         public List<String> keys(String category) { return List.copyOf(samples.getOrDefault(category, List.of())); }
         public Set<String> categories() { return counts.keySet(); }
@@ -175,6 +183,9 @@ public final class Reconciler {
         public boolean receiptsCaptured() { return receiptsCaptured; }
         public BigDecimal money(String bucket) { return money.getOrDefault(bucket, BigDecimal.ZERO); }
         public long population(String bucket) { return populations.getOrDefault(bucket, 0L); }
+        /** Read-only views for exact comparison of two reports (BoundedReconcilerTest). */
+        Map<String, BigDecimal> moneyView() { return java.util.Collections.unmodifiableMap(money); }
+        Map<String, Long> populationsView() { return java.util.Collections.unmodifiableMap(populations); }
 
         public int total(String level) {
             long n = 0;
@@ -204,7 +215,20 @@ public final class Reconciler {
     public static void main(String[] args) throws IOException {
         Path evidence = Path.of(args.length > 0 ? args[0] : SoakScenario.env("EVIDENCE", "out"));
         Options options = Options.fromEnv();
-        Report report = reconcile(evidence, options);
+        Report report;
+        if (SoakScenario.env("RECONCILE_MODE", "memory").equals("bounded")) {
+            // Bounded (2 October 2026): exact, with memory set by the bucket budget instead of the run's length; every
+            // VIOLATION and UNEXPLAINED key is streamed to reconciliation-keys/ beside the report.
+            try (BoundedReconcilerMain.KeyFiles keys = new BoundedReconcilerMain.KeyFiles(evidence.resolve("reconciliation-keys"), false)) {
+                report = BoundedReconciler.reconcile(evidence, options, BoundedReconciler.Budget.fromSystem(), keys);
+            } catch (RuntimeException e) {
+                System.out.println("RECONCILIATION FAILED: " + e);
+                System.exit(32);
+                return;
+            }
+        } else {
+            report = reconcile(evidence, options);
+        }
         String text = render(evidence, report, options.requireReceipts());
         try {
             Files.createDirectories(evidence);
@@ -241,7 +265,16 @@ public final class Reconciler {
                 Options.DEFAULT_PRE_ADMISSION));
     }
 
+    /** {@code -Dreconciler.mode=bounded} routes every reconcile(...) call through {@link BoundedReconciler} - how the
+     *  whole existing test suite is run a second time against the bounded engine. Unset, nothing changes. */
     public static Report reconcile(Path evidence, Options options) throws IOException {
+        if ("bounded".equals(System.getProperty("reconciler.mode"))) {
+            return BoundedReconciler.reconcile(evidence, options, BoundedReconciler.Budget.fromSystem());
+        }
+        return reconcileInMemory(evidence, options);
+    }
+
+    static Report reconcileInMemory(Path evidence, Options options) throws IOException {
         Report report = new Report();
         Path capture = evidence.resolve("capture");
 
@@ -314,7 +347,9 @@ public final class Reconciler {
         checkSettlementUniqueness(ledgerWithPending, report);
         checkChargingRelationships(ledgerWithPending, dispatchById, journal, report);
         joinAttemptsToLedger(dispatchesWithPending, committedByRequestId, journal, report);
-        joinClientsToLedger(clients, ledger, index(ledger, "client_request_id"), dispatchByRequestId, journal, options, report);
+        joinClientsToLedger(clients, ledger, index(ledger, "client_request_id"),
+                row -> dispatchByRequestId.getOrDefault(val(row, "request_id"), List.of()), !clients.isEmpty(),
+                journal, options, report);
         checkCohortSettlements(clients, ledgerByClientId, options, report);
         checkReservationManifest(capture, ledger, report);
         readReceipts(capture, dispatchesWithPending, journal, report, options);
@@ -334,13 +369,38 @@ public final class Reconciler {
      * accounting effect - per counter key, the sum of charges equals the sum of the ledger costs of the requests
      * that reserved on it (the same number the counter store is later reconciled against).
      */
+    static final List<String> RESERVATION_COLUMNS = List.of("counter_reservation_id", "request_id", "counter_key",
+            "generation", "state", "apply_state", "settled_micros");
+    static final List<String> CHARGE_COLUMNS = List.of("event_id", "counter_reservation_id", "counter_key",
+            "rule_id", "bucket_id", "micros", "generation");
+
+    /** The manifest's per-counter accounting effect, accumulated bucket by bucket and compared once, at the end. */
+    static final class ManifestTotals {
+        final Map<String, BigDecimal> ledgerByCounter = new LinkedHashMap<>();
+        final Map<String, BigDecimal> chargesByCounter = new LinkedHashMap<>();
+        long rows;
+        long charges;
+    }
+
     static void checkReservationManifest(Path capture, List<Map<String, String>> ledger, Report report) {
         Path rows = capture.resolve("counter_reservation.csv");
         Path charges = capture.resolve("usage_charges.csv");
-        if (!Files.isRegularFile(rows) || !Files.isRegularFile(charges)) {
+        if (!manifestDeclare(capture, report)) return;
+        List<Map<String, String>> reservations = readTable(rows, RESERVATION_COLUMNS, report);
+        List<Map<String, String>> chargeRows = readTable(charges, CHARGE_COLUMNS, report);
+        ManifestTotals totals = new ManifestTotals();
+        manifestAccumulate(reservations, chargeRows, ledger, report, totals);
+        totals.rows = reservations.size();
+        totals.charges = chargeRows.size();
+        manifestFinalize(report, totals);
+    }
+
+    /** False (and the absence noted) when the capture holds no manifest tables. */
+    static boolean manifestDeclare(Path capture, Report report) {
+        if (!Files.isRegularFile(capture.resolve("counter_reservation.csv")) || !Files.isRegularFile(capture.resolve("usage_charges.csv"))) {
             report.declare("manifest_absent", NOTE);
             report.add("manifest_absent", NOTE, "the capture holds no manifest tables (the flag was off): not counted as zero");
-            return;
+            return false;
         }
         for (String category : new String[] {"manifest_row_undrained", "manifest_settled_without_charge", "manifest_charge_amount_differs",
                 "manifest_charge_event_not_request", "manifest_charge_counter_differs", "manifest_charges_duplicated",
@@ -352,16 +412,17 @@ public final class Reconciler {
         report.declare("manifest_legacy_terminal", NOTE);
         report.declare("manifest_applied_operation", NOTE);
         report.declare("manifest_void_operation", NOTE);
-        List<Map<String, String>> reservations = readTable(rows, List.of("counter_reservation_id", "request_id", "counter_key",
-                "generation", "state", "apply_state", "settled_micros"), report);
-        List<Map<String, String>> chargeRows = readTable(charges, List.of("event_id", "counter_reservation_id", "counter_key",
-                "rule_id", "bucket_id", "micros", "generation"), report);
+        return true;
+    }
+
+    /** The per-request manifest rules over one set of rows: complete for every request whose ledger rows,
+     *  reservation rows and those reservations' charges are all present (one bounded bucket keyed by request). */
+    static void manifestAccumulate(List<Map<String, String>> reservations, List<Map<String, String>> chargeRows,
+                                   List<Map<String, String>> ledger, Report report, ManifestTotals totals) {
         Map<String, List<Map<String, String>>> byRequest = index(reservations, "request_id");
-        Map<String, Map<String, String>> rowById = new HashMap<>();
-        for (Map<String, String> r : reservations) rowById.put(r.get("counter_reservation_id"), r);
         Map<String, List<Map<String, String>>> chargesByRow = index(chargeRows, "counter_reservation_id");
-        Map<String, BigDecimal> ledgerByCounter = new LinkedHashMap<>();
-        Map<String, BigDecimal> chargesByCounter = new LinkedHashMap<>();
+        Map<String, BigDecimal> ledgerByCounter = totals.ledgerByCounter;
+        Map<String, BigDecimal> chargesByCounter = totals.chargesByCounter;
         Set<String> documentedApply = Set.of("", "LEGACY_APPLIED", "LEGACY_NONE", "LEGACY_UNKNOWN", "LEGACY_NOT_APPLIED",
                 "LEGACY_FENCED", "OWED", "APPLYING", "APPLIED", "PRESERVED", "VOID");
         for (Map<String, String> row : ledger) {
@@ -414,15 +475,19 @@ public final class Reconciler {
                 }
             }
         }
-        for (Map.Entry<String, BigDecimal> e : ledgerByCounter.entrySet()) {
-            BigDecimal charged = chargesByCounter.getOrDefault(e.getKey(), BigDecimal.ZERO);
+    }
+
+    /** The per-counter comparison, made once over the whole run's totals. */
+    static void manifestFinalize(Report report, ManifestTotals totals) {
+        for (Map.Entry<String, BigDecimal> e : totals.ledgerByCounter.entrySet()) {
+            BigDecimal charged = totals.chargesByCounter.getOrDefault(e.getKey(), BigDecimal.ZERO);
             if (charged.compareTo(e.getValue()) != 0) {
                 report.add("manifest_counter_sum_differs", VIOLATION, e.getKey() + " charges=" + charged + " ledger=" + e.getValue());
             }
             report.addMoney("manifest_charges_" + e.getKey(), charged.movePointLeft(6));
         }
-        report.populations.put("manifest_rows", (long) reservations.size());
-        report.populations.put("manifest_charges", (long) chargeRows.size());
+        report.populations.put("manifest_rows", totals.rows);
+        report.populations.put("manifest_charges", totals.charges);
     }
 
     /** Money to micros, half-up: the gateway's own conversion. */
@@ -556,7 +621,7 @@ public final class Reconciler {
     static final String PENDING = "_pending";
     static boolean pending(Map<String, String> row) { return "yes".equals(row.get(PENDING)); }
 
-    private static void checkDispatchRules(List<Map<String, String>> dispatches, Report report) {
+    static void checkDispatchRules(List<Map<String, String>> dispatches, Report report) {
         report.declare("unknown_dispatch_carries_usage", VIOLATION);
         report.declare("not_sent_dispatch_carries_response_or_usage", VIOLATION);
         report.declare("dispatch_outcome_not_documented", VIOLATION);
@@ -595,7 +660,7 @@ public final class Reconciler {
 
     // ------------------------------------------------------------------ per-row rules (V48 / UsageRecorder)
 
-    private static void checkLedgerRules(List<Map<String, String>> ledger, Report report) {
+    static void checkLedgerRules(List<Map<String, String>> ledger, Report report) {
         report.declare("ledger_origin_not_documented", VIOLATION);
         report.declare("ledger_provenance_not_documented", VIOLATION);
         report.declare("coalesced_row_charged_provider_spend", VIOLATION);
@@ -656,10 +721,17 @@ public final class Reconciler {
         report.declare("duplicate_settlement", VIOLATION);
         report.declare("duplicate_ledger_row_for_one_client_request", VIOLATION);
         report.declare("attempt_referenced_by_several_rows", NOTE);
+        checkSettlementUniquenessByAttempt(ledger, report);
+        checkSettlementUniquenessByClient(ledger, report);
+    }
 
+    /** The attempt-keyed half: every row naming one attempt must be in {@code ledger} (a bounded bucket keyed by
+     *  attempt_id holds them all). */
+    static void checkSettlementUniquenessByAttempt(List<Map<String, String>> ledger, Report report) {
+        report.declare("duplicate_settlement", VIOLATION);
+        report.declare("attempt_referenced_by_several_rows", NOTE);
         Map<String, List<String>> upstreamByAttempt = new LinkedHashMap<>();
         Map<String, List<String>> anyRowByAttempt = new LinkedHashMap<>();
-        Map<String, List<String>> rowsByClientId = new LinkedHashMap<>();
         for (Map<String, String> r : ledger) {
             String attempt = val(r, "attempt_id");
             String event = val(r, "event_id");
@@ -669,8 +741,6 @@ public final class Reconciler {
                     upstreamByAttempt.computeIfAbsent(attempt, k -> new ArrayList<>()).add(event);
                 }
             }
-            String clientId = val(r, "client_request_id");
-            if (!blank(clientId)) rowsByClientId.computeIfAbsent(clientId, k -> new ArrayList<>()).add(event);
         }
         upstreamByAttempt.forEach((attempt, events) -> {
             if (events.size() > 1) report.add("duplicate_settlement", VIOLATION, attempt + " settled by " + events);
@@ -681,6 +751,16 @@ public final class Reconciler {
                         attempt + " referenced by " + events + " (coalesced delivery, settled once)");
             }
         });
+    }
+
+    /** The client-keyed half: every row of one client request must be in {@code ledger}. */
+    static void checkSettlementUniquenessByClient(List<Map<String, String>> ledger, Report report) {
+        report.declare("duplicate_ledger_row_for_one_client_request", VIOLATION);
+        Map<String, List<String>> rowsByClientId = new LinkedHashMap<>();
+        for (Map<String, String> r : ledger) {
+            String clientId = val(r, "client_request_id");
+            if (!blank(clientId)) rowsByClientId.computeIfAbsent(clientId, k -> new ArrayList<>()).add(val(r, "event_id"));
+        }
         rowsByClientId.forEach((clientId, events) -> {
             if (events.size() > 1) {
                 report.add("duplicate_ledger_row_for_one_client_request", VIOLATION, clientId + " -> " + events);
@@ -701,7 +781,7 @@ public final class Reconciler {
      *   <li>An UPSTREAM row names an attempt of its OWN request.</li>
      * </ul>
      */
-    private static void checkChargingRelationships(List<Map<String, String>> ledger,
+    static void checkChargingRelationships(List<Map<String, String>> ledger,
                                                    Map<String, List<Map<String, String>>> dispatchById,
                                                    JournalState journal, Report report) {
         report.declare("settled_cost_differs_from_attempt", VIOLATION);
@@ -764,7 +844,7 @@ public final class Reconciler {
 
     // ------------------------------------------------------------------ the joins
 
-    private static void joinAttemptsToLedger(List<Map<String, String>> dispatches,
+    static void joinAttemptsToLedger(List<Map<String, String>> dispatches,
                                              Map<String, List<Map<String, String>>> ledgerByRequestId,
                                              JournalState journal, Report report) {
         report.declare("attempt_without_settlement", VIOLATION);
@@ -792,10 +872,13 @@ public final class Reconciler {
         }
     }
 
-    private static void joinClientsToLedger(List<Map<String, String>> clients, List<Map<String, String>> ledger,
-                                            Map<String, List<Map<String, String>>> ledgerByClientId,
-                                            Map<String, List<Map<String, String>>> dispatchByRequestId,
-                                            JournalState journal, Options options, Report report) {
+    /** {@code dispatchesOfRow}: the dispatches (pending included) of a ledger row's request - an index lookup in
+     *  memory, the row's own annotation in a bounded bucket. {@code anyClients}: whether the RUN has client outcomes
+     *  at all (a bucket's own client list may be empty while the run's is not). */
+    static void joinClientsToLedger(List<Map<String, String>> clients, List<Map<String, String>> ledger,
+                                    Map<String, List<Map<String, String>>> ledgerByClientId,
+                                    java.util.function.Function<Map<String, String>, List<Map<String, String>>> dispatchesOfRow,
+                                    boolean anyClients, JournalState journal, Options options, Report report) {
         report.declare("served_request_without_settlement", VIOLATION);
         report.declare("client_request_without_settlement", UNEXPLAINED);
         report.declare("refused_before_admission", NOTE);
@@ -848,7 +931,7 @@ public final class Reconciler {
                 for (Map<String, String> row : rows) {
                     boolean rowCharged = charged(cost(val(row, "cost_usd"), val(row, "event_id"), report));
                     boolean attemptCharged = false;
-                    for (Map<String, String> d : dispatchByRequestId.getOrDefault(val(row, "request_id"), List.of())) {
+                    for (Map<String, String> d : dispatchesOfRow.apply(row)) {
                         if (charged(cost(val(d, "cost_usd"), val(d, "dispatch_id"), report))) attemptCharged = true;
                     }
                     if (rowCharged || attemptCharged) {
@@ -866,7 +949,7 @@ public final class Reconciler {
                 // No explicit seed evidence names this row, and nothing else identifies it. It stays unknown.
                 report.add("unidentified_ledger_row", UNEXPLAINED, val(r, "event_id") + " cost=" + orNone(val(r, "cost_usd"))
                         + " provenance=" + orNone(val(r, "usage_provenance")));
-            } else if (!clients.isEmpty() && !clientIds.contains(clientId)) {
+            } else if (anyClients && !clientIds.contains(clientId)) {
                 report.add("ledger_row_with_no_client_request", UNEXPLAINED, val(r, "event_id") + " client=" + clientId);
             }
         }
@@ -892,7 +975,7 @@ public final class Reconciler {
      * A settlement outside its cohort's documented outcomes is a VIOLATION; one the rules do not cover at all is
      * UNEXPLAINED. Requests with no row, or several, are judged by the uniqueness and settlement checks already.
      */
-    private static void checkCohortSettlements(List<Map<String, String>> clients,
+    static void checkCohortSettlements(List<Map<String, String>> clients,
                                                Map<String, List<Map<String, String>>> ledgerByClientId,
                                                Options options, Report report) {
         if (clients.isEmpty() || !clients.get(0).containsKey("cohort")) return;
@@ -1051,6 +1134,16 @@ public final class Reconciler {
 
     private static JournalState readJournals(Path capture, List<Map<String, String>> ledger,
                                              List<Map<String, String>> dispatches, Report report) {
+        Set<String> requestIds = values(ledger, "request_id");
+        requestIds.addAll(values(dispatches, "request_id"));
+        return readJournals(capture, index(ledger, "event_id"), index(dispatches, "dispatch_id"), requestIds, report);
+    }
+
+    /** The lookups need only answer for the identities the journal records name: the bounded engine passes maps
+     *  restricted to exactly those (fetched by one streaming pass), the in-memory path passes full indexes. */
+    static JournalState readJournals(Path capture, Map<String, List<Map<String, String>>> committedByEvent,
+                                     Map<String, List<Map<String, String>>> committedByDispatch, Set<String> requestIds,
+                                     Report report) {
         report.declare("journal_pending_record", NOTE);
         report.declare("deferred_dispatch_settlement", NOTE);
         report.declare("deferred_request_settlement", NOTE);
@@ -1065,10 +1158,6 @@ public final class Reconciler {
         report.declare("journal_not_captured", NOTE);
 
         JournalState state = new JournalState();
-        Map<String, List<Map<String, String>>> committedByEvent = index(ledger, "event_id");
-        Map<String, List<Map<String, String>>> committedByDispatch = index(dispatches, "dispatch_id");
-        Set<String> requestIds = values(ledger, "request_id");
-        requestIds.addAll(values(dispatches, "request_id"));
         Map<String, Map<String, String>> pendingByEvent = new LinkedHashMap<>();
         Map<String, Map<String, String>> pendingByDispatch = new LinkedHashMap<>();
 
@@ -1333,6 +1422,54 @@ public final class Reconciler {
         return files;
     }
 
+    /**
+     * Every identity {@link #readJournalContents} can look a record up by - its event id, its dispatch id (field or
+     * file-name segment) and its file name's first segment - over every journal-* directory of the capture. The
+     * bounded engine fetches committed rows for exactly these. Null, with an input problem, when the journals hold
+     * more records than {@code maxRecords}: a journal is bounded by its own capacity, so this is refused, not cut.
+     */
+    static Set<String> journalLookupIds(Path capture, long maxRecords, Report report) {
+        Set<String> ids = new HashSet<>();
+        long records = 0;
+        if (!Files.isDirectory(capture)) return ids;
+        List<Path> dirs = new ArrayList<>();
+        try (var list = Files.list(capture)) {
+            for (Path p : list.sorted().toList()) {
+                if (Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) && p.getFileName().toString().startsWith("journal-")) dirs.add(p);
+            }
+        } catch (IOException e) {
+            return ids;   // readJournals reports an unreadable capture itself
+        }
+        for (Path dir : dirs) {
+            List<Path> files;
+            try {
+                files = journalFiles(dir);
+            } catch (IOException e) {
+                continue;   // reported by readJournals
+            }
+            for (Path file : files) {
+                String name = file.getFileName().toString();
+                if (!isRecord(name)) continue;
+                if (++records > maxRecords) {
+                    report.inputProblems.add("the journals hold more than " + maxRecords + " records: the bounded "
+                            + "reconciler refuses to hold more (raise RECONCILE_MAX_JOURNAL_RECORDS deliberately)");
+                    return null;
+                }
+                ids.add(stripSuffix(name));
+                ids.add(segmentAfterFirstDot(name));
+                try {
+                    JsonNode record = SoakScenario.JSON.readTree(Files.readAllBytes(file));
+                    ids.add(text(record, "eventId"));
+                    ids.add(text(record, "dispatchId"));
+                } catch (Exception e) {
+                    // unreadable: readJournals reports it; it can be looked up by name only
+                }
+            }
+        }
+        ids.remove("");
+        return ids;
+    }
+
     private static String stripSuffix(String name) {
         int dot = name.indexOf('.');
         return dot < 0 ? name : name.substring(0, dot);
@@ -1366,6 +1503,13 @@ public final class Reconciler {
 
     private static void readReceipts(Path capture, List<Map<String, String>> dispatches, JournalState journal,
                                      Report report, Options options) {
+        readReceipts(capture, dispatches::forEach, journal, report, options);
+    }
+
+    /** {@code scanDispatches} iterates every dispatch (pending included) in order - a list in memory, a stream over
+     *  bucket files when bounded. Receipts themselves are bounded by the fixture's receipt cap. */
+    static void readReceipts(Path capture, Consumer<Consumer<Map<String, String>>> scanDispatches, JournalState journal,
+                             Report report, Options options) {
         boolean required = options.requireReceipts();
         String level = required ? VIOLATION : NOTE;
         report.declare("provider_requests_without_dispatch_row", UNEXPLAINED);
@@ -1423,7 +1567,11 @@ public final class Reconciler {
         for (String id : received) {
             if (!seen.add(id)) report.add("duplicate_dispatch_ids_at_provider", VIOLATION, id);
         }
-        Set<String> recorded = values(dispatches, "dispatch_id");
+        Set<String> recorded = new HashSet<>();
+        scanDispatches.accept(d -> {
+            String id = val(d, "dispatch_id");
+            if (!blank(id) && seen.contains(id)) recorded.add(id);
+        });
         for (String id : seen) {
             if (recorded.contains(id)) continue;
             if (journal.pendingDispatchIds.contains(id)) report.add("receipt_dispatch_deferred", NOTE, id);
@@ -1432,18 +1580,18 @@ public final class Reconciler {
             else report.add("provider_requests_without_dispatch_row", UNEXPLAINED, id);
         }
         if (truncated) return;   // a truncated journal cannot say what did NOT arrive; its truncation already counts
-        for (Map<String, String> d : dispatches) {
+        scanDispatches.accept(d -> {
             String outcome = val(d, "outcome");
-            if (!REACHED_OR_MAY_HAVE.contains(outcome)) continue;   // NOT_SENT legitimately has no receipt
+            if (!REACHED_OR_MAY_HAVE.contains(outcome)) return;   // NOT_SENT legitimately has no receipt
             String id = val(d, "dispatch_id");
-            if (seen.contains(id)) continue;
+            if (seen.contains(id)) return;
             if (ANSWERED.contains(outcome)) {
                 // The provider answered it, so the provider's own journal must hold it.
                 report.add("answered_attempt_missing_receipt", VIOLATION, id + " outcome=" + outcome);
             } else {
                 report.add("unknown_attempt_not_received", NOTE, id + " (no answer observed; may never have arrived)");
             }
-        }
+        });
     }
 
     private static String headerValue(JsonNode headers, String name) {
@@ -1614,6 +1762,10 @@ public final class Reconciler {
             this.values = values;
         }
 
+        /** The table's shared column index and this row's values, for bucket serialisation (bounded engine). */
+        Map<String, Integer> columnIndex() { return index; }
+        String[] rawValues() { return values; }
+
         @Override
         public String get(Object column) {
             Integer i = index.get(column);
@@ -1645,17 +1797,42 @@ public final class Reconciler {
      */
     static List<Map<String, String>> readTable(Path path, List<String> required, Report report, RowScope scope,
                                                String what, Consumer<Map<String, String>> everyRow) {
+        List<Map<String, String>> table = new ArrayList<>();
+        long[] refused = new long[1];
+        boolean read = scanTable(path, required, report, scope, what, everyRow, row -> {
+            if (table.size() >= MAX_RETAINED_ROWS) {
+                refused[0]++;
+                return;
+            }
+            table.add(row);
+        });
+        if (!read) return List.of();
+        if (refused[0] > 0) {
+            report.inputProblems.add(path.getFileName() + " holds more rows than this reader will retain ("
+                    + refused[0] + " beyond " + MAX_RETAINED_ROWS + "): scope the run, or raise RECONCILE_MAX_ROWS "
+                    + "deliberately. The report below covers only the retained rows.");
+        }
+        return table;
+    }
+
+    /**
+     * The streaming core of {@link #readTable}: every input check, the scope and {@code everyRow} exactly as before,
+     * and each in-scope row handed to {@code sink} instead of being retained (bounded reconciliation, 2 October 2026:
+     * the in-memory reader kept 29.6 million rows of a 24-hour run and exhausted a 10 GB heap). False when the file
+     * could not be read at all (absent, unreadable or empty), in which case the problem is already recorded.
+     */
+    static boolean scanTable(Path path, List<String> required, Report report, RowScope scope, String what,
+                             Consumer<Map<String, String>> everyRow, Consumer<Map<String, String>> sink) {
         if (what != null) report.declare(what + "_scope_unreadable", UNEXPLAINED);
         if (!Files.isRegularFile(path)) {
             report.inputProblems.add(path.getFileName() + " is absent (" + path + ") - not a count of zero rows");
-            return List.of();
+            return false;
         }
-        List<Map<String, String>> table = new ArrayList<>();
         List<String> header = new ArrayList<>();
         Map<String, Integer> keptIndex = new LinkedHashMap<>();
         List<Integer> keptPositions = new ArrayList<>();
         Map<String, String> interned = new java.util.HashMap<>();
-        long[] counters = new long[4];   // 0 records, 1 before scope, 2 refused for capacity, 3 malformed
+        long[] counters = new long[4];   // 0 records, 1 before scope, 2 unused (capacity moved to readTable), 3 malformed
         boolean[] usable = {true};
         try {
             streamCsv(path, row -> {
@@ -1705,19 +1882,15 @@ public final class Reconciler {
                                     + scope.column() + "=" + orNone(val(map, scope.column())));
                     case IN -> { }
                 }
-                if (table.size() >= MAX_RETAINED_ROWS) {
-                    counters[2]++;
-                    return;
-                }
-                table.add(map);
+                sink.accept(map);
             });
         } catch (IOException e) {
             report.inputProblems.add(path.getFileName() + " is unreadable: " + e);
-            return List.of();
+            return false;
         }
         if (counters[0] == 0) {
             report.inputProblems.add(path.getFileName() + " is empty (not even a header)");
-            return List.of();
+            return false;
         }
         if (counters[3] > 20) {
             report.inputProblems.add(path.getFileName() + ": " + counters[3] + " malformed records in total");
@@ -1726,12 +1899,7 @@ public final class Reconciler {
             report.populations.put("ledger".equals(what) ? "ledger_rows_pre_existing" : "provider_attempts_pre_existing",
                     counters[1]);
         }
-        if (counters[2] > 0) {
-            report.inputProblems.add(path.getFileName() + " holds more rows than this reader will retain ("
-                    + counters[2] + " beyond " + MAX_RETAINED_ROWS + "): scope the run, or raise RECONCILE_MAX_ROWS "
-                    + "deliberately. The report below covers only the retained rows.");
-        }
-        return table;
+        return true;
     }
 
     /**
@@ -1807,7 +1975,7 @@ public final class Reconciler {
         return rows;
     }
 
-    private static Map<String, List<Map<String, String>>> index(List<Map<String, String>> rows, String column) {
+    static Map<String, List<Map<String, String>>> index(List<Map<String, String>> rows, String column) {
         Map<String, List<Map<String, String>>> by = new LinkedHashMap<>();
         for (Map<String, String> r : rows) {
             String k = val(r, column);
@@ -1816,7 +1984,7 @@ public final class Reconciler {
         return by;
     }
 
-    private static Set<String> values(List<Map<String, String>> rows, String column) {
+    static Set<String> values(List<Map<String, String>> rows, String column) {
         Set<String> out = new LinkedHashSet<>();
         for (Map<String, String> r : rows) {
             String v = val(r, column);
