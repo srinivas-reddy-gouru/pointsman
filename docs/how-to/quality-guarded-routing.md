@@ -193,6 +193,36 @@ passes `MAX_UNKNOWN_MICROS`. `GET /admin/quality/auxiliary` shows calls, spent, 
 exposure; `POST /admin/quality/auxiliary/attempts/{id}/reconcile` settles one with a reviewed amount. No
 tenant budget, usage row or invoice is touched.
 
+## 6. Task profiles from Jev, observation before enforcement
+
+**Jev as a task source.** A profile with `"pipeline": {"task_source": "jev", "classifier": "jev-1.13.0"}` and
+`hints.task_types: ["extract"]` is chosen when Jev labels the request `extract` - with Jev's own opt-ins (enabled,
+the tenant listed in `allowed-tenants`) and bounds, one call per request, and never for a request that declares
+tools. The label chooses a PROFILE, never eligibility: a confident misclassification lands in that profile's own
+qualified set and nowhere else. Abstention, Jev off, a tenant not opted in, or a classifier version other than the
+one the profile names all fall back to the group default, and the reason travels in the decision record
+(`profile_reason`: `jev:<task>`, `jev_unavailable`, `jev_low_confidence`, `classifier_version_mismatch`, ...).
+The profile's evidence must have been gathered through the same pipeline: promotion refuses an epoch whose spec
+names a different task source or classifier. Jev confidence is a classification signal, not answer correctness.
+
+**Decision-only observation.** `POINTSMAN_QUALITY_OBSERVATION_DECISION_ONLY=true`, plus a policy profile for a
+group that still uses another strategy: every decision there also records what quality-guarded WOULD have served
+(`GET /admin/quality/observation`, a bounded buffer, and `pointsman.quality.observation` agree/disagree counts).
+Nothing served, billed or learned changes, and no remote call is made (groups with Jev-sourced profiles are
+skipped).
+
+**Alternative answers.** A separate, paid permission (`..._ALTERNATIVE_ANSWERS=true`, payload consent, an enabled
+operator account, a rate of at most 0.1 and a per-minute cap): for sampled disagreements, the would-be qualified
+model is asked too, in the background, through the provider adapter. Only its cost and status are kept - the
+content is dropped, so it can never leak into evidence, learning, the cache or a held-out set.
+
+**Off-policy evaluation.** A quality decision logs propensity 1.0 when it is deterministic (exploration 0) and
+NULL otherwise, with `propensity_kind: unknown_marginal`, the branch, epsilon and the qualified set in its
+decision record. The offline estimator (`policy_service/ope.py`) refuses those rows and also refuses the legacy
+bandit exploration-floor rows' logged `1/n`, which is conditional on the floor branch; `marginal_propensity`
+reconstructs the policy's marginal `eps/n + (1 - eps) * P_thompson` from the logged snapshot and labels it
+`reconstructed_mc`.
+
 ## What it does not promise
 
 - No evidence means baseline routing and "quality unknown", not a cheaper model.

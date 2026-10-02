@@ -69,6 +69,15 @@ public class QualityAdminController {
     private final ObjectProvider<dev.pointsman.gateway.quality.audit.QualityAuditService> audit;
     private final ObjectProvider<dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger> auxLedger;
     private final dev.pointsman.gateway.quality.audit.QualityAuditJobRepository auditJobs;
+    private ObjectProvider<dev.pointsman.gateway.quality.observation.QualityDecisionObserver> observerProvider;
+    private ObjectProvider<dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector> alternativesProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setObservation(ObjectProvider<dev.pointsman.gateway.quality.observation.QualityDecisionObserver> observer,
+                        ObjectProvider<dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector> alternatives) {
+        this.observerProvider = observer;
+        this.alternativesProvider = alternatives;
+    }
 
     public QualityAdminController(ControlPlaneAuthz authz, QualityProperties props, QualityValidatorRepository validators,
                                   QualityEpochService epochs, QualityEpochRepository epochRows,
@@ -396,6 +405,22 @@ public class QualityAdminController {
         auditor.record("quality.aux.reconcile", "QUALITY_AUX_ATTEMPT", id, Map.of("actual_micros", req.actualMicros(),
                 "note", req.note()));
         return Map.of("attempt_id", id, "state", "SETTLED", "actual_micros", req.actualMicros());
+    }
+
+    // ── decision-only observation (operator) ───────────────────────────────────────
+
+    @GetMapping("/observation")
+    public Map<String, Object> observation() {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("decision_only", props.observation().decisionOnly());
+        out.put("alternative_answers", props.observation().alternativeAnswers());
+        var observer = observerProvider.getIfAvailable();
+        var alternatives = alternativesProvider.getIfAvailable();
+        out.put("recent", observer == null ? List.of() : observer.recent());
+        out.put("alternatives_recent", alternatives == null ? List.of() : alternatives.recent());
+        out.put("note", "observations change nothing served; alternative answers record cost and status only, never content");
+        return out;
     }
 
     private static Instant instant(String s) {

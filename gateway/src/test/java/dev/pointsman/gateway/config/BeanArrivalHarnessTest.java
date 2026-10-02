@@ -114,7 +114,9 @@ class BeanArrivalHarnessTest {
             Map.entry("pointsman.cache.embedder=minilm", "downloads a 90MB model: gated -Dpointsman.test.minilm=true (MiniLmTextEmbedderTest)"),
             Map.entry("pointsman.cache.embedder=hosted", "needs an embeddings endpoint and a declared window: HostedEmbedderTest builds it by hand"),
             Map.entry("pointsman.quality.enabled=true", "proven by QualityEndToEndTest (a context with the flag on wires the strategy, snapshot and policy service and serves through them); off, a quality group refuses startup (QualityStrategyRegistrationTest)"),
-            Map.entry("pointsman.quality.judge.enabled=true", "proven by QualityAuditEndToEndTest (a context with the judge on, a test-only provider, payload consent and an operator account) and QualityJudgeTest")));
+            Map.entry("pointsman.quality.judge.enabled=true", "proven by QualityAuditEndToEndTest (a context with the judge on, a test-only provider, payload consent and an operator account) and QualityJudgeTest"),
+            Map.entry("pointsman.quality.observation.decision-only=true", "NOT proven by a booted context: QualityObservationRouterTest constructs the observer and wires it into a real router by hand"),
+            Map.entry("pointsman.quality.observation.alternative-answers=true", "NOT proven by a booted context: QualityObservationRouterTest constructs the collector by hand with a recording allowance and a fake provider")));
 
     // ---- what a gate means ------------------------------------------------------------------
 

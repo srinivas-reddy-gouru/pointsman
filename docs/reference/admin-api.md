@@ -196,6 +196,7 @@ organization endpoints need that organization's ADMIN (legacy TENANT_ADMIN) or r
 | `GET /admin/quality/audit-window-corpus?profile_id=&from=&to=` | The identity to pin as a spec's `corpus_sha256` BEFORE sealing that window. *From code.* |
 | `POST /admin/quality/epochs/{id}/seal-audit-window` | `from`, `to` (closed, half-open): every selection becomes a row, unlabelled ones `missing`; refused when the window was not the pinned one (`409 window_not_preregistered`), is still open, or had dropped selections (`409 audit_window_incomplete`). Audit `quality.epoch.seal_audit_window`. *From code.* |
 | `GET /admin/quality/auxiliary` | The operator account: calls, spent, reserved and unknown exposure against their limits; `billing_owner: operator`. *From code.* |
+| `GET /admin/quality/observation` | Decision-only observations (served vs would-serve, bounded) and alternative-answer attempts (status and cost only). *From code.* |
 | `POST /admin/quality/auxiliary/attempts/{id}/reconcile` | `actual_micros`, `note`: settles one UNKNOWN attempt with a reviewed amount. Anything else is `409 not_unknown`. Audit `quality.aux.reconcile`. *From code.* |
 
 ## Internal and actuator

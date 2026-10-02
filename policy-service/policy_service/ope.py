@@ -30,6 +30,14 @@ Row = Mapping[str, object]
 
 
 def _importance_weight(row: Row, target_prob: Callable[[Row], float]) -> tuple[float, float]:
+    # AQ48: a branch-conditional probability is not an importance weight. An exploration-floor row's logged 1/n is the
+    # probability GIVEN the floor branch; resolve it with marginal_propensity first and pass the result explicitly
+    # (``propensity_kind`` set), or the estimate is refused rather than silently biased.
+    if row.get("provenance") == "exploration_floor" and row.get("propensity_kind") is None:
+        raise UnsupportedEstimate("exploration-floor row: its logged propensity is conditional on the floor branch; "
+                                  "use marginal_propensity and pass the marginal with propensity_kind")
+    if row.get("propensity") is None:
+        raise UnsupportedEstimate("row has no marginal propensity (unknown_marginal or never reconstructed)")
     propensity = float(row["propensity"])  # type: ignore[arg-type]
     if not 0.0 < propensity <= 1.0:
         raise ValueError(f"logged propensity must be a probability in (0,1], got {propensity}")
@@ -114,8 +122,10 @@ def logged_propensity(
 ) -> float:
     """The propensity of one ``decision_log`` row, from what the row logged.
 
-    A numeric ``propensity`` column is authoritative (weighted-random, random, the exploration
-    floor, deterministic strategies). A Thompson row with a NULL propensity is reconstructed from
+    The MARGINAL action probability, via :func:`marginal_propensity`. A numeric ``propensity`` column is
+    authoritative for weighted-random, random and deterministic strategies - but NOT for an exploration-floor row,
+    whose ``1/n`` is conditional on the floor branch; that row, like a posterior row, is reconstructed with the floor
+    mixture (quality-guarded S6, AQ48). A Thompson row with a NULL propensity is reconstructed from
     its ``posteriors`` snapshot and the ``selection_weights`` in its decision record (the
     ``context`` column, JSON text, ``v >= 2``). A v1 record carries no weights and cannot say
     whether a candidate was deprecated, so it is REFUSED rather than read as unit weights
@@ -124,11 +134,50 @@ def logged_propensity(
     and the additive ln(w) penalty together, and this module does not implement it yet; a
     refusal is better than the Thompson-shaped number the old code would have returned.
     """
+    value, _kind = marginal_propensity(row, draws=draws, seed=seed)
+    return value
+
+
+class UnsupportedEstimate(ValueError):
+    """The row cannot yield the MARGINAL probability the whole policy chose its action (quality-guarded S6, AQ48)."""
+
+
+def _context(row: Row) -> Mapping[str, object] | None:
+    context = row.get("context")
+    if isinstance(context, str):   # the column is TEXT; a raw DB row arrives unparsed
+        context = json.loads(context)
+    return context if isinstance(context, Mapping) else None
+
+
+def marginal_propensity(row: Row, draws: int = 100_000, seed: int | None = 7) -> tuple[float, str]:
+    """The probability the WHOLE logged policy chose ``row``'s action, and how it was obtained.
+
+    Returns ``(value, kind)``; ``kind`` is ``logged`` (a numeric marginal the row recorded), ``deterministic``, or
+    ``reconstructed_mc`` (approximate: Monte-Carlo over the logged posterior snapshot). Raises
+    :class:`UnsupportedEstimate` when the marginal cannot be had honestly.
+
+    The exploration floor is the case the old reading got wrong. A floor row logs ``1/n``: the probability GIVEN the
+    floor branch. The policy's marginal for any action is ``eps/n + (1 - eps) * P_thompson(action)`` - whichever
+    branch actually fired - so a floor row's ``1/n`` is not a propensity, and a posterior row reconstructed as
+    ``P_thompson`` alone ignores the ``eps`` the floor could have contributed. Both are reconstructed with the
+    mixture here, from the floor value the decision record logs. A quality-guarded row with exploration logs NULL and
+    ``propensity_kind: unknown_marginal`` and is refused.
+    """
+    context = _context(row)
+    if context is not None and context.get("v") == "quality-v1":
+        if context.get("propensity_kind") == "deterministic":
+            return 1.0, "deterministic"
+        raise UnsupportedEstimate("quality-guarded decision with exploration: the marginal (1-eps) * [cost-first] + "
+                                  "eps * P_thompson has no logged value; IPS is not supported for this row")
+    provenance = row.get("provenance")
     propensity = row.get("propensity")
-    if propensity is not None:
-        return float(propensity)  # type: ignore[arg-type]
+    if propensity is not None and provenance != "exploration_floor":
+        return float(propensity), "logged"  # type: ignore[arg-type]
     posteriors = row.get("posteriors")
     if not isinstance(posteriors, Mapping):
+        if provenance == "exploration_floor":
+            raise UnsupportedEstimate("exploration-floor row without a posterior snapshot: its 1/n is conditional on "
+                                      "the floor branch, not the policy's marginal, and cannot be reconstructed")
         raise ValueError("row has neither a propensity nor a posterior snapshot")
     if posteriors.get("sampler") == "lints" or row.get("strategy") == "lints":
         raise NotImplementedError(
@@ -136,10 +185,7 @@ def logged_propensity(
             "feature vector, the exploration width v and the additive ln(w) penalty as well as "
             "the θ̂/chol snapshot; refusing rather than returning a Thompson-shaped number"
         )
-    context = row.get("context")
-    if isinstance(context, str):   # the column is TEXT; a raw DB row arrives unparsed
-        context = json.loads(context)
-    if not isinstance(context, Mapping) or int(context.get("v", 1)) < 2:
+    if not isinstance(context, Mapping) or int(context.get("v", 1)) < 2:  # type: ignore[call-overload]
         raise ValueError(
             "row's decision record is missing or pre-v2 (no selection multipliers logged): "
             "the candidate set may have carried a deprecated arm and the row cannot say, so "
@@ -151,6 +197,13 @@ def logged_propensity(
         arm: p for arm, p in posteriors.items()
         if isinstance(p, Mapping) and "alpha" in p and "beta" in p
     }
-    return thompson_propensity(
-        betas, str(row["action"]), draws=draws, seed=seed, selection_weights=weights
+    p_ts = thompson_propensity(
+        betas, str(row["action"]), draws=draws, seed=seed,
+        selection_weights=weights if isinstance(weights, Mapping) else None,
     )
+    floor_raw = context.get("exploration_floor")
+    floor = float(floor_raw) if isinstance(floor_raw, (int, float)) else 0.0
+    if not 0.0 <= floor <= 1.0:
+        raise UnsupportedEstimate(f"logged exploration floor {floor} is not a probability")
+    n = len(betas)
+    return floor / n + (1.0 - floor) * p_ts, "reconstructed_mc"

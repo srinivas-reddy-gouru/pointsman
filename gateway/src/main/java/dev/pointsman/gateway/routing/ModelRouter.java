@@ -1175,6 +1175,7 @@ public class ModelRouter {
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
+            observe(group, candidates, decision, request);
             outcome.routeConstraint(decision.constraint());
             if (decision.constraint() != null) {
                 outcome.constrainedRequestMessages(request.messages());
@@ -1256,6 +1257,25 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired
     void setProviderCredentialPool(ProviderCredentialPool pool) {
         this.credentialPool = pool;
+    }
+
+    /** Decision-only observers (record after the fact; can change nothing). Empty unless one is configured. */
+    private volatile List<DecisionObserver> observers = List.of();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDecisionObservers(List<DecisionObserver> observers) {
+        this.observers = observers == null ? List.of() : List.copyOf(observers);
+    }
+
+    private void observe(ResolvedGroup group, List<RouteCandidate> candidates, RoutingDecision decision,
+                         ChatCompletionRequest request) {
+        for (DecisionObserver o : observers) {
+            try {
+                o.observe(group.name(), List.copyOf(candidates), decision, request, currentTenant(), MDC.get(TASK_TYPE));
+            } catch (RuntimeException e) {
+                meters.counter("pointsman.routing.observer_errors").increment();   // an observer never breaks routing
+            }
+        }
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -1366,9 +1386,16 @@ public class ModelRouter {
         // Any other strategy: no constraint, and `permitted` is `candidates` itself, byte for byte.
         dev.pointsman.gateway.routing.strategy.RouteConstraint constraint = null;
         List<RouteCandidate> permitted = candidates;
+        dev.pointsman.gateway.routing.jev.JevAssessment.Memo constrainedMemo = null;
         if (early instanceof dev.pointsman.gateway.routing.strategy.ConstrainingStrategy constraining) {
+            // The same request-owned memo the Jev strategy uses: a profile whose task comes from Jev classifies ONCE
+            // per request (constraintFor and select share it), and a request declaring tools is skipped, not guessed.
+            constrainedMemo = outcome != null ? outcome.jevMemo() : new dev.pointsman.gateway.routing.jev.JevAssessment.Memo();
+            if (request.tools() != null && !request.tools().isEmpty()) {
+                constrainedMemo.resolveSkip(dev.pointsman.gateway.routing.jev.JevReason.TOOLS_DECLARED);
+            }
             constraint = constraining.constraintFor(RoutingContext.of(request.model(), currentTenant(),
-                    request.messages(), MDC.get(TASK_TYPE), group.name()), candidates);
+                    request.messages(), MDC.get(TASK_TYPE), group.name(), constrainedMemo), candidates);
             dev.pointsman.gateway.routing.strategy.RouteConstraint boundary = constraint;
             permitted = candidates.stream().filter(boundary::permits).toList();
         }
@@ -1423,7 +1450,7 @@ public class ModelRouter {
         // be classified on a partial conversation: it is skipped with its own reason. The memo is
         // request-owned (one remote call across every tier this request is decided for); with no
         // capture to own it, a per-decision memo still keeps the skip explicit.
-        dev.pointsman.gateway.routing.jev.JevAssessment.Memo jevMemo = null;
+        dev.pointsman.gateway.routing.jev.JevAssessment.Memo jevMemo = constrainedMemo;
         if (dev.pointsman.gateway.routing.jev.JevStrategy.NAME.equals(strategy.name())) {
             jevMemo = outcome != null ? outcome.jevMemo() : new dev.pointsman.gateway.routing.jev.JevAssessment.Memo();
             if (request.tools() != null && !request.tools().isEmpty()) {

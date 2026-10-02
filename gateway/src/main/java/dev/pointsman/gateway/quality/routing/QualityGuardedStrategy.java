@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -73,6 +74,16 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         this.rng = rng;
     }
 
+    /** Jev as a TASK SOURCE for profiles that declare {@code task_source: jev} (present only when Jev is enabled). */
+    private volatile dev.pointsman.gateway.routing.jev.JevProperties jevProps;
+    private volatile dev.pointsman.gateway.routing.jev.JevClassifier jevClassifier;
+
+    public void setJev(dev.pointsman.gateway.routing.jev.JevProperties props,
+                       dev.pointsman.gateway.routing.jev.JevClassifier classifier) {
+        this.jevProps = props;
+        this.jevClassifier = classifier;
+    }
+
     @Override
     public String name() {
         return NAME;
@@ -91,13 +102,16 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         if (profiles == null || profiles.isEmpty()) {
             return refused(decisionId, group, loaded.version(), "no_profile", org);
         }
-        QualityPolicySnapshot.RuntimeProfile profile = resolveProfile(profiles, context.taskType());
+        Resolved resolved = resolveProfile(profiles, context);
+        QualityPolicySnapshot.RuntimeProfile profile = resolved.profile();
         if (profile == null) {
             return refused(decisionId, group, loaded.version(), "no_profile", org);
         }
         Instant now = clock.get();
+        // The pipeline the request ACTUALLY went through: how its profile was chosen is part of what evidence about
+        // it means (a profile reached by a Jev label is a different pipeline from the same profile by default).
         String pipeline = EvidenceKeys.sha256("pipeline/v1", group, profile.taskSource(),
-                String.valueOf(profile.classifier()), "cache=bypass", "fallback=constrained-ladder");
+                String.valueOf(profile.classifier()), resolved.reason(), "cache=bypass", "fallback=constrained-ladder");
         Set<String> qualified = new HashSet<>();
         Map<String, String> versions = new HashMap<>();
         String baselineReason;
@@ -127,7 +141,8 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         }
         return new QualityRouteConstraint(decisionId, group, profile.id(), profile.profileDigest(), pipeline,
                 loaded.version(), Set.copyOf(qualified), Map.copyOf(versions), profile.baselineChain(),
-                baselineReason, null, profile.epsilon(), org, profile.rubricId(), profile.rubricVersion());
+                baselineReason, null, profile.epsilon(), org, profile.rubricId(), profile.rubricVersion(),
+                resolved.reason());
     }
 
     @Override
@@ -163,6 +178,11 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
 
     private static RoutingDecision decision(RouteCandidate chosen, QualityRouteConstraint c, String provenance) {
         return new RoutingDecision(chosen, c.decisionId(), NAME, null, provenance, null, c);
+    }
+
+    /** The cost-first pick among already-qualified candidates (no exploration), for decision-only observation. */
+    public RouteCandidate cheapestOf(List<RouteCandidate> eligible) {
+        return cheapest(eligible);
     }
 
     /** Lowest declared blended price; undeclared ranks last; ties keep candidate order. */
@@ -230,26 +250,73 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         }
     }
 
-    private static QualityPolicySnapshot.RuntimeProfile resolveProfile(List<QualityPolicySnapshot.RuntimeProfile> profiles,
-                                                                       String hint) {
+    private record Resolved(QualityPolicySnapshot.RuntimeProfile profile, String reason) {
+    }
+
+    /**
+     * Profile selection, most specific first: a validated caller hint (only into a profile that trusts caller hints),
+     * then - for groups with {@code task_source: jev} profiles - the Jev label (only into a Jev profile bound to the
+     * classifier version now deployed), then the group default. Every route out of the first two is a closed reason;
+     * nothing here can choose a profile a caller or a classifier was not permitted to choose, and the qualified set is
+     * still the CHOSEN profile's own - a confident misclassification lands in a profile, never outside eligibility.
+     */
+    private Resolved resolveProfile(List<QualityPolicySnapshot.RuntimeProfile> profiles, RoutingContext ctx) {
+        String hint = ctx.taskType();
         if (hint != null) {
             for (QualityPolicySnapshot.RuntimeProfile p : profiles) {
                 if (p.hintsTrusted() && p.hintTaskTypes().contains(hint)) {
-                    return p;
+                    return new Resolved(p, "hint");
                 }
             }
         }
+        String reason = "default";
+        if (profiles.stream().anyMatch(p -> "jev".equals(p.taskSource()))) {
+            Resolved viaJev = jevProfile(profiles, ctx).orElse(new Resolved(null, "jev_no_profile"));
+            if (viaJev.profile() != null) {
+                return viaJev;
+            }
+            reason = viaJev.reason();
+        }
         for (QualityPolicySnapshot.RuntimeProfile p : profiles) {
             if (p.defaultForGroup()) {
-                return p;
+                return new Resolved(p, reason);
             }
         }
-        return null;
+        return new Resolved(null, reason);
+    }
+
+    /** The Jev route, memoised per request (one classifier call however often this is asked). Empty profile = the
+     *  default applies, with the reason. */
+    private Optional<Resolved> jevProfile(List<QualityPolicySnapshot.RuntimeProfile> profiles, RoutingContext ctx) {
+        var props = jevProps;
+        var classifier = jevClassifier;
+        if (props == null || classifier == null || !props.enabled()) {
+            return Optional.of(new Resolved(null, "jev_unavailable"));
+        }
+        if (!props.allowedTenants().contains(ctx.tenantId())) {
+            return Optional.of(new Resolved(null, "jev_tenant_not_allowed"));
+        }
+        dev.pointsman.gateway.routing.jev.JevAssessment a = ctx.jevMemo() != null
+                ? ctx.jevMemo().once(() -> classifier.classify(ctx.messages()))
+                : classifier.classify(ctx.messages());
+        if (a.task() == null) {
+            return Optional.of(new Resolved(null, "jev_" + a.reason()));
+        }
+        boolean versionMismatch = false;
+        for (QualityPolicySnapshot.RuntimeProfile p : profiles) {
+            if ("jev".equals(p.taskSource()) && p.hintTaskTypes().contains(a.task())) {
+                if (props.model().equals(p.classifier())) {
+                    return Optional.of(new Resolved(p, "jev:" + a.task()));
+                }
+                versionMismatch = true;
+            }
+        }
+        return Optional.of(new Resolved(null, versionMismatch ? "classifier_version_mismatch" : "jev_no_profile"));
     }
 
     private QualityRouteConstraint refused(String decisionId, String group, Long version, String reason, UUID org) {
         return new QualityRouteConstraint(decisionId, group, null, null, null, version, Set.of(), Map.of(), List.of(),
-                null, reason, 0.0, org, null, null);
+                null, reason, 0.0, org, null, null, null);
     }
 
     private static UUID parseOrg(String tenant) {

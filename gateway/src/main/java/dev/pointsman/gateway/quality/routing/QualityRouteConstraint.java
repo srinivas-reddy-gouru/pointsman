@@ -30,12 +30,15 @@ import java.util.UUID;
  * @param orgId          the organization this request was served for, when it has one
  * @param rubricId       the profile's rubric (what an audit of this response is judged against)
  * @param rubricVersion  the rubric's version
+ * @param profileReason  how the profile was chosen: {@code default}, {@code hint}, {@code jev:<task>} or the closed
+ *                       reason the default applied instead ({@code jev_unavailable}, {@code jev_<jev reason>},
+ *                       {@code classifier_version_mismatch}, {@code jev_no_profile})
  */
 public record QualityRouteConstraint(String decisionId, String group, String profileId, String profileDigest,
                                      String pipelineDigest, Long policyVersion, Set<String> qualified,
                                      java.util.Map<String, String> modelVersions, List<String> baselineChain,
                                      String baselineReason, String refusal, double epsilon, UUID orgId,
-                                     String rubricId, String rubricVersion)
+                                     String rubricId, String rubricVersion, String profileReason)
         implements RouteConstraint {
 
     public static final String LABEL = "quality-guarded";
@@ -60,6 +63,41 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
             return "baseline";
         }
         return "outside";
+    }
+
+    /**
+     * Deterministic cost-first (epsilon 0) is 1.0. With exploration the whole policy picks an action with probability
+     * (1 - epsilon) * [action is the cost-first pick] + epsilon * P_thompson(action), and P_thompson has no closed form,
+     * so the marginal is UNKNOWN: null, never the branch probability.
+     */
+    @Override
+    public Double loggedPropensity(dev.pointsman.gateway.routing.strategy.RoutingDecision decision) {
+        return epsilon == 0.0 && refusal == null ? 1.0 : null;
+    }
+
+    @Override
+    public java.util.Map<String, Object> decisionRecord(dev.pointsman.gateway.routing.strategy.RoutingDecision decision) {
+        String provenance = decision.provenance() == null ? "" : decision.provenance();
+        String branch = provenance.equals("quality:explore") ? "explore"
+                : provenance.startsWith("quality:baseline") ? "baseline"
+                : provenance.equals("quality:qualified") ? "cost_first" : "shortcut";
+        java.util.Map<String, Object> r = new java.util.LinkedHashMap<>();
+        r.put("v", "quality-v1");
+        r.put("branch", branch);
+        r.put("epsilon", epsilon);
+        // The probability of the BRANCH, not of the action. Recorded so an evaluator can reconstruct; it is never
+        // the logged propensity.
+        // Explicit Double operands: a mixed conditional would unbox the null (baseline branch) into a double and throw.
+        Double branchProbability = branch.equals("explore") ? Double.valueOf(epsilon)
+                : branch.equals("cost_first") ? Double.valueOf(1.0 - epsilon) : null;
+        r.put("branch_probability", branchProbability);
+        r.put("propensity_kind", epsilon == 0.0 ? "deterministic" : "unknown_marginal");
+        r.put("qualified", qualified.stream().sorted().toList());
+        r.put("baseline_chain", baselineChain);
+        r.put("policy_version", policyVersion);
+        r.put("profile", profileId);
+        r.put("profile_reason", profileReason);
+        return r;
     }
 
     /** The declared version of a served model, or {@code unversioned} for a baseline without evidence. */

@@ -118,6 +118,16 @@ public class DecisionLogger implements SmartLifecycle {
         if (sampledOut()) {
             return;
         }
+        if (decision.constraint() != null) {
+            // A constrained decision (quality-guarded) states its own propensity semantics: deterministic cost-first
+            // logs 1.0; with exploration the marginal is unknown (null) and the record carries the branch, its
+            // probability and the snapshot identity, so nothing downstream mistakes a branch probability for it.
+            var record = decision.constraint().decisionRecord(decision);
+            offer(new Op.Insert(entry(decision.decisionId(), null, null, decision.strategy(),
+                    decision.provenance(), decision.candidate().id(), candidates, record == null ? null : json(record),
+                    decision.constraint().loggedPropensity(decision), null, null)));
+            return;
+        }
         double propensity = switch (decision.strategy()) {
             case "weighted-random" -> {
                 int total = candidates.stream().mapToInt(RouteCandidate::weight).sum();

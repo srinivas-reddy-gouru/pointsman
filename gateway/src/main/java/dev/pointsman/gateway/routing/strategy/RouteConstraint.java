@@ -20,4 +20,19 @@ public interface RouteConstraint {
 
     /** A short, bounded, non-tenant label for metrics and logs (e.g. {@code quality-guarded}). */
     String label();
+
+    /**
+     * The action probability the decision log may record for {@code decision}, or null when the MARGINAL probability
+     * of the whole policy choosing that action is not known. Never a branch-conditional probability posing as the
+     * marginal. Default: deterministic (1.0).
+     */
+    default Double loggedPropensity(RoutingDecision decision) {
+        return 1.0;
+    }
+
+    /** What an off-policy evaluator needs to reconstruct the choice (branch, branch probability, candidate set,
+     *  snapshot identity), or null. Logged as the decision record's context. */
+    default java.util.Map<String, Object> decisionRecord(RoutingDecision decision) {
+        return null;
+    }
 }
