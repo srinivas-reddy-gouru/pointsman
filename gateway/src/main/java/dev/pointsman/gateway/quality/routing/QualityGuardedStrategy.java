@@ -1,0 +1,268 @@
+package dev.pointsman.gateway.quality.routing;
+
+import dev.pointsman.gateway.exception.QualityPolicyUnavailableException;
+import dev.pointsman.gateway.quality.EvidenceKeys;
+import dev.pointsman.gateway.quality.policy.QualityPolicySnapshot;
+import dev.pointsman.gateway.quality.policy.RegistryDigests;
+import dev.pointsman.gateway.registry.ModelRegistry;
+import dev.pointsman.gateway.registry.RegistrySnapshot;
+import dev.pointsman.gateway.routing.strategy.ConstrainingStrategy;
+import dev.pointsman.gateway.routing.strategy.RouteCandidate;
+import dev.pointsman.gateway.routing.strategy.RoutingContext;
+import dev.pointsman.gateway.routing.strategy.RoutingDecision;
+import dev.pointsman.gateway.routing.strategy.RoutingStrategies;
+import io.micrometer.core.instrument.MeterRegistry;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Supplier;
+import java.util.random.RandomGenerator;
+
+/**
+ * {@code quality-guarded}: choose economically ONLY inside the set of models qualified for the request's task
+ * profile, and otherwise serve the operator's declared baseline - or refuse. Opt-in per group, behind
+ * {@code pointsman.quality.enabled}.
+ *
+ * <h2>Selection (all local)</h2>
+ * <ol>
+ *   <li>Read the in-memory {@link QualityPolicySnapshot}. Never loaded: refuse ({@code policy_absent}).</li>
+ *   <li>Resolve the profile: the group's default, or - only where the profile trusts caller hints - the profile a
+ *       validated {@code X-Task-Type} selects. A hint can never pick a profile that does not accept hints.</li>
+ *   <li>Qualified now = the profile's qualified models whose evidence has not expired and whose registry row still
+ *       has the digest the evidence was bound to. An expired policy, or an organization outside the profile's
+ *       scope, qualifies nothing.</li>
+ *   <li>Among the already-filtered candidates that are qualified now: the lowest declared blended price
+ *       ({@code inputPer1k + outputPer1k}), ties by candidate order; an undeclared price ranks LAST, never as zero.
+ *       With the profile's exploration share (at most 0.2, default 0), Thompson sampling over TRUSTED label counts
+ *       chooses instead - still only among qualified models.</li>
+ *   <li>No qualified candidate survived the filters: the first model of the declared baseline chain that did.
+ *       None did: refuse ({@code no_eligible_baseline}). Never the legacy random fallback.</li>
+ * </ol>
+ * Every decision carries a {@link QualityRouteConstraint}, which the router applies to affinity, family preference
+ * and every fallback hop.
+ *
+ * <p>Price is the ranking key ONLY inside the qualified set; the qualification itself never sees price or speed.
+ */
+public class QualityGuardedStrategy implements ConstrainingStrategy {
+
+    public static final String NAME = RoutingStrategies.QUALITY_GUARDED;
+    private static final int NOMINAL_TOKENS = 1000;
+
+    private final QualityPolicySnapshot snapshot;
+    private final ModelRegistry registry;
+    private final QualityLabelCounts counts;
+    private final MeterRegistry meters;
+    private final Supplier<Instant> clock;
+    private final Supplier<RandomGenerator> rng;
+
+    public QualityGuardedStrategy(QualityPolicySnapshot snapshot, ModelRegistry registry, QualityLabelCounts counts,
+                                  MeterRegistry meters, Supplier<Instant> clock, Supplier<RandomGenerator> rng) {
+        this.snapshot = snapshot;
+        this.registry = registry;
+        this.counts = counts == null ? QualityLabelCounts.NONE : counts;
+        this.meters = meters;
+        this.clock = clock;
+        this.rng = rng;
+    }
+
+    @Override
+    public String name() {
+        return NAME;
+    }
+
+    @Override
+    public QualityRouteConstraint constraintFor(RoutingContext context, List<RouteCandidate> candidates) {
+        String decisionId = UUID.randomUUID().toString();
+        String group = context.groupName();
+        UUID org = parseOrg(context.tenantId());
+        var loaded = snapshot.current().orElse(null);
+        if (loaded == null) {
+            return refused(decisionId, group, null, "policy_absent", org);
+        }
+        List<QualityPolicySnapshot.RuntimeProfile> profiles = loaded.byGroup().get(group);
+        if (profiles == null || profiles.isEmpty()) {
+            return refused(decisionId, group, loaded.version(), "no_profile", org);
+        }
+        QualityPolicySnapshot.RuntimeProfile profile = resolveProfile(profiles, context.taskType());
+        if (profile == null) {
+            return refused(decisionId, group, loaded.version(), "no_profile", org);
+        }
+        Instant now = clock.get();
+        String pipeline = EvidenceKeys.sha256("pipeline/v1", group, profile.taskSource(),
+                String.valueOf(profile.classifier()), "cache=bypass", "fallback=constrained-ladder");
+        Set<String> qualified = new HashSet<>();
+        Map<String, String> versions = new HashMap<>();
+        String baselineReason;
+        if (loaded.expired(now)) {
+            baselineReason = "policy_expired";
+        } else if (!profile.appliesTo(org)) {
+            baselineReason = "profile_out_of_scope";
+        } else if (profile.qualified().isEmpty()) {
+            baselineReason = "none_qualified";
+        } else {
+            RegistrySnapshot reg = registry.snapshot();
+            int stale = 0;
+            for (QualityPolicySnapshot.QualifiedModel q : profile.qualified().values()) {
+                // Not counted here: the router calls this once more before select(), and select() counts the
+                // outcome exactly once (baseline_evidence_stale when every qualified entry went stale).
+                RegistrySnapshot.ModelEntry entry = reg.entry(q.model());
+                if (entry == null || !q.evidenceExpiresAt().isAfter(now)
+                        || !q.registryDigest().equals(RegistryDigests.of(entry))) {
+                    stale++;
+                } else {
+                    qualified.add(q.model());
+                    versions.put(q.model(), q.modelVersion());
+                }
+            }
+            baselineReason = qualified.isEmpty() ? (stale > 0 ? "evidence_stale" : "none_qualified")
+                    : "no_qualified_eligible";
+        }
+        return new QualityRouteConstraint(decisionId, group, profile.id(), profile.profileDigest(), pipeline,
+                loaded.version(), Set.copyOf(qualified), Map.copyOf(versions), profile.baselineChain(),
+                baselineReason, null, profile.epsilon(), org);
+    }
+
+    @Override
+    public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
+        QualityRouteConstraint c = constraintFor(context, candidates);
+        if (c.refusal() != null) {
+            count("refused_" + c.refusal());
+            throw new QualityPolicyUnavailableException(c.group(), c.refusal());
+        }
+        List<RouteCandidate> eligible = candidates.stream().filter(x -> c.qualified().contains(x.model())).toList();
+        if (!eligible.isEmpty()) {
+            if (c.epsilon() > 0 && rng.get().nextDouble() < c.epsilon()) {
+                RouteCandidate explored = explore(c, eligible);
+                if (explored != null) {
+                    count("explore");
+                    return decision(explored, c, "quality:explore");
+                }
+            }
+            count("qualified");
+            return decision(cheapest(eligible), c, "quality:qualified");
+        }
+        for (String model : c.baselineChain()) {
+            for (RouteCandidate x : candidates) {
+                if (model.equals(x.model())) {
+                    count("baseline_" + c.baselineReason());
+                    return decision(x, c, "quality:baseline:" + c.baselineReason());
+                }
+            }
+        }
+        count("refused_no_eligible_baseline");
+        throw new QualityPolicyUnavailableException(c.group(), "no_eligible_baseline");
+    }
+
+    private static RoutingDecision decision(RouteCandidate chosen, QualityRouteConstraint c, String provenance) {
+        return new RoutingDecision(chosen, c.decisionId(), NAME, null, provenance, null, c);
+    }
+
+    /** Lowest declared blended price; undeclared ranks last; ties keep candidate order. */
+    RouteCandidate cheapest(List<RouteCandidate> eligible) {
+        RegistrySnapshot reg = registry.snapshot();
+        List<RouteCandidate> ordered = new ArrayList<>(eligible);
+        Map<RouteCandidate, Integer> position = new HashMap<>();
+        for (int i = 0; i < eligible.size(); i++) {
+            position.putIfAbsent(eligible.get(i), i);
+        }
+        ordered.sort(Comparator.<RouteCandidate, BigDecimal>comparing(x -> price(reg, x),
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(position::get)
+                .thenComparing(RouteCandidate::id));
+        return ordered.get(0);
+    }
+
+    private static BigDecimal price(RegistrySnapshot reg, RouteCandidate x) {
+        RegistrySnapshot.ModelEntry e = reg.entry(x.model());
+        if (e == null || e.inputPer1k() == null || e.outputPer1k() == null) {
+            return null;
+        }
+        return reg.cost(x.model(), NOMINAL_TOKENS, NOMINAL_TOKENS);
+    }
+
+    /** Thompson over TRUSTED counts, one Beta(1+s, 1+f) draw per qualified candidate; null if any count is unknown. */
+    private RouteCandidate explore(QualityRouteConstraint c, List<RouteCandidate> eligible) {
+        RandomGenerator r = rng.get();
+        RouteCandidate best = null;
+        double bestDraw = -1;
+        for (RouteCandidate x : eligible) {
+            var k = counts.trusted(c.orgId(), c.profileId(), x.model());
+            if (k.isEmpty()) {
+                count("explore_unavailable");
+                return null;
+            }
+            double draw = beta(r, 1.0 + k.get().successes(), 1.0 + k.get().failures());
+            if (draw > bestDraw) {
+                bestDraw = draw;
+                best = x;
+            }
+        }
+        return best;
+    }
+
+    /** Beta(a, b) as X/(X+Y) with X~Gamma(a), Y~Gamma(b) (Marsaglia-Tsang, a, b >= 1 here). */
+    static double beta(RandomGenerator r, double a, double b) {
+        double x = gamma(r, a);
+        double y = gamma(r, b);
+        return x / (x + y);
+    }
+
+    private static double gamma(RandomGenerator r, double shape) {
+        double d = shape - 1.0 / 3.0;
+        double c = 1.0 / Math.sqrt(9.0 * d);
+        while (true) {
+            double z = r.nextGaussian();
+            double v = 1.0 + c * z;
+            if (v <= 0) continue;
+            v = v * v * v;
+            double u = r.nextDouble();
+            if (u < 1.0 - 0.0331 * z * z * z * z || Math.log(u) < 0.5 * z * z + d * (1.0 - v + Math.log(v))) {
+                return d * v;
+            }
+        }
+    }
+
+    private static QualityPolicySnapshot.RuntimeProfile resolveProfile(List<QualityPolicySnapshot.RuntimeProfile> profiles,
+                                                                       String hint) {
+        if (hint != null) {
+            for (QualityPolicySnapshot.RuntimeProfile p : profiles) {
+                if (p.hintsTrusted() && p.hintTaskTypes().contains(hint)) {
+                    return p;
+                }
+            }
+        }
+        for (QualityPolicySnapshot.RuntimeProfile p : profiles) {
+            if (p.defaultForGroup()) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private QualityRouteConstraint refused(String decisionId, String group, Long version, String reason, UUID org) {
+        return new QualityRouteConstraint(decisionId, group, null, null, null, version, Set.of(), Map.of(), List.of(),
+                null, reason, 0.0, org);
+    }
+
+    private static UUID parseOrg(String tenant) {
+        try {
+            return tenant == null ? null : UUID.fromString(tenant);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private void count(String outcome) {
+        if (meters != null) {
+            meters.counter("pointsman.quality.decisions", "outcome", outcome).increment();
+        }
+    }
+}

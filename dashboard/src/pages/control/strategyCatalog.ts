@@ -18,7 +18,7 @@ import type { ConfigEntry } from "@/lib/control";
  * {@code cost}). Counts are never hardcoded: the page derives "see all N rules" from this array.
  */
 
-export type StrategyKind = "fixed" | "chance" | "measured" | "learning" | "external";
+export type StrategyKind = "fixed" | "chance" | "measured" | "learning" | "external" | "guarded";
 
 /** One routing strategy, in the words an operator needs rather than the algorithm's name. */
 export interface StrategyDoc {
@@ -37,6 +37,8 @@ export const STRATEGY_KIND_COPY: Record<StrategyKind, string> = {
   learning: "Remembers how past answers turned out and picks accordingly.",
   external: "Asks a separate classifier what kind of work the request is, then applies a ranking you wrote. "
     + "It can only choose among models the shortlist already allows; when it cannot say, the first model takes it.",
+  guarded: "Only serves models that passed a quality evaluation you ran for this kind of task, cheapest first. "
+    + "Without that evidence it serves the baseline you named, and says so on every response.",
 };
 
 export const STRATEGY_CATALOG: StrategyDoc[] = [
@@ -76,6 +78,12 @@ export const STRATEGY_CATALOG: StrategyDoc[] = [
       + "If it cannot say, or the request declares tools, the first model takes it.",
     useWhen: "You already know which of your models is best for each kind of work and want that applied per request. "
       + "Switched off by default; turning it on exports accepted conversation text to the classifier for the tenants you list." },
+  { name: "quality-guarded", kind: "guarded",
+    summary: "Picks the cheapest model that is QUALIFIED for this task - one that passed an evaluation you registered, with "
+      + "evidence that has not expired - and otherwise the baseline model you declared. Fallbacks, conversation stickiness "
+      + "and the response cache cannot step outside that set.",
+    useWhen: "You want a cheaper model only where you have evidence it is good enough for the task. Experimental and "
+      + "switched off by default; it needs a published quality policy, and with none it refuses rather than guess." },
 ];
 
 export const STRATEGY_NAMES: readonly string[] = STRATEGY_CATALOG.map((s) => s.name);

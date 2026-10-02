@@ -273,5 +273,17 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         public String conversationKey() {
             return conversationKey;
         }
+
+        /** The decision's destination boundary (quality-guarded routing), recorded at decision time so the
+         *  controller can classify and disclose the SERVED attempt against it. Null for every other strategy. */
+        private volatile dev.pointsman.gateway.routing.strategy.RouteConstraint routeConstraint;
+
+        public void routeConstraint(dev.pointsman.gateway.routing.strategy.RouteConstraint constraint) {
+            this.routeConstraint = constraint;
+        }
+
+        public dev.pointsman.gateway.routing.strategy.RouteConstraint routeConstraint() {
+            return routeConstraint;
+        }
     }
 }

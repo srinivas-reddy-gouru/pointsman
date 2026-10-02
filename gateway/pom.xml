@@ -266,6 +266,15 @@
             <artifactId>commons-pool2</artifactId>
         </dependency>
 
+        <!-- commons-math3 - exact Clopper-Pearson bounds for quality qualification (quality-guarded routing S3).
+             Pinned; cross-checked against an independently generated SciPy fixture (ExactBinomialFixtureTest).
+             A pinned, tested implementation instead of handwritten interval arithmetic. -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-math3</artifactId>
+            <version>3.6.1</version>
+        </dependency>
+
         <!-- Postgres JDBC driver -->
         <dependency>
             <groupId>org.postgresql</groupId>

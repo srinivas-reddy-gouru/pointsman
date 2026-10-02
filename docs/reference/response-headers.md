@@ -115,6 +115,13 @@ would have expired at.
 - `X-Provider-Model` - the name the provider itself reported. Present on a synchronous
   provider-served response; never set on a live stream (the concrete model arrives in the first
   chunk, after the headers), and absent on a cache hit.
+- `X-Quality-Route` - only on a `quality-guarded` group (experimental, off by default): whether the
+  SERVED model was `qualified` or the declared `baseline` (with its closed `reason`), the profile and
+  the policy version. `outside` would mean a routing bug and is counted as an invariant breach.
+- `X-Quality-Receipt` - with `X-Quality-Route`, when the caller's key belongs to an organization: a
+  signed, unencrypted receipt binding the organization, decision, served model, profile, policy and
+  serving conditions. Cite it in `POST /v1/quality/assessments`. See
+  [quality-guarded routing](../how-to/quality-guarded-routing.md).
 
 ## Request headers you can send
 

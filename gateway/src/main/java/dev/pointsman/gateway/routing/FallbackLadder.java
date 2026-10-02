@@ -139,6 +139,10 @@ public class FallbackLadder {
         private int attempts = 1;   // the primary counts (REQ-S9-02 budget semantics)
         private String lastErrorLabel = "";
         private boolean budgetEliminated = false;   // B-7: at least one candidate lost the budget reserve
+        /** The decision's destination boundary (quality-guarded routing); null = unconstrained, the
+         *  pre-existing ladder exactly. Checked in {@link FallbackLadder#pick} for EVERY rung. */
+        private dev.pointsman.gateway.routing.strategy.RouteConstraint constraint;
+        private int constraintRefusals = 0;
 
         private LadderState(RouteCandidate primary, ResolvedGroup group,
                             PipelineContext pipeline, RouteDirectives directives) {
@@ -217,6 +221,16 @@ public class FallbackLadder {
             return budgetEliminated;
         }
 
+        /** The boundary every hop is checked against, or null when the decision carried none. */
+        public dev.pointsman.gateway.routing.strategy.RouteConstraint constraint() {
+            return constraint;
+        }
+
+        /** How many otherwise-eligible hop candidates the constraint refused on this walk. */
+        public int constraintRefusals() {
+            return constraintRefusals;
+        }
+
         /** The cheapest eligible price across attempted models — for the 402 body. Snapshot-priced;
          *  {@code null} if nothing was priced. */
         public String primaryModel() {
@@ -228,6 +242,15 @@ public class FallbackLadder {
                              PipelineContext pipeline, RouteDirectives directives) {
         return new LadderState(primary, group,
                 pipeline, directives == null ? RouteDirectives.DEFAULTS : directives);
+    }
+
+    /** {@link #start} with the decision's destination boundary; a null constraint is the plain start. */
+    public LadderState start(RouteCandidate primary, ResolvedGroup group, PipelineContext pipeline,
+                             RouteDirectives directives,
+                             dev.pointsman.gateway.routing.strategy.RouteConstraint constraint) {
+        LadderState state = start(primary, group, pipeline, directives);
+        state.constraint = constraint;
+        return state;
     }
 
     // ── the walk ───────────────────────────────────────────────────────────────
@@ -279,6 +302,14 @@ public class FallbackLadder {
         return Optional.empty();
     }
 
+    private static boolean permitted(LadderState state, RouteCandidate candidate) {
+        if (state.constraint == null || state.constraint.permits(candidate)) {
+            return true;
+        }
+        state.constraintRefusals++;
+        return false;
+    }
+
     private Optional<RouteCandidate> pick(LadderState state, List<RouteCandidate> candidates, int rung) {
         // RULED exception to REQ-S9-09's within-rung preference ordering: the EXPLICIT rung is
         // an operator-DECLARED chain (A → B → C means try in THAT order). Preference is a
@@ -287,6 +318,11 @@ public class FallbackLadder {
                 rung == EXPLICIT ? (a, b) -> 0 : preferenceOrder(state);
         return candidates.stream()
                 .filter(c -> !state.attemptedDeployments.contains(c.id()))
+                // THE quality boundary for fallback (quality-guarded routing): every rung - same model,
+                // explicit chain, family, tier, neighbouring groups, larger window - funnels through this
+                // one method, so a hop outside the decision's constraint is impossible rather than merely
+                // unlikely. Null constraint: the filter passes everything, as before.
+                .filter(c -> permitted(state, c))
                 .filter(this::healthy)
                 .sorted(order)
                 .findFirst()

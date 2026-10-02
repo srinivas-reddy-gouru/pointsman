@@ -104,6 +104,14 @@ public class ChatCompletionsController {
     /** Diagnostic only (follow-up 2): stage timing of journal-admission refusals. Optional, so slices boot without it. */
     private dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics;
 
+    /** Quality-guarded routing's cache decision and serve disclosure; inert unless pointsman.quality.enabled. */
+    private dev.pointsman.gateway.quality.routing.QualityServeDisclosure qualityServe;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setQualityServe(dev.pointsman.gateway.quality.routing.QualityServeDisclosure qualityServe) {
+        this.qualityServe = qualityServe;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setRefusalDiagnostics(dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics) {
         this.refusalDiagnostics = refusalDiagnostics;
@@ -486,7 +494,10 @@ public class ChatCompletionsController {
             // (→ OpenAI-shaped 400) or return a redacted request to proceed with. The credential's
             // scope path rides along - resolution walks it when present, by string when null.
             final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, scopePath, gOverride, gOutcome);
-            CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
+            // A quality-guarded group is served with the cache BYPASSED: a cached answer carries no policy or
+            // evidence provenance, so replaying it would serve an answer the policy never vetted.
+            CacheService.CacheControl cc = qualityServe != null && qualityServe.governs(req.model())
+                    ? CacheService.CacheControl.NO_STORE : CacheService.CacheControl.parse(cacheControlHeader);
 
             // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
             // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
@@ -964,6 +975,9 @@ public class ChatCompletionsController {
                 meters.counter("pointsman.fallback.pre_attempt", "from", pinned, "to", servedModel)
                         .increment();
             }
+        }
+        if (qualityServe != null) {
+            qualityServe.disclose(resp, routing, servedModel, bundle, snapshot);
         }
         // REQ-S10-06: span-level fallback trail (deliberately NO new ledger columns this slice).
         if (ladder != null) {

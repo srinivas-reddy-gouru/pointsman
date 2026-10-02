@@ -77,6 +77,10 @@ class AuthzSeamRuleTest {
             Map.entry("FeedbackController.feedback",
                     "the /v1 data plane: reward ingestion correlated by decision_id, API-key trust "
                             + "domain, charter-excluded with the rest of /v1"),
+            Map.entry("QualityAssessmentController.submit",
+                    "the /v1 data plane: quality evidence correlated by a signed quality receipt, API-key trust "
+                            + "domain like /v1/feedback; the trusted-source check is in QualityEvidenceService "
+                            + "(registered validator per organization and rubric)"),
             Map.entry("DiagnosticsController.threadInfo",
                     "/internal: gated at the FILTER CHAIN (SecurityConfig: /internal/** requires "
                             + "role ADMIN) - chain-level, deliberately outside the seam until the "

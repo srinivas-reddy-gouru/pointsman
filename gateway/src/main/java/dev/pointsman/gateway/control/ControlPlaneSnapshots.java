@@ -50,12 +50,23 @@ public class ControlPlaneSnapshots {
         this.tenantGuardrails = tenantGuardrails;
     }
 
-    /** Reload all four and remember the control-plane version this instance now reflects. */
+    /** Quality-guarded routing's policy snapshot: present only when {@code pointsman.quality.enabled}. It rides the
+     *  same version and channel, so a promotion or rollback reaches every instance, not only the one that wrote it. */
+    private volatile dev.pointsman.gateway.quality.policy.QualityPolicySnapshot qualityPolicy;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setQualityPolicy(dev.pointsman.gateway.quality.policy.QualityPolicySnapshot qualityPolicy) {
+        this.qualityPolicy = qualityPolicy;
+    }
+
+    /** Reload all four (and the quality policy when present) and remember the version this instance now reflects. */
     public void reloadAll(long controlVersion) {
         reload("limit_rules", rules == null ? null : rules::reload);
         reload("policy_value", policies == null ? null : policies::reload);
         reload("guardrail_settings", guardrails == null ? null : guardrails::reload);
         reload("guardrail_tenant_settings", tenantGuardrails == null ? null : tenantGuardrails::reload);
+        var quality = qualityPolicy;
+        reload("quality_policy", quality == null ? null : quality::refresh);
         version.set(controlVersion);
     }
 

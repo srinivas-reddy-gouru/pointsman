@@ -72,6 +72,9 @@ public final class ErrorCodes {
     public static final String ALL_ALLOWED_MODELS_UNAVAILABLE = "all_allowed_models_unavailable";
     public static final String MODEL_UNAVAILABLE            = "model_unavailable";
     public static final String UPSTREAM_REJECTED            = "upstream_rejected";
+    /** 503: a quality-guarded group has no policy, no profile, or no qualified or declared-baseline candidate
+     *  that survived the existing filters. Never replaced by an unqualified pick (quality-guarded routing). */
+    public static final String QUALITY_POLICY_UNAVAILABLE   = "quality_policy_unavailable";
 
     private ErrorCodes() { }
 }

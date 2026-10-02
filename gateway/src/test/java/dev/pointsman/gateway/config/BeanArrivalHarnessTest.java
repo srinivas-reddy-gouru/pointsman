@@ -112,7 +112,8 @@ class BeanArrivalHarnessTest {
             "pointsman.redis.enabled=true", "needs a live Redis: BootWithoutRedisTest boots the flag against an unreachable one; the Testcontainers tier proves the store",
             "pointsman.cache.vector-backend=redis", "needs RediSearch: RedisVectorIndexBootTest and the Testcontainers cache tier",
             "pointsman.cache.embedder=minilm", "downloads a 90MB model: gated -Dpointsman.test.minilm=true (MiniLmTextEmbedderTest)",
-            "pointsman.cache.embedder=hosted", "needs an embeddings endpoint and a declared window: HostedEmbedderTest builds it by hand"));
+            "pointsman.cache.embedder=hosted", "needs an embeddings endpoint and a declared window: HostedEmbedderTest builds it by hand",
+            "pointsman.quality.enabled=true", "proven by QualityEndToEndTest (a context with the flag on wires the strategy, snapshot and policy service and serves through them); off, a quality group refuses startup (QualityStrategyRegistrationTest)"));
 
     // ---- what a gate means ------------------------------------------------------------------
 

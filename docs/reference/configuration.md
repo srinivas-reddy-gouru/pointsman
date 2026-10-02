@@ -785,6 +785,76 @@ Off by default. Enabling it exports accepted conversation text - system and deve
 - `POINTSMAN_JEV_PROBABILITY_TOLERANCE` - defaults to `0.000001`.
 - `POINTSMAN_JEV_ALLOWED_TENANTS` - defaults to empty.
 
+## Optional quality-guarded routing (EXPERIMENTAL)
+
+Off by default. With it off there is no quality strategy, no policy snapshot and no background job, and a routing group that names strategy quality-guarded REFUSES startup instead of degrading. Every value is bounded and a value outside its bound refuses startup by name. There is no quality threshold here on purpose: thresholds belong to an evaluation spec for one task profile. Auxiliary spend (judge, audits, alternative answers, cascade stages) is operator-funded and never charged to a tenant; enabling any paid part requires an explicit account id and explicit limits. Full setup: docs/how-to/quality-guarded-routing.md.
+
+- `POINTSMAN_QUALITY_ENABLED` - defaults to `false`.
+
+How often the active policy is re-read into memory, ms [1000, 300000]; selection never waits for it.
+
+- `POINTSMAN_QUALITY_SNAPSHOT_REFRESH_MS` - defaults to `10000`.
+
+How long a quality receipt accepts late evidence, hours [1, 2160].
+
+- `POINTSMAN_QUALITY_RECEIPT_TTL_HOURS` - defaults to `168`.
+
+Evidence submissions per API key per minute, per instance [1, 6000].
+
+- `POINTSMAN_QUALITY_SUBMISSIONS_PER_MINUTE` - defaults to `60`.
+
+Longest opaque evidence reference accepted, characters [16, 2048]; a reference, never a payload.
+
+- `POINTSMAN_QUALITY_MAX_EVIDENCE_REF_CHARS` - defaults to `256`.
+
+Largest sealed evaluation batch, rows [1, 200000]; largest policy document, bytes [1024, 1048576].
+
+- `POINTSMAN_QUALITY_MAX_BATCH_ROWS` - defaults to `20000`.
+- `POINTSMAN_QUALITY_MAX_POLICY_BYTES` - defaults to `262144`.
+
+Audit lane: fixed inclusion probability decided before the outcome [0, 1]; bounded queue [1, 10000], workers [1, 8], retries [0, 3]; finished jobs kept [1, 365] days. A full queue DROPS and counts.
+
+- `POINTSMAN_QUALITY_AUDIT_ENABLED` - defaults to `false`.
+- `POINTSMAN_QUALITY_AUDIT_SAMPLE_RATE` - defaults to `0.0`.
+- `POINTSMAN_QUALITY_AUDIT_QUEUE_SIZE` - defaults to `256`.
+- `POINTSMAN_QUALITY_AUDIT_WORKERS` - defaults to `1`.
+- `POINTSMAN_QUALITY_AUDIT_RETRY_ATTEMPTS` - defaults to `1`.
+- `POINTSMAN_QUALITY_AUDIT_RETENTION_DAYS` - defaults to `30`.
+
+The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, conditional reservations). Micro-USD: 1000000 = 1 USD. Unsettled reservations become unknown exposure after the timeout and count against MAX_UNKNOWN_MICROS until reconciled; nothing is refunded automatically.
+
+- `POINTSMAN_QUALITY_AUX_ENABLED` - defaults to `false`.
+- `POINTSMAN_QUALITY_AUX_ACCOUNT_ID` - defaults to empty.
+- `POINTSMAN_QUALITY_AUX_MAX_CALLS` - defaults to `0`.
+- `POINTSMAN_QUALITY_AUX_MAX_SPEND_MICROS` - defaults to `0`.
+- `POINTSMAN_QUALITY_AUX_MAX_UNKNOWN_MICROS` - defaults to `0`.
+- `POINTSMAN_QUALITY_AUX_MAX_CONCURRENT` - defaults to `0`.
+- `POINTSMAN_QUALITY_AUX_RESERVATION_MICROS` - defaults to `0`.
+- `POINTSMAN_QUALITY_AUX_RESERVATION_TIMEOUT_MS` - defaults to `60000`.
+
+Optional model judge: no default provider or model; a proxy until calibrated, never a certification. PAYLOAD_CONSENT off means no content leaves the request path and the judge abstains.
+
+- `POINTSMAN_QUALITY_JUDGE_ENABLED` - defaults to `false`.
+- `POINTSMAN_QUALITY_JUDGE_PROVIDER` - defaults to empty.
+- `POINTSMAN_QUALITY_JUDGE_MODEL` - defaults to empty.
+- `POINTSMAN_QUALITY_JUDGE_TIMEOUT_MS` - defaults to `30000`.
+- `POINTSMAN_QUALITY_JUDGE_MAX_EVIDENCE_CHARS` - defaults to `8192`.
+- `POINTSMAN_QUALITY_JUDGE_MAX_CONCURRENT` - defaults to `1`.
+- `POINTSMAN_QUALITY_JUDGE_PAYLOAD_CONSENT` - defaults to `false`.
+
+Decision-only observation records what quality-guarded WOULD choose for groups on other strategies, changing nothing served. Alternative answers are a separate, paid permission: rate [0, 0.1], per instance per minute [0, 600].
+
+- `POINTSMAN_QUALITY_OBSERVATION_DECISION_ONLY` - defaults to `false`.
+- `POINTSMAN_QUALITY_OBSERVATION_ALTERNATIVE_ANSWERS` - defaults to `false`.
+- `POINTSMAN_QUALITY_OBSERVATION_ALTERNATIVE_RATE` - defaults to `0.0`.
+- `POINTSMAN_QUALITY_OBSERVATION_MAX_ALTERNATIVES_PER_MINUTE` - defaults to `0`.
+
+Bounded cascade: non-streaming, no tools, at most ONE escalation, a per-stage spend ceiling.
+
+- `POINTSMAN_QUALITY_CASCADE_ENABLED` - defaults to `false`.
+- `POINTSMAN_QUALITY_CASCADE_MAX_ESCALATIONS` - defaults to `1`.
+- `POINTSMAN_QUALITY_CASCADE_MAX_STAGE_MICROS` - defaults to `0`.
+
 
 ---
 

@@ -1,0 +1,23 @@
+package dev.pointsman.gateway.routing.strategy;
+
+/**
+ * A destination boundary a strategy attaches to its {@link RoutingDecision} and the router enforces on EVERY
+ * later choice for the same request: family preference, session affinity and each fallback-ladder hop.
+ *
+ * <p>Introduced for {@code quality-guarded} routing, whose promise is that no answer is served by a model outside
+ * the qualified set (or the declared baseline chain) - a promise a strategy alone cannot keep, because the
+ * ladder can leave the group (rungs 2, 3, 6 search the registry; 4 and 5 move to neighbouring groups) and
+ * affinity decides before the strategy runs. Every pre-existing strategy returns no constraint, and a null
+ * constraint leaves the router's behaviour exactly as it was.
+ *
+ * <p>Implementations must be immutable and cheap: {@link #permits} runs per ladder candidate on the request
+ * path and must not touch the network, the database or a learner.
+ */
+public interface RouteConstraint {
+
+    /** Whether the router may serve this request from {@code candidate}. */
+    boolean permits(RouteCandidate candidate);
+
+    /** A short, bounded, non-tenant label for metrics and logs (e.g. {@code quality-guarded}). */
+    String label();
+}

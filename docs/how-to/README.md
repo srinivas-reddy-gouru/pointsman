@@ -27,6 +27,10 @@ a new live-provider run.
   what it exports and to whom, the operator-paid bounds, the ranking it applies inside the
   shortlist, the fallback on every abstention, and the offline evaluation to run before
   trusting it.
+- [Route only to models with quality evidence](quality-guarded-routing.md) - the experimental
+  quality-guarded strategy: register validators, freeze an evaluation, adjudicate one sealed batch,
+  preview and promote a policy, read what served each request, roll back without reviving expired
+  evidence.
 - [Write and enforce a guardrail](write-and-enforce-a-guardrail.md) - dry-run against sample
   text, watch in monitor mode, then enforce; including the misconfigurations made writing it.
 - [Tune the semantic cache](tune-the-semantic-cache.md) - the similarity threshold, the evidence

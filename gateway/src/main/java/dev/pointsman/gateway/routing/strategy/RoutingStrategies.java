@@ -36,6 +36,22 @@ public final class RoutingStrategies {
 
     private RoutingStrategies() { }
 
+    /** The opt-in quality-guarded strategy (feature flag {@code pointsman.quality.enabled}). */
+    public static final String QUALITY_GUARDED = "quality-guarded";
+
+    /**
+     * Known names that must NEVER degrade to the default when their bean is absent. {@code bandit}, {@code lints}
+     * and {@code jev} degrade with a WARN, because they promise nothing a weighted-random pick breaks. A group that
+     * names {@code quality-guarded} was promised a quality boundary; serving it with weighted-random would cross
+     * that boundary silently, so the registry refuses to start instead (quality-guarded routing, ADR decision 1).
+     */
+    private static final Set<String> NON_DEGRADABLE = Set.of(QUALITY_GUARDED);
+
+    /** Whether an absent bean for this (known) name must refuse rather than degrade. */
+    public static boolean mustNotDegrade(String name) {
+        return name != null && NON_DEGRADABLE.contains(canonical(name));
+    }
+
     /**
      * The names the yaml advertises that differ from the bean names. Aliases rather than renames:
      * the bean names appear in logs, decision rows and this project's own docs, and renaming a bean
@@ -63,7 +79,8 @@ public final class RoutingStrategies {
             RateLimitAwareStrategy.NAME,
             "bandit",
             "lints",
-            "jev");
+            "jev",
+            QUALITY_GUARDED);
 
     /** The canonical names alone - what a bean is called, what the dashboard catalog must list
      *  (pinned by {@code StrategyCatalogContractTest}) and what the admin availability projection

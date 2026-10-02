@@ -26,7 +26,23 @@ public record RoutingDecision(RouteCandidate candidate, String decisionId, Strin
                               String samplingKey, String provenance,
                               /** The context a learning strategy decided with (F03); null for
                                *  the static strategies, which have none. */
-                              DecisionContext context) {
+                              DecisionContext context,
+                              /** The destination boundary every later choice for this request must
+                               *  respect (affinity, family preference, ladder hops). Null for every
+                               *  strategy except {@code quality-guarded}: null = unconstrained, the
+                               *  router's pre-existing behaviour exactly. */
+                              RouteConstraint constraint) {
+
+    /** Pre-constraint shape (every strategy but quality-guarded). */
+    public RoutingDecision(RouteCandidate candidate, String decisionId, String strategy,
+                           String samplingKey, String provenance, DecisionContext context) {
+        this(candidate, decisionId, strategy, samplingKey, provenance, context, null);
+    }
+
+    /** The same decision with a constraint attached (or replaced). */
+    public RoutingDecision withConstraint(RouteConstraint constraint) {
+        return new RoutingDecision(candidate, decisionId, strategy, samplingKey, provenance, context, constraint);
+    }
 
     /** Pre-F03 learning shape: no decision context. */
     public RoutingDecision(RouteCandidate candidate, String decisionId, String strategy,

@@ -42,6 +42,7 @@ The examples use `curl` and `jq`; `jq` constructs JSON safely from shell variabl
 | `GET /v1/models` | The caller's available models, usable groups and allowed aliases. |
 | `GET /v1/models/{id}` | One available entry, or 404 if it is unknown or unavailable to the caller. |
 | `POST /v1/feedback` | Accept feedback about an eligible outcome-learning decision. |
+| `POST /v1/quality/assessments` | Record typed quality evidence about a quality-guarded response, citing its `X-Quality-Receipt` (experimental; [how-to](../how-to/quality-guarded-routing.md#4-submit-evidence)). Returns what was stored (`201` created, `200` duplicate, `409` conflicting revision); never claims a routing effect. |
 
 Responses, embeddings, audio, batch and rerank APIs are not implemented. Tool
 pass-through does not execute a tool or authorize the tool's eventual actions.

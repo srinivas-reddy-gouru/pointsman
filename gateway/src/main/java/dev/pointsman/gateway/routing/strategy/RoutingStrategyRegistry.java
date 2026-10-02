@@ -73,6 +73,18 @@ public class RoutingStrategyRegistry {
                 + "not a strategy at all.)");
     }
 
+    /** A known name whose bean is absent normally degrades; a name that promised a boundary refuses instead. */
+    private void refuseSilentDegradation(String where, String name) {
+        if (name == null || name.isBlank() || byName.containsKey(RoutingStrategies.canonical(name))
+                || !RoutingStrategies.mustNotDegrade(name)) {
+            return;
+        }
+        throw new IllegalStateException("Routing strategy '" + name + "' is configured for " + where
+                + " but is not enabled (set pointsman.quality.enabled=true and publish a quality policy). It is "
+                + "never replaced by the default strategy: a group promised a quality boundary must not be served "
+                + "by weighted-random.");
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public RoutingStrategyRegistry(List<RoutingStrategy> strategies,
                                    @Value("${pointsman.routing.default-strategy:weighted-random}") String defaultName,
@@ -88,6 +100,12 @@ public class RoutingStrategyRegistry {
             routing.groups().forEach((groupName, group) ->
                     refuseUnknown("group '" + groupName + "'",
                             group == null ? null : group.strategy()));
+        }
+
+        refuseSilentDegradation("default-strategy", defaultName);
+        if (routing != null && routing.groups() != null) {
+            routing.groups().forEach((groupName, group) ->
+                    refuseSilentDegradation("group '" + groupName + "'", group == null ? null : group.strategy()));
         }
 
         RoutingStrategy resolved = byName.get(RoutingStrategies.canonical(defaultName));
@@ -139,6 +157,11 @@ public class RoutingStrategyRegistry {
             return defaultStrategy;
         }
         RoutingStrategy strategy = byName.get(RoutingStrategies.canonical(name));
+        if (strategy == null && RoutingStrategies.mustNotDegrade(name)) {
+            // Unreachable for configured groups (construction refused them); reachable only for a name supplied
+            // some other way. Refuse rather than degrade, for the same reason.
+            throw new IllegalStateException("Routing strategy '" + name + "' is not enabled and never degrades");
+        }
         if (strategy == null) {
             // Reachable only for a KNOWN name whose bean is absent (a feature flag is off) -
             // construction refused anything else. Unchanged behaviour for the bandit-off case.

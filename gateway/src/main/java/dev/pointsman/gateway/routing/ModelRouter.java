@@ -445,7 +445,7 @@ public class ModelRouter {
                         ? group : new ResolvedGroup(group.name(), routed.candidates(),
                                 group.strategyName(), group.downgradeTo(), group.description(),
                                 group.learnedWeights(), group.sessionAffinity()),
-                        pipeline, dirs);
+                        pipeline, dirs, decision.constraint());
         outcome.ladder(ladder);
         RouteCandidate candidate = decision.candidate();
         boolean isTarget = isTargetOutcome(pipeline);
@@ -807,7 +807,7 @@ public class ModelRouter {
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
         FallbackLadder.LadderState ladder =
-                fallbackLadder.start(decision.candidate(), group, pipeline, dirs);
+                fallbackLadder.start(decision.candidate(), group, pipeline, dirs, decision.constraint());
         outcome.ladder(ladder);
         log.debug("[group '{}'] stream via {} (decisionId={})",
                 request.model(), decision.candidate().id(), decision.decisionId());
@@ -1087,6 +1087,12 @@ public class ModelRouter {
             try {
                 return route(request, group, outcome, pipeline, directives, budgetGate);
             } catch (ModelCapabilityException capabilityGap) {
+                if (dev.pointsman.gateway.routing.strategy.RoutingStrategies.QUALITY_GUARDED.equals(
+                        dev.pointsman.gateway.routing.strategy.RoutingStrategies.canonical(group.strategyName()))) {
+                    // A quality-guarded group never escalates to a neighbouring group: that group's strategy holds
+                    // no quality boundary. The capability gap is the honest answer.
+                    throw capabilityGap;
+                }
                 ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
                 if (up == null || !visited.add(up.name())) {
                     throw capabilityGap;
@@ -1169,6 +1175,7 @@ public class ModelRouter {
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
+            outcome.routeConstraint(decision.constraint());
             logDecision(decision, candidates);
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.strategy", decision.strategy());
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.arm", decision.candidate().id());
@@ -1210,7 +1217,8 @@ public class ModelRouter {
             return decision;
         }
         return new RoutingDecision(decision.candidate(), decision.decisionId(),
-                decision.strategy(), decision.samplingKey(), advised.provenance(), decision.context());
+                decision.strategy(), decision.samplingKey(), advised.provenance(), decision.context(),
+                decision.constraint());
     }
 
     /** R2: log non-bandit decisions (the bandit logs its own, with its exact posterior snapshot). */
@@ -1341,13 +1349,33 @@ public class ModelRouter {
      */
     private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group,
                                    List<RouteCandidate> candidates, RoutingOutcome.Capture outcome) {
+        // Looked up early only when it resolves WITHOUT side effects (a registered name, or the default): a
+        // flag-gated name whose bean is absent keeps its WARN on the strategy path below, exactly as before.
+        String configuredName = group.strategyName();
+        dev.pointsman.gateway.routing.strategy.RoutingStrategy early =
+                configuredName == null || configuredName.isBlank() ? strategyRegistry.getDefault()
+                        : strategyRegistry.registeredNames().contains(
+                                dev.pointsman.gateway.routing.strategy.RoutingStrategies.canonical(configuredName))
+                                ? strategyRegistry.get(configuredName) : null;
+        // A constraining strategy (quality-guarded) fixes the request's destination boundary FIRST, so the two
+        // shortcuts below - family preference and session affinity, which decide before any strategy runs - can
+        // only keep a candidate the boundary permits, and every decision they make carries it to the ladder.
+        // Any other strategy: no constraint, and `permitted` is `candidates` itself, byte for byte.
+        dev.pointsman.gateway.routing.strategy.RouteConstraint constraint = null;
+        List<RouteCandidate> permitted = candidates;
+        if (early instanceof dev.pointsman.gateway.routing.strategy.ConstrainingStrategy constraining) {
+            constraint = constraining.constraintFor(RoutingContext.of(request.model(), currentTenant(),
+                    request.messages(), MDC.get(TASK_TYPE), group.name()), candidates);
+            dev.pointsman.gateway.routing.strategy.RouteConstraint boundary = constraint;
+            permitted = candidates.stream().filter(boundary::permits).toList();
+        }
         String preferred = MDC.get(PREFERRED_PROVIDER);
         if (preferred != null && !preferred.isBlank()) {
-            RouteCandidate match = candidates.stream()
+            RouteCandidate match = permitted.stream()
                     .filter(c -> preferred.equals(c.providerName()))
                     .findFirst().orElse(null);
             if (match != null) {
-                return RoutingDecision.of(match, "family-preference");
+                return RoutingDecision.of(match, "family-preference").withConstraint(constraint);
             }
         }
         // Session affinity, the WRAPPER: it does not choose between candidates, it decides whether
@@ -1366,7 +1394,7 @@ public class ModelRouter {
             }
             String pinned = sessionAffinity.pinnedProvider(key);
             if (pinned != null) {
-                RouteCandidate kept = candidates.stream()
+                RouteCandidate kept = permitted.stream()
                         .filter(c -> pinned.equals(c.providerName()))
                         .findFirst().orElse(null);
                 if (kept != null) {
@@ -1375,12 +1403,17 @@ public class ModelRouter {
                     // strategy did not make must not masquerade as one it did. The label keeps it
                     // out of the learning branch in logDecision, out of RoutingOutcome's
                     // reward-correlatable set, and on the deterministic 1.0 propensity branch.
-                    return RoutingDecision.of(kept, AFFINITY_STRATEGY);
+                    return RoutingDecision.of(kept, AFFINITY_STRATEGY).withConstraint(constraint);
+                }
+                if (constraint != null && candidates.stream().anyMatch(c -> pinned.equals(c.providerName()))) {
+                    // The pinned provider is eligible and healthy but outside the boundary (a revoked or never
+                    // qualified model): affinity yields, visibly, rather than carrying traffic across it.
+                    meters.counter("pointsman.quality.affinity_refused").increment();
                 }
                 meters.counter("pointsman.affinity.yielded", "group", group.name()).increment();
             }
         }
-        var strategy = strategyRegistry.get(group.strategyName());
+        var strategy = early != null ? early : strategyRegistry.get(group.strategyName());
         // Classification eligibility is decided HERE, where the whole request is visible, and
         // handed to the strategy as a settled memo rather than as a null in place of the messages.
         // The task-v1 question carries no tool definitions, so a request that declares tools would
@@ -1394,8 +1427,12 @@ public class ModelRouter {
                 jevMemo.resolveSkip(dev.pointsman.gateway.routing.jev.JevReason.TOOLS_DECLARED);
             }
         }
-        return strategy.select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
-                        MDC.get(TASK_TYPE), group.name(), jevMemo), candidates);
+        RoutingDecision chosen = strategy.select(RoutingContext.of(request.model(), currentTenant(),
+                request.messages(), MDC.get(TASK_TYPE), group.name(), jevMemo), candidates);
+        if (constraint != null && chosen.constraint() == null) {
+            chosen = chosen.withConstraint(constraint);
+        }
+        return chosen;
     }
 
     /** The label a pinned decision carries. Not a registered strategy and deliberately not in the

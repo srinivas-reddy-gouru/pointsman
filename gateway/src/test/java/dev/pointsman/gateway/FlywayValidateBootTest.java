@@ -155,7 +155,8 @@ class FlywayValidateBootTest {
                         //     of the budget fence (budget recovery design 4.1, phase 1)
                 "55",   // V55 budget_trust activation_state / activation_id / activation_started_at: the epoch
                         //     activation protocol (phase 1 correction after the 15 September soak)
-                "56"    // V56 budget_trust.activation_seq: the activation claim's fencing token
+                "56",   // V56 budget_trust.activation_seq: the activation claim's fencing token
+                "57"    // V57 quality-guarded routing: evidence, validators, epochs, policy versions (additive)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

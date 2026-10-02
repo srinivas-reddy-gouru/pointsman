@@ -93,6 +93,20 @@ better; until you have measured it on your own labeled traffic, the ranking is y
 applied consistently, and this rule never learns. Setting it up, what it exports, its bounds
 and the evaluation you owe yourself first: [the how-to](how-to/jev-routing.md).
 
+**`quality-guarded`** - EXPERIMENTAL, off by default (`pointsman.quality.enabled`): serves only models
+QUALIFIED for the request's task profile - each backed by an evaluation epoch you registered and
+adjudicated (exact intervals, absolute and baseline-relative requirements, a severe-error ceiling),
+with evidence that has not expired and a registry row that has not changed since - and among those
+the cheapest declared price. With no qualified model it serves the baseline you declared, and with
+no policy at all it refuses (`503 quality_policy_unavailable`) rather than guess. Unlike every other
+rule, its boundary also binds what composes on top: session affinity and family preference may only
+keep a permitted model, every fallback hop is checked, the group never escalates to a neighbour, and
+the response cache is bypassed. Each response says what served it (`X-Quality-Route`) and carries a
+signed `X-Quality-Receipt` that evidence must cite. A group that names it while the feature is off
+refuses to start. *Does badly:* it is only as good as the evaluation behind it - qualification
+covers the recorded task distribution and rubric, not every answer - and without evidence it
+routes no cheaper than your baseline. Setting it up: [the how-to](how-to/quality-guarded-routing.md).
+
 ## What composes on top, regardless of strategy
 
 **Session affinity** (`session-affinity: true` on a group) keeps a multi-turn conversation on

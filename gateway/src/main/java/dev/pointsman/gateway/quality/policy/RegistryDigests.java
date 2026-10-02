@@ -1,0 +1,33 @@
+package dev.pointsman.gateway.quality.policy;
+
+import dev.pointsman.gateway.quality.EvidenceKeys;
+import dev.pointsman.gateway.registry.RegistrySnapshot;
+
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * A digest of what a registry row says about the MODEL that answers: its provider, the upstream model id, family,
+ * windows and declared capabilities. Prices and lifecycle are deliberately excluded - a price change changes cost
+ * provenance, not answer quality, and must not silently void quality evidence. Any change to an included field
+ * (an alias re-pointed at another upstream model, say) changes the digest, and evidence bound to the old digest
+ * stops qualifying until it is re-evaluated.
+ */
+public final class RegistryDigests {
+
+    public static final String ABSENT = "absent";
+
+    private RegistryDigests() {
+    }
+
+    public static String of(RegistrySnapshot.ModelEntry entry) {
+        if (entry == null) {
+            return ABSENT;
+        }
+        Map<String, Object> caps = entry.capabilities() == null ? Map.of() : new TreeMap<>(entry.capabilities());
+        return EvidenceKeys.sha256("registry-digest/v1", String.valueOf(entry.provider()),
+                String.valueOf(entry.modelId()), String.valueOf(entry.family()),
+                String.valueOf(entry.contextWindow()), String.valueOf(entry.maxOutput()),
+                String.valueOf(entry.maxInput()), String.valueOf(caps));
+    }
+}
