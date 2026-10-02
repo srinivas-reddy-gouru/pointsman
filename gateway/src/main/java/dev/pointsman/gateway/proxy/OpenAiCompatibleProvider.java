@@ -143,6 +143,14 @@ public class OpenAiCompatibleProvider implements LlmProvider {
                     : entry.providerCredentials().stream()
                             .filter(c -> c.id() != null && c.id().toString().equals(selected))
                             .findFirst().orElse(null);
+            if (selected != null && member == null) {
+                // D2: a key was EXPLICITLY selected for this attempt and is no longer in the row (deleted or disabled
+                // since selection). Another key - the pool's first - must not silently stand in for it: refuse, typed
+                // as unsent, so the ladder advances and an auxiliary caller releases its reservation.
+                throw new ProviderUnavailableException(providerName, null,
+                        new dev.pointsman.gateway.routing.SingleAttemptDispatch.NotDispatchedException(
+                                "selected_credential_gone"));
+            }
             return member == null ? chatModels.ensureEntry(entry)
                                   : chatModels.ensureEntry(entry, member);
         } catch (IllegalStateException buildFailure) {

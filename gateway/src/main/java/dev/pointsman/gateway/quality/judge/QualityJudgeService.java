@@ -121,7 +121,12 @@ public class QualityJudgeService {
                 return Outcome.of(Status.SKIPPED_BUDGET, "unsupported: " + quoting.unsupported());
             }
             var quote = quoting.quote();
-            QualityAuxLedger.Result reservation = ledger.reserve(QualityAuxAttempt.Kind.JUDGE, payload.decisionId(), quote);
+            QualityAuxLedger.Result reservation;
+            try {
+                reservation = ledger.reserve(QualityAuxAttempt.Kind.JUDGE, payload.decisionId(), quote);
+            } catch (QualityAuxLedger.UncertainAdmissionException uncertain) {
+                reservation = new QualityAuxLedger.Refused("admission_uncertain");   // D1: never dispatch on it
+            }
             if (!(reservation instanceof QualityAuxLedger.Admitted admitted)) {
                 return Outcome.of(Status.SKIPPED_BUDGET, ((QualityAuxLedger.Refused) reservation).reason());
             }

@@ -268,4 +268,64 @@ class QualityAuxDispatchWireTest {
         assertThat(outcome.status()).isEqualTo(QualityJudgeService.Status.COMPLETED);
         assertThat(authorizations).containsExactly("Bearer " + System.getenv("USER"));
     }
+
+    // ── review 13, D2: no fall-through to the default key, and the probe permit survives a refusal ─────────────
+
+    void coolKeyB() {
+        pool.cooldown(target.id(), snapshot.providers().get(PROVIDER).providerCredentials().get(1));
+    }
+
+    @Test
+    void d2_theLastKeyCoolingBetweenTheChecksDispatchesNothing() {
+        coolKeyA();
+        dispatch.setProbes(this::coolKeyB, null);                 // a concurrent 429 cools the last live key, right here
+        assertThatThrownBy(() -> dispatch.complete(adapter, target, req()))
+                .isInstanceOf(SingleAttemptDispatch.NotDispatchedException.class);
+        assertThat(authorizations).as("no request at all - in particular none with the default (first) key").isEmpty();
+    }
+
+    @Test
+    void d2_aSelectedKeyRemovedBeforeTheAdapterResolvesItIsNeverReplacedByTheDefaultKey() {
+        coolKeyA();                                               // only key B is live, so B is selected
+        RegistrySnapshot.ProviderEntry row = snapshot.providers().get(PROVIDER);
+        RegistrySnapshot withoutB = new RegistrySnapshot(2L, snapshot.models(), Map.of(), Map.of(), Map.of(PROVIDER,
+                new RegistrySnapshot.ProviderEntry(row.name(), row.adapterType(), row.baseUrl(), row.quirks(),
+                        row.extraHeaders(), row.timeoutMs(), true, row.credentialRef(), true,
+                        List.of(row.providerCredentials().get(0)))));
+        dispatch.setProbes(null, () -> snapshot = withoutB);     // an operator deletes key B mid-attempt
+        assertThatThrownBy(() -> dispatch.complete(adapter, target, req())).isNotNull();
+        assertThat(authorizations).as("the default key must not stand in for the removed one").isEmpty();
+    }
+
+    @Test
+    void d2_aRefusalAfterTheProbePermitWasTakenGivesThePermitBack() {
+        CircuitBreaker b = breakers.circuitBreaker(PROVIDER);
+        b.transitionToOpenState();
+        b.transitionToHalfOpenState();                            // exactly one probe permit
+        coolKeyA();
+        RegistrySnapshot.ProviderEntry row = snapshot.providers().get(PROVIDER);
+        RegistrySnapshot original = snapshot;
+        RegistrySnapshot withoutB = new RegistrySnapshot(2L, snapshot.models(), Map.of(), Map.of(), Map.of(PROVIDER,
+                new RegistrySnapshot.ProviderEntry(row.name(), row.adapterType(), row.baseUrl(), row.quirks(),
+                        row.extraHeaders(), row.timeoutMs(), true, row.credentialRef(), true,
+                        List.of(row.providerCredentials().get(0)))));
+        dispatch.setProbes(null, () -> snapshot = withoutB);
+        assertThatThrownBy(() -> dispatch.complete(adapter, target, req())).isNotNull();   // refused, nothing sent
+        assertThat(authorizations).isEmpty();
+        snapshot = original;
+        dispatch.setProbes(null, null);
+        dispatch.complete(adapter, target, req());                // the probe permit is still there to take
+        assertThat(authorizations).containsExactly("Bearer " + System.getenv("USER"));
+        assertThat(b.getState()).isEqualTo(CircuitBreaker.State.CLOSED);   // one success recorded, not two outcomes
+    }
+
+    @Test
+    void d2_anUnpooledCodeBackedAdapterStillSendsWithItsOwnKey() {
+        RegistrySnapshot.ProviderEntry row = snapshot.providers().get(PROVIDER);
+        snapshot = new RegistrySnapshot(3L, snapshot.models(), Map.of(), Map.of(), Map.of(PROVIDER,
+                new RegistrySnapshot.ProviderEntry(row.name(), row.adapterType(), row.baseUrl(), row.quirks(),
+                        row.extraHeaders(), row.timeoutMs(), true, "env:HOME", true)));   // a pool of one, no ids
+        dispatch.complete(adapter, target, req());
+        assertThat(authorizations).hasSize(1);
+    }
 }

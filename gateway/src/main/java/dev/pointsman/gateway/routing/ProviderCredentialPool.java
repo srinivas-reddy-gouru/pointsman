@@ -143,6 +143,38 @@ public class ProviderCredentialPool {
     // -- selection --------------------------------------------------------------
 
     /**
+     * What one attempt may send with, as ONE observation (review 13, D2), so the three states that {@link #select}'s
+     * empty Optional conflates stay apart: the provider has no pool (its adapter uses its single client), a pool
+     * member was selected, or a configured pool has NO usable member right now - which must refuse, never fall
+     * through to the adapter's default key.
+     */
+    public sealed interface Selection permits Unpooled, Selected, Unavailable {
+    }
+
+    public record Unpooled() implements Selection {
+    }
+
+    public record Selected(RegistrySnapshot.ProviderCredential member) implements Selection {
+    }
+
+    public record Unavailable() implements Selection {
+    }
+
+    public Selection choose(RouteCandidate candidate, int estimatedTokens) {
+        List<RegistrySnapshot.ProviderCredential> pool = poolOf(candidate.providerName());
+        if (pool.isEmpty()) {
+            // no pool: the deployment-keyed cooldown is the only availability there is (available() reads it)
+            return available(candidate) ? new Unpooled() : new Unavailable();
+        }
+        Optional<RegistrySnapshot.ProviderCredential> member = select(candidate, estimatedTokens);
+        if (member.isEmpty()) {
+            return new Unavailable();
+        }
+        // a member with no id cannot be named to the adapter: it is the provider's single client
+        return member.get().id() == null ? new Unpooled() : new Selected(member.get());
+    }
+
+    /**
      * The member to serve this attempt with, or empty when the provider expresses no credentials
      * (nothing to select BETWEEN - the caller uses its single client) or when every member is
      * cooled (the deployment should already have been excluded, and the ladder walks on).

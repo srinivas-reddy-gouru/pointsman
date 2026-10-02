@@ -454,6 +454,14 @@ class QualityCascadeTest {
         assertThat(ledger.reserved).isEmpty();
     }
 
+    @Test
+    void d1_anAdmissionWhoseCommitIsUncertainIsNeverDispatched() {
+        ledger.uncertain = true;
+        refusedWith(() -> run(cascade("json-object"), answer("cheap", "x"), constraint("cheap")),
+                CascadeOutcome.ESCALATION_UNFUNDED);
+        assertThat(escalationCalls.get()).isZero();
+    }
+
     // ── review 07, R7: a format check is a format check ─────────────────────────────────────────────────────────
 
     @Test
@@ -561,9 +569,13 @@ class QualityCascadeTest {
         final List<Settle> settled = new ArrayList<>();
         final Map<UUID, Boolean> open = new HashMap<>();
         String refuse;
+        boolean uncertain;
 
         @Override
         public synchronized QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long bound) {
+            if (uncertain) {
+                throw new QualityAuxLedger.UncertainAdmissionException(new RuntimeException("commit failed"));
+            }
             if (refuse != null) {
                 return new QualityAuxLedger.Refused(refuse);
             }

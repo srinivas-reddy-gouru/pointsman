@@ -143,8 +143,12 @@ public class AlternativeAnswerCollector {
             record(decisionId, target.model(), "skipped_no_provider", null, null);
             return;
         }
-        QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.ALTERNATIVE, decisionId == null ? "none" : decisionId,
-                quote);
+        QualityAuxLedger.Result r;
+        try {
+            r = ledger.reserve(QualityAuxAttempt.Kind.ALTERNATIVE, decisionId == null ? "none" : decisionId, quote);
+        } catch (QualityAuxLedger.UncertainAdmissionException uncertain) {
+            r = new QualityAuxLedger.Refused("admission_uncertain");   // D1: never dispatch on an unknown admission
+        }
         if (!(r instanceof QualityAuxLedger.Admitted admitted)) {
             record(decisionId, target.model(), "refused_" + ((QualityAuxLedger.Refused) r).reason(), null, null);
             return;

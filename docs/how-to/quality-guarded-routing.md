@@ -252,10 +252,24 @@ caps spent + reserved + unknown across the fleet, so two replicas racing cannot 
 liability than the account holds.
 
 **Every send is one governed dispatch.** Judge, alternative-answer and cascade calls go through the same
-single-attempt seam: provider capacity, breaker admission (an OPEN breaker, or a HALF_OPEN breaker whose
-probe permit is taken, refuses before sending), the outbound key selected through the credential pool
-(a cooling key is never used just because it is first), the breaker outcome recorded, the outbound
-tally kept and a rate-limited key cooled. One send, never a hidden retry or failover.
+single-attempt seam: provider capacity, one observation of the credential pool (a configured pool with
+no usable key refuses - it never falls through to the adapter's default key - and a key selected for the
+attempt that disappears before the adapter uses it refuses rather than being replaced by another),
+breaker admission taken only after the key is chosen (an OPEN breaker, or a HALF_OPEN breaker whose probe
+permit is taken, refuses before sending; a refusal before sending gives the permit back), exactly one
+breaker outcome per real send, the outbound tally kept and a rate-limited key cooled. One send, never a
+hidden retry or failover.
+
+**Admission is one transaction.** The account mutation, the attempt row and its pricing identity are
+written together; a failure inside it rolls the whole admission back (refused, nothing sent). A failure
+while COMMITTING is reported as uncertain, never as a rollback: nothing is sent, and if the reservation
+did commit it expires into unknown exposure rather than vanishing.
+
+**What the bound is.** A conditional conservative ESTIMATE for the declared adapters under their
+tokenizer and framing assumptions - not an absolute invoice-spend guarantee and not a universal provider
+bound. `openai_compatible` names a wire protocol, not a tokenizer or a pricing guarantee: declaring an
+adapter bounded is the operator's claim about that provider, and a live evaluation permit must name the
+concrete providers, models and assumptions it tests.
 
 A call whose cost was not observed after it may have executed (a timeout, an interrupted response, a
 crash before settlement) keeps its WHOLE bound as UNKNOWN exposure - never refunded, never zero - and

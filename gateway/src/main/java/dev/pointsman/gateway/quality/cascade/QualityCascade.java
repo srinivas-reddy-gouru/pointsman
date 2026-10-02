@@ -211,7 +211,13 @@ public class QualityCascade {
             return refuse(group, CascadeOutcome.ESCALATION_OVER_CEILING, null);
         }
         String correlation = constraint.decisionId() == null ? "none" : constraint.decisionId();
-        QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.CASCADE, correlation, quote);
+        QualityAuxLedger.Result r;
+        try {
+            r = ledger.reserve(QualityAuxAttempt.Kind.CASCADE, correlation, quote);
+        } catch (QualityAuxLedger.UncertainAdmissionException uncertain) {
+            // D1: the admission may or may not have committed - never dispatch on an unknown admission
+            r = new QualityAuxLedger.Refused("admission_uncertain");
+        }
         if (!(r instanceof QualityAuxLedger.Admitted admitted)) {
             log.info("[quality-cascade] escalation not funded: {}", ((QualityAuxLedger.Refused) r).reason());
             return refuse(group, CascadeOutcome.ESCALATION_UNFUNDED, null);

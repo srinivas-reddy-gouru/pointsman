@@ -330,4 +330,79 @@ class QualityAuxLedgerPostgresTest {
         assertThat((java.math.BigDecimal) row.get("output_per_1k")).isEqualByComparingTo("0.0006");
         assertThat(((Number) row.get("reserved_micros")).longValue()).isEqualTo(700);
     }
+
+    // ── review 13, D1: a quoted admission is ONE transaction ──────────────────────────────────────────────────────
+
+    static dev.pointsman.gateway.quality.auxiliary.AuxBounds.Quote quote(long bound) {
+        return new dev.pointsman.gateway.quality.auxiliary.AuxBounds.Quote("gpt-4o-mini", new java.math.BigDecimal("0.00015"),
+                new java.math.BigDecimal("0.0006"), bound);
+    }
+
+    @Test
+    void d1_aFaultBeforeTheQuotedAttemptIsFullyPersistedRollsTheWholeAdmissionBack() {
+        ceiling = 900;
+        QualityAuxLedger l = replica(100, 100_000, 100_000, 10, 900);
+        l.setAdmissionProbe(() -> {
+            throw new IllegalStateException("injected: the process dies between the account mutation and the quote");
+        });
+        QualityAuxLedger.Result r;
+        try {
+            r = l.reserve(QualityAuxAttempt.Kind.CASCADE, "fault", quote(700));
+        } catch (RuntimeException thrown) {
+            r = new QualityAuxLedger.Refused("threw: " + thrown.getMessage());
+        }
+        assertThat(r).isInstanceOf(QualityAuxLedger.Refused.class);              // never Admitted, so never dispatched
+        var s = l.snapshot();
+        assertThat(s.callsUsed()).isZero();                                       // the account mutation rolled back
+        assertThat(s.reservedMicros()).isZero();
+        assertThat(s.inFlight()).isZero();
+        assertThat(jdbc().queryForObject("SELECT COUNT(*) FROM quality_aux_attempts", Integer.class)).isZero();
+    }
+
+    @Test
+    void d1_aCommittedQuotedReservationCarriesItsPricingAcrossARestart() {
+        ceiling = 900;
+        QualityAuxLedger l = replica(100, 100_000, 100_000, 10, 900);
+        UUID id = ((QualityAuxLedger.Admitted) l.reserve(QualityAuxAttempt.Kind.JUDGE, "ok", quote(600))).attemptId();
+        replica(100, 100_000, 100_000, 10, 900);                                    // a new instance over the same rows
+        var row = jdbc().queryForMap("SELECT priced_model, input_per_1k, output_per_1k, reserved_micros, state FROM "
+                + "quality_aux_attempts WHERE id = ?", id);
+        assertThat(row.get("priced_model")).isEqualTo("gpt-4o-mini");
+        assertThat(row.get("input_per_1k")).isNotNull();
+        assertThat(row.get("output_per_1k")).isNotNull();
+        assertThat(((Number) row.get("reserved_micros")).longValue()).isEqualTo(600);
+        assertThat(row.get("state")).isEqualTo("RESERVED");
+    }
+
+    @Test
+    void d1_aFailureAtCommitIsReportedAsUncertainNeverAsARollback() {
+        ceiling = 900;
+        replica(100, 100_000, 100_000, 10, 900);                                   // creates the account row
+        DriverManagerDataSource ds = new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+        // a manager whose commit TAKES EFFECT and then reports failure - the connection dropped on the way back
+        DataSourceTransactionManager committingThenFailing = new DataSourceTransactionManager(ds) {
+            @Override
+            protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status) {
+                super.doCommit(status);
+                throw new org.springframework.transaction.TransactionSystemException("connection lost after commit");
+            }
+        };
+        QualityProperties props = new Binder(new MapConfigurationPropertySource(Map.of(
+                "pointsman.quality.aux.enabled", "true", "pointsman.quality.aux.account-id", "ops-eval",
+                "pointsman.quality.aux.max-calls", "100", "pointsman.quality.aux.max-spend-micros", "100000",
+                "pointsman.quality.aux.max-unknown-micros", "100000", "pointsman.quality.aux.max-concurrent", "10",
+                "pointsman.quality.aux.max-attempt-micros", "900")))
+                .bindOrCreate("pointsman.quality", QualityProperties.class);
+        QualityAuxLedger l = new QualityAuxLedger(new JdbcTemplate(ds), new TransactionTemplate(committingThenFailing),
+                props, new SimpleMeterRegistry(), clock::get);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> l.reserve(QualityAuxAttempt.Kind.CASCADE, "u", quote(500)))
+                .isInstanceOf(QualityAuxLedger.UncertainAdmissionException.class);
+        // and it DID commit: the caller has no id, so the reservation stays until it expires to UNKNOWN exposure
+        assertThat(jdbc().queryForObject("SELECT COUNT(*) FROM quality_aux_attempts WHERE correlation = 'u'", Integer.class))
+                .isEqualTo(1);
+        clock.set(clock.get().plusSeconds(120));
+        QualityAuxLedger healthy = replica(100, 100_000, 100_000, 10, 900);        // a normal instance, same rows
+        assertThat(healthy.expireStale()).isEqualTo(1);
+        assertThat(healthy.snapshot().unknownMicros()).isEqualTo(500);
+    }
 }

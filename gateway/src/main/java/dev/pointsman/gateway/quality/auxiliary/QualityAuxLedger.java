@@ -87,18 +87,43 @@ public class QualityAuxLedger implements AuxAllowance {
         }
     }
 
-    @Override
-    public Result reserve(QualityAuxAttempt.Kind kind, String correlation, AuxBounds.Quote quote) {
-        Result r = reserve(kind, correlation, quote == null ? (Long) null : Long.valueOf(quote.boundMicros()));
-        if (r instanceof Admitted a && quote != null) {
-            jdbc.update("UPDATE quality_aux_attempts SET priced_model = ?, input_per_1k = ?, output_per_1k = ? WHERE id = ?",
-                    quote.model(), quote.inputPer1k(), quote.outputPer1k(), a.attemptId());
-        }
-        return r;
+    /** TEST SEAM (review 13, D1): runs inside admission after the account row was mutated and before the attempt is
+     *  completely persisted; a throw there is a fault injected at the worst point. No-op in production. */
+    private volatile Runnable admissionProbe = () -> { };
+
+    public void setAdmissionProbe(Runnable probe) {
+        this.admissionProbe = probe == null ? () -> { } : probe;
     }
 
+    /**
+     * The admission could not be shown to have rolled back: the failure surfaced while COMMITTING, so the reservation
+     * may or may not exist. The caller must not dispatch and cannot settle it (it has no attempt id); if it did commit,
+     * the reservation expires to UNKNOWN exposure - conservative, never a silent zero.
+     */
+    public static final class UncertainAdmissionException extends RuntimeException {
+        public UncertainAdmissionException(Throwable cause) {
+            super("auxiliary admission outcome uncertain (failure at commit)", cause);
+        }
+    }
+
+    /**
+     * The production path for every quoted attempt (review 13, D1): the account mutation, the attempt row AND its
+     * pricing identity are one INSERT inside one transaction, and Admitted is returned only after it commits. A
+     * failure inside the transaction rolls the whole admission back and is answered as a refusal
+     * ({@code admission_rolled_back}) - nothing was reserved, so nothing may be sent.
+     */
+    @Override
+    public Result reserve(QualityAuxAttempt.Kind kind, String correlation, AuxBounds.Quote quote) {
+        return admit(kind, correlation, quote == null ? null : quote.boundMicros(), quote);
+    }
+
+    /** Bound-only admission (no pricing identity): fixtures and pre-C5 callers. Same single transaction. */
     @Override
     public Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long boundMicros) {
+        return admit(kind, correlation, boundMicros, null);
+    }
+
+    private Result admit(QualityAuxAttempt.Kind kind, String correlation, Long boundMicros, AuxBounds.Quote quote) {
         if (!aux.enabled()) {
             return refused("aux_disabled");
         }
@@ -110,7 +135,10 @@ public class QualityAuxLedger implements AuxAllowance {
         }
         long r = boundMicros;
         Instant now = clock.get();
-        Result result = tx.execute(status -> {
+        java.util.concurrent.atomic.AtomicBoolean callbackDone = new java.util.concurrent.atomic.AtomicBoolean();
+        Result result;
+        try {
+            result = tx.execute(status -> {
             int updated = jdbc.update("UPDATE quality_aux_accounts SET calls_used = calls_used + 1, "
                             + "reserved_micros = reserved_micros + ?, in_flight = in_flight + 1, updated_at = ? "
                             + "WHERE account_id = ? AND calls_used < ? "
@@ -119,15 +147,29 @@ public class QualityAuxLedger implements AuxAllowance {
                     r, ts(now), aux.accountId(), aux.maxCalls(), r, aux.maxSpendMicros(), aux.maxConcurrent(),
                     aux.maxUnknownMicros());
             if (updated != 1) {
+                callbackDone.set(true);
                 return new Refused(whyRefused(r));
             }
+            admissionProbe.run();
             UUID id = UUID.randomUUID();
             jdbc.update("INSERT INTO quality_aux_attempts (id, account_id, kind, correlation, state, reserved_micros, "
-                            + "created_at, deadline_at) VALUES (?, ?, ?, ?, 'RESERVED', ?, ?, ?)",
+                            + "created_at, deadline_at, priced_model, input_per_1k, output_per_1k) "
+                            + "VALUES (?, ?, ?, ?, 'RESERVED', ?, ?, ?, ?, ?, ?)",
                     id, aux.accountId(), kind.name(), bounded(correlation), r, ts(now),
-                    ts(now.plusMillis(aux.reservationTimeoutMs())));
+                    ts(now.plusMillis(aux.reservationTimeoutMs())), quote == null ? null : quote.model(),
+                    quote == null ? null : quote.inputPer1k(), quote == null ? null : quote.outputPer1k());
+            callbackDone.set(true);
             return new Admitted(id, r);
         });
+        } catch (RuntimeException failure) {
+            if (callbackDone.get()) {
+                // the work completed and the COMMIT failed: whether it took effect is unknown
+                throw new UncertainAdmissionException(failure);
+            }
+            // thrown inside the transaction: rolled back as a whole - nothing reserved
+            meters.counter("pointsman.quality.aux.refused", "reason", "admission_rolled_back").increment();
+            return new Refused("admission_rolled_back");
+        }
         if (result instanceof Refused refusal) {
             meters.counter("pointsman.quality.aux.refused", "reason", refusal.reason()).increment();
         } else {
