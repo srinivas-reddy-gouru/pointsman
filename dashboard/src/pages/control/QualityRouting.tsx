@@ -124,7 +124,8 @@ function AccountCard({ q }: { q: Q<import("@/lib/quality").AuxStatus> }) {
       <dt>Reserved</dt><dd className="font-data">{microsToUsd(q.data.reserved_micros)}</dd>
       <dt>Unknown exposure</dt><dd className="font-data">{microsToUsd(q.data.unknown_exposure_micros)} (possibly billed, not yet reconciled)</dd>
       <dt>Ceiling</dt><dd className="font-data">{microsToUsd(q.data.max_spend_micros_including_reserved_and_unknown)}</dd>
-      <dt>Per attempt</dt><dd className="font-data">up to {microsToUsd(q.data.max_attempt_micros)} (each attempt reserves its own computed bound)</dd>
+      <dt>Per attempt</dt><dd className="font-data">up to {microsToUsd(q.data.max_attempt_micros)} (each attempt reserves its own estimated bound)</dd>
+      <dt>Supported</dt><dd>plain text chat to {(q.data.bounded_adapters ?? []).join(", ") || "no adapter"}; anything else is refused before sending. The bound is an estimate, not a hard limit: an overrun fences the account.</dd>
       <dt>Billed to</dt><dd>{q.data.billing_owner}, never a tenant</dd>
     </dl>}
   </section>;

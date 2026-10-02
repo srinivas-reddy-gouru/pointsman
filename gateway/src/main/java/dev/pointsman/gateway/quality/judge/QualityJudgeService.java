@@ -46,17 +46,14 @@ public class QualityJudgeService {
         }
     }
 
-    /** Prices a judge call from its usage; null = usage unknown (the cost stays UNKNOWN exposure). */
-    public interface CostOf {
-        BigDecimal micros(ChatCompletionResponse response);
-    }
 
     private final QualityProperties.Judge judge;
     private final AuxAllowance ledger;
     private final Function<String, Optional<LlmProvider>> providers;
     private final ExecutorService executor;
     private final Semaphore slots;
-    private final CostOf cost;
+    /** The adapters the auxiliary cost contract is declared for (C5). */
+    private final java.util.Set<String> boundedAdapters;
     private final MeterRegistry meters;
     /** The live registry, for the judge row's prices and output cap (review 07, R2: the reservation is the call's
      *  own bound). Null in a fixture = every judge call is unbounded and refused. */
@@ -66,15 +63,23 @@ public class QualityJudgeService {
         this.registry = registry;
     }
 
+    /** C4: the one governed send; unwired = refused. */
+    private volatile dev.pointsman.gateway.quality.auxiliary.AuxDispatch dispatch =
+            dev.pointsman.gateway.quality.auxiliary.AuxDispatch.UNWIRED;
+
+    public void setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch dispatch) {
+        this.dispatch = dispatch == null ? dev.pointsman.gateway.quality.auxiliary.AuxDispatch.UNWIRED : dispatch;
+    }
+
     public QualityJudgeService(QualityProperties props, AuxAllowance ledger,
-                               Function<String, Optional<LlmProvider>> providers, ExecutorService executor, CostOf cost,
+                               Function<String, Optional<LlmProvider>> providers, ExecutorService executor,
                                MeterRegistry meters) {
+        this.boundedAdapters = java.util.Set.copyOf(props.aux().boundedAdapters());
         this.judge = props.judge();
         this.ledger = ledger;
         this.providers = providers;
         this.executor = executor;
         this.slots = new Semaphore(Math.max(1, props.judge().maxConcurrent()));
-        this.cost = cost;
         this.meters = meters;
     }
 
@@ -108,14 +113,21 @@ public class QualityJudgeService {
                     64, 0.0, false);
             // R2: reserve THIS call's upper bound (the exact request below, its 64-token cap, the judge row's prices);
             // an unpriced judge cannot be bounded and is not called.
+            // C5: quoted under the narrow supported contract (adapter, form, pricing) - refused before anything is sent
             var snap = registry.get();
-            Long bound = dev.pointsman.gateway.quality.auxiliary.AuxBounds.upperBoundMicros(
+            var quoting = dev.pointsman.gateway.quality.auxiliary.AuxBounds.quote(dev.pointsman.gateway.quality.auxiliary.AuxBounds.adapterOf(snap, judge.provider()), boundedAdapters,
                     snap == null ? null : snap.entry(judge.model()), request);
-            QualityAuxLedger.Result reservation = ledger.reserve(QualityAuxAttempt.Kind.JUDGE, payload.decisionId(), bound);
+            if (quoting.quote() == null) {
+                return Outcome.of(Status.SKIPPED_BUDGET, "unsupported: " + quoting.unsupported());
+            }
+            var quote = quoting.quote();
+            QualityAuxLedger.Result reservation = ledger.reserve(QualityAuxAttempt.Kind.JUDGE, payload.decisionId(), quote);
             if (!(reservation instanceof QualityAuxLedger.Admitted admitted)) {
                 return Outcome.of(Status.SKIPPED_BUDGET, ((QualityAuxLedger.Refused) reservation).reason());
             }
-            Future<ChatCompletionResponse> call = executor.submit(() -> provider.get().complete(request));
+            dev.pointsman.gateway.routing.strategy.RouteCandidate judgeTarget =
+                    dev.pointsman.gateway.routing.strategy.RouteCandidate.of(judge.provider(), judge.model());
+            Future<ChatCompletionResponse> call = executor.submit(() -> dispatch.complete(provider.get(), judgeTarget, request));
             ChatCompletionResponse response;
             try {
                 response = call.get(judge.timeoutMs(), TimeUnit.MILLISECONDS);
@@ -132,9 +144,8 @@ public class QualityJudgeService {
                 ledger.settle(admitted.attemptId(), null, true, "judge_interrupted");
                 return Outcome.of(Status.FAILED, "interrupted");
             }
-            BigDecimal micros = cost.micros(response);
-            ledger.settle(admitted.attemptId(), micros == null ? null : micros.longValue(), true,
-                    micros == null ? "usage_unknown" : null);
+            Long micros = quote.actualMicros(response == null ? null : response.usage());   // at the admitted rates
+            ledger.settle(admitted.attemptId(), micros, true, micros == null ? "usage_unknown" : null);
             String raw = response == null || response.choices() == null || response.choices().isEmpty()
                     || response.choices().get(0).message() == null ? null : response.choices().get(0).message().content();
             return JudgeVerdictParser.parse(raw)

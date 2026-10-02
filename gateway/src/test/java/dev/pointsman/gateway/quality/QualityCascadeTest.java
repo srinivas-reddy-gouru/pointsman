@@ -84,7 +84,8 @@ class QualityCascadeTest {
                         dev.pointsman.gateway.identity.IdentityBundle.Limits.NONE), snapshot);
         return new dev.pointsman.gateway.routing.PipelineContext(snapshot, allowSet, requirements, null);
     }
-    Function<ChatCompletionRequest, ChatCompletionResponse> escalationAnswer = r -> answer("base", "{\"total\": 3}");
+    Function<ChatCompletionRequest, ChatCompletionResponse> escalationAnswer = r -> answer("base", "{\"total\": 3}")
+            .withUsage(new dev.pointsman.gateway.api.dto.Usage(10, 5, 15));   // priced at the CAPTURED $0.003/1k: 45
 
     static PricingProperties.ModelRate rate(String r) {
         return new PricingProperties.ModelRate(new BigDecimal(r), new BigDecimal(r));
@@ -92,7 +93,7 @@ class QualityCascadeTest {
 
     static QualityProperties props(String verifier, long maxStageMicros, int timeoutMs) {
         return new QualityProperties(true, 10_000, 168, 60, 256, 20_000, 262_144, null,
-                new QualityProperties.Aux(true, "ops", 10, 1_000_000, 1_000_000, 4, 1_000_000, 0, 60_000), null, null,
+                new QualityProperties.Aux(true, "ops", 10, 1_000_000, 1_000_000, 4, 1_000_000, 0, 60_000, null), null, null,
                 new QualityProperties.Cascade(true, 1, maxStageMicros, List.of(GROUP), verifier, timeoutMs));
     }
 
@@ -112,9 +113,10 @@ class QualityCascadeTest {
             public Flux<dev.pointsman.gateway.api.dto.ChatChunk> stream(ChatCompletionRequest request) { return Flux.empty(); }
         };
         String providerName = registry.snapshot().entry("base").provider();
-        return new QualityCascade(p, ledger, name -> name.equals(providerName) ? Optional.of(provider) : Optional.empty(),
-                () -> live.get(), (pl, c) -> gate.violation(pl, c), Executors.newVirtualThreadPerTaskExecutor(),
-                (model, resp) -> BigDecimal.valueOf(42), meters);
+        QualityCascade c = new QualityCascade(p, ledger, name -> name.equals(providerName) ? Optional.of(provider) : Optional.empty(),
+                () -> live.get(), (pl, cand) -> gate.violation(pl, cand), Executors.newVirtualThreadPerTaskExecutor(), meters);
+        c.setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch.of(new dev.pointsman.gateway.routing.SingleAttemptDispatch(dev.pointsman.gateway.routing.ProviderCredentialPool.deploymentOnly(), io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), null)));   // the real governed seam (C4)
+        return c;
     }
 
     static ChatCompletionResponse answer(String model, String content) {
@@ -178,7 +180,7 @@ class QualityCascadeTest {
         assertThat(ledger.reserved).containsExactly("CASCADE:dec-1");           // correlated by the decision id
         assertThat(ledger.settled).hasSize(1).first().satisfies(s -> {
             assertThat(s.attempt()).isEqualTo(released.escalationAttempt());    // the release names its stage
-            assertThat(s.micros()).isEqualTo(42L);
+            assertThat(s.micros()).isEqualTo(45L);                              // (10 + 5) x $0.003 / 1k, admitted rates
         });
     }
 
@@ -211,12 +213,12 @@ class QualityCascadeTest {
 
     @Test
     void aq49_theFinalModelIsNotAssumedCorrect_aRejectedEscalationIsRefusedButStillSettled() {
-        escalationAnswer = r -> answer("base", "I think it is 3");
+        escalationAnswer = r -> answer("base", "I think it is 3").withUsage(new dev.pointsman.gateway.api.dto.Usage(10, 5, 15));
         refusedWith(() -> run(cascade("json-object"), answer("cheap", "three"), constraint("cheap")),
                 CascadeOutcome.FINAL_REJECTED);
         assertThat(escalationCalls.get()).isEqualTo(1);
         assertThat(ledger.settled).hasSize(1);                                  // spent work stays accounted
-        assertThat(ledger.settled.get(0).micros()).isEqualTo(42L);
+        assertThat(ledger.settled.get(0).micros()).isEqualTo(45L);
     }
 
     @Test
@@ -254,14 +256,14 @@ class QualityCascadeTest {
 
     @Test
     void aq50_anEscalationWhoseUpperBoundExceedsTheStageCeilingIsNotAttempted() {
-        // the bound of the request AS SENT: prompt <= 32 + 16 + 17 UTF-8 bytes ("extract the total") = 65 tokens, plus
-        // its 50-token cap, at $0.003/1k each = 345 micro-USD; a ceiling of 344 refuses, 345 admits
-        refusedWith(() -> run(cascade(props("json-object", 344, 1_000)), answer("cheap", "x"), constraint("cheap")),
+        // the bound of the request AS SENT: prompt 32 + 16 + 4 ("user") + 17 ("extract the total") = 69 tokens, plus
+        // its 50-token cap, at $0.003/1k each = 357 micro-USD; a ceiling of 356 refuses, 357 admits
+        refusedWith(() -> run(cascade(props("json-object", 356, 1_000)), answer("cheap", "x"), constraint("cheap")),
                 CascadeOutcome.ESCALATION_OVER_CEILING);
-        assertThatCode(() -> run(cascade(props("json-object", 345, 1_000)), answer("cheap", "x"), constraint("cheap")))
+        assertThatCode(() -> run(cascade(props("json-object", 357, 1_000)), answer("cheap", "x"), constraint("cheap")))
                 .doesNotThrowAnyException();                                     // the boundary itself is admitted
         assertThat(ledger.reserved).hasSize(1);
-        assertThat(ledger.bounds).containsExactly(345L);                         // R2: exactly that bound is reserved
+        assertThat(ledger.bounds).containsExactly(357L);                         // R2: exactly that bound is reserved
     }
 
     @Test
@@ -409,8 +411,8 @@ class QualityCascadeTest {
         assertThat(sent).hasSize(1);
         assertThat(sent.get(0).maxTokens()).isEqualTo(64);                     // the cap is ON the outbound request
         assertThat(sent.get(0).model()).isEqualTo("base");
-        // (32 + 16 + 17 bytes) + 64 tokens at $0.003/1k = 387 micro-USD - computed from what was sent
-        assertThat(ledger.bounds).containsExactly(387L);
+        // (32 + 16 + 4 + 17 bytes) + 64 tokens at $0.003/1k = 399 micro-USD - computed from what was sent
+        assertThat(ledger.bounds).containsExactly(399L);
     }
 
     @Test
@@ -419,6 +421,37 @@ class QualityCascadeTest {
         refusedWith(() -> run(cascade("json-object"), answer("cheap", "three"), constraint("cheap")),
                 CascadeOutcome.ESCALATION_UNFUNDED);
         assertThat(escalationCalls.get()).isZero();
+    }
+
+    // ── review 10, C5: the supported contract and the attempt's pricing identity ────────────────────────────────
+
+    @Test
+    void c5_aRegistryRepriceBetweenAdmissionAndSettlementDoesNotChangeWhatIsSettled() {
+        String prov = registry.snapshot().entry("base").provider();
+        var repriced = dev.pointsman.gateway.registry.TestRegistries.ofPricing(new PricingProperties(Map.of(
+                "cheap", rate("0.0001"), "base", rate("9.9")))).snapshot();
+        escalationAnswer = r -> {
+            live = () -> repriced;                                                 // the row is edited mid-attempt
+            return answer("base", "{\"total\": 3}").withUsage(new dev.pointsman.gateway.api.dto.Usage(10, 5, 15));
+        };
+        run(cascade("json-object"), answer("cheap", "x"), constraint("cheap"));
+        assertThat(prov).isNotNull();
+        assertThat(ledger.settled.get(0).micros()).isEqualTo(45L);                 // the ADMITTED $0.003, not $9.9
+    }
+
+    @Test
+    void c5_anUndeclaredAdapterTypeIsRefusedBeforeAnyCall() {
+        String prov = registry.snapshot().entry("base").provider();
+        var base = sized(prov, 100_000, 64);
+        var withRow = new dev.pointsman.gateway.registry.RegistrySnapshot(2, base.models(), Map.of(), Map.of(), Map.of(prov,
+                new dev.pointsman.gateway.registry.RegistrySnapshot.ProviderEntry(prov, "ollama", null, Map.of(), Map.of(),
+                        null, true, null, true)));
+        live = () -> withRow;
+        pipeline = pipeline(withRow, dev.pointsman.gateway.routing.Requirements.none());
+        refusedWith(() -> run(cascade("json-object"), answer("cheap", "x"), constraint("cheap")),
+                CascadeOutcome.ESCALATION_UNSUPPORTED);
+        assertThat(escalationCalls.get()).isZero();
+        assertThat(ledger.reserved).isEmpty();
     }
 
     // ── review 07, R7: a format check is a format check ─────────────────────────────────────────────────────────
@@ -480,16 +513,16 @@ class QualityCascadeTest {
 
     @Test
     void enablingTheCascadeNamesEveryMissingPrerequisite() {
-        QualityProperties.Aux aux = new QualityProperties.Aux(true, "ops", 10, 1_000_000, 1_000_000, 4, 1_000_000, 0, 60_000);
-        QualityProperties.Aux noAux = new QualityProperties.Aux(false, null, 0, 0, 0, 0, 0, 0, 60_000);
+        QualityProperties.Aux aux = new QualityProperties.Aux(true, "ops", 10, 1_000_000, 1_000_000, 4, 1_000_000, 0, 60_000, null);
+        QualityProperties.Aux noAux = new QualityProperties.Aux(false, null, 0, 0, 0, 0, 0, 0, 60_000, null);
         assertThatThrownBy(() -> new QualityProperties(false, 10_000, 168, 60, 256, 20_000, 262_144, null, aux, null, null,
                 new QualityProperties.Cascade(true, 1, 1000, List.of(GROUP), "json-object", 30_000)))
                 .hasMessageContaining("requires pointsman.quality.enabled");
-        assertThatThrownBy(() -> new QualityProperties.Aux(true, "ops", 10, 1_000_000, 1_000_000, 4, 1_000, 1_000, 60_000))
+        assertThatThrownBy(() -> new QualityProperties.Aux(true, "ops", 10, 1_000_000, 1_000_000, 4, 1_000, 1_000, 60_000, null))
                 .hasMessageContaining("reservation-micros is retired");
-        assertThatThrownBy(() -> new QualityProperties.Aux(true, "ops", 10, 1_000, 1_000, 4, 5_000, 0, 60_000))
+        assertThatThrownBy(() -> new QualityProperties.Aux(true, "ops", 10, 1_000, 1_000, 4, 5_000, 0, 60_000, null))
                 .hasMessageContaining("exceeds max-spend-micros");
-        assertThatThrownBy(() -> new QualityProperties.Aux(true, "ops", 10, 1_000, 1_000, 4, 0, 0, 60_000))
+        assertThatThrownBy(() -> new QualityProperties.Aux(true, "ops", 10, 1_000, 1_000, 4, 0, 0, 60_000, null))
                 .hasMessageContaining("max-attempt-micros");
         assertThatThrownBy(() -> new QualityProperties(true, 10_000, 168, 60, 256, 20_000, 262_144, null, noAux, null, null,
                 new QualityProperties.Cascade(true, 1, 1000, List.of(GROUP), "json-object", 30_000)))

@@ -72,7 +72,7 @@ class QualityJevProfileTest {
                 profile("dflt", true, "group_default", null, List.of()),
                 profile("extract", false, "jev", classifierVersion, List.of("extract"), "extractor"),
                 profile("code", false, "jev", classifierVersion, List.of("code"), "coder")));
-        snapshot.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s", doc.expiresAt(), "t", "t", null));
+        snapshot.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "s", doc.expiresAt(), "t", "t", null));
     }
 
     void jev(String... overrides) throws Exception {
@@ -135,7 +135,7 @@ class QualityJevProfileTest {
         QualityPolicyDocument doc = new QualityPolicyDocument(QualityPolicyDocument.SCHEMA, NOW.plus(Duration.ofDays(2)), List.of(
                 profile("dflt", true, "group_default", null, List.of()),
                 profile("extract", false, "jev", "jev-0.9.0", List.of("extract"), "extractor")));
-        other.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s", doc.expiresAt(), "t", "t", null));
+        other.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "s", doc.expiresAt(), "t", "t", null));
         QualityGuardedStrategy s = new QualityGuardedStrategy(other, registry, QualityLabelCounts.NONE, null, Instant::now,
                 () -> RandomGenerator.of("L64X128MixRandom"));
         JevProperties props = JevRoutingTest.properties();

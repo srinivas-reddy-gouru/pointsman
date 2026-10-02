@@ -53,6 +53,15 @@ public class QualityConfiguration {
             return new QualityLabelCountsJob(events, snapshot, meters, COUNTS_MAX_EVENTS);
         }
 
+        /** THE single governed auxiliary send (review 10, C4): cascade, judge and alternative answers share it. */
+        @Bean
+        dev.pointsman.gateway.routing.SingleAttemptDispatch qualitySingleAttemptDispatch(
+                dev.pointsman.gateway.routing.ProviderCredentialPool credentials,
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers,
+                ObjectProvider<dev.pointsman.gateway.routing.ProviderHealthRegistry> health) {
+            return new dev.pointsman.gateway.routing.SingleAttemptDispatch(credentials, breakers, health.getIfAvailable());
+        }
+
         /** THE served-pipeline computation (review 07, R4/R5): promotion, serving and audit capture share it. */
         @Bean
         dev.pointsman.gateway.quality.policy.QualityPipelines qualityPipelines(QualityProperties props) {
@@ -131,16 +140,15 @@ public class QualityConfiguration {
                 QualityProperties props, dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger ledger,
                 java.util.List<dev.pointsman.gateway.routing.LlmProvider> providers,
                 ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic,
-                java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal> qualityAuxPrice,
-                java.util.concurrent.ExecutorService qualityJudgeExecutor, MeterRegistry meters, ModelRegistry registry) {
+                java.util.concurrent.ExecutorService qualityJudgeExecutor, MeterRegistry meters, ModelRegistry registry,
+                dev.pointsman.gateway.routing.SingleAttemptDispatch dispatch) {
             java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
                     name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
                             .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
-            dev.pointsman.gateway.quality.judge.QualityJudgeService.CostOf cost =
-                    response -> qualityAuxPrice.apply(props.judge().model(), response);
             var service = new dev.pointsman.gateway.quality.judge.QualityJudgeService(props, ledger, byName,
-                    qualityJudgeExecutor, cost, meters);
+                    qualityJudgeExecutor, meters);
             service.setRegistry(registry::snapshot);
+            service.setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch.of(dispatch));
             return service;
         }
 
@@ -154,22 +162,6 @@ public class QualityConfiguration {
                     judge.getIfAvailable(), evidence, meters, Instant::now, ThreadLocalRandom::current);
         }
 
-        /** Observed cost of one auxiliary call in micro-USD; null when usage was not observed or the model is unpriced
-         *  (never zero for an unknown). */
-        @Bean
-        java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal>
-                qualityAuxPrice(ModelRegistry registry) {
-            return (model, response) -> {
-                if (response == null || response.usage() == null || Boolean.TRUE.equals(response.usage().estimated())
-                        || !registry.snapshot().isPriced(model)) {
-                    return null;
-                }
-                java.math.BigDecimal usd = dev.pointsman.gateway.tenancy.UsageCosts.cost(registry.snapshot(), model,
-                        response.usage(), null);
-                return usd == null ? null : usd.movePointRight(6).setScale(0, java.math.RoundingMode.CEILING);
-            };
-        }
-
         @Bean
         @ConditionalOnProperty(prefix = "pointsman.quality.observation", name = "alternative-answers", havingValue = "true")
         dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector qualityAlternativeAnswers(
@@ -177,14 +169,14 @@ public class QualityConfiguration {
                 java.util.List<dev.pointsman.gateway.routing.LlmProvider> providers,
                 ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic,
                 java.util.concurrent.ExecutorService qualityJudgeExecutor,
-                java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal> qualityAuxPrice,
-                MeterRegistry meters, ModelRegistry registry) {
+                MeterRegistry meters, ModelRegistry registry, dev.pointsman.gateway.routing.SingleAttemptDispatch dispatch) {
             java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
                     name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
                             .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
             var collector = new dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector(props, ledger, byName,
-                    qualityJudgeExecutor, qualityAuxPrice, meters, ThreadLocalRandom::current, Instant::now);
+                    qualityJudgeExecutor, meters, ThreadLocalRandom::current, Instant::now);
             collector.setRegistry(registry::snapshot);
+            collector.setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch.of(dispatch));
             return collector;
         }
 
@@ -205,8 +197,8 @@ public class QualityConfiguration {
                 java.util.List<dev.pointsman.gateway.routing.LlmProvider> providers,
                 ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic, ModelRegistry registry,
                 dev.pointsman.gateway.routing.FallbackLadder ladder,
+                dev.pointsman.gateway.routing.SingleAttemptDispatch dispatch,
                 java.util.concurrent.ExecutorService qualityJudgeExecutor,
-                java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal> qualityAuxPrice,
                 ObjectProvider<dev.pointsman.gateway.config.RoutingProperties> routing,
                 MeterRegistry meters) {
             dev.pointsman.gateway.config.RoutingProperties rp = routing.getIfAvailable();
@@ -218,8 +210,10 @@ public class QualityConfiguration {
             java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
                     name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
                             .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
-            return new dev.pointsman.gateway.quality.cascade.QualityCascade(props, ledger, byName, registry::snapshot,
-                    ladder::destinationViolation, qualityJudgeExecutor, qualityAuxPrice, meters);
+            var cascade = new dev.pointsman.gateway.quality.cascade.QualityCascade(props, ledger, byName, registry::snapshot,
+                    ladder::destinationViolation, qualityJudgeExecutor, meters);
+            cascade.setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch.of(dispatch));
+            return cascade;
         }
 
         @Bean

@@ -310,9 +310,9 @@ public class QualityPolicyService {
             return null;
         }
         if (!rebinding && (q.registryDigest() != null || q.specSha256() != null || q.evidenceExpiresAt() != null
-                || q.pipelineDigest() != null)) {
-            errors.add(m + ": registry_digest, spec_sha256, evidence_expires_at and pipeline_digest are bound by the "
-                    + "server, not the draft");
+                || q.pipelineDigest() != null || q.baselineDigest() != null)) {
+            errors.add(m + ": registry_digest, spec_sha256, evidence_expires_at, pipeline_digest and baseline_digest are "
+                    + "bound by the server, not the draft");
             return null;
         }
         if (!groupModels.contains(q.model())) {
@@ -400,11 +400,12 @@ public class QualityPolicyService {
             errors.add(m + ": the registry row for " + q.model() + " changed since it was evaluated in epoch " + epochId
                     + " (model drift); re-evaluate");
         }
+        String baselineEvaluated = null;
         if (!p.baseline().equals(spec.baseline().model())) {
             errors.add(m + ": epoch " + epochId + " was evaluated against baseline " + spec.baseline().model()
                     + "; the profile's baseline is " + p.baseline() + ", so the relative evidence does not apply");
         } else {
-            String baselineEvaluated = evaluated.get(spec.baseline().key());
+            baselineEvaluated = evaluated.get(spec.baseline().key());
             if (baselineEvaluated == null || !baselineEvaluated.equals(RegistryDigests.of(reg.entry(p.baseline())))) {
                 errors.add(m + ": the evaluated baseline " + spec.baseline().key() + " changed in the registry since epoch "
                         + epochId + "; the relative evidence no longer describes the served baseline");
@@ -420,7 +421,7 @@ public class QualityPolicyService {
         }
         Instant bounded = policyExpiry != null && policyExpiry.isBefore(evidenceExpiry) ? policyExpiry : evidenceExpiry;
         return new QualityPolicyDocument.Qualified(q.model(), q.modelVersion(), epochId.toString(), epoch.getSpecSha256(),
-                digest, bounded, pipeline);
+                digest, bounded, pipeline, baselineEvaluated);
     }
 
     private static QualityPolicyDocument stripBindings(QualityPolicyDocument doc) {

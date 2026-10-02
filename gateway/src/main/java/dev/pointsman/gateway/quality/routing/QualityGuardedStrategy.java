@@ -141,7 +141,11 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                 // pre-repair entry (no bound pipeline) never serves as qualified.
                 if (entry == null || !q.evidenceExpiresAt().isAfter(now)
                         || !q.registryDigest().equals(RegistryDigests.of(entry))
-                        || q.pipelineDigest() == null || !q.pipelineDigest().equals(pipelines.of(profile))) {
+                        || q.pipelineDigest() == null || !q.pipelineDigest().equals(pipelines.of(profile))
+                        // C1: the relative evidence is about the EVALUATED baseline; a repointed baseline row is a
+                        // baseline that was never compared, so the entry is stale (in memory: no database read)
+                        || q.baselineDigest() == null
+                        || !q.baselineDigest().equals(RegistryDigests.of(reg.entry(profile.baselineChain().get(0))))) {
                     stale++;
                 } else {
                     qualified.add(q.model());

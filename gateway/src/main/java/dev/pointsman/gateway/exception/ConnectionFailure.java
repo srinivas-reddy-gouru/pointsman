@@ -25,7 +25,8 @@ public final class ConnectionFailure {
     /** Whether {@code failure}'s cause chain holds a typed connect-phase failure. */
     public static boolean nothingWasSent(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
-            if (t instanceof ConnectException || t instanceof UnknownHostException || t instanceof NoRouteToHostException) {
+            if (t instanceof ConnectException || t instanceof UnknownHostException || t instanceof NoRouteToHostException
+                    || t instanceof dev.pointsman.gateway.routing.SingleAttemptDispatch.NotDispatchedException) {
                 return true;
             }
             if (t.getCause() == t) {

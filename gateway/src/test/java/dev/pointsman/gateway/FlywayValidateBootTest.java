@@ -158,7 +158,8 @@ class FlywayValidateBootTest {
                 "56",   // V56 budget_trust.activation_seq: the activation claim's fencing token
                 "57",   // V57 quality-guarded routing: evidence, validators, epochs, policy versions (additive)
                 "58",   // V58 quality-guarded routing: audit-lane jobs and drop tallies, the operator aux account
-                "59"    // V59 quality review-07 repair: evaluated identity, served provenance, aux overrun fence
+                "59",   // V59 quality review-07 repair: evaluated identity, served provenance, aux overrun fence
+                "60"    // V60 quality review-10 repair: epoch optimistic lock, aux captured pricing identity
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

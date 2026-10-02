@@ -821,7 +821,7 @@ Audit lane: fixed inclusion probability decided before the outcome [0, 1]; bound
 - `POINTSMAN_QUALITY_AUDIT_RETRY_ATTEMPTS` - defaults to `1`.
 - `POINTSMAN_QUALITY_AUDIT_RETENTION_DAYS` - defaults to `30`.
 
-The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, conditional reservations). Micro-USD: 1000000 = 1 USD. Each attempt reserves ITS OWN upper-bound cost (prompt bytes + the output cap set on the outbound request, at the row's prices); an unpriced or capless attempt is refused before dispatch. MAX_ATTEMPT_MICROS caps one attempt's bound. Unsettled reservations become unknown exposure (at their bound) after the timeout and count against MAX_UNKNOWN_MICROS until reconciled; nothing is refunded automatically. An observed cost above its bound is recorded as spent and FENCES the account until an operator clears it (POST /admin/quality/auxiliary/unfence). RESERVATION_MICROS is retired: setting it refuses startup.
+The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, conditional reservations). Micro-USD: 1000000 = 1 USD. Each attempt reserves ITS OWN estimated bound (prompt bytes + framing + the output cap set on the outbound request, at the row's prices captured for that attempt), only in the supported contract (BOUNDED_ADAPTERS below, plain text chat, per-token pricing); anything else is refused before dispatch. Sends go through one governed dispatch (breaker admission, pool-selected key). MAX_ATTEMPT_MICROS caps one attempt's bound. Unsettled reservations become unknown exposure (at their bound) after the timeout and count against MAX_UNKNOWN_MICROS until reconciled; nothing is refunded automatically. An observed cost above its bound is recorded as spent and FENCES the account until an operator clears it (POST /admin/quality/auxiliary/unfence). RESERVATION_MICROS is retired: setting it refuses startup.
 
 - `POINTSMAN_QUALITY_AUX_ENABLED` - defaults to `false`.
 - `POINTSMAN_QUALITY_AUX_ACCOUNT_ID` - defaults to empty.
@@ -830,6 +830,10 @@ The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, 
 - `POINTSMAN_QUALITY_AUX_MAX_UNKNOWN_MICROS` - defaults to `0`.
 - `POINTSMAN_QUALITY_AUX_MAX_CONCURRENT` - defaults to `0`.
 - `POINTSMAN_QUALITY_AUX_MAX_ATTEMPT_MICROS` - defaults to `0`.
+
+The adapter types whose per-token billing the auxiliary bound is declared to fit. An auxiliary attempt to any other adapter - or in a form outside the supported text-chat contract - is refused before sending. The bound is an estimate under a byte-level-tokenizer assumption, not a universal limit; an overrun fences the account.
+
+- `POINTSMAN_QUALITY_AUX_BOUNDED_ADAPTERS` - defaults to `openai,openai_compatible`.
 - `POINTSMAN_QUALITY_AUX_RESERVATION_TIMEOUT_MS` - defaults to `60000`.
 
 Optional model judge: no default provider or model; a proxy until calibrated, never a certification. PAYLOAD_CONSENT off means no content leaves the request path and the judge abstains.

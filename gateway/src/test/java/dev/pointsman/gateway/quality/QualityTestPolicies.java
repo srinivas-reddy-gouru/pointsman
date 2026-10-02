@@ -8,16 +8,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Fixture binding: what {@code QualityPolicyService} does at promotion for the PIPELINE half of a qualified entry
- * (review 07, R4) - every entry whose pipeline_digest is unset gets its profile's served pipeline (no cascade). A
- * fixture that wants a legacy, unbound entry simply does not call this.
+ * Fixture binding: what {@code QualityPolicyService} does at promotion for the PIPELINE and BASELINE halves of a
+ * qualified entry (review 07 R4, review 10 C1) - every entry whose pipeline_digest is unset gets its profile's served
+ * pipeline (no cascade), and its baseline_digest the baseline row's digest in {@code reg}. A fixture that wants a
+ * legacy, unbound entry simply does not call this.
  */
 public final class QualityTestPolicies {
 
     private QualityTestPolicies() {
     }
 
-    public static QualityPolicyDocument bind(QualityPolicyDocument doc) {
+    public static QualityPolicyDocument bind(QualityPolicyDocument doc, dev.pointsman.gateway.registry.RegistrySnapshot reg) {
         QualityPipelines pipelines = QualityPipelines.none();
         List<QualityPolicyDocument.Profile> out = new ArrayList<>();
         for (QualityPolicyDocument.Profile p : doc.profiles()) {
@@ -25,7 +26,9 @@ public final class QualityTestPolicies {
             List<QualityPolicyDocument.Qualified> qs = new ArrayList<>();
             for (QualityPolicyDocument.Qualified q : p.qualified() == null ? List.<QualityPolicyDocument.Qualified>of() : p.qualified()) {
                 qs.add(new QualityPolicyDocument.Qualified(q.model(), q.modelVersion(), q.epochId(), q.specSha256(),
-                        q.registryDigest(), q.evidenceExpiresAt(), q.pipelineDigest() == null ? pipeline : q.pipelineDigest()));
+                        q.registryDigest(), q.evidenceExpiresAt(), q.pipelineDigest() == null ? pipeline : q.pipelineDigest(),
+                        q.baselineDigest() == null ? dev.pointsman.gateway.quality.policy.RegistryDigests.of(
+                                reg == null ? null : reg.entry(p.baseline())) : q.baselineDigest()));
             }
             out.add(new QualityPolicyDocument.Profile(p.id(), p.group(), p.defaultForGroup(), p.rubric(), p.baseline(),
                     p.baselineFallbacks(), p.orgs(), p.hints(), p.pipeline(), p.exploration(), qs));
@@ -33,8 +36,8 @@ public final class QualityTestPolicies {
         return new QualityPolicyDocument(doc.schema(), doc.expiresAt(), out);
     }
 
-    public static String canonical(QualityPolicyDocument doc) {
-        return QualityEpochService.canonical(bind(doc));
+    public static String canonical(QualityPolicyDocument doc, dev.pointsman.gateway.registry.RegistrySnapshot reg) {
+        return QualityEpochService.canonical(bind(doc, reg));
     }
 
     /** A v2 spec for one profile: 300 frozen tasks, gpt-4o-mini against baseline gpt-4o, through {@code cascade}. */

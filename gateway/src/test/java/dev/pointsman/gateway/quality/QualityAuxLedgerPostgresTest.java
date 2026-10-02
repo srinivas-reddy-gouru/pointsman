@@ -214,7 +214,7 @@ class QualityAuxLedgerPostgresTest {
         ceiling = 500;
         QualityAuxLedger l = replica(100, 2000, 100_000, 10, 0);
         assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "a", 501L)).isEqualTo(new QualityAuxLedger.Refused("attempt_over_ceiling"));
-        assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "a", null)).isEqualTo(new QualityAuxLedger.Refused("unbounded"));
+        assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "a", (Long) null)).isEqualTo(new QualityAuxLedger.Refused("unbounded"));
         assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "a", 500L)).isInstanceOf(QualityAuxLedger.Admitted.class);
         assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "b", 500L)).isInstanceOf(QualityAuxLedger.Admitted.class);
         assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "c", 500L)).isInstanceOf(QualityAuxLedger.Admitted.class);
@@ -258,5 +258,76 @@ class QualityAuxLedgerPostgresTest {
         assertThat(l.unfence("ops", "provider price corrected in the registry")).isTrue();
         assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "next", 10L)).isInstanceOf(QualityAuxLedger.Admitted.class);
         assertThat(l.snapshot().spentMicros()).isEqualTo(350);                 // unfencing forgets nothing
+    }
+
+    // ── review 10, C2: an overrun discovered at RECONCILIATION fences exactly like one observed at settlement ─────
+
+    @Test
+    void c2_aReconciledOverrunIsSpentInFullAndFencesTheAccount() {
+        ceiling = 900;
+        QualityAuxLedger l = replica(100, 100_000, 100_000, 10, 900);
+        UUID id = ((QualityAuxLedger.Admitted) l.reserve(QualityAuxAttempt.Kind.CASCADE, "late", 900L)).attemptId();
+        assertThat(l.settle(id, null, true, "cascade_timeout")).isTrue();          // 900 UNKNOWN
+        assertThat(l.reconcile(id, 1200, "invoice line 7")).isTrue();
+        var s = l.snapshot();
+        assertThat(s.spentMicros()).isEqualTo(1200);                               // the whole actual cost
+        assertThat(s.unknownMicros()).isZero();                                    // the 900 released once
+        assertThat(s.fenced()).isTrue();
+        assertThat(s.fenceReason()).contains("above its admitted bound 900");
+        assertThat(l.reserve(QualityAuxAttempt.Kind.JUDGE, "next", 10L))
+                .isEqualTo(new QualityAuxLedger.Refused("fenced_after_overrun"));
+        // restart: the fence is in the row, not in memory
+        assertThat(replica(100, 100_000, 100_000, 10, 900).snapshot().fenced()).isTrue();
+    }
+
+    @Test
+    void c2_aReconciliationAtOrBelowTheBoundDoesNotFence() {
+        ceiling = 900;
+        QualityAuxLedger l = replica(100, 100_000, 100_000, 10, 900);
+        UUID a = ((QualityAuxLedger.Admitted) l.reserve(QualityAuxAttempt.Kind.CASCADE, "eq", 900L)).attemptId();
+        UUID b = ((QualityAuxLedger.Admitted) l.reserve(QualityAuxAttempt.Kind.CASCADE, "below", 900L)).attemptId();
+        l.settle(a, null, true, "t");
+        l.settle(b, null, true, "t");
+        assertThat(l.reconcile(a, 900, "exact")).isTrue();
+        assertThat(l.reconcile(b, 100, "below")).isTrue();
+        assertThat(l.snapshot().fenced()).isFalse();
+        assertThat(l.snapshot().spentMicros()).isEqualTo(1000);
+    }
+
+    @Test
+    void c2_twoReconcilersRacingTheSameOverrunApplyItOnce() throws Exception {
+        ceiling = 900;
+        QualityAuxLedger a = replica(100, 100_000, 100_000, 10, 900);
+        QualityAuxLedger b = replica(100, 100_000, 100_000, 10, 900);
+        UUID id = ((QualityAuxLedger.Admitted) a.reserve(QualityAuxAttempt.Kind.CASCADE, "race", 900L)).attemptId();
+        a.settle(id, null, true, "timeout");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch go = new CountDownLatch(1);
+        var f1 = pool.submit(() -> { go.await(); return a.reconcile(id, 1500, "first"); });
+        var f2 = pool.submit(() -> { go.await(); return b.reconcile(id, 1500, "second"); });
+        go.countDown();
+        assertThat(List.of(f1.get(30, TimeUnit.SECONDS), f2.get(30, TimeUnit.SECONDS))).containsExactlyInAnyOrder(true, false);
+        pool.shutdown();
+        var s = a.snapshot();
+        assertThat(s.spentMicros()).isEqualTo(1500);                               // once, not 3000
+        assertThat(s.unknownMicros()).isZero();                                    // released once, never negative
+        assertThat(s.fenced()).isTrue();
+        assertThat(jdbc().queryForObject("SELECT COUNT(*) FROM quality_aux_attempts WHERE id = ? AND state = 'SETTLED'",
+                Integer.class, id)).isEqualTo(1);
+    }
+
+    @Test
+    void c5_anAdmittedAttemptRecordsThePricingIdentityItWasQuotedAt() {
+        ceiling = 900;
+        QualityAuxLedger l = replica(100, 100_000, 100_000, 10, 900);
+        var quote = new dev.pointsman.gateway.quality.auxiliary.AuxBounds.Quote("gpt-4o-mini", new java.math.BigDecimal("0.00015"),
+                new java.math.BigDecimal("0.0006"), 700);
+        UUID id = ((QualityAuxLedger.Admitted) l.reserve(QualityAuxAttempt.Kind.JUDGE, "p", quote)).attemptId();
+        var row = jdbc().queryForMap("SELECT priced_model, input_per_1k, output_per_1k, reserved_micros FROM "
+                + "quality_aux_attempts WHERE id = ?", id);
+        assertThat(row.get("priced_model")).isEqualTo("gpt-4o-mini");
+        assertThat((java.math.BigDecimal) row.get("input_per_1k")).isEqualByComparingTo("0.00015");
+        assertThat((java.math.BigDecimal) row.get("output_per_1k")).isEqualByComparingTo("0.0006");
+        assertThat(((Number) row.get("reserved_micros")).longValue()).isEqualTo(700);
     }
 }

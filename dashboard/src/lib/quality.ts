@@ -96,6 +96,7 @@ export interface AuxStatus {
   max_spend_micros_including_reserved_and_unknown?: number;
   max_unknown_micros?: number;
   max_attempt_micros?: number;
+  bounded_adapters?: string[];
   in_flight?: number;
   fenced?: boolean;
   fence_reason?: string | null;

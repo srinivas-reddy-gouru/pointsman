@@ -151,10 +151,14 @@ describe("quality routing page", () => {
       policy_expires_at: "2026-12-31T00:00:00Z", policy_expired: false, profiles: [PROFILE_NO_EVIDENCE] });
     q.auxiliary.mockResolvedValue({ enabled: true, account_id: "ops", calls_used: 3, max_calls: 10, spent_micros: 350,
       reserved_micros: 0, unknown_exposure_micros: 0, max_spend_micros_including_reserved_and_unknown: 1000000,
-      max_attempt_micros: 900, in_flight: 0, fenced: true, fence_reason: "attempt a1 cost 350 above its admitted bound 100",
+      max_attempt_micros: 900, bounded_adapters: ["openai"], in_flight: 0, fenced: true,
+      fence_reason: "attempt a1 cost 350 above its admitted bound 100",
       billing_owner: "operator" });
     renderPage();
     expect(await screen.findByText(/Fenced: an attempt cost more than its admitted bound/)).toBeTruthy();
     expect(screen.getByText(/above its admitted bound 100/)).toBeTruthy();
+    // C5: the contract is stated, and the bound is called an estimate, not a hard limit
+    expect(screen.getByText(/plain text chat to openai; anything else is refused before sending/)).toBeTruthy();
+    expect(screen.getByText(/an estimate, not a hard limit/)).toBeTruthy();
   });
 });

@@ -255,9 +255,11 @@ class QualityEvidenceIntegrityTest {
 
     String qualifiedEpoch() {
         QualityEpoch e = register(spec(List.of("all"), N, "base"));
+        lastEpoch = null;
         QualityEpoch done = service.adjudicate(e.getId(), batch(rows(List.of("all"), N, N, "base")), "ops");
         assertThat(verdict(done)).isEqualTo(Adjudication.Verdict.QUALIFIED);
-        return done.getId().toString();
+        lastEpoch = done.getId().toString();
+        return lastEpoch;
     }
 
     @Test
@@ -306,5 +308,61 @@ class QualityEvidenceIntegrityTest {
         QualityEpoch done = service.adjudicate(e.getId(), batch(rows(List.of("all"), N, N, "base")), "ops");
         assertThat(done.getResultStatus()).isEqualTo("REFUSED");
         assertThat(service.result(done).refusal()).contains("registry");
+    }
+
+    // ── review 10, C1: the evaluated BASELINE identity binds while serving, not only at promotion ───────────────
+
+    /** Serves the bound policy from a real snapshot through the real strategy, reading the live registry. */
+    dev.pointsman.gateway.quality.routing.QualityRouteConstraint serveAfterPromotion(String epoch) {
+        var preview = policy("none").preview(draft(epoch, "base"));
+        assertThat(preview.errors()).isEmpty();
+        QualityPolicySnapshot snapshot = new QualityPolicySnapshot(mock(QualityPolicyVersionRepository.class),
+                QualityProperties.defaults(), null);
+        snapshot.install(new dev.pointsman.gateway.quality.policy.QualityPolicyVersion(1,
+                QualityEpochService.canonical(preview.bound()), "s", preview.bound().expiresAt(), "t", "t", null));
+        this.servingSnapshot = snapshot;
+        this.boundDocument = QualityEpochService.canonical(preview.bound());
+        return route();
+    }
+
+    QualityPolicySnapshot servingSnapshot;
+    String boundDocument;
+
+    dev.pointsman.gateway.quality.routing.QualityRouteConstraint route() {
+        ModelRegistry live = mock(ModelRegistry.class);
+        when(live.snapshot()).thenAnswer(inv -> registry.get().snapshot());
+        var strategy = new dev.pointsman.gateway.quality.routing.QualityGuardedStrategy(servingSnapshot, live,
+                dev.pointsman.gateway.quality.routing.QualityLabelCounts.NONE, null, Instant::now,
+                () -> java.util.random.RandomGenerator.of("L64X128MixRandom"));
+        return strategy.constraintFor(dev.pointsman.gateway.routing.strategy.RoutingContext.of(GROUP, null, null, null,
+                GROUP), List.of(dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "cand"),
+                dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "base")));
+    }
+
+    @Test
+    void c1_aBaselineRepointedAfterPromotionStalesTheEvidenceWhileServing() {
+        assertThat(serveAfterPromotion(qualifiedEpoch()).qualified()).containsExactly("cand");
+        registry.set(registry("fam-x", "fam-b-REPOINTED"));                       // same alias, other upstream
+        var c = route();
+        assertThat(c.qualified()).as("cand was qualified against the OLD baseline only").isEmpty();
+        assertThat(c.baselineReason()).isEqualTo("evidence_stale");
+        // a snapshot refresh (re-install of the same document) does not resurrect it
+        servingSnapshot.install(new dev.pointsman.gateway.quality.policy.QualityPolicyVersion(2, boundDocument, "s2",
+                Instant.now().plusSeconds(86_400), "t", "t", null));
+        assertThat(route().qualified()).isEmpty();
+    }
+
+    String lastEpoch;
+
+    @Test
+    void c1_aBaselinePriceChangeAloneKeepsTheEvidence() {
+        lastEpoch = qualifiedEpoch();
+        assertThat(serveAfterPromotion(lastEpoch).qualified()).containsExactly("cand");
+        registry.set(TestRegistries.seeded(new CatalogProperties(Map.of(
+                "cand", new CatalogProperties.ModelMetadata("openai", "fam-x", null, null, null, 8000, null, null),
+                "base", new CatalogProperties.ModelMetadata("openai", "fam-b", null, new java.math.BigDecimal("7.77"), null, 8000, null, null),
+                "base2", new CatalogProperties.ModelMetadata("openai", "fam-c", null, null, null, 8000, null, null))),
+                null, null, null, null));
+        assertThat(route().qualified()).containsExactly("cand");
     }
 }

@@ -117,7 +117,10 @@ promotion. A price change does not count as a change: it moves cost ordering, no
 the model: the task source and classifier version, the `task_types` mapping that routes labels to the
 profile, the baseline's declared fallbacks, and the cascade verifier between answer and client
 (`"none"` without one). Promotion requires the profile to serve exactly that pipeline (and that
-baseline), and serving re-checks it on every request, so switching a group's cascade on after
+baseline), and serving re-checks it on every request - together with the EVALUATED baseline's registry
+identity, so a baseline alias repointed after promotion makes the candidate's evidence stale rather than
+relative to a baseline nobody compared it with (price-only changes excepted). Declared baseline
+fallbacks are part of the pipeline by name only: they are operational, never evaluated identities, so switching a group's cascade on after
 promotion makes its evidence stale. Your prompts and generation parameters are not gateway
 configuration and are NOT bound: evidence assumes your traffic looks like the evaluated corpus.
 
@@ -132,7 +135,10 @@ tasks, declared clusters and weighted or sequential designs are refused as UNSUP
 counted as independent. Price and speed are not inputs: a cheap model qualifies exactly when its
 labels support it.
 
-One adjudication per epoch. Changing a threshold is a new spec; a new spec on a corpus that was
+One adjudication per epoch, ATOMICALLY: two submissions that race are finalized once (an optimistic lock on
+the epoch); the other - like any later submission - gets 409 `epoch_already_adjudicated`, which says
+`same_batch=true|false`, and leaves no audit record. A promotion running meanwhile sees the epoch as not
+adjudicated until the winner commits. Changing a threshold is a new spec; a new spec on a corpus that was
 already adjudicated is marked `respecified_after_look` and can never support promotion - the
 repeated-look pattern a fixed-sample interval does not cover. Specs marked `illustrative` can never
 promote either.
@@ -224,20 +230,39 @@ anything; even then it stays a proxy.
 Judge, audit, classifier, alternative-answer and cascade attempts reserve against ONE operator account
 held in Postgres (`POINTSMAN_QUALITY_AUX_*`): every limit is fleet-wide and survives restarts.
 
-**Each attempt reserves its own upper bound**, computed from the request exactly as it is sent: the
-UTF-8 bytes of everything the provider tokenizes plus a framing allowance (a byte-level tokenizer never
-emits more tokens than bytes), and an output cap the gateway writes onto the outbound request (the
-caller's `max_tokens`, else the row's maximum output), times `n`, at the row's prices. An attempt that
-cannot be bounded - an unpriced row, no cap anywhere, an image or audio part - is refused before
-anything is sent. `MAX_ATTEMPT_MICROS` caps one attempt's bound; `MAX_SPEND_MICROS` caps spent +
-reserved + unknown across the fleet, so two replicas racing cannot jointly admit more liability than the
-account holds.
+**Each attempt reserves its own estimated bound, under a deliberately narrow contract.** An auxiliary
+attempt is admitted only when all three hold, and is refused BEFORE anything is sent otherwise:
+
+- the provider's adapter type is declared in `POINTSMAN_QUALITY_AUX_BOUNDED_ADAPTERS` (default
+  `openai,openai_compatible`: OpenAI-wire adapters billed per prompt and completion token);
+- the request is plain text chat: roles system/user/assistant with text content, no tools, tool choice,
+  tool calls or tool results, no images, audio, output modalities, predicted output, web search or
+  response format, `service_tier` absent, `auto` or `default`, not streaming;
+- the row is priced per 1k input and output tokens, with no cache-write price above its input price.
+
+The bound is the UTF-8 bytes of every billed field of that form (role, content, name) plus a framing
+allowance, plus the output cap the gateway writes onto the outbound request (the tighter caller cap, else
+the row's maximum output) times `n`, at the rates captured for that attempt. It is an upper bound ONLY
+under the stated assumption of a byte-level tokenizer (never more than one token per byte) whose chat
+framing fits the allowance; it is not a universal hard limit, and a provider that breaks the assumption
+shows up as an overrun that fences the account. The attempt's pricing identity (model and rates) is
+recorded with its reservation and its observed usage is priced with those same rates, so a registry
+edit mid-attempt changes neither. `MAX_ATTEMPT_MICROS` caps one attempt's bound; `MAX_SPEND_MICROS`
+caps spent + reserved + unknown across the fleet, so two replicas racing cannot jointly admit more
+liability than the account holds.
+
+**Every send is one governed dispatch.** Judge, alternative-answer and cascade calls go through the same
+single-attempt seam: provider capacity, breaker admission (an OPEN breaker, or a HALF_OPEN breaker whose
+probe permit is taken, refuses before sending), the outbound key selected through the credential pool
+(a cooling key is never used just because it is first), the breaker outcome recorded, the outbound
+tally kept and a rate-limited key cooled. One send, never a hidden retry or failover.
 
 A call whose cost was not observed after it may have executed (a timeout, an interrupted response, a
 crash before settlement) keeps its WHOLE bound as UNKNOWN exposure - never refunded, never zero - and
 new attempts stop once that exposure passes `MAX_UNKNOWN_MICROS`. A call proven never sent (connection
 refused) releases its reservation. An observed cost above its bound is recorded as spent, never
-clipped, and FENCES the account: nothing more is admitted until
+clipped, and FENCES the account - whether the cost is observed at settlement or later at
+reconciliation of an UNKNOWN attempt: nothing more is admitted until
 `POST /admin/quality/auxiliary/unfence {"reason": "..."}` (the overrun stays recorded).
 `GET /admin/quality/auxiliary` shows calls, spent, reserved, unknown exposure, the per-attempt ceiling
 and the fence; `POST /admin/quality/auxiliary/attempts/{id}/reconcile` settles one with a reviewed
@@ -323,6 +348,7 @@ could not use. The outbound escalation carries an explicit `max_tokens` - the on
 | `escalated_accepted; stages=2; check=format` | the routed answer failed; the baseline's passed and was served (`X-Quality-Route: baseline`) | tenant: the primary call; operator: the escalation |
 | 502 `quality_cascade_unverified`, `final_rejected` / `final_abstained` | neither answer passed | tenant: the primary; operator: the escalation |
 | 502, `no_escalation` | the routed answer failed and was already the baseline (or nothing is qualified) | tenant: the primary |
+| 502, `escalation_unsupported` | the escalation is outside the supported cost contract (adapter, request form or pricing; section 5) | tenant: the primary |
 | 502, `escalation_not_eligible` | the baseline is outside what this caller may use for this request (allowed set, lifecycle, capability, context) | tenant: the primary |
 | 502, `escalation_unfunded` / `escalation_over_ceiling` / `escalation_unbounded` / `escalation_unavailable` | the escalation could not be paid for, bounded in advance (unpriced, no `max_tokens` and no row max output, image or audio) or reached (provider missing, unhealthy, row changed since admission) | tenant: the primary |
 | 502, `escalation_failed` | the escalation timed out or failed; a timeout stays on the account as UNKNOWN exposure | tenant: the primary; operator: possibly the escalation |

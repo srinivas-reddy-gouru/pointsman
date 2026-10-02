@@ -91,7 +91,7 @@ class QualityGuardedRouterTest {
                         "base-model", List.of(), List.of(), new QualityPolicyDocument.Hints("none", List.of()),
                         new QualityPolicyDocument.Pipeline("group_default", null),
                         new QualityPolicyDocument.Exploration(0.0), q)));
-        snapshot.install(new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s" + version,
+        snapshot.install(new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "s" + version,
                 doc.expiresAt(), "t", "t", null));
     }
 

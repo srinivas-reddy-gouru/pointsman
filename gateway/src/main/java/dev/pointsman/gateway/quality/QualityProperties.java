@@ -51,7 +51,7 @@ public record QualityProperties(
         bound("pointsman.quality.max-batch-rows", maxBatchRows, 1, 200_000);
         bound("pointsman.quality.max-policy-bytes", maxPolicyBytes, 1_024, 1_048_576);
         audit = audit == null ? new Audit(false, 256, 1, 1, 0.0, 30) : audit;
-        aux = aux == null ? new Aux(false, null, 0, 0, 0, 0, 0, 0, 60_000) : aux;
+        aux = aux == null ? new Aux(false, null, 0, 0, 0, 0, 0, 0, 60_000, null) : aux;
         judge = judge == null ? new Judge(false, null, null, 30_000, 8_192, 1, false) : judge;
         observation = observation == null ? new Observation(false, false, 0.0, 0) : observation;
         cascade = cascade == null ? new Cascade(false, 1, 0, null, null, 30_000) : cascade;
@@ -120,12 +120,16 @@ public record QualityProperties(
      * @param reservationMicros       RETIRED (review 07, R2): a fixed reservation did not cover what an attempt could
      *                                cost. Setting it refuses startup; use {@code max-attempt-micros}.
      * @param reservationTimeoutMs    after this, an unsettled reservation becomes UNKNOWN exposure [1000, 3600000].
+     * @param boundedAdapters         adapter types whose per-token billing the auxiliary cost bound is declared to fit
+     *                                (review 10, C5; default {@code openai,openai_compatible}). An auxiliary attempt to a
+     *                                provider of any other adapter type is refused before sending.
      */
     public record Aux(@DefaultValue("false") boolean enabled, String accountId,
                       @DefaultValue("0") long maxCalls, @DefaultValue("0") long maxSpendMicros,
                       @DefaultValue("0") long maxUnknownMicros, @DefaultValue("0") int maxConcurrent,
                       @DefaultValue("0") long maxAttemptMicros,
-                      @DefaultValue("0") long reservationMicros, @DefaultValue("60000") long reservationTimeoutMs) {
+                      @DefaultValue("0") long reservationMicros, @DefaultValue("60000") long reservationTimeoutMs,
+                      java.util.List<String> boundedAdapters) {
         public Aux {
             if (reservationMicros != 0) {
                 throw new IllegalArgumentException("pointsman.quality.aux.reservation-micros is retired: an attempt now "
@@ -133,6 +137,9 @@ public record QualityProperties(
                         + "per-attempt ceiling) and remove reservation-micros");
             }
             bound("pointsman.quality.aux.max-attempt-micros", maxAttemptMicros, 0, 1_000_000_000L);
+            boundedAdapters = boundedAdapters == null || boundedAdapters.isEmpty()
+                    ? java.util.List.copyOf(dev.pointsman.gateway.quality.auxiliary.AuxBounds.DEFAULT_ADAPTERS.stream().sorted().toList())
+                    : boundedAdapters.stream().map(String::trim).filter(a -> !a.isEmpty()).toList();
             bound("pointsman.quality.aux.max-calls", maxCalls, 0, 10_000_000);
             bound("pointsman.quality.aux.max-spend-micros", maxSpendMicros, 0, 1_000_000_000_000L);
             bound("pointsman.quality.aux.max-unknown-micros", maxUnknownMicros, 0, 1_000_000_000_000L);

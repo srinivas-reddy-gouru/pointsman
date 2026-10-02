@@ -53,7 +53,6 @@ public class AlternativeAnswerCollector {
     private final Function<String, Optional<LlmProvider>> providers;
     private final ExecutorService executor;
     /** (model, response) -> observed cost in micro-USD, or null when it was not observed or the model is unpriced. */
-    private final java.util.function.BiFunction<String, ChatCompletionResponse, BigDecimal> priceMicros;
     private final MeterRegistry meters;
     private final Supplier<RandomGenerator> rng;
     private final Supplier<Instant> clock;
@@ -64,20 +63,26 @@ public class AlternativeAnswerCollector {
         this.registry = registry;
     }
 
+    /** C4: the one governed send; unwired = refused. */
+    private volatile dev.pointsman.gateway.quality.auxiliary.AuxDispatch dispatch =
+            dev.pointsman.gateway.quality.auxiliary.AuxDispatch.UNWIRED;
+
+    public void setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch dispatch) {
+        this.dispatch = dispatch == null ? dev.pointsman.gateway.quality.auxiliary.AuxDispatch.UNWIRED : dispatch;
+    }
+
     private final AtomicReference<Instant> minute = new AtomicReference<>(Instant.EPOCH);
     private final AtomicInteger inMinute = new AtomicInteger();
     private final Deque<Attempt> recent = new ArrayDeque<>(BUFFER);
 
     public AlternativeAnswerCollector(QualityProperties props, AuxAllowance ledger,
                                       Function<String, Optional<LlmProvider>> providers, ExecutorService executor,
-                                      java.util.function.BiFunction<String, ChatCompletionResponse, BigDecimal> priceMicros,
                                       MeterRegistry meters,
                                       Supplier<RandomGenerator> rng, Supplier<Instant> clock) {
         this.props = props;
         this.ledger = ledger;
         this.providers = providers;
         this.executor = executor;
-        this.priceMicros = priceMicros;
         this.meters = meters;
         this.rng = rng;
         this.clock = clock;
@@ -105,11 +110,14 @@ public class AlternativeAnswerCollector {
         ChatCompletionRequest alt = dev.pointsman.gateway.quality.auxiliary.AuxBounds.withEnforcedCap(
                 new ChatCompletionRequest(target.model(), request.messages(), request.maxTokens(), request.temperature(),
                         false), entry);
-        Long bound = alt == null ? null : dev.pointsman.gateway.quality.auxiliary.AuxBounds.upperBoundMicros(entry, alt);
-        if (bound == null) {
+        // C5: the narrow supported contract (adapter, request form, pricing) - outside it, never sent
+        var quoting = dev.pointsman.gateway.quality.auxiliary.AuxBounds.quote(dev.pointsman.gateway.quality.auxiliary.AuxBounds.adapterOf(snap, target.providerName()),
+                java.util.Set.copyOf(props.aux().boundedAdapters()), entry, alt);
+        if (quoting.quote() == null) {
             count("skipped_unbounded");
             return;
         }
+        var quote = quoting.quote();
         if (rng.get().nextDouble() >= props.observation().alternativeRate()) {
             return;
         }
@@ -117,7 +125,7 @@ public class AlternativeAnswerCollector {
             count("skipped_rate_limited");
             return;
         }
-        executor.submit(() -> run(decisionId, target, alt, bound));
+        executor.submit(() -> run(decisionId, target, alt, quote));
     }
 
     private boolean admitMinute() {
@@ -129,25 +137,24 @@ public class AlternativeAnswerCollector {
         return inMinute.incrementAndGet() <= props.observation().maxAlternativesPerMinute();
     }
 
-    void run(String decisionId, RouteCandidate target, ChatCompletionRequest alt, Long bound) {
+    void run(String decisionId, RouteCandidate target, ChatCompletionRequest alt, dev.pointsman.gateway.quality.auxiliary.AuxBounds.Quote quote) {
         Optional<LlmProvider> provider = providers.apply(target.providerName());
         if (provider.isEmpty()) {
             record(decisionId, target.model(), "skipped_no_provider", null, null);
             return;
         }
         QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.ALTERNATIVE, decisionId == null ? "none" : decisionId,
-                bound);
+                quote);
         if (!(r instanceof QualityAuxLedger.Admitted admitted)) {
             record(decisionId, target.model(), "refused_" + ((QualityAuxLedger.Refused) r).reason(), null, null);
             return;
         }
         long t0 = System.nanoTime();
-        Future<ChatCompletionResponse> call = executor.submit(() -> provider.get().complete(alt));
+        Future<ChatCompletionResponse> call = executor.submit(() -> dispatch.complete(provider.get(), target, alt));
         try {
             ChatCompletionResponse response = call.get(props.judge().timeoutMs(), TimeUnit.MILLISECONDS);
-            BigDecimal micros = priceMicros.apply(target.model(), response);
-            ledger.settle(admitted.attemptId(), micros == null ? null : micros.longValue(), true,
-                    micros == null ? "usage_unknown" : null);
+            Long micros = quote.actualMicros(response == null ? null : response.usage());   // at the admitted rates
+            ledger.settle(admitted.attemptId(), micros, true, micros == null ? "usage_unknown" : null);
             record(decisionId, target.model(), "answered", (System.nanoTime() - t0) / 1_000_000,
                     response == null || response.usage() == null ? null : response.usage().completionTokens());
             // The content is deliberately dropped here.

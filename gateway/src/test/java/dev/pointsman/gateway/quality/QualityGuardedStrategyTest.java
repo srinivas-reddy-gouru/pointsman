@@ -79,7 +79,7 @@ class QualityGuardedStrategyTest {
 
     void install(long version, Instant expires, QualityPolicyDocument.Profile... profiles) {
         QualityPolicyDocument doc = new QualityPolicyDocument(QualityPolicyDocument.SCHEMA, expires, List.of(profiles));
-        snapshot.install(new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "sha" + version, expires,
+        snapshot.install(new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "sha" + version, expires,
                 "test", "test", null));
     }
 

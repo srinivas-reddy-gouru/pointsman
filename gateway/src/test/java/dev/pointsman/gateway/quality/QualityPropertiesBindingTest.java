@@ -134,7 +134,8 @@ class QualityPropertiesBindingTest {
                 "pointsman.quality.aux.max-concurrent", "2", "pointsman.quality.aux.max-attempt-micros", "40000",
                 "pointsman.quality.cascade.enabled", "true", "pointsman.quality.cascade.groups", "qa,qb",
                 "pointsman.quality.cascade.verifier", "json-fields:total", "pointsman.quality.cascade.max-stage-micros", "30000",
-                "pointsman.quality.cascade.escalation-timeout-ms", "5000"));
+                "pointsman.quality.cascade.escalation-timeout-ms", "5000",
+                "pointsman.quality.aux.bounded-adapters", "openai,judge-vendor"));
         QualityProperties env = bindEnv(kv(
                 "POINTSMAN_QUALITY_ENABLED", "true",
                 "POINTSMAN_QUALITY_AUX_ENABLED", "true", "POINTSMAN_QUALITY_AUX_ACCOUNT_ID", "ops",
@@ -142,11 +143,15 @@ class QualityPropertiesBindingTest {
                 "POINTSMAN_QUALITY_AUX_MAX_CONCURRENT", "2", "POINTSMAN_QUALITY_AUX_MAX_ATTEMPT_MICROS", "40000",
                 "POINTSMAN_QUALITY_CASCADE_ENABLED", "true", "POINTSMAN_QUALITY_CASCADE_GROUPS", "qa,qb",
                 "POINTSMAN_QUALITY_CASCADE_VERIFIER", "json-fields:total", "POINTSMAN_QUALITY_CASCADE_MAX_STAGE_MICROS", "30000",
-                "POINTSMAN_QUALITY_CASCADE_ESCALATION_TIMEOUT_MS", "5000"));
+                "POINTSMAN_QUALITY_CASCADE_ESCALATION_TIMEOUT_MS", "5000",
+                "POINTSMAN_QUALITY_AUX_BOUNDED_ADAPTERS", "openai,judge-vendor"));
         assertThat(env).isEqualTo(yaml);
         assertThat(yaml.cascade().groups()).containsExactly("qa", "qb");
         assertThat(yaml.aux().maxAttemptMicros()).isEqualTo(40_000);
         assertThat(env.cascade().escalationTimeoutMs()).isEqualTo(5_000);
+        assertThat(yaml.aux().boundedAdapters()).containsExactly("openai", "judge-vendor");
+        // unset: the documented default contract
+        assertThat(bindYaml(Map.of()).aux().boundedAdapters()).containsExactly("openai", "openai_compatible");
     }
 
     @Test

@@ -90,6 +90,15 @@ public class QualityEpoch {
     @Column(name = "evaluated_identity", updatable = false, length = 65_536)
     private String evaluatedIdentity;
 
+    /**
+     * Optimistic lock (review 10, C3; V60): the ONE REGISTERED -> ADJUDICATED transition is a compare-and-set on this
+     * column, so two finalizations that both read REGISTERED cannot both commit - the later commit fails instead of
+     * overwriting the first verdict.
+     */
+    @jakarta.persistence.Version
+    @Column(name = "version", nullable = false)
+    private long version;
+
     protected QualityEpoch() {
     }
 

@@ -78,11 +78,21 @@ public record QualityPolicyDocument(
                             /** Server-bound (review 07, R4): the evaluation-pipeline digest the evidence was gathered
                              *  through, equal to the profile's at promotion. Null = a pre-repair entry: never served
                              *  as qualified. */
-                            @JsonProperty("pipeline_digest") String pipelineDigest) {
+                            @JsonProperty("pipeline_digest") String pipelineDigest,
+                            /** Server-bound (review 10, C1): the registry digest the evaluated BASELINE had at
+                             *  registration. The relative evidence is about that baseline; a repointed baseline row
+                             *  makes the entry stale while serving. Null = a pre-repair entry: never served as
+                             *  qualified. */
+                            @JsonProperty("baseline_digest") String baselineDigest) {
 
         public Qualified(String model, String modelVersion, String epochId, String specSha256, String registryDigest,
                          Instant evidenceExpiresAt) {
-            this(model, modelVersion, epochId, specSha256, registryDigest, evidenceExpiresAt, null);
+            this(model, modelVersion, epochId, specSha256, registryDigest, evidenceExpiresAt, null, null);
+        }
+
+        public Qualified(String model, String modelVersion, String epochId, String specSha256, String registryDigest,
+                         Instant evidenceExpiresAt, String pipelineDigest) {
+            this(model, modelVersion, epochId, specSha256, registryDigest, evidenceExpiresAt, pipelineDigest, null);
         }
     }
 }

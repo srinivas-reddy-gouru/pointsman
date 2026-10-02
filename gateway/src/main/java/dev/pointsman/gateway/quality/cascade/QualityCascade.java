@@ -73,8 +73,14 @@ public class QualityCascade {
     private final Function<String, Optional<LlmProvider>> providers;
     private final Supplier<RegistrySnapshot> registry;
     private final DestinationGate gate;
+    /** C4: the one governed send (breaker admission, pool-selected key, outbound accounting). */
+    private volatile dev.pointsman.gateway.quality.auxiliary.AuxDispatch dispatch =
+            dev.pointsman.gateway.quality.auxiliary.AuxDispatch.UNWIRED;
+
+    public void setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch dispatch) {
+        this.dispatch = dispatch == null ? dev.pointsman.gateway.quality.auxiliary.AuxDispatch.UNWIRED : dispatch;
+    }
     private final ExecutorService executor;
-    private final BiFunction<String, ChatCompletionResponse, BigDecimal> priceMicros;
     private final MeterRegistry meters;
 
     /** The router's per-hop destination test (FallbackLadder::destinationViolation): null = dispatchable. */
@@ -85,7 +91,7 @@ public class QualityCascade {
 
     public QualityCascade(QualityProperties props, AuxAllowance ledger, Function<String, Optional<LlmProvider>> providers,
                           Supplier<RegistrySnapshot> registry, DestinationGate gate, ExecutorService executor,
-                          BiFunction<String, ChatCompletionResponse, BigDecimal> priceMicros, MeterRegistry meters) {
+                          MeterRegistry meters) {
         this.props = props;
         this.verifier = CascadeVerifier.parse(props.cascade().verifier());
         this.ledger = ledger;
@@ -93,7 +99,6 @@ public class QualityCascade {
         this.registry = registry;
         this.gate = gate;
         this.executor = executor;
-        this.priceMicros = priceMicros;
         this.meters = meters;
     }
 
@@ -187,23 +192,31 @@ public class QualityCascade {
         if (provider.isEmpty()) {
             return refuse(group, CascadeOutcome.ESCALATION_UNAVAILABLE, null);
         }
-        // R2: bound THE request that is sent - its output cap made explicit - and reserve exactly that bound.
+        // R2/C5: quote THE request that is sent - its output cap made explicit - under the narrow supported contract;
+        // an unsupported adapter, form or pricing is refused here, before anything is reserved or sent.
         ChatCompletionRequest outbound = dev.pointsman.gateway.quality.auxiliary.AuxBounds.withEnforcedCap(
                 request.withModel(target), entry);
-        Long bound = outbound == null ? null : dev.pointsman.gateway.quality.auxiliary.AuxBounds.upperBoundMicros(entry, outbound);
-        if (bound == null) {
+        if (outbound == null) {
             return refuse(group, CascadeOutcome.ESCALATION_UNBOUNDED, null);
         }
-        if (bound > props.cascade().maxStageMicros()) {
+        var quoting = dev.pointsman.gateway.quality.auxiliary.AuxBounds.quote(
+                dev.pointsman.gateway.quality.auxiliary.AuxBounds.adapterOf(snapshot, entry.provider()),
+                java.util.Set.copyOf(props.aux().boundedAdapters()), entry, outbound);
+        if (quoting.quote() == null) {
+            log.info("[quality-cascade] escalation outside the supported cost contract: {}", quoting.unsupported());
+            return refuse(group, CascadeOutcome.ESCALATION_UNSUPPORTED, null);
+        }
+        var quote = quoting.quote();
+        if (quote.boundMicros() > props.cascade().maxStageMicros()) {
             return refuse(group, CascadeOutcome.ESCALATION_OVER_CEILING, null);
         }
         String correlation = constraint.decisionId() == null ? "none" : constraint.decisionId();
-        QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.CASCADE, correlation, bound);
+        QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.CASCADE, correlation, quote);
         if (!(r instanceof QualityAuxLedger.Admitted admitted)) {
             log.info("[quality-cascade] escalation not funded: {}", ((QualityAuxLedger.Refused) r).reason());
             return refuse(group, CascadeOutcome.ESCALATION_UNFUNDED, null);
         }
-        ChatCompletionResponse escalated = call(admitted.attemptId(), provider.get(), outbound, target);
+        ChatCompletionResponse escalated = call(admitted.attemptId(), provider.get(), candidate, outbound, quote);
         if (escalated == null) {
             return refuse(group, CascadeOutcome.ESCALATION_FAILED, null);
         }
@@ -223,19 +236,22 @@ public class QualityCascade {
     }
 
     /** One escalation call, settled on the operator account whatever happens; null when no answer came back. */
-    private ChatCompletionResponse call(UUID attemptId, LlmProvider provider, ChatCompletionRequest escalation, String model) {
+    private ChatCompletionResponse call(UUID attemptId, LlmProvider provider, RouteCandidate candidate,
+                                        ChatCompletionRequest escalation,
+                                        dev.pointsman.gateway.quality.auxiliary.AuxBounds.Quote quote) {
         Future<ChatCompletionResponse> future;
         try {
-            future = executor.submit(() -> provider.complete(escalation));
+            // C4: one governed send on the worker thread (the selected key rides MDC there), never a bare adapter call
+            future = executor.submit(() -> dispatch.complete(provider, candidate, escalation));
         } catch (RuntimeException e) {
             ledger.settle(attemptId, null, false, "cascade_not_submitted");
             return null;
         }
         try {
             ChatCompletionResponse response = future.get(props.cascade().escalationTimeoutMs(), TimeUnit.MILLISECONDS);
-            BigDecimal micros = priceMicros.apply(model, response);
-            ledger.settle(attemptId, micros == null ? null : micros.longValue(), true,
-                    micros == null ? "usage_unknown" : null);
+            // C5: priced at the rates this attempt was ADMITTED at, never re-read from the live registry
+            Long micros = quote.actualMicros(response == null ? null : response.usage());
+            ledger.settle(attemptId, micros, true, micros == null ? "usage_unknown" : null);
             return response;
         } catch (TimeoutException e) {
             future.cancel(true);

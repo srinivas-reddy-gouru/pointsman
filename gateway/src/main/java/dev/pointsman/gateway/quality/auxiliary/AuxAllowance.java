@@ -12,4 +12,12 @@ public interface AuxAllowance {
     QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long boundMicros);
 
     boolean settle(UUID attemptId, Long actualMicros, boolean possiblySent, String note);
+
+    /**
+     * Reserve an attempt quoted by {@link AuxBounds#quote}: its bound, with its pricing identity (model and per-1k
+     * rates) recorded beside it (review 10, C5). A null quote is an unbounded attempt: refused.
+     */
+    default QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation, AuxBounds.Quote quote) {
+        return reserve(kind, correlation, quote == null ? (Long) null : Long.valueOf(quote.boundMicros()));
+    }
 }

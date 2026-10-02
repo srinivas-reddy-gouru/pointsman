@@ -88,6 +88,16 @@ public class QualityAuxLedger implements AuxAllowance {
     }
 
     @Override
+    public Result reserve(QualityAuxAttempt.Kind kind, String correlation, AuxBounds.Quote quote) {
+        Result r = reserve(kind, correlation, quote == null ? (Long) null : Long.valueOf(quote.boundMicros()));
+        if (r instanceof Admitted a && quote != null) {
+            jdbc.update("UPDATE quality_aux_attempts SET priced_model = ?, input_per_1k = ?, output_per_1k = ? WHERE id = ?",
+                    quote.model(), quote.inputPer1k(), quote.outputPer1k(), a.attemptId());
+        }
+        return r;
+    }
+
+    @Override
     public Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long boundMicros) {
         if (!aux.enabled()) {
             return refused("aux_disabled");
@@ -158,16 +168,7 @@ public class QualityAuxLedger implements AuxAllowance {
                 jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, spent_micros = "
                         + "spent_micros + ?, in_flight = in_flight - 1, updated_at = ? WHERE account_id = ?",
                         r, actualMicros, ts(now), account);
-                if (actualMicros > r) {
-                    jdbc.update("UPDATE quality_aux_attempts SET note = ? WHERE id = ?",
-                            bounded("overrun: actual " + actualMicros + " > admitted bound " + r
-                                    + (note == null ? "" : "; " + note)), attemptId);
-                    jdbc.update("UPDATE quality_aux_accounts SET fenced_at = ?, fence_reason = ? WHERE account_id = ? "
-                                    + "AND fenced_at IS NULL", ts(now),
-                            bounded("attempt " + attemptId + " cost " + actualMicros + " above its admitted bound " + r),
-                            account);
-                    meters.counter("pointsman.quality.aux.overrun").increment();
-                }
+                fenceIfOverrun(attemptId, account, actualMicros, r, note, now);
             } else if (possiblySent) {
                 jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, unknown_micros = "
                         + "unknown_micros + ?, in_flight = in_flight - 1, updated_at = ? WHERE account_id = ?",
@@ -183,6 +184,25 @@ public class QualityAuxLedger implements AuxAllowance {
                     actualMicros != null ? "settled" : possiblySent ? "unknown" : "released").increment();
         }
         return Boolean.TRUE.equals(done);
+    }
+
+    /**
+     * THE overrun rule, for every path that turns exposure into observed spend (settlement and reconciliation): an
+     * actual cost above the admitted bound is recorded on the attempt and fences the account in the caller's
+     * transaction. The actual cost itself is never clipped (the caller has already added it to spent).
+     */
+    private void fenceIfOverrun(UUID attemptId, String account, long actualMicros, long admitted, String note, Instant now) {
+        if (actualMicros <= admitted) {
+            return;
+        }
+        jdbc.update("UPDATE quality_aux_attempts SET note = ? WHERE id = ?",
+                bounded("overrun: actual " + actualMicros + " > admitted bound " + admitted
+                        + (note == null ? "" : "; " + note)), attemptId);
+        jdbc.update("UPDATE quality_aux_accounts SET fenced_at = ?, fence_reason = ? WHERE account_id = ? "
+                        + "AND fenced_at IS NULL", ts(now),
+                bounded("attempt " + attemptId + " cost " + actualMicros + " above its admitted bound " + admitted),
+                account);
+        meters.counter("pointsman.quality.aux.overrun").increment();
     }
 
     /** Clears an overrun fence after an operator has reviewed it; the overrun itself stays recorded as spent. */
@@ -225,6 +245,9 @@ public class QualityAuxLedger implements AuxAllowance {
             }
             jdbc.update("UPDATE quality_aux_accounts SET unknown_micros = unknown_micros - ?, spent_micros = spent_micros "
                     + "+ ?, updated_at = ? WHERE account_id = ?", r, actualMicros, ts(now), account);
+            // C2: a late observation that disproves the bound fences exactly as a direct settlement does, in the same
+            // transaction as the spend it records (the conditional state update above makes a racing duplicate a no-op).
+            fenceIfOverrun(attemptId, account, actualMicros, r, note, now);
             return true;
         });
         return Boolean.TRUE.equals(done);

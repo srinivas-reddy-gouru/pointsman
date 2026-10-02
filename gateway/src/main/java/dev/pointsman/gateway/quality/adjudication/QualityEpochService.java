@@ -100,6 +100,59 @@ public class QualityEpochService {
         return out;
     }
 
+    /** Finalization runs in its OWN transaction so a lost race (an optimistic-lock failure at commit) can be turned
+     *  into a defined conflict outside it. Absent in in-memory fixtures: they run without a transaction. */
+    private org.springframework.transaction.support.TransactionTemplate tx;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTransactions(org.springframework.transaction.PlatformTransactionManager manager) {
+        this.tx = new org.springframework.transaction.support.TransactionTemplate(manager);
+    }
+
+    /** TEST SEAM (review 10, C3): runs after a finalization has read its REGISTERED epoch and before it writes, so a
+     *  test can hold two finalizations at exactly the window the race needs. A no-op in production. */
+    private volatile Runnable finalizationProbe = () -> { };
+
+    public void setFinalizationProbe(Runnable probe) {
+        this.finalizationProbe = probe == null ? () -> { } : probe;
+    }
+
+    /**
+     * The ONE finalization of an epoch, atomic. The epoch is re-read inside its own transaction, must still be
+     * REGISTERED, and is written under the optimistic lock; a concurrent finalization that read the same REGISTERED
+     * state fails at commit, rolls back (its audit record with it) and is answered with the same defined conflict as
+     * a sequential second submission: 409 epoch_already_adjudicated, saying whether the batch matched the recorded
+     * one. Upload and audit sealing both come through here.
+     */
+    private QualityEpoch finalizeOnce(UUID epochId, java.util.function.Function<QualityEpoch, QualityEpoch> work,
+                                      String batchShaOrNull) {
+        java.util.function.Supplier<QualityEpoch> body = () -> {
+            QualityEpoch epoch = epochs.findById(epochId)
+                    .orElseThrow(() -> new QualityRefusal(404, "epoch_not_found", "no such epoch"));
+            if (epoch.getStatus() != QualityEpoch.Status.REGISTERED) {
+                throw alreadyAdjudicated(epoch, batchShaOrNull);
+            }
+            finalizationProbe.run();
+            return work.apply(epoch);
+        };
+        if (tx == null) {
+            return body.get();
+        }
+        try {
+            return tx.execute(s -> body.get());
+        } catch (org.springframework.dao.OptimisticLockingFailureException lost) {
+            QualityEpoch winner = epochs.findById(epochId).orElseThrow();
+            throw alreadyAdjudicated(winner, batchShaOrNull);
+        }
+    }
+
+    private static QualityRefusal alreadyAdjudicated(QualityEpoch epoch, String batchShaOrNull) {
+        boolean same = batchShaOrNull != null && batchShaOrNull.equals(epoch.getBatchSha256());
+        return new QualityRefusal(409, "epoch_already_adjudicated", "this epoch already has its one adjudication"
+                + (batchShaOrNull == null ? "" : " (same_batch=" + same + ")")
+                + "; register a new spec (a new epoch) to evaluate again - the recorded result stays");
+    }
+
     /** The audit-window sealing collaborators; setter-injected so unit fixtures that only adjudicate stay small. */
     @org.springframework.beans.factory.annotation.Autowired
     public void setAuditSources(dev.pointsman.gateway.quality.audit.QualityAuditJobRepository auditJobs,
@@ -125,13 +178,11 @@ public class QualityEpochService {
      * conflict, a judge-only label, an expired job) - so an unlabelled selection makes the cohort INCOMPLETE instead of
      * vanishing. A window with any DROPPED selection is refused: the pre-specified sample is not what was recorded.
      */
-    @Transactional
     public QualityEpoch sealAuditWindow(UUID epochId, java.time.Instant from, java.time.Instant to, String actor) {
-        QualityEpoch epoch = epochs.findById(epochId)
-                .orElseThrow(() -> new QualityRefusal(404, "epoch_not_found", "no such epoch"));
-        if (epoch.getStatus() != QualityEpoch.Status.REGISTERED) {
-            throw new QualityRefusal(409, "epoch_already_adjudicated", "this epoch already has its one adjudication");
-        }
+        return finalizeOnce(epochId, epoch -> seal(epoch, from, to, actor), null);
+    }
+
+    private QualityEpoch seal(QualityEpoch epoch, java.time.Instant from, java.time.Instant to, String actor) {
         EvaluationSpec spec = parse(epoch.getSpec(), EvaluationSpec.class, "spec_malformed");
         if (!spec.isV2() || spec.auditWindow() == null || epoch.getEvaluatedIdentity() == null) {
             throw new QualityRefusal(422, "spec_unsupported", "this epoch is not a preregistered v2 audit window "
@@ -277,25 +328,20 @@ public class QualityEpochService {
         return new Registered(epoch, true);
     }
 
-    @Transactional
     public QualityEpoch adjudicate(UUID epochId, String batchJson, String actor) {
-        QualityEpoch epoch = epochs.findById(epochId)
-                .orElseThrow(() -> new QualityRefusal(404, "epoch_not_found", "no such epoch"));
-        if (epoch.getStatus() != QualityEpoch.Status.REGISTERED) {
-            throw new QualityRefusal(409, "epoch_already_adjudicated", "this epoch already has its one "
-                    + "adjudication; register a new spec (a new epoch) to evaluate again - the earlier result stays");
-        }
         EvaluationBatch batch = parse(batchJson, EvaluationBatch.class, "batch_malformed");
         if (batch.rows() != null && batch.rows().size() > props.maxBatchRows()) {
             throw new QualityRefusal(413, "batch_too_large", "the batch exceeds pointsman.quality.max-batch-rows ("
                     + props.maxBatchRows() + ")");
         }
-        EvaluationSpec spec = parse(epoch.getSpec(), EvaluationSpec.class, "spec_malformed");
-        if (spec.auditWindow() != null) {
-            throw new QualityRefusal(409, "audit_window_sealed_not_uploaded", "an audit-window epoch is adjudicated by "
-                    + "sealing its own selections, never by an uploaded batch");
-        }
-        return adjudicateBatch(epoch, spec, batch, actor);
+        return finalizeOnce(epochId, epoch -> {
+            EvaluationSpec spec = parse(epoch.getSpec(), EvaluationSpec.class, "spec_malformed");
+            if (spec.auditWindow() != null) {
+                throw new QualityRefusal(409, "audit_window_sealed_not_uploaded", "an audit-window epoch is adjudicated "
+                        + "by sealing its own selections, never by an uploaded batch");
+            }
+            return adjudicateBatch(epoch, spec, batch, actor);
+        }, batchSha(batch));
     }
 
     private QualityEpoch adjudicateBatch(QualityEpoch epoch, EvaluationSpec spec, EvaluationBatch batch, String actor) {

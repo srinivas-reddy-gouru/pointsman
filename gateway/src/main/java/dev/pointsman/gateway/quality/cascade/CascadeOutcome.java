@@ -12,7 +12,8 @@ package dev.pointsman.gateway.quality.cascade;
  *                    ── REJECT/ABSTAIN ─► escalation admission
  *                         target outside this caller's A* / capability / context ► ESCALATION_NOT_ELIGIBLE
  *                         provider missing / unhealthy / row changed since admission ► ESCALATION_UNAVAILABLE
- *                         cost upper bound unknown (unpriced, no output cap) ─► ESCALATION_UNBOUNDED
+ *                         no output cap anywhere ────────────────────────────► ESCALATION_UNBOUNDED
+ *                         outside the supported cost contract (adapter, form, pricing) ► ESCALATION_UNSUPPORTED
  *                         upper bound above max-stage-micros ─────────────────► ESCALATION_OVER_CEILING
  *                         operator account refuses the reservation ───────────► ESCALATION_UNFUNDED
  *                       ESCALATION answered (operator-billed, held)  /  failed ► ESCALATION_FAILED
@@ -34,6 +35,8 @@ public enum CascadeOutcome {
     ESCALATION_NOT_ELIGIBLE,
     ESCALATION_UNAVAILABLE,
     ESCALATION_UNBOUNDED,
+    /** The escalation is outside the narrow supported cost contract (adapter, request form or pricing; C5). */
+    ESCALATION_UNSUPPORTED,
     ESCALATION_OVER_CEILING,
     ESCALATION_UNFUNDED,
     ESCALATION_FAILED,

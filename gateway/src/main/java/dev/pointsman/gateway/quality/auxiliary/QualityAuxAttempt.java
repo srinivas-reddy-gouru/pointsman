@@ -63,6 +63,16 @@ public class QualityAuxAttempt {
     @Column(length = 256)
     private String note;
 
+    /** V60 (review 10, C5): the model and rates this attempt was admitted at; settlement prices with the same. */
+    @Column(name = "priced_model")
+    private String pricedModel;
+
+    @Column(name = "input_per_1k", precision = 18, scale = 9)
+    private java.math.BigDecimal inputPer1k;
+
+    @Column(name = "output_per_1k", precision = 18, scale = 9)
+    private java.math.BigDecimal outputPer1k;
+
     protected QualityAuxAttempt() {
     }
 

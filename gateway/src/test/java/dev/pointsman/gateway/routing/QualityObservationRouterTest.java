@@ -92,7 +92,7 @@ class QualityObservationRouterTest {
                         new QualityPolicyDocument.Pipeline("group_default", null), new QualityPolicyDocument.Exploration(epsilon),
                         List.of(new QualityPolicyDocument.Qualified("q-model", "v1", UUID.randomUUID().toString(), "s",
                                 RegistryDigests.of(registry.snapshot().entry("q-model")), Instant.now().plus(Duration.ofDays(1)))))));
-        snapshot.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s", doc.expiresAt(), "t", "t", null));
+        snapshot.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "s", doc.expiresAt(), "t", "t", null));
     }
 
     ModelRouter router(String strategy, DecisionLogger logger, DecisionObserver... observers) {
@@ -184,6 +184,7 @@ class QualityObservationRouterTest {
         policy("plain", 0.0);
         List<String> altModels = new CopyOnWriteArrayList<>();
         LlmProvider alt = Mockito.mock(LlmProvider.class);
+        when(alt.name()).thenReturn("openai");          // the governed seam keys its breaker by provider name (C4)
         when(alt.complete(any())).thenAnswer(inv -> {
             altModels.add(((ChatCompletionRequest) inv.getArgument(0)).model());
             return new ChatCompletionResponse("a", "chat.completion", 0L, "q-model",
@@ -192,14 +193,15 @@ class QualityObservationRouterTest {
         Recorder ledger = new Recorder();
         // Without consent nothing happens at all.
         AlternativeAnswerCollector noConsent = new AlternativeAnswerCollector(props(true, false, 0.1, 10), ledger,
-                n -> Optional.of(alt), executor, (m, r) -> BigDecimal.valueOf(42), new SimpleMeterRegistry(),
+                n -> Optional.of(alt), executor, new SimpleMeterRegistry(),
                 () -> RandomGenerator.of("L64X128MixRandom"), Instant::now);
         assertThat(noConsent.permitted()).isFalse();
         // With every permission: rate 0.1 and a cap of 5 per minute.
         AlternativeAnswerCollector collector = new AlternativeAnswerCollector(props(true, true, 0.1, 5), ledger,
-                n -> Optional.of(alt), executor, (m, r) -> BigDecimal.valueOf(42), new SimpleMeterRegistry(),
+                n -> Optional.of(alt), executor, new SimpleMeterRegistry(),
                 () -> RandomGenerator.of("L64X128MixRandom"), () -> Instant.parse("2026-10-01T12:00:00Z"));
         collector.setRegistry(registry::snapshot);
+        collector.setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch.of(new dev.pointsman.gateway.routing.SingleAttemptDispatch(dev.pointsman.gateway.routing.ProviderCredentialPool.deploymentOnly(), io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), null)));   // the real governed seam (C4)
         QualityDecisionObserver observer = new QualityDecisionObserver(snapshot, quality, new SimpleMeterRegistry(), collector);
         ModelRouter r = router("priority", null, observer);
         // R2: a request without an output cap, to a row that declares none, cannot be bounded - never sent
@@ -219,7 +221,8 @@ class QualityObservationRouterTest {
         assertThat(altModels).hasSize(5);                           // the per-minute cap binds (400 x 0.1 >> 5)
         assertThat(altModels).containsOnly("q-model");
         assertThat(ledger.log.stream().filter(l -> l.equals("reserve ALTERNATIVE"))).hasSize(5);
-        assertThat(ledger.log.stream().filter(l -> l.equals("settle 42"))).hasSize(5);
+        // priced at the ADMITTED rates: (5 + 5 tokens) x $0.0005 / 1k = 5 micro-USD
+        assertThat(ledger.log.stream().filter(l -> l.equals("settle 5"))).hasSize(5);
         assertThat(collector.recent()).hasSize(5).allMatch(a -> a.status().equals("answered"));
         assertThat(collector.recent().toString()).doesNotContain("SECRET ALTERNATIVE ANSWER");   // content dropped
     }
@@ -274,7 +277,7 @@ class QualityObservationRouterTest {
                     new QualityPolicyDocument.Rubric("r", "1"), "base-model", List.of(), List.of(),
                     new QualityPolicyDocument.Hints("none", List.of()), new QualityPolicyDocument.Pipeline("group_default", null),
                     new QualityPolicyDocument.Exploration(0.1), List.of())));
-            snapshot.install(new QualityPolicyVersion(7, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s7", doc.expiresAt(), "t", "t", null));
+            snapshot.install(new QualityPolicyVersion(7, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "s7", doc.expiresAt(), "t", "t", null));
             assertThat(router("quality-guarded", logger).complete(req(1), Map.of(), new RoutingOutcome.Capture()).model())
                     .isEqualTo("base-model");
             logger.awaitIdle(Duration.ofSeconds(5));
@@ -294,6 +297,6 @@ class QualityObservationRouterTest {
                         new QualityPolicyDocument.Pipeline("group_default", null), new QualityPolicyDocument.Exploration(epsilon),
                         List.of(new QualityPolicyDocument.Qualified("q-model", "v1", UUID.randomUUID().toString(), "s",
                                 RegistryDigests.of(registry.snapshot().entry("q-model")), Instant.now().plus(Duration.ofDays(1)))))));
-        return new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s" + version, doc.expiresAt(), "t", "t", null);
+        return new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc, registry.snapshot()), "s" + version, doc.expiresAt(), "t", "t", null);
     }
 }

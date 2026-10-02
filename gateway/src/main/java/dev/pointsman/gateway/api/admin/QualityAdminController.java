@@ -391,8 +391,11 @@ public class QualityAdminController {
         out.put("max_unknown_micros", props.aux().maxUnknownMicros());
         out.put("in_flight", snap.inFlight());
         out.put("max_attempt_micros", props.aux().maxAttemptMicros());
-        out.put("reservation", "each attempt reserves its own computed upper bound (prompt bytes + enforced output cap "
-                + "at the row's prices); unpriced or capless attempts are refused before dispatch");
+        out.put("bounded_adapters", props.aux().boundedAdapters());
+        out.put("reservation", "each attempt reserves its own ESTIMATED bound (prompt bytes + framing + the enforced output "
+                + "cap, at the rates captured for that attempt) - only for the declared adapters and plain text chat with "
+                + "per-token pricing; anything else is refused before dispatch. Conditional on a byte-level tokenizer, not a "
+                + "universal limit: an observed overrun fences the account");
         out.put("fenced", snap.fenced());
         out.put("fence_reason", snap.fenceReason());
         out.put("billing_owner", "operator");

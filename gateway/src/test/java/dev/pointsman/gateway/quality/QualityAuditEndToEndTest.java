@@ -69,6 +69,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         // the judge row is priced, so each judge call reserves its own bound (review 07, R2)
         "pointsman.pricing.models.judge-model.input-per-1k=0.001",
         "pointsman.pricing.models.judge-model.output-per-1k=0.002",
+        // the test-only judge provider is declared bounded, as an operator would declare a supported adapter (C5)
+        "pointsman.quality.aux.bounded-adapters=openai,openai_compatible,judgeprov",
         "pointsman.quality.judge.enabled=true",
         "pointsman.quality.judge.provider=judgeprov",
         "pointsman.quality.judge.model=judge-model",

@@ -76,7 +76,9 @@ class QualityJudgeTest {
                 "pointsman.quality.judge.provider", "judgeprov",
                 "pointsman.quality.judge.model", "judge-model",
                 "pointsman.quality.judge.timeout-ms", String.valueOf(timeoutMs),
-                "pointsman.quality.judge.payload-consent", String.valueOf(consent))))
+                "pointsman.quality.judge.payload-consent", String.valueOf(consent),
+                // the test judge's adapter is declared bounded, as an operator would (review 10, C5)
+                "pointsman.quality.aux.bounded-adapters", "judgeprov")))
                 .bindOrCreate("pointsman.quality", QualityProperties.class);
     }
 
@@ -129,8 +131,9 @@ class QualityJudgeTest {
 
     QualityJudgeService service(QualityProperties props, Recorder ledger, FakeProvider provider, BigDecimal micros) {
         QualityJudgeService s = new QualityJudgeService(props, ledger, name -> Optional.ofNullable(provider), executor,
-                r -> micros, new SimpleMeterRegistry());
+                new SimpleMeterRegistry());
         s.setRegistry(JUDGE_ROW::snapshot);   // a priced judge row: the reservation is the call's own bound (R2)
+        s.setDispatch(dev.pointsman.gateway.quality.auxiliary.AuxDispatch.of(new dev.pointsman.gateway.routing.SingleAttemptDispatch(dev.pointsman.gateway.routing.ProviderCredentialPool.deploymentOnly(), io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), null)));   // the real governed seam (C4)
         return s;
     }
 
@@ -174,7 +177,8 @@ class QualityJudgeTest {
         assertThat(user).doesNotContain("SECRET internal policy");                    // tenant system turn never sent
         assertThat(user.indexOf(JudgePrompt.CLOSE)).isEqualTo(user.lastIndexOf(JudgePrompt.CLOSE));   // one fence end
         assertThat(user).contains("UNTRUSTED-DATA> > >");                              // the look-alike is neutralised
-        assertThat(ledger.log).containsExactly("reserve JUDGE", "settle actual=120 possiblySent=true note=null");
+        // priced at the ADMITTED rates: (50 x $0.001 + 8 x $0.002) / 1k = 66 micro-USD
+        assertThat(ledger.log).containsExactly("reserve JUDGE", "settle actual=66 possiblySent=true note=null");
     }
 
     @Test
@@ -224,7 +228,9 @@ class QualityJudgeTest {
         service(props(true, true, 1000), a, refused, null).assess(payload("m", "q", "a"));
         assertThat(a.log.get(1)).isEqualTo("settle actual=null possiblySent=false note=judge_not_sent");
         Recorder b = new Recorder();
-        FakeProvider ok = new FakeProvider(r -> says("{\"verdict\":\"pass\",\"severe\":false}"));
+        FakeProvider ok = new FakeProvider(r -> new ChatCompletionResponse("j", "chat.completion", 0L, "judge-model",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", "{\"verdict\":\"pass\",\"severe\":false}"), "stop")),
+                null));                                                               // the provider reported no usage
         service(props(true, true, 1000), b, ok, null).assess(payload("m", "q", "a"));
         assertThat(b.log).containsExactly("reserve JUDGE", "settle actual=null possiblySent=true note=usage_unknown");
     }
