@@ -541,6 +541,24 @@ public class FallbackLadder {
                 : state.pipeline.snapshot();
     }
 
+    /**
+     * The ladder's own per-hop destination test, for a caller OUTSIDE the ladder that is about to dispatch (the
+     * quality cascade's escalation, review 07 R1): Gate-2 against the request's pinned admission context (A*,
+     * lifecycle, capability vector, context fit - {@link PipelineContext#violation}) and then live health (breaker and
+     * credential availability). Null = dispatchable; otherwise why not, prefixed {@code unhealthy:} when only health
+     * failed. A missing pipeline is a refusal here: an escalation has no "legacy caller" to excuse.
+     */
+    public String destinationViolation(PipelineContext pipeline, RouteCandidate candidate) {
+        if (pipeline == null) {
+            return "has no admission context to be checked against";
+        }
+        String v = pipeline.violation(candidate.model());
+        if (v != null) {
+            return v;
+        }
+        return healthy(candidate) ? null : "unhealthy: breaker open or no live outbound credential";
+    }
+
     // ── health (strict per hop — the ladder IS the availability mechanism) ─────
 
     private boolean healthy(RouteCandidate candidate) {

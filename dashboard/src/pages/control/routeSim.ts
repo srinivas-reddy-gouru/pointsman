@@ -1,6 +1,6 @@
 import type { ConfigEntry, GroupValue } from "@/lib/control";
 import {
-  EXTERNAL_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, availabilityFrom, canonicalStrategy,
+  EXTERNAL_STRATEGIES, GUARDED_STRATEGIES, LEARNING_STRATEGIES, MEASURED_STRATEGIES, availabilityFrom, canonicalStrategy,
   strategyStatus, taskHint, taskModelsFrom,
 } from "@/pages/control/strategyCatalog";
 
@@ -166,6 +166,7 @@ function evaluate(when: string | null, headers: Record<string, string>): Match {
 const MEASURED = MEASURED_STRATEGIES;
 const LEARNING = LEARNING_STRATEGIES;
 const EXTERNAL = EXTERNAL_STRATEGIES;
+const GUARDED = GUARDED_STRATEGIES;
 
 /**
  * Walks the configuration for one pretend request.
@@ -346,6 +347,25 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
       because: chosen
         ? "This group has a single model on its shortlist, so there is no choice to make."
         : "Choosing only happens when you asked for a group and it put more than one model on the shortlist.",
+    });
+  } else if (GUARDED.has(strategy) && strategyStatus(strategy, availability) === "unregistered") {
+    // A guarded rule never degrades: RoutingStrategyRegistry refuses to start a gateway whose group names it while its
+    // feature switch is off, so there is no "default rule decides" morning to describe.
+    steps.push({
+      stage: 3, status: "stop",
+      title: "Pick one of them",
+      outcome: `The group asks for "${strategy}", which is switched off, so the gateway refuses to start with this configuration.`,
+      because: `"${strategy}" must never quietly become another rule: serving an unevaluated model under a quality promise would be worse than not serving. Switch it on (pointsman.quality.enabled) or name a different rule for this group.`,
+    });
+    path.rejected = true;
+    return done(false);
+  } else if (GUARDED.has(strategy)) {
+    steps.push({
+      stage: 3, status: "unknown",
+      title: "Pick one of them",
+      outcome: "The cheapest model on the shortlist that the active quality policy qualifies for this task - or the baseline model the policy names when none is qualified.",
+      because: `The "${strategy}" rule reads a published quality policy this page does not have. Only models with unexpired evaluation evidence for the task's profile can be chosen; fallbacks, stickiness and the response cache stay inside that set. With no policy loaded, every request to this group is refused (503 quality_policy_unavailable) rather than guessed.`,
+      detail: candidates.map((c) => ({ label: `${c.provider} / ${c.model}`, note: "eligible only if qualified, or if it is the baseline" })),
     });
   } else if (strategyStatus(strategy, availability) === "unregistered") {
     // Known to the vocabulary, no bean behind it: a feature switch is off. That is a different

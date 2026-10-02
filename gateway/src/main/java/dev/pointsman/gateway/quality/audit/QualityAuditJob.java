@@ -61,6 +61,14 @@ public class QualityAuditJob {
     @Column(nullable = false)
     private int attempts;
 
+    /** The registry digest of the row that SERVED this decision, captured at serve time (V59; null = legacy). */
+    @Column(name = "served_registry_digest", updatable = false)
+    private String servedRegistryDigest;
+
+    /** The evaluation-pipeline digest of the profile that served it, captured at serve time (V59; null = legacy). */
+    @Column(name = "serving_pipeline", updatable = false)
+    private String servingPipeline;
+
     @Column(name = "selected_at", nullable = false, updatable = false)
     private Instant selectedAt;
 
@@ -72,6 +80,14 @@ public class QualityAuditJob {
 
     public QualityAuditJob(UUID id, UUID orgId, String decisionId, String profileId, Long policyVersion, String servedModel,
                            double inclusionProbability, Instant selectedAt) {
+        this(id, orgId, decisionId, profileId, policyVersion, servedModel, inclusionProbability, selectedAt, null, null);
+    }
+
+    public QualityAuditJob(UUID id, UUID orgId, String decisionId, String profileId, Long policyVersion, String servedModel,
+                           double inclusionProbability, Instant selectedAt, String servedRegistryDigest,
+                           String servingPipeline) {
+        this.servedRegistryDigest = servedRegistryDigest;
+        this.servingPipeline = servingPipeline;
         this.id = id;
         this.orgId = orgId;
         this.decisionId = decisionId;
@@ -82,6 +98,14 @@ public class QualityAuditJob {
         this.status = Status.SELECTED;
         this.selectedAt = selectedAt;
         this.updatedAt = selectedAt;
+    }
+
+    public String getServedRegistryDigest() {
+        return servedRegistryDigest;
+    }
+
+    public String getServingPipeline() {
+        return servingPipeline;
     }
 
     public void transition(Status next, String reason, Instant at) {

@@ -92,7 +92,7 @@ class QualityObservationRouterTest {
                         new QualityPolicyDocument.Pipeline("group_default", null), new QualityPolicyDocument.Exploration(epsilon),
                         List.of(new QualityPolicyDocument.Qualified("q-model", "v1", UUID.randomUUID().toString(), "s",
                                 RegistryDigests.of(registry.snapshot().entry("q-model")), Instant.now().plus(Duration.ofDays(1)))))));
-        snapshot.install(new QualityPolicyVersion(1, QualityEpochService.canonical(doc), "s", doc.expiresAt(), "t", "t", null));
+        snapshot.install(new QualityPolicyVersion(1, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s", doc.expiresAt(), "t", "t", null));
     }
 
     ModelRouter router(String strategy, DecisionLogger logger, DecisionObserver... observers) {
@@ -147,9 +147,13 @@ class QualityObservationRouterTest {
         final List<String> log = Collections.synchronizedList(new ArrayList<>());
 
         @Override
-        public QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation) {
+        public QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long bound) {
+            if (bound == null) {
+                log.add("refused unbounded " + kind);
+                return new QualityAuxLedger.Refused("unbounded");
+            }
             log.add("reserve " + kind);
-            return new QualityAuxLedger.Admitted(UUID.randomUUID(), 1000);
+            return new QualityAuxLedger.Admitted(UUID.randomUUID(), bound);
         }
 
         @Override
@@ -171,7 +175,7 @@ class QualityObservationRouterTest {
         m.put("pointsman.quality.aux.max-calls", "100");
         m.put("pointsman.quality.aux.max-spend-micros", "100000");
         m.put("pointsman.quality.aux.max-concurrent", "4");
-        m.put("pointsman.quality.aux.reservation-micros", "1000");
+        m.put("pointsman.quality.aux.max-attempt-micros", "1000");
         return new Binder(new MapConfigurationPropertySource(m)).bindOrCreate("pointsman.quality", QualityProperties.class);
     }
 
@@ -195,10 +199,20 @@ class QualityObservationRouterTest {
         AlternativeAnswerCollector collector = new AlternativeAnswerCollector(props(true, true, 0.1, 5), ledger,
                 n -> Optional.of(alt), executor, (m, r) -> BigDecimal.valueOf(42), new SimpleMeterRegistry(),
                 () -> RandomGenerator.of("L64X128MixRandom"), () -> Instant.parse("2026-10-01T12:00:00Z"));
+        collector.setRegistry(registry::snapshot);
         QualityDecisionObserver observer = new QualityDecisionObserver(snapshot, quality, new SimpleMeterRegistry(), collector);
         ModelRouter r = router("priority", null, observer);
+        // R2: a request without an output cap, to a row that declares none, cannot be bounded - never sent
+        for (int i = 0; i < 100; i++) {
+            r.complete(req(i), Map.of(), new RoutingOutcome.Capture());
+        }
+        Thread.sleep(200);
+        assertThat(altModels).isEmpty();
+        assertThat(ledger.log).isEmpty();                         // skipped before any reservation or rate draw
         for (int i = 0; i < 400; i++) {
-            assertThat(r.complete(req(i), Map.of(), new RoutingOutcome.Capture()).model()).isEqualTo("base-model");
+            ChatCompletionRequest capped = new ChatCompletionRequest("plain", List.of(new ChatMessage("user", "c" + i)),
+                    32, null, false);
+            assertThat(r.complete(capped, Map.of(), new RoutingOutcome.Capture()).model()).isEqualTo("base-model");
         }
         executor.shutdown();
         assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
@@ -260,7 +274,7 @@ class QualityObservationRouterTest {
                     new QualityPolicyDocument.Rubric("r", "1"), "base-model", List.of(), List.of(),
                     new QualityPolicyDocument.Hints("none", List.of()), new QualityPolicyDocument.Pipeline("group_default", null),
                     new QualityPolicyDocument.Exploration(0.1), List.of())));
-            snapshot.install(new QualityPolicyVersion(7, QualityEpochService.canonical(doc), "s7", doc.expiresAt(), "t", "t", null));
+            snapshot.install(new QualityPolicyVersion(7, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s7", doc.expiresAt(), "t", "t", null));
             assertThat(router("quality-guarded", logger).complete(req(1), Map.of(), new RoutingOutcome.Capture()).model())
                     .isEqualTo("base-model");
             logger.awaitIdle(Duration.ofSeconds(5));
@@ -280,6 +294,6 @@ class QualityObservationRouterTest {
                         new QualityPolicyDocument.Pipeline("group_default", null), new QualityPolicyDocument.Exploration(epsilon),
                         List.of(new QualityPolicyDocument.Qualified("q-model", "v1", UUID.randomUUID().toString(), "s",
                                 RegistryDigests.of(registry.snapshot().entry("q-model")), Instant.now().plus(Duration.ofDays(1)))))));
-        return new QualityPolicyVersion(version, QualityEpochService.canonical(doc), "s" + version, doc.expiresAt(), "t", "t", null);
+        return new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "s" + version, doc.expiresAt(), "t", "t", null);
     }
 }

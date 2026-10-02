@@ -105,7 +105,9 @@ the response cache is bypassed. Each response says what served it (`X-Quality-Ro
 signed `X-Quality-Receipt` that evidence must cite. A group that names it while the feature is off
 refuses to start. *Does badly:* it is only as good as the evaluation behind it - qualification
 covers the recorded task distribution and rubric, not every answer - and without evidence it
-routes no cheaper than your baseline. Setting it up: [the how-to](how-to/quality-guarded-routing.md).
+routes no cheaper than your baseline. Setting it up: [the how-to](how-to/quality-guarded-routing.md). An optional,
+also experimental, bounded cascade can hold a listed group's answer until a deterministic FORMAT verifier accepts it (shape, not correctness)
+([section 7](how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off)).
 
 ## What composes on top, regardless of strategy
 

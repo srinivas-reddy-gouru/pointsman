@@ -65,7 +65,10 @@ import static org.assertj.core.api.Assertions.assertThat;
         "pointsman.quality.aux.max-spend-micros=1000000",
         "pointsman.quality.aux.max-unknown-micros=1000000",
         "pointsman.quality.aux.max-concurrent=4",
-        "pointsman.quality.aux.reservation-micros=1000",
+        "pointsman.quality.aux.max-attempt-micros=1000000",
+        // the judge row is priced, so each judge call reserves its own bound (review 07, R2)
+        "pointsman.pricing.models.judge-model.input-per-1k=0.001",
+        "pointsman.pricing.models.judge-model.output-per-1k=0.002",
         "pointsman.quality.judge.enabled=true",
         "pointsman.quality.judge.provider=judgeprov",
         "pointsman.quality.judge.model=judge-model",
@@ -181,17 +184,107 @@ class QualityAuditEndToEndTest {
         var recorded = events.findByOrgIdAndDecisionIdOrderByIdAsc(org.getId(), job.getDecisionId());
         assertThat(recorded).hasSize(1);
         assertThat(recorded.get(0).getSource()).isEqualTo(QualitySource.JUDGE_PROXY);
-        // AQ44: the judge call is on the operator account; the unpriced judge leaves unknown exposure, not zero.
+        // AQ44: the judge call is on the operator account. Since review 07 (R2) it reserved its OWN bound (the judge
+        // request as sent, its 64-token cap, the judge row's prices) and settled at its observed cost:
+        // (40 x $0.001 + 6 x $0.002) / 1k = 52 micro-USD. Nothing is left as unknown exposure.
         Map aux = admin(HttpMethod.GET, "/admin/quality/auxiliary", null).getBody();
         assertThat(aux.get("calls_used")).isEqualTo(1);
-        assertThat(aux.get("unknown_exposure_micros")).isEqualTo(1000);
+        assertThat(aux.get("spent_micros")).isEqualTo(52);
+        assertThat(aux.get("unknown_exposure_micros")).isEqualTo(0);
+        assertThat(aux.get("fenced")).isEqualTo(false);
         assertThat(aux.get("billing_owner")).isEqualTo("operator");
+        Long reserved = jdbc.queryForObject("SELECT reserved_micros FROM quality_aux_attempts WHERE kind = 'JUDGE'", Long.class);
+        assertThat(reserved).as("the judge reserved a real bound, above what it then cost").isGreaterThan(52L);
 
-        // Seal the audit window: the selected decision has no TRUSTED label, so the cohort is INCOMPLETE.
-        Thread.sleep(1100);
-        Instant to = Instant.now().minusMillis(50);
+        // ── R5 (review 07): windows are PREREGISTERED frames, sealed only against the identity that was evaluated ──
+        Organization outsider = identity.createOrganization("audit-out-" + UUID.randomUUID(), IdentityAdminService.LimitSpec.NONE);
+        String rawOut = identity.issueKey(new KeySpec("app", null, null, outsider.getId(), null, List.of(), null,
+                KeyKind.SERVICE, null)).rawKey();
+        // A window registered after it opened is refused: its outcomes may already have been seen.
+        assertThat(admin(HttpMethod.POST, "/admin/quality/epochs", windowSpec(org, Instant.now().minusSeconds(5),
+                Instant.now().plusSeconds(5))).getBody().toString()).contains("window_already_open");
+
+        // Window A: one in-scope and one out-of-scope selection; the out-of-scope one is outside the preregistered frame.
+        Instant aFrom = Instant.now().plusSeconds(2);
+        Instant aTo = aFrom.plusSeconds(3);
+        String epochA = (String) admin(HttpMethod.POST, "/admin/quality/epochs", windowSpec(org, aFrom, aTo)).getBody().get("id");
+        sleepUntil(aFrom.plusMillis(100));
+        serve(raw);
+        serve(rawOut);
+        sleepUntil(aTo.plusMillis(200));
+        awaitFinished(2);
+        ResponseEntity<Map> sealed = admin(HttpMethod.POST, "/admin/quality/epochs/" + epochA + "/seal-audit-window",
+                Map.of("from", aFrom.toString(), "to", aTo.toString()));
+        assertThat(sealed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map result = (Map) sealed.getBody().get("result");
+        Map baseline = (Map) ((Map) result.get("baseline")).get("all");
+        assertThat(baseline.get("missing")).isEqualTo(1);           // the in-scope selection only; no trusted label
+        assertThat(baseline.get("n")).isEqualTo(0);
+        assertThat(((Map) ((Map) result.get("candidates")).get("gpt-4o-mini@v1")).get("verdict")).isEqualTo("INCOMPLETE");
+        assertThat(audits.findAll()).anyMatch(a -> a.getAction().equals("quality.epoch.seal_audit_window")
+                && String.valueOf(a.getDetail()).contains("excluded_out_of_scope=1"));
+
+        // Window B: the alias served an identity other than the evaluated one -> refused, never relabelled; then a
+        // different served pipeline -> refused; restored -> sealed. Nothing is credited to the wrong identity.
+        Instant bFrom = Instant.now().plusSeconds(2);
+        Instant bTo = bFrom.plusSeconds(3);
+        String epochB = (String) admin(HttpMethod.POST, "/admin/quality/epochs", windowSpec(org, bFrom, bTo)).getBody().get("id");
+        sleepUntil(bFrom.plusMillis(100));
+        serve(raw);
+        sleepUntil(bTo.plusMillis(200));
+        awaitFinished(3);
+        QualityAuditJob inB = jobs.findAll().stream().filter(j -> !j.getSelectedAt().isBefore(bFrom)).findFirst().orElseThrow();
+        assertThat(inB.getServedRegistryDigest()).isNotNull();
+        assertThat(inB.getServingPipeline()).isNotNull();
+        jdbc.update("UPDATE quality_audit_jobs SET served_registry_digest = 'another-upstream' WHERE id = ?", inB.getId());
+        assertThat(seal(epochB, bFrom, bTo).getBody().toString()).contains("served_identity_mismatch");
+        jdbc.update("UPDATE quality_audit_jobs SET served_registry_digest = ?, serving_pipeline = 'another-pipeline' "
+                + "WHERE id = ?", inB.getServedRegistryDigest(), inB.getId());
+        assertThat(seal(epochB, bFrom, bTo).getBody().toString()).contains("served_pipeline_mismatch");
+        jdbc.update("UPDATE quality_audit_jobs SET serving_pipeline = ? WHERE id = ?", inB.getServingPipeline(), inB.getId());
+        assertThat(seal(epochB, bFrom, bTo).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // A different window than the registered one is refused.
+        assertThat(seal(epochA, aFrom.minusSeconds(60), aTo).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired dev.pointsman.gateway.tenancy.AdminAuditEventRepository audits;
+
+    @SuppressWarnings("rawtypes")
+    ResponseEntity<Map> seal(String epoch, Instant from, Instant to) {
+        return admin(HttpMethod.POST, "/admin/quality/epochs/" + epoch + "/seal-audit-window",
+                Map.of("from", from.toString(), "to", to.toString()));
+    }
+
+    void serve(String rawKey) {
+        HttpHeaders h = new HttpHeaders();
+        h.setContentType(MediaType.APPLICATION_JSON);
+        h.setBearerAuth(rawKey);
+        assertThat(rest.exchange("http://localhost:" + port + "/v1/chat/completions", HttpMethod.POST,
+                new HttpEntity<>(Map.of("model", "qaudit", "messages", List.of(Map.of("role", "user",
+                        "content", "how long is the refund window? " + UUID.randomUUID()))), h), Map.class)
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    void awaitFinished(int atLeast) throws InterruptedException {
+        for (int i = 0; i < 100; i++) {
+            List<QualityAuditJob> all = jobs.findAll();
+            if (all.size() >= atLeast + 1 && all.stream().noneMatch(j -> j.getStatus() == QualityAuditJob.Status.SELECTED
+                    || j.getStatus() == QualityAuditJob.Status.ADMITTED)) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+    }
+
+    static void sleepUntil(Instant t) throws InterruptedException {
+        long ms = t.toEpochMilli() - System.currentTimeMillis();
+        if (ms > 0) Thread.sleep(ms);
+    }
+
+    static Map<String, Object> windowSpec(Organization org, Instant from, Instant to) {
         Map<String, Object> spec = new LinkedHashMap<>();
-        spec.put("schema", "pointsman.quality-eval-spec/v1");
+        spec.put("schema", "pointsman.quality-eval-spec/v2");
         spec.put("profile_id", "qa");
         spec.put("rubric", Map.of("id", "refunds", "version", "1"));
         spec.put("baseline", Map.of("model", "gpt-4o", "model_version", "v1"));
@@ -203,26 +296,12 @@ class QualityAuditEndToEndTest {
         spec.put("confidence", 0.95);
         spec.put("method", "clopper-pearson-bonferroni-v1");
         spec.put("design", "independent");
-        spec.put("corpus_sha256", QualityEpochService.auditWindowCorpus("qa", from, to));
         spec.put("evidence_ttl_days", 30);
         spec.put("scope", Map.of("orgs", List.of(org.getId().toString())));
-        spec.put("pipeline", Map.of("task_source", "group_default"));
+        spec.put("pipeline", Map.of("task_source", "group_default", "task_types", List.of(), "baseline_fallbacks",
+                List.of(), "cascade", "none"));
         spec.put("illustrative", true);
-        String epochId = (String) admin(HttpMethod.POST, "/admin/quality/epochs", spec).getBody().get("id");
-        ResponseEntity<Map> sealed = admin(HttpMethod.POST, "/admin/quality/epochs/" + epochId + "/seal-audit-window",
-                Map.of("from", from.toString(), "to", to.toString()));
-        assertThat(sealed.getStatusCode()).isEqualTo(HttpStatus.OK);
-        Map result = (Map) sealed.getBody().get("result");
-        Map baseline = (Map) ((Map) result.get("baseline")).get("all");
-        assertThat(baseline.get("missing")).isEqualTo(1);           // selected, judged (proxy), never trusted-labelled
-        assertThat(((Map) ((Map) result.get("candidates")).get("gpt-4o-mini@v1")).get("verdict")).isEqualTo("INCOMPLETE");
-        // A window other than the one the spec pinned is refused: the window is fixed before it is sealed.
-        Map<String, Object> spec2 = new LinkedHashMap<>(spec);
-        spec2.put("corpus_sha256", QualityEpochService.auditWindowCorpus("qa", from.minusSeconds(60), to));
-        String epoch2 = (String) admin(HttpMethod.POST, "/admin/quality/epochs", spec2).getBody().get("id");
-        ResponseEntity<Map> wrong = admin(HttpMethod.POST, "/admin/quality/epochs/" + epoch2 + "/seal-audit-window",
-                Map.of("from", from.toString(), "to", to.toString()));
-        assertThat(wrong.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(wrong.getBody().toString()).contains("window_not_preregistered");
+        spec.put("audit_window", Map.of("from", from.toString(), "to", to.toString()));
+        return spec;
     }
 }

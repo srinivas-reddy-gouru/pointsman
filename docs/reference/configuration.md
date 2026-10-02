@@ -821,7 +821,7 @@ Audit lane: fixed inclusion probability decided before the outcome [0, 1]; bound
 - `POINTSMAN_QUALITY_AUDIT_RETRY_ATTEMPTS` - defaults to `1`.
 - `POINTSMAN_QUALITY_AUDIT_RETENTION_DAYS` - defaults to `30`.
 
-The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, conditional reservations). Micro-USD: 1000000 = 1 USD. Unsettled reservations become unknown exposure after the timeout and count against MAX_UNKNOWN_MICROS until reconciled; nothing is refunded automatically.
+The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, conditional reservations). Micro-USD: 1000000 = 1 USD. Each attempt reserves ITS OWN upper-bound cost (prompt bytes + the output cap set on the outbound request, at the row's prices); an unpriced or capless attempt is refused before dispatch. MAX_ATTEMPT_MICROS caps one attempt's bound. Unsettled reservations become unknown exposure (at their bound) after the timeout and count against MAX_UNKNOWN_MICROS until reconciled; nothing is refunded automatically. An observed cost above its bound is recorded as spent and FENCES the account until an operator clears it (POST /admin/quality/auxiliary/unfence). RESERVATION_MICROS is retired: setting it refuses startup.
 
 - `POINTSMAN_QUALITY_AUX_ENABLED` - defaults to `false`.
 - `POINTSMAN_QUALITY_AUX_ACCOUNT_ID` - defaults to empty.
@@ -829,7 +829,7 @@ The operator-funded auxiliary account. Limits are FLEET-WIDE (one Postgres row, 
 - `POINTSMAN_QUALITY_AUX_MAX_SPEND_MICROS` - defaults to `0`.
 - `POINTSMAN_QUALITY_AUX_MAX_UNKNOWN_MICROS` - defaults to `0`.
 - `POINTSMAN_QUALITY_AUX_MAX_CONCURRENT` - defaults to `0`.
-- `POINTSMAN_QUALITY_AUX_RESERVATION_MICROS` - defaults to `0`.
+- `POINTSMAN_QUALITY_AUX_MAX_ATTEMPT_MICROS` - defaults to `0`.
 - `POINTSMAN_QUALITY_AUX_RESERVATION_TIMEOUT_MS` - defaults to `60000`.
 
 Optional model judge: no default provider or model; a proxy until calibrated, never a certification. PAYLOAD_CONSENT off means no content leaves the request path and the judge abstains.
@@ -849,11 +849,14 @@ Decision-only observation records what quality-guarded WOULD choose for groups o
 - `POINTSMAN_QUALITY_OBSERVATION_ALTERNATIVE_RATE` - defaults to `0.0`.
 - `POINTSMAN_QUALITY_OBSERVATION_MAX_ALTERNATIVES_PER_MINUTE` - defaults to `0`.
 
-Bounded cascade: non-streaming, no tools, at most ONE escalation, a per-stage spend ceiling.
+Bounded cascade (EXPERIMENTAL): for the listed quality-guarded groups, the routed answer is held until a DETERMINISTIC FORMAT verifier accepts it (shape, not correctness: a well-formed wrong answer passes; semantic verification is NOT IMPLEMENTED); on reject/abstain ONE escalation to the profile's baseline runs on the operator account - only if this caller may use that baseline for this request - and is released only if it is accepted too. Otherwise the request is refused (502 quality_cascade_unverified); streams and tool requests to these groups are refused at the door (400 quality_cascade_unsupported). Enabling needs QUALITY_ENABLED, an enabled aux account, groups, a verifier (json-object | json-fields:<f,...> | exact-choice:<A|B|...>) and a stage ceiling on the escalation's UPPER- BOUND cost (prompt estimate + max_tokens or the row's max output, at the row's prices).
 
 - `POINTSMAN_QUALITY_CASCADE_ENABLED` - defaults to `false`.
 - `POINTSMAN_QUALITY_CASCADE_MAX_ESCALATIONS` - defaults to `1`.
 - `POINTSMAN_QUALITY_CASCADE_MAX_STAGE_MICROS` - defaults to `0`.
+- `POINTSMAN_QUALITY_CASCADE_GROUPS` - defaults to empty.
+- `POINTSMAN_QUALITY_CASCADE_VERIFIER` - defaults to empty.
+- `POINTSMAN_QUALITY_CASCADE_ESCALATION_TIMEOUT_MS` - defaults to `30000`.
 
 
 ---

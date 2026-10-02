@@ -79,7 +79,7 @@ class QualityGuardedStrategyTest {
 
     void install(long version, Instant expires, QualityPolicyDocument.Profile... profiles) {
         QualityPolicyDocument doc = new QualityPolicyDocument(QualityPolicyDocument.SCHEMA, expires, List.of(profiles));
-        snapshot.install(new QualityPolicyVersion(version, QualityEpochService.canonical(doc), "sha" + version, expires,
+        snapshot.install(new QualityPolicyVersion(version, dev.pointsman.gateway.quality.QualityTestPolicies.canonical(doc), "sha" + version, expires,
                 "test", "test", null));
     }
 
@@ -285,5 +285,30 @@ class QualityGuardedStrategyTest {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
+    }
+
+    // ── review 07, R4: the pipeline is re-checked when serving, not only when promoting ─────────────────────────────
+
+    @Test
+    void r4_aPreRepairEntryWithNoBoundPipelineNeverServesAsQualified() {
+        Instant later = NOW.plus(java.time.Duration.ofDays(5));
+        QualityPolicyDocument doc = new QualityPolicyDocument(QualityPolicyDocument.SCHEMA, later,
+                List.of(profile("p", true, List.of(q("cheap-q", later)), List.of(), "none", List.of(), 0.0)));
+        snapshot.install(new QualityPolicyVersion(9, QualityEpochService.canonical(doc), "legacy", later, "t", "t", null));
+        var c = strategy.constraintFor(ctx(UUID.randomUUID(), null), cands("cheap-q", "base"));
+        assertThat(c.qualified()).isEmpty();
+        assertThat(c.baselineReason()).isEqualTo("evidence_stale");
+    }
+
+    @Test
+    void r4_aCascadeSwitchedOnAfterPromotionIsADifferentPipelineAtServeTime() {
+        Instant later = NOW.plus(java.time.Duration.ofDays(5));
+        install(10, later, profile("p", true, List.of(q("cheap-q", later)), List.of(), "none", List.of(), 0.0));
+        assertThat(strategy.constraintFor(ctx(UUID.randomUUID(), null), cands("cheap-q", "base")).qualified())
+                .containsExactly("cheap-q");
+        strategy.setPipelines(new dev.pointsman.gateway.quality.policy.QualityPipelines(g -> "json-object"));
+        var c = strategy.constraintFor(ctx(UUID.randomUUID(), null), cands("cheap-q", "base"));
+        assertThat(c.qualified()).isEmpty();
+        assertThat(c.baselineReason()).isEqualTo("evidence_stale");
     }
 }

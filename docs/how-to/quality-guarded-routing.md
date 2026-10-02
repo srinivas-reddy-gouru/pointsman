@@ -76,24 +76,50 @@ curl -u admin:pw -H 'Content-Type: application/json' \
 ## 2. Freeze an evaluation and adjudicate one sealed batch (operator)
 
 The spec fixes everything the verdict depends on - profile, rubric, baseline, candidates, required
-groups, `q_min`, `delta`, `severe_max`, confidence, method, design, the corpus hash, evidence lifetime,
-scope and pipeline - BEFORE you look at results. There are no defaults; the numbers below are an
-illustration, not a recommendation.
+groups, `q_min`, `delta`, `severe_max`, confidence, method, design, the EXPECTED COHORT (the manifest),
+evidence lifetime, scope and pipeline - BEFORE you look at results. There are no defaults; the numbers
+below are an illustration, not a recommendation.
 
 ```json
-{"schema":"pointsman.quality-eval-spec/v1","profile_id":"support-extract",
+{"schema":"pointsman.quality-eval-spec/v2","profile_id":"support-extract",
  "rubric":{"id":"fields","version":"3"},
  "baseline":{"model":"gpt-4o","model_version":"2024-08-06"},
  "candidates":[{"model":"gpt-4o-mini","model_version":"2024-07-18"}],
  "groups":["en","de"],"q_min":0.95,"delta":0.02,"severe_max":0.01,"confidence":0.95,
  "method":"clopper-pearson-bonferroni-v1","design":"independent",
- "corpus_sha256":"<64 hex>","evidence_ttl_days":90,"scope":{"orgs":[]},
- "pipeline":{"task_source":"group_default"},"illustrative":false}
+ "evidence_ttl_days":90,"scope":{"orgs":[]},
+ "pipeline":{"task_source":"group_default","task_types":[],"baseline_fallbacks":[],"cascade":"none"},
+ "manifest":{"tasks":[{"task_id":"inv-0001","group":"en"},{"task_id":"inv-0002","group":"de"}, ...]},
+ "illustrative":false}
 ```
 
 `POST /admin/quality/epochs` registers it (the same spec twice returns the same epoch).
-`POST /admin/quality/epochs/{id}/adjudicate` takes ONE batch of labelled rows - one row per task per
+`POST /admin/quality/epochs/{id}/adjudicate` takes ONE batch
+(`{"schema":"pointsman.quality-eval-batch/v2","rows":[...]}`) of labelled rows - one row per task per
 model, `outcome` `success`, `failure` or `missing` - and records the verdict forever.
+
+**The cohort is frozen, not described (v2).** The batch must be EXACTLY the manifest: every expected
+(task, model) pair once - a failure, a timeout and an absent label are all rows (`missing` for the
+last two) - and nothing else. A row for a task the manifest does not list, a task in another group than
+the manifest says, or an expected pair left out refuses the batch: an export that drops its failures
+cannot qualify a model by omission. Each task answers by every spec model unless it lists its own
+`models` subset. `corpus_sha256` is derived by the server from the manifest; restate it only if you
+want it checked. v1 specs (a self-declared corpus hash) are no longer accepted; v1 epochs stay readable
+and never promote.
+
+**The evaluated identity is captured, not assumed.** At registration the server records the registry
+digest of every model the spec evaluates (each must be in the registry). The batch is refused if any of
+those rows changed while the evaluation ran, and promotion compares the CURRENT row with the EVALUATED
+one - so an alias repointed after the evaluation cannot inherit its verdict, even on the first
+promotion. A price change does not count as a change: it moves cost ordering, not answer quality.
+
+**The pipeline is bound.** `pipeline` names everything the gateway controls about how a task reached
+the model: the task source and classifier version, the `task_types` mapping that routes labels to the
+profile, the baseline's declared fallbacks, and the cascade verifier between answer and client
+(`"none"` without one). Promotion requires the profile to serve exactly that pipeline (and that
+baseline), and serving re-checks it on every request, so switching a group's cascade on after
+promotion makes its evidence stale. Your prompts and generation parameters are not gateway
+configuration and are NOT bound: evidence assumes your traffic looks like the evaluated corpus.
 
 How the verdict is reached: every bound the decision uses (per group, the candidate's success and
 severe-error rates and the baseline's success rate) is an exact Clopper-Pearson interval at a
@@ -165,12 +191,22 @@ recorded (`GET /admin/quality/audit`): selected, completed, ungraded, failed, ex
 DROPPED because the bounded queue was full (tallied per profile-hour). `p` is the probability of
 selection, never of a label having been obtained.
 
-To turn a window of audits into qualification evidence, pin the window FIRST: get its identity from
-`GET /admin/quality/audit-window-corpus?profile_id=&from=&to=`, put it in a spec's `corpus_sha256`
-(groups `["all"]`), register the spec, and after the window closes call
-`POST /admin/quality/epochs/{id}/seal-audit-window`. Every selection becomes a row; a selection with no
-trusted label - including one only a judge looked at - is `missing`, so the cohort is INCOMPLETE rather
-than quietly smaller. A window with any dropped selection is refused.
+To turn a window of audits into evidence, register the window BEFORE it opens: a v2 spec with
+`"audit_window":{"from":"...","to":"..."}` instead of a manifest, groups `["all"]`, and `scope.orgs`
+naming the organizations it samples (a window starting at or before registration is refused: it may
+already have been looked at). After it closes, `POST /admin/quality/epochs/{id}/seal-audit-window`.
+Every in-scope selection becomes a row; a selection with no trusted label - including one only a judge
+looked at - is `missing`, so the cohort is INCOMPLETE rather than quietly smaller. Selections from
+other organizations are outside the preregistered frame and are excluded (and counted). Each
+selection records what ACTUALLY served it - the registry digest of the serving row and the profile's
+pipeline - and sealing refuses a window in which an alias served a different identity than the one
+evaluated, or a different pipeline, rather than relabelling it. A window with any dropped selection is
+refused.
+
+An audit window is OBSERVATIONAL: routing chose which model answered which request, so candidate and
+baseline cells hold different task populations. Its verdicts keep every count and bound and can
+REJECT or be INCOMPLETE, but QUALIFIED becomes INSUFFICIENT and the epoch never promotes.
+Qualification comes from a frozen manifest where every model answers the same tasks.
 
 ### The optional judge (proxy only)
 
@@ -186,12 +222,26 @@ anything; even then it stays a proxy.
 ### The operator-funded auxiliary account
 
 Judge, audit, classifier, alternative-answer and cascade attempts reserve against ONE operator account
-held in Postgres (`POINTSMAN_QUALITY_AUX_*`): every limit is fleet-wide and survives restarts. A call
-whose cost was not observed after it may have executed (a timeout, an interrupted response) keeps its
-reservation as UNKNOWN exposure - never refunded, never zero - and new attempts stop once that exposure
-passes `MAX_UNKNOWN_MICROS`. `GET /admin/quality/auxiliary` shows calls, spent, reserved and unknown
-exposure; `POST /admin/quality/auxiliary/attempts/{id}/reconcile` settles one with a reviewed amount. No
-tenant budget, usage row or invoice is touched.
+held in Postgres (`POINTSMAN_QUALITY_AUX_*`): every limit is fleet-wide and survives restarts.
+
+**Each attempt reserves its own upper bound**, computed from the request exactly as it is sent: the
+UTF-8 bytes of everything the provider tokenizes plus a framing allowance (a byte-level tokenizer never
+emits more tokens than bytes), and an output cap the gateway writes onto the outbound request (the
+caller's `max_tokens`, else the row's maximum output), times `n`, at the row's prices. An attempt that
+cannot be bounded - an unpriced row, no cap anywhere, an image or audio part - is refused before
+anything is sent. `MAX_ATTEMPT_MICROS` caps one attempt's bound; `MAX_SPEND_MICROS` caps spent +
+reserved + unknown across the fleet, so two replicas racing cannot jointly admit more liability than the
+account holds.
+
+A call whose cost was not observed after it may have executed (a timeout, an interrupted response, a
+crash before settlement) keeps its WHOLE bound as UNKNOWN exposure - never refunded, never zero - and
+new attempts stop once that exposure passes `MAX_UNKNOWN_MICROS`. A call proven never sent (connection
+refused) releases its reservation. An observed cost above its bound is recorded as spent, never
+clipped, and FENCES the account: nothing more is admitted until
+`POST /admin/quality/auxiliary/unfence {"reason": "..."}` (the overrun stays recorded).
+`GET /admin/quality/auxiliary` shows calls, spent, reserved, unknown exposure, the per-attempt ceiling
+and the fence; `POST /admin/quality/auxiliary/attempts/{id}/reconcile` settles one with a reviewed
+amount. No tenant budget, usage row or invoice is touched.
 
 ## 6. Task profiles from Jev, observation before enforcement
 
@@ -223,6 +273,71 @@ bandit exploration-floor rows' logged `1/n`, which is conditional on the floor b
 reconstructs the policy's marginal `eps/n + (1 - eps) * P_thompson` from the logged snapshot and labels it
 `reconstructed_mc`.
 
+## 7. The bounded cascade (experimental, off)
+
+For a listed quality-guarded group, the cascade makes release depend on a FORMAT check of the answer itself. The
+routed answer is HELD and never written until a deterministic format verifier accepts it. On reject or abstain, ONE
+escalation to the profile's first baseline model runs, and its answer is released only if the same verifier accepts
+it. Anything else is refused. Nothing provisional ever reaches the client.
+
+**A format check, not a correctness check.** The verifiers decide whether an answer has the shape the task needs. A
+well-formed WRONG answer - the wrong total in valid JSON, an allowed but wrong label - passes. That is why an
+acceptance is disclosed as `check=format`, writes no quality event and moves no success count: it is never quality
+evidence. Semantic verification (checking content against trusted, request-specific context under a versioned
+rubric) is NOT IMPLEMENTED; a `semantic:`, `judge:` or `llm...` verifier refuses startup by name. Because a cascade
+group's evaluated pipeline includes its verifier, the spec that qualifies its cheaper model must name the same
+verifier in `pipeline.cascade` (section 2).
+
+```bash
+POINTSMAN_QUALITY_CASCADE_ENABLED=true
+POINTSMAN_QUALITY_CASCADE_GROUPS=support-extract          # quality-guarded groups only
+POINTSMAN_QUALITY_CASCADE_VERIFIER=json-fields:total,currency
+POINTSMAN_QUALITY_CASCADE_MAX_STAGE_MICROS=20000          # $0.02 upper bound on the escalation stage
+POINTSMAN_QUALITY_CASCADE_ESCALATION_TIMEOUT_MS=30000
+# plus an enabled operator account (section 5): the escalation is paid from it
+```
+
+The verifiers are local and deterministic, with no model and no network:
+
+- `json-object`: the whole answer is one strict JSON object. A code fence, trailing text or a duplicate key is a
+  rejection.
+- `json-fields:<f,...>`: the same, and every named top-level field is present and not null.
+- `exact-choice:<A|B|...>`: the trimmed answer is exactly one of the labels. Case matters.
+
+A verifier abstains when there is no complete text to check: a tool call, no choices, more than 65,536 characters, or
+a provider that cut the answer off (`finish_reason: length`) or filtered it (`content_filter`) - a truncated JSON
+object that happens to parse is not accepted. A model judge is deliberately not a verifier here. It is uncalibrated,
+and a cascade must not judge recursively.
+
+**The escalation is a destination like any other.** Before it is called, the baseline must pass the same per-hop test
+the router applies to every fallback hop, for this caller and this request: the effective allowed set, lifecycle,
+capabilities and context fit against the request's pinned admission context, then live health (breaker and a usable
+credential). Its registry row must be the one admission pinned. Failing any of these is a refusal before any call
+(`escalation_not_eligible` or `escalation_unavailable`); operator funding never authorizes a destination the caller
+could not use. The outbound escalation carries an explicit `max_tokens` - the one its cost bound was computed from
+(section 5).
+
+| Outcome (`X-Quality-Cascade` / refusal reason) | What happened | Billed |
+|---|---|---|
+| `primary_accepted; stages=1; check=format` | the routed answer passed the format check | tenant: the one call |
+| `escalated_accepted; stages=2; check=format` | the routed answer failed; the baseline's passed and was served (`X-Quality-Route: baseline`) | tenant: the primary call; operator: the escalation |
+| 502 `quality_cascade_unverified`, `final_rejected` / `final_abstained` | neither answer passed | tenant: the primary; operator: the escalation |
+| 502, `no_escalation` | the routed answer failed and was already the baseline (or nothing is qualified) | tenant: the primary |
+| 502, `escalation_not_eligible` | the baseline is outside what this caller may use for this request (allowed set, lifecycle, capability, context) | tenant: the primary |
+| 502, `escalation_unfunded` / `escalation_over_ceiling` / `escalation_unbounded` / `escalation_unavailable` | the escalation could not be paid for, bounded in advance (unpriced, no `max_tokens` and no row max output, image or audio) or reached (provider missing, unhealthy, row changed since admission) | tenant: the primary |
+| 502, `escalation_failed` | the escalation timed out or failed; a timeout stays on the account as UNKNOWN exposure | tenant: the primary; operator: possibly the escalation |
+| 502, `verifier_failed` | the verifier itself threw; nothing escalates | tenant: the primary |
+| 400 `quality_cascade_unsupported` | a stream or a request declaring tools: neither can wait for verification | nothing; refused before any provider call |
+
+The tenant pays for the primary stage even when nothing is released. The model was asked and answered, the same as
+any completed call. The escalation is extra work the gateway chose to do, so it is never charged to a tenant. An
+escalated release teaches no learner: the primary arm's answer was rejected, so reporting it as served would be a
+hidden success assumption. The escalated answer passes the same output guardrails as the primary.
+
+Turn it on only after you have measured it against single-model routing on your own workload: the cost of the
+escalations, how often each verifier rejects and abstains, and the refusal rate your clients will see. None of that
+has been measured here.
+
 ## What it does not promise
 
 - No evidence means baseline routing and "quality unknown", not a cheaper model.
@@ -232,5 +347,12 @@ reconstructs the policy's marginal `eps/n + (1 - eps) * P_thompson` from the log
   mitigations reduce, not remove, the risk of a manipulated score.
 - A queued audit selection that was not yet persisted when the process died is lost; a graceful
   shutdown persists the queue instead. Overload drops are counted, never silent.
-- A DEGRADE limit rule re-enters resolution with its substitute model: the quality boundary then
-  applies only if the substitute is itself a quality-guarded group. Existing budget controls prevail.
+- A DEGRADE limit rule never carries a request out of a quality-guarded group: the substitution is
+  refused (503 `quality_policy_unavailable`, reason `degrade_leaves_quality_contract`) before anything
+  is resolved, reserved or sent. Groups on other strategies degrade exactly as before. There is no
+  waiver to serve a degraded quality request outside its contract.
+- The cascade's verifiers check FORMAT (JSON, fields, a label), not truth. A well-formed wrong answer passes.
+  Semantic cascade verification is not implemented. The cascade is not a quality measurement and has no live
+  validation: it is experimental and off by default.
+- Evidence binds the model's registry identity and the gateway-side pipeline, not your prompt templates or
+  generation parameters: if your traffic changes, the evaluated task distribution no longer describes it.

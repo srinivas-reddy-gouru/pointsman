@@ -321,3 +321,21 @@ describe("external classification (jev): honest and offline", () => {
     expect(TASK_TYPES.length).toBeGreaterThan(0);
   });
 });
+
+describe("quality-guarded: never described as degrading", () => {
+  it("switched off, the walkthrough stops (the gateway refuses to start), never 'the default rule decides'", () => {
+    const cfg = [...BASE, group("g", { strategy: "quality-guarded" }),
+      entry("pointsman.routing.strategy-availability", { "quality-guarded": "unregistered" })];
+    const r = simulate(cfg, req("g"));
+    const stage3 = r.steps.find((x) => x.stage === 3)!;
+    expect(stage3.status).toBe("stop");
+    expect(stage3.outcome).not.toMatch(/default rule/);
+    expect(r.steps.find((x) => x.stage === 4)).toBeUndefined();
+  });
+
+  it("switched on, it says the pick depends on evidence this page does not have", () => {
+    const stage3 = simulate([...BASE, group("g", { strategy: "quality-guarded" })], req("g")).steps.find((x) => x.stage === 3)!;
+    expect(stage3.status).toBe("unknown");
+    expect(stage3.because).toMatch(/503 quality_policy_unavailable/);
+  });
+});

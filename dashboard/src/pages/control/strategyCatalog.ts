@@ -118,6 +118,8 @@ export function strategiesOfKind(kind: StrategyKind): ReadonlySet<string> {
 export const MEASURED_STRATEGIES = strategiesOfKind("measured");
 export const LEARNING_STRATEGIES = strategiesOfKind("learning");
 export const EXTERNAL_STRATEGIES = strategiesOfKind("external");
+/** Strategies that must never silently degrade: with no bean behind them the gateway refuses to start. */
+export const GUARDED_STRATEGIES = strategiesOfKind("guarded");
 
 /**
  * The task labels a request may carry as an X-Task-Type hint. Mirrors the gateway's hint

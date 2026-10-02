@@ -116,7 +116,8 @@ class BeanArrivalHarnessTest {
             Map.entry("pointsman.quality.enabled=true", "proven by QualityEndToEndTest (a context with the flag on wires the strategy, snapshot and policy service and serves through them); off, a quality group refuses startup (QualityStrategyRegistrationTest)"),
             Map.entry("pointsman.quality.judge.enabled=true", "proven by QualityAuditEndToEndTest (a context with the judge on, a test-only provider, payload consent and an operator account) and QualityJudgeTest"),
             Map.entry("pointsman.quality.observation.decision-only=true", "NOT proven by a booted context: QualityObservationRouterTest constructs the observer and wires it into a real router by hand"),
-            Map.entry("pointsman.quality.observation.alternative-answers=true", "NOT proven by a booted context: QualityObservationRouterTest constructs the collector by hand with a recording allowance and a fake provider")));
+            Map.entry("pointsman.quality.observation.alternative-answers=true", "NOT proven by a booted context: QualityObservationRouterTest constructs the collector by hand with a recording allowance and a fake provider"),
+            Map.entry("pointsman.quality.cascade.enabled=true", "proven by QualityCascadeEndToEndTest (a context with the cascade, an operator account and a quality group serves, escalates and refuses through the real controller)")));
 
     // ---- what a gate means ------------------------------------------------------------------
 

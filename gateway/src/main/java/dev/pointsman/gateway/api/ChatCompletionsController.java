@@ -112,6 +112,14 @@ public class ChatCompletionsController {
         this.qualityServe = qualityServe;
     }
 
+    /** The bounded cascade (S7); present only when pointsman.quality.cascade.enabled. */
+    private dev.pointsman.gateway.quality.cascade.QualityCascade qualityCascade;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setQualityCascade(dev.pointsman.gateway.quality.cascade.QualityCascade qualityCascade) {
+        this.qualityCascade = qualityCascade;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setRefusalDiagnostics(dev.pointsman.gateway.observability.JournalRefusalDiagnostics refusalDiagnostics) {
         this.refusalDiagnostics = refusalDiagnostics;
@@ -498,6 +506,11 @@ public class ChatCompletionsController {
             // evidence provenance, so replaying it would serve an answer the policy never vetted.
             CacheService.CacheControl cc = qualityServe != null && qualityServe.governs(req.model())
                     ? CacheService.CacheControl.NO_STORE : CacheService.CacheControl.parse(cacheControlHeader);
+            // A cascade group releases only a verified answer: a stream or a tool call cannot wait for that, so either
+            // is refused here, before any provider call (nothing billed; the admission catch refunds).
+            if (qualityCascade != null) {
+                qualityCascade.refuseUnsupported(req);
+            }
 
             // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
             // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
@@ -584,10 +597,25 @@ public class ChatCompletionsController {
                 throw e;                          // the admission catch settles a bill, else refunds
             }
             ChatCompletionResponse response = executed.response();
+            // The bounded cascade (S7): the answer above is HELD - nothing has been written - until its verifier
+            // accepts it or one operator-funded escalation is accepted instead. A refusal throws into the admission
+            // catch, which settles the primary stage's bill: spent work stays accounted, nothing unverified escapes.
+            reportAttemptFailures(routing);       // hops that failed before the serving arm
+            dev.pointsman.gateway.quality.cascade.QualityCascade.Released cascaded = null;
+            if (qualityCascade != null && qualityCascade.applies(req.model())) {
+                cascaded = qualityCascade.run(req.model(), pipeline, req,
+                        routing.routeConstraint() instanceof dev.pointsman.gateway.quality.routing.QualityRouteConstraint q ? q : null,
+                        response, r -> guardrailService.applyOutput(r, req, tenantId, scopePath, gOverride, gOutcome));
+                response = cascaded.response();
+                servletResponse.setHeader("X-Quality-Cascade", cascaded.header());
+            }
             long elapsed = System.currentTimeMillis() - start;
             auditLogger.logResponse(req, response, elapsed);
-            reportAttemptFailures(routing);       // hops that failed before the serving arm
-            reportReward(routing.get(), response, executed.result().upstream(), bundle);
+            // An escalated release means the primary arm's answer was REJECTED: reporting it as served would be a
+            // hidden success assumption, so the decision teaches nothing.
+            if (cascaded == null || !cascaded.escalated()) {
+                reportReward(routing.get(), executed.response(), executed.result().upstream(), bundle);
+            }
             decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome, bundle);
             // The synchronous SUCCESS exit, through the ONE settlement, from the ONE value: reconcile
             // to its truth, release the slot, write the ledger row at the same cost, tag the span.

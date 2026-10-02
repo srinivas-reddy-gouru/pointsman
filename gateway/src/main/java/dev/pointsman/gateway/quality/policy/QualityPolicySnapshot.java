@@ -48,7 +48,7 @@ public class QualityPolicySnapshot {
     }
 
     public record QualifiedModel(String model, String modelVersion, String registryDigest, Instant evidenceExpiresAt,
-                                 String epochId) {
+                                 String epochId, String pipelineDigest) {
     }
 
     public record Loaded(long version, Instant expiresAt, String documentSha256, Map<String, List<RuntimeProfile>> byGroup,
@@ -145,7 +145,7 @@ public class QualityPolicySnapshot {
                         throw new IllegalArgumentException("qualified entry " + q.model() + " lacks its server-bound evidence");
                     }
                     qualified.put(q.model(), new QualifiedModel(q.model(), q.modelVersion(), q.registryDigest(),
-                            q.evidenceExpiresAt(), q.epochId()));
+                            q.evidenceExpiresAt(), q.epochId(), q.pipelineDigest()));
                 }
             }
             boolean trusted = p.hints() != null && "caller".equals(p.hints().trust());

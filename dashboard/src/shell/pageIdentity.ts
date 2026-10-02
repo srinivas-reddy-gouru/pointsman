@@ -32,6 +32,7 @@ export const PAGE_IDENTITY: Record<string, Identity> = {
   "guardrail-health": { icon: ShieldCheck, eyebrow: "Safety intelligence" },
   audit: { icon: ScanLine, eyebrow: "Control-plane accountability" },
   "budget-trust": { icon: ShieldCheck, eyebrow: "Recovery visibility" },
+  quality: { icon: ShieldCheck, eyebrow: "Evidence-guarded routing" },
   organizations: { icon: Building2, eyebrow: "Workspace administration" },
   apps: { icon: Blocks, eyebrow: "Application workspace" },
   users: { icon: Users, eyebrow: "People & access" },

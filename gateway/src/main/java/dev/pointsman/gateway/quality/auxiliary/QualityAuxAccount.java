@@ -42,6 +42,13 @@ public class QualityAuxAccount {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /** V59 (review 07, R2): set when an observed cost exceeded its admitted bound; no attempt is admitted until cleared. */
+    @Column(name = "fenced_at")
+    private Instant fencedAt;
+
+    @Column(name = "fence_reason")
+    private String fenceReason;
+
     protected QualityAuxAccount() {
     }
 

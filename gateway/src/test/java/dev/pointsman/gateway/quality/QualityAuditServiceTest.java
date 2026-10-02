@@ -84,7 +84,7 @@ class QualityAuditServiceTest {
 
     static QualityAuditService.Ticket ticket(EvidencePayload payload) {
         return new QualityAuditService.Ticket(UUID.randomUUID(), UUID.randomUUID(), "d-" + UUID.randomUUID(), "p", 1L,
-                "served-model", 0.0, Instant.now(), "fields", "3", "sk", payload);
+                "served-model", 0.0, Instant.now(), "fields", "3", "sk", payload, "rd", "pl");
     }
 
     static EvidencePayload payload() {

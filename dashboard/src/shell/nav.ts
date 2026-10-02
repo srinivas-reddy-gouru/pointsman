@@ -71,6 +71,7 @@ export const NAV_SECTIONS: NavSection[] = [
     pages: [
       { label: "Configuration delivery", path: "/control/delivery", visible: isGlobalAdmin },
       { label: "Jev setup", path: "/control/jev", visible: isGlobalAdmin },
+      { label: "Quality routing", path: "/control/quality", visible: isGlobalAdmin },
       { label: "Configuration studio", path: "/control/studio", visible: isGlobalAdmin },
       // P5a (RULED): engine config is operator-global — the P4b Overview logic. All four are
       // ADMIN-only (D1 cosmetic; the server gate is real); the section auto-drops for others.

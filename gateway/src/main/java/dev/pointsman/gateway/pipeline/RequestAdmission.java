@@ -120,6 +120,17 @@ public class RequestAdmission {
     private final ResolutionPolicy.OnDenied globalOnDenied;
     private final BigDecimal pricePer1kTokens;
 
+    /**
+     * Whether a route key names a quality-guarded group (review 07, R6). Absent - the quality feature off, or a slice
+     * that does not wire it - nothing is a quality group and DEGRADE behaves exactly as it always has.
+     */
+    private volatile java.util.function.Predicate<String> qualityGroup = k -> false;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setQualityGroups(dev.pointsman.gateway.quality.routing.QualityServeDisclosure quality) {
+        this.qualityGroup = quality == null ? k -> false : quality::governs;
+    }
+
     public RequestAdmission(EffectiveAllowSetCalculator allowSetCalculator,
                             AllowSetShadow allowSetShadow,
                             ModelResolver modelResolver,
@@ -311,6 +322,14 @@ public class RequestAdmission {
                 // held against, so it belongs here rather than beside this class.
                 final String from = routeKey;
                 final String target = ruleCount.degradeTo();
+                // R6: a quality-guarded group's promise is "only evidence-qualified models, else its declared baseline".
+                // A rule's substitute is chosen by a limit, not by evidence, and the substitute route would carry none
+                // of the group's constraint, cache bypass or disclosure - so the substitution is refused here, before it
+                // is resolved, reserved or dispatched. The catch below returns what admission took.
+                if (qualityGroup.test(from)) {
+                    throw new dev.pointsman.gateway.exception.QualityPolicyUnavailableException(from,
+                            "degrade_leaves_quality_contract");
+                }
                 java.util.UUID spentRule = ruleCount.degradeRuleId();
                 ResolutionOutcome substituted = tracing.in("model.resolve-degrade", span -> {
                     GatewayTracing.tag(span, "pointsman.degrade.from", from);

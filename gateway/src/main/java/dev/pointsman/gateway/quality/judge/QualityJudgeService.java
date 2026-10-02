@@ -58,6 +58,13 @@ public class QualityJudgeService {
     private final Semaphore slots;
     private final CostOf cost;
     private final MeterRegistry meters;
+    /** The live registry, for the judge row's prices and output cap (review 07, R2: the reservation is the call's
+     *  own bound). Null in a fixture = every judge call is unbounded and refused. */
+    private volatile java.util.function.Supplier<dev.pointsman.gateway.registry.RegistrySnapshot> registry = () -> null;
+
+    public void setRegistry(java.util.function.Supplier<dev.pointsman.gateway.registry.RegistrySnapshot> registry) {
+        this.registry = registry;
+    }
 
     public QualityJudgeService(QualityProperties props, AuxAllowance ledger,
                                Function<String, Optional<LlmProvider>> providers, ExecutorService executor, CostOf cost,
@@ -96,13 +103,18 @@ public class QualityJudgeService {
             return Outcome.of(Status.SKIPPED_BUSY, "judge concurrency bound reached");
         }
         try {
-            QualityAuxLedger.Result reservation = ledger.reserve(QualityAuxAttempt.Kind.JUDGE, payload.decisionId());
-            if (!(reservation instanceof QualityAuxLedger.Admitted admitted)) {
-                return Outcome.of(Status.SKIPPED_BUDGET, ((QualityAuxLedger.Refused) reservation).reason());
-            }
             ChatCompletionRequest request = new ChatCompletionRequest(judge.model(), List.of(
                     new ChatMessage("system", JudgePrompt.SYSTEM), new ChatMessage("user", JudgePrompt.user(payload))),
                     64, 0.0, false);
+            // R2: reserve THIS call's upper bound (the exact request below, its 64-token cap, the judge row's prices);
+            // an unpriced judge cannot be bounded and is not called.
+            var snap = registry.get();
+            Long bound = dev.pointsman.gateway.quality.auxiliary.AuxBounds.upperBoundMicros(
+                    snap == null ? null : snap.entry(judge.model()), request);
+            QualityAuxLedger.Result reservation = ledger.reserve(QualityAuxAttempt.Kind.JUDGE, payload.decisionId(), bound);
+            if (!(reservation instanceof QualityAuxLedger.Admitted admitted)) {
+                return Outcome.of(Status.SKIPPED_BUDGET, ((QualityAuxLedger.Refused) reservation).reason());
+            }
             Future<ChatCompletionResponse> call = executor.submit(() -> provider.get().complete(request));
             ChatCompletionResponse response;
             try {

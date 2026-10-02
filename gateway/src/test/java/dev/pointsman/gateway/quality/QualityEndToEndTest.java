@@ -78,7 +78,6 @@ class QualityEndToEndTest {
              "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
              "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}}
             """;
-    static final String CORPUS = "c".repeat(64);
 
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
@@ -156,7 +155,7 @@ class QualityEndToEndTest {
 
     static Map<String, Object> spec(double qMin) {
         Map<String, Object> s = new LinkedHashMap<>();
-        s.put("schema", "pointsman.quality-eval-spec/v1");
+        s.put("schema", "pointsman.quality-eval-spec/v2");
         s.put("profile_id", "qs");
         s.put("rubric", Map.of("id", "fields", "version", "3"));
         s.put("baseline", Map.of("model", "gpt-4o", "model_version", "2024-08-06"));
@@ -168,11 +167,15 @@ class QualityEndToEndTest {
         s.put("confidence", 0.95);
         s.put("method", "clopper-pearson-bonferroni-v1");
         s.put("design", "independent");
-        s.put("corpus_sha256", CORPUS);
         s.put("evidence_ttl_days", 30);
         s.put("scope", Map.of("orgs", List.of()));
-        s.put("pipeline", Map.of("task_source", "group_default"));
+        s.put("pipeline", Map.of("task_source", "group_default", "task_types", List.of(), "baseline_fallbacks", List.of(),
+                "cascade", "none"));
         s.put("illustrative", false);
+        // the frozen cohort: 300 tasks, every model answers every task (the batch below is exactly this membership)
+        List<Map<String, Object>> tasks = new ArrayList<>();
+        for (int i = 0; i < 300; i++) tasks.add(Map.of("task_id", "t" + i, "group", "all"));
+        s.put("manifest", Map.of("tasks", tasks));
         return s;
     }
 
@@ -184,8 +187,7 @@ class QualityEndToEndTest {
             rows.add(Map.of("task_id", "t" + i, "group", "all", "model", "gpt-4o", "model_version", "2024-08-06",
                     "outcome", i < n - 5 ? "success" : "failure", "severe", false));
         }
-        return Map.of("schema", "pointsman.quality-eval-batch/v1", "corpus_sha256", CORPUS, "declared_rows", rows.size(),
-                "rows", rows);
+        return Map.of("schema", "pointsman.quality-eval-batch/v2", "rows", rows);
     }
 
     static Map<String, Object> draft(String epochId) {

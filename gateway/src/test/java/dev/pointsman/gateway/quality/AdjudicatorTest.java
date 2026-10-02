@@ -15,18 +15,36 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The adjudication rule against the acceptance matrix (AQ03, AQ04, AQ18-AQ24). Every expected verdict here follows
  * from the frozen spec and the counts; none is restated from the implementation. Specs are ILLUSTRATIVE: the
  * thresholds are fixture values, not production thresholds.
+ *
+ * <p>Since the review-07 repair a batch must be EXACTLY its spec's manifest. These are interval-arithmetic tests, so
+ * {@link #run} freezes the manifest from the rows each test lays down (every batch here is a complete cohort by
+ * construction); membership itself is pinned in {@code QualityEvidenceIntegrityTest} and the two negative controls at
+ * the end of aq23.
  */
 class AdjudicatorTest {
 
-    static final String CORPUS = "a".repeat(64);
     static final EvaluationSpec.ModelRef CHEAP = new EvaluationSpec.ModelRef("cheap-model", "2026-01");
     static final EvaluationSpec.ModelRef BASE = new EvaluationSpec.ModelRef("base-model", "2026-01");
 
     static EvaluationSpec spec(List<String> groups, double qMin, double delta, double severeMax) {
         return new EvaluationSpec(EvaluationSpec.SCHEMA, "support-extract", new EvaluationSpec.Rubric("fields", "3"),
                 BASE, List.of(CHEAP), groups, qMin, delta, severeMax, 0.95, EvaluationSpec.METHOD,
-                EvaluationSpec.DESIGN_INDEPENDENT, CORPUS, 90, new EvaluationSpec.Scope(List.of()),
-                new EvaluationSpec.Pipeline("group_default", null), true);
+                EvaluationSpec.DESIGN_INDEPENDENT, null, 90, new EvaluationSpec.Scope(List.of()),
+                new EvaluationSpec.Pipeline("group_default", null, List.of(), List.of(), "none"), true, null, null);
+    }
+
+    /** The spec with its manifest frozen from these rows: each task in its group, answered by the models listed. */
+    static EvaluationSpec frozen(EvaluationSpec s, List<EvaluationBatch.Row> rows) {
+        java.util.Map<String, EvaluationSpec.ManifestTask> tasks = new java.util.LinkedHashMap<>();
+        for (EvaluationBatch.Row r : rows) {
+            EvaluationSpec.ManifestTask t = tasks.get(r.taskId());
+            List<String> models = new ArrayList<>(t == null ? List.of() : t.models());
+            if (!models.contains(r.model())) models.add(r.model());
+            tasks.put(r.taskId(), new EvaluationSpec.ManifestTask(r.taskId(), t == null ? r.group() : t.group(), models));
+        }
+        return new EvaluationSpec(s.schema(), s.profileId(), s.rubric(), s.baseline(), s.candidates(), s.groups(), s.qMin(),
+                s.delta(), s.severeMax(), s.confidence(), s.method(), s.design(), null, s.evidenceTtlDays(), s.scope(),
+                s.pipeline(), s.illustrative(), new EvaluationSpec.Manifest(List.copyOf(tasks.values())), null);
     }
 
     /** n rows for one model and group: `succ` successes, `severe` severe failures, `missing` unlabelled rows. */
@@ -40,11 +58,11 @@ class AdjudicatorTest {
     }
 
     static EvaluationBatch batch(List<EvaluationBatch.Row> rows) {
-        return new EvaluationBatch(EvaluationBatch.SCHEMA, CORPUS, rows.size(), rows);
+        return new EvaluationBatch(EvaluationBatch.SCHEMA, null, null, rows);
     }
 
     static Adjudication run(EvaluationSpec spec, List<EvaluationBatch.Row> rows) {
-        return Adjudicator.adjudicate(spec, "spec", batch(rows), "batch");
+        return Adjudicator.adjudicate(frozen(spec, rows), "spec", batch(rows), "batch");
     }
 
     @Test
@@ -151,8 +169,9 @@ class AdjudicatorTest {
 
         EvaluationSpec weighted = new EvaluationSpec(EvaluationSpec.SCHEMA, "p", new EvaluationSpec.Rubric("r", "1"),
                 BASE, List.of(CHEAP), List.of("all"), 0.8, 0.05, 0.05, 0.95, EvaluationSpec.METHOD, "weighted",
-                CORPUS, 30, new EvaluationSpec.Scope(List.of()), new EvaluationSpec.Pipeline("group_default", null), true);
-        assertThat(Adjudicator.adjudicate(weighted, "s", batch(r), "b").status()).isEqualTo(Adjudication.Status.UNSUPPORTED);
+                null, 30, new EvaluationSpec.Scope(List.of()),
+                new EvaluationSpec.Pipeline("group_default", null, List.of(), List.of(), "none"), true, null, null);
+        assertThat(Adjudicator.adjudicate(frozen(weighted, r), "s", batch(r), "b").status()).isEqualTo(Adjudication.Status.UNSUPPORTED);
     }
 
     @Test
@@ -164,12 +183,13 @@ class AdjudicatorTest {
             assertThat(run(spec(List.of("all"), bad, 0.05, 0.05), r).status()).isEqualTo(Adjudication.Status.REFUSED);
             assertThat(run(spec(List.of("all"), 0.8, bad, 0.05), r).status()).isEqualTo(Adjudication.Status.REFUSED);
         }
-        EvaluationBatch mismatch = new EvaluationBatch(EvaluationBatch.SCHEMA, CORPUS, r.size() + 1, r);
-        assertThat(Adjudicator.adjudicate(spec(List.of("all"), 0.8, 0.05, 0.05), "s", mismatch, "b").refusal())
-                .contains("count mismatch");
-        EvaluationBatch altered = new EvaluationBatch(EvaluationBatch.SCHEMA, "b".repeat(64), r.size(), r);
-        assertThat(Adjudicator.adjudicate(spec(List.of("all"), 0.8, 0.05, 0.05), "s", altered, "b").refusal())
-                .contains("corpus");
+        // v2 membership: a row outside the frozen manifest, and an expected pair left out, are both refused
+        EvaluationSpec frozen = frozen(spec(List.of("all"), 0.8, 0.05, 0.05), r);
+        List<EvaluationBatch.Row> extra = new ArrayList<>(r);
+        extra.add(new EvaluationBatch.Row("not-frozen", "all", CHEAP.model(), CHEAP.modelVersion(), "success", false, null));
+        assertThat(Adjudicator.adjudicate(frozen, "s", batch(extra), "b").refusal()).contains("not in the frozen manifest");
+        List<EvaluationBatch.Row> dropped = new ArrayList<>(r.subList(1, r.size()));
+        assertThat(Adjudicator.adjudicate(frozen, "s", batch(dropped), "b").refusal()).contains("missing from the batch");
         List<EvaluationBatch.Row> foreign = new ArrayList<>(r);
         foreign.add(new EvaluationBatch.Row("x", "all", "other-model", "1", "success", false, null));
         assertThat(run(spec(List.of("all"), 0.8, 0.05, 0.05), foreign).status()).isEqualTo(Adjudication.Status.REFUSED);

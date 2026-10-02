@@ -17,6 +17,9 @@ public final class RegistryDigests {
 
     public static final String ABSENT = "absent";
 
+    /** Capability-map keys that carry a price, excluded from the digest. */
+    static final java.util.Set<String> PRICE_KEYS = java.util.Set.of("cost_per_1k");
+
     private RegistryDigests() {
     }
 
@@ -24,8 +27,12 @@ public final class RegistryDigests {
         if (entry == null) {
             return ABSENT;
         }
-        Map<String, Object> caps = entry.capabilities() == null ? Map.of() : new TreeMap<>(entry.capabilities());
-        return EvidenceKeys.sha256("registry-digest/v1", String.valueOf(entry.provider()),
+        Map<String, Object> caps = entry.capabilities() == null ? new TreeMap<>() : new TreeMap<>(entry.capabilities());
+        // The catalog seed copies a declared price into the capability map (cost_per_1k). It is a price, not a property
+        // of the answering model: v1 hashed it, so a repricing voided answer-quality evidence against this class's own
+        // contract (found by QualityEvidenceIntegrityTest during the review-07 repair). v2 leaves it out.
+        caps.keySet().removeAll(PRICE_KEYS);
+        return EvidenceKeys.sha256("registry-digest/v2", String.valueOf(entry.provider()),
                 String.valueOf(entry.modelId()), String.valueOf(entry.family()),
                 String.valueOf(entry.contextWindow()), String.valueOf(entry.maxOutput()),
                 String.valueOf(entry.maxInput()), String.valueOf(caps));

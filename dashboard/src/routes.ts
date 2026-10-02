@@ -7,6 +7,7 @@ import Memberships from "@/pages/admin/Memberships";
 import Accounts from "@/pages/admin/Accounts";
 import AuditLog from "@/pages/admin/AuditLog";
 import BudgetTrust from "@/pages/observe/BudgetTrust";
+import QualityRouting from "@/pages/control/QualityRouting";
 /**
  * The route table: every real page, by path.
  *
@@ -54,6 +55,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/observe/recovery": RecoveryAssistant,
   "/observe/investigate": Investigate,
   "/control/jev": JevSetup,
+  "/control/quality": QualityRouting,
   "/control/delivery": Delivery,
   "/connect/start": GetStarted,
   "/admin-area/members": Memberships,

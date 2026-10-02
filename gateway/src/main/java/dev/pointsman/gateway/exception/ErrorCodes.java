@@ -75,6 +75,8 @@ public final class ErrorCodes {
     /** 503: a quality-guarded group has no policy, no profile, or no qualified or declared-baseline candidate
      *  that survived the existing filters. Never replaced by an unqualified pick (quality-guarded routing). */
     public static final String QUALITY_POLICY_UNAVAILABLE   = "quality_policy_unavailable";
+    public static final String QUALITY_CASCADE_UNVERIFIED   = "quality_cascade_unverified";
+    public static final String QUALITY_CASCADE_UNSUPPORTED  = "quality_cascade_unsupported";
 
     private ErrorCodes() { }
 }

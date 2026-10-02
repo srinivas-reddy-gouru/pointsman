@@ -125,6 +125,11 @@ would have expired at.
 - `X-Quality-Audit: selected; lane=audit; p=<rate>` - only when the audit lane selected this response
   (decided at serve time, before any outcome). The application's validator should label it; an
   unlabelled selection makes a sealed audit cohort incomplete.
+- `X-Quality-Cascade: primary_accepted; stages=1; check=format` or `escalated_accepted; stages=2; check=format` -
+  only on a cascade group (experimental, off by default). `check=format` means the answer passed a FORMAT check
+  (shape, not correctness); semantic verification is not implemented. Present on every released answer there; a
+  refusal is a 502 `quality_cascade_unverified` with the reason instead. See
+  [the bounded cascade](../how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off).
 
 ## Request headers you can send
 

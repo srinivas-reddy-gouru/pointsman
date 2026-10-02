@@ -54,9 +54,13 @@ class QualityJudgeTest {
         boolean refuse;
 
         @Override
-        public QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation) {
+        public QualityAuxLedger.Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long bound) {
+            if (bound == null) {
+                log.add("refused unbounded " + kind);
+                return new QualityAuxLedger.Refused("unbounded");
+            }
             log.add("reserve " + kind);
-            return refuse ? new QualityAuxLedger.Refused("spend_limit") : new QualityAuxLedger.Admitted(UUID.randomUUID(), 1000);
+            return refuse ? new QualityAuxLedger.Refused("spend_limit") : new QualityAuxLedger.Admitted(UUID.randomUUID(), bound);
         }
 
         @Override
@@ -108,6 +112,10 @@ class QualityJudgeTest {
         }
     }
 
+    static final dev.pointsman.gateway.registry.ModelRegistry JUDGE_ROW = dev.pointsman.gateway.registry.TestRegistries.ofPricing(
+            new dev.pointsman.gateway.tenancy.PricingProperties(Map.of("judge-model",
+                    new dev.pointsman.gateway.tenancy.PricingProperties.ModelRate(new BigDecimal("0.001"), new BigDecimal("0.002")))));
+
     static ChatCompletionResponse says(String content) {
         return new ChatCompletionResponse("j", "chat.completion", 0L, "judge-model",
                 List.of(new ChatChoice(0, new ChatMessage("assistant", content), "stop")), new Usage(50, 8, 58));
@@ -120,8 +128,10 @@ class QualityJudgeTest {
     }
 
     QualityJudgeService service(QualityProperties props, Recorder ledger, FakeProvider provider, BigDecimal micros) {
-        return new QualityJudgeService(props, ledger, name -> Optional.ofNullable(provider), executor,
+        QualityJudgeService s = new QualityJudgeService(props, ledger, name -> Optional.ofNullable(provider), executor,
                 r -> micros, new SimpleMeterRegistry());
+        s.setRegistry(JUDGE_ROW::snapshot);   // a priced judge row: the reservation is the call's own bound (R2)
+        return s;
     }
 
     @Test

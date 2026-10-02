@@ -51,10 +51,30 @@ public record QualityProperties(
         bound("pointsman.quality.max-batch-rows", maxBatchRows, 1, 200_000);
         bound("pointsman.quality.max-policy-bytes", maxPolicyBytes, 1_024, 1_048_576);
         audit = audit == null ? new Audit(false, 256, 1, 1, 0.0, 30) : audit;
-        aux = aux == null ? new Aux(false, null, 0, 0, 0, 0, 0, 60_000) : aux;
+        aux = aux == null ? new Aux(false, null, 0, 0, 0, 0, 0, 0, 60_000) : aux;
         judge = judge == null ? new Judge(false, null, null, 30_000, 8_192, 1, false) : judge;
         observation = observation == null ? new Observation(false, false, 0.0, 0) : observation;
-        cascade = cascade == null ? new Cascade(false, 1, 0) : cascade;
+        cascade = cascade == null ? new Cascade(false, 1, 0, null, null, 30_000) : cascade;
+        if (cascade.enabled()) {
+            // The cascade releases only verified answers and pays for its escalation from the operator account, so
+            // each prerequisite is named here rather than discovered as a refusal on the first request.
+            if (!enabled) {
+                throw new IllegalArgumentException("pointsman.quality.cascade.enabled requires pointsman.quality.enabled");
+            }
+            if (!aux.enabled()) {
+                throw new IllegalArgumentException("pointsman.quality.cascade.enabled requires an enabled operator "
+                        + "account (pointsman.quality.aux.enabled): an escalation is never charged to a tenant");
+            }
+            if (cascade.groups().isEmpty()) {
+                throw new IllegalArgumentException("pointsman.quality.cascade.groups must name at least one "
+                        + "quality-guarded group when the cascade is enabled");
+            }
+            if (cascade.maxStageMicros() == 0) {
+                throw new IllegalArgumentException("pointsman.quality.cascade.max-stage-micros must be set when the "
+                        + "cascade is enabled (no implicit escalation ceiling)");
+            }
+            dev.pointsman.gateway.quality.cascade.CascadeVerifier.parse(cascade.verifier());
+        }
     }
 
     /** The defaults, for fixtures and for a context that binds nothing. */
@@ -93,27 +113,42 @@ public record QualityProperties(
      * @param maxSpendMicros          spend ceiling INCLUDING reserved and unknown exposure, micro-USD [0, 10^12].
      * @param maxUnknownMicros        stop threshold for unresolved (possibly billed) exposure, micro-USD [0, 10^12].
      * @param maxConcurrent           auxiliary attempts in flight across the fleet [0, 256].
-     * @param reservationMicros       the conservative reservation per attempt before its cost is known [0, 10^9].
+     * @param maxAttemptMicros        the ceiling on ONE attempt's computed upper-bound cost, micro-USD [0, 10^9]. Each
+     *                                attempt reserves its own bound (prompt bytes + the enforced output cap at the row's
+     *                                prices, {@code AuxBounds}); a bound above this, or no bound at all, is refused
+     *                                before dispatch.
+     * @param reservationMicros       RETIRED (review 07, R2): a fixed reservation did not cover what an attempt could
+     *                                cost. Setting it refuses startup; use {@code max-attempt-micros}.
      * @param reservationTimeoutMs    after this, an unsettled reservation becomes UNKNOWN exposure [1000, 3600000].
      */
     public record Aux(@DefaultValue("false") boolean enabled, String accountId,
                       @DefaultValue("0") long maxCalls, @DefaultValue("0") long maxSpendMicros,
                       @DefaultValue("0") long maxUnknownMicros, @DefaultValue("0") int maxConcurrent,
+                      @DefaultValue("0") long maxAttemptMicros,
                       @DefaultValue("0") long reservationMicros, @DefaultValue("60000") long reservationTimeoutMs) {
         public Aux {
+            if (reservationMicros != 0) {
+                throw new IllegalArgumentException("pointsman.quality.aux.reservation-micros is retired: an attempt now "
+                        + "reserves its own computed cost bound; set pointsman.quality.aux.max-attempt-micros (the "
+                        + "per-attempt ceiling) and remove reservation-micros");
+            }
+            bound("pointsman.quality.aux.max-attempt-micros", maxAttemptMicros, 0, 1_000_000_000L);
             bound("pointsman.quality.aux.max-calls", maxCalls, 0, 10_000_000);
             bound("pointsman.quality.aux.max-spend-micros", maxSpendMicros, 0, 1_000_000_000_000L);
             bound("pointsman.quality.aux.max-unknown-micros", maxUnknownMicros, 0, 1_000_000_000_000L);
             bound("pointsman.quality.aux.max-concurrent", maxConcurrent, 0, 256);
-            bound("pointsman.quality.aux.reservation-micros", reservationMicros, 0, 1_000_000_000L);
             bound("pointsman.quality.aux.reservation-timeout-ms", reservationTimeoutMs, 1_000, 3_600_000);
             if (enabled && (accountId == null || accountId.isBlank())) {
                 throw new IllegalArgumentException("pointsman.quality.aux.account-id is required when the auxiliary "
                         + "account is enabled; auxiliary spend is never charged to a tenant implicitly");
             }
-            if (enabled && (maxCalls == 0 || maxSpendMicros == 0 || maxConcurrent == 0 || reservationMicros == 0)) {
+            if (enabled && (maxCalls == 0 || maxSpendMicros == 0 || maxConcurrent == 0 || maxAttemptMicros == 0)) {
                 throw new IllegalArgumentException("pointsman.quality.aux: an enabled account needs explicit "
-                        + "max-calls, max-spend-micros, max-concurrent and reservation-micros (no implicit limits)");
+                        + "max-calls, max-spend-micros, max-concurrent and max-attempt-micros (no implicit limits)");
+            }
+            if (enabled && maxAttemptMicros > maxSpendMicros) {
+                throw new IllegalArgumentException("pointsman.quality.aux.max-attempt-micros (" + maxAttemptMicros
+                        + ") exceeds max-spend-micros (" + maxSpendMicros + "): no attempt could ever be admitted at it");
             }
         }
     }
@@ -167,15 +202,29 @@ public record QualityProperties(
     }
 
     /**
-     * @param enabled        off by default; requires an enabled auxiliary account and a deterministic verifier.
-     * @param maxEscalations at most this many escalations per request [1, 1] - one, by design.
-     * @param maxStageMicros the spend ceiling for one escalation stage, micro-USD [0, 10^9].
+     * The bounded cascade (S7): EXPERIMENTAL, off by default, synchronous text only. The primary answer of a listed
+     * group is held, checked by a deterministic verifier and released only on ACCEPT; on REJECT or ABSTAIN one
+     * escalation to the profile's baseline runs (operator-funded) and is released only if it, too, is accepted.
+     *
+     * @param enabled             off by default; requires {@code pointsman.quality.enabled}, an enabled auxiliary
+     *                            account, at least one group, a verifier and a stage ceiling.
+     * @param maxEscalations      at most this many escalations per request [1, 1] - one, by design.
+     * @param maxStageMicros      the ceiling on the escalation stage's UPPER-BOUND cost, micro-USD [0, 10^9]. An
+     *                            escalation whose bound exceeds it, or cannot be bounded, is refused.
+     * @param groups              the quality-guarded groups (route keys) the cascade applies to. Streams and
+     *                            requests declaring tools to these groups are refused before any provider call.
+     * @param verifier            {@code json-object}, {@code json-fields:<f,...>} or {@code exact-choice:<A|B|...>}.
+     * @param escalationTimeoutMs per escalation call, milliseconds [1000, 120000].
      */
     public record Cascade(@DefaultValue("false") boolean enabled, @DefaultValue("1") int maxEscalations,
-                          @DefaultValue("0") long maxStageMicros) {
+                          @DefaultValue("0") long maxStageMicros, java.util.List<String> groups, String verifier,
+                          @DefaultValue("30000") int escalationTimeoutMs) {
         public Cascade {
             bound("pointsman.quality.cascade.max-escalations", maxEscalations, 1, 1);
             bound("pointsman.quality.cascade.max-stage-micros", maxStageMicros, 0, 1_000_000_000L);
+            bound("pointsman.quality.cascade.escalation-timeout-ms", escalationTimeoutMs, 1_000, 120_000);
+            groups = groups == null ? java.util.List.of()
+                    : groups.stream().map(String::trim).filter(g -> !g.isEmpty()).toList();
         }
     }
 

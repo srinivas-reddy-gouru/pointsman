@@ -17,7 +17,9 @@ public record EvaluationBatch(
         @JsonProperty("declared_rows") Integer declaredRows,
         @JsonProperty("rows") List<Row> rows) {
 
-    public static final String SCHEMA = "pointsman.quality-eval-batch/v1";
+    /** v2 batches carry rows only: membership is proven against the spec's manifest, so a restated row count or
+     *  corpus hash adds nothing a caller could not also get wrong. v1 fields are still parsed (and ignored). */
+    public static final String SCHEMA = "pointsman.quality-eval-batch/v2";
 
     public record Row(@JsonProperty("task_id") String taskId,
                       @JsonProperty("group") String group,

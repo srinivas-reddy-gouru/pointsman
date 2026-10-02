@@ -53,13 +53,27 @@ public class QualityConfiguration {
             return new QualityLabelCountsJob(events, snapshot, meters, COUNTS_MAX_EVENTS);
         }
 
+        /** THE served-pipeline computation (review 07, R4/R5): promotion, serving and audit capture share it. */
+        @Bean
+        dev.pointsman.gateway.quality.policy.QualityPipelines qualityPipelines(QualityProperties props) {
+            return dev.pointsman.gateway.quality.policy.QualityPipelines.from(props);
+        }
+
         @Bean
         QualityGuardedStrategy qualityGuardedStrategy(QualityPolicySnapshot snapshot, ModelRegistry registry,
                                                       QualityLabelCountsJob counts, MeterRegistry meters,
                                                       ObjectProvider<dev.pointsman.gateway.routing.jev.JevProperties> jevProps,
-                                                      ObjectProvider<dev.pointsman.gateway.routing.jev.JevClassifier> jev) {
+                                                      ObjectProvider<dev.pointsman.gateway.routing.jev.JevClassifier> jev,
+                                                      dev.pointsman.gateway.quality.policy.QualityPipelines pipelines,
+                                                      dev.pointsman.gateway.quality.routing.QualityServeDisclosure disclosure) {
             QualityGuardedStrategy strategy = new QualityGuardedStrategy(snapshot, registry, counts, meters, Instant::now,
                     ThreadLocalRandom::current);
+            strategy.setPipelines(pipelines);
+            // the audit lane records the serving profile's pipeline with every selection (R5)
+            disclosure.setPipelineOf((group, profileId) -> snapshot.current()
+                    .map(l -> l.byGroup().getOrDefault(group, java.util.List.of()).stream()
+                            .filter(p -> p.id().equals(profileId)).findFirst().map(pipelines::of).orElse(null))
+                    .orElse(null));
             // Jev is a task SOURCE for profiles that declare it, with Jev's own opt-ins and bounds; absent, those
             // profiles fall back to the group default with reason jev_unavailable.
             if (jevProps.getIfAvailable() != null && jev.getIfAvailable() != null) {
@@ -77,6 +91,7 @@ public class QualityConfiguration {
                                                   ObjectProvider<dev.pointsman.gateway.control.ControlPlaneChange> change) {
             QualityPolicyService service = new QualityPolicyService(versions, epochs, epochService, registry,
                     routing::getIfAvailable, snapshot, auditor, tx, props, Instant::now);
+            service.setPipelines(dev.pointsman.gateway.quality.policy.QualityPipelines.from(props));
             dev.pointsman.gateway.control.ControlPlaneChange c = change.getIfAvailable();
             if (c != null) {
                 service.setControlChanged(c::changed);
@@ -117,14 +132,16 @@ public class QualityConfiguration {
                 java.util.List<dev.pointsman.gateway.routing.LlmProvider> providers,
                 ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic,
                 java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal> qualityAuxPrice,
-                java.util.concurrent.ExecutorService qualityJudgeExecutor, MeterRegistry meters) {
+                java.util.concurrent.ExecutorService qualityJudgeExecutor, MeterRegistry meters, ModelRegistry registry) {
             java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
                     name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
                             .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
             dev.pointsman.gateway.quality.judge.QualityJudgeService.CostOf cost =
                     response -> qualityAuxPrice.apply(props.judge().model(), response);
-            return new dev.pointsman.gateway.quality.judge.QualityJudgeService(props, ledger, byName,
+            var service = new dev.pointsman.gateway.quality.judge.QualityJudgeService(props, ledger, byName,
                     qualityJudgeExecutor, cost, meters);
+            service.setRegistry(registry::snapshot);
+            return service;
         }
 
         @Bean(initMethod = "start", destroyMethod = "stop")
@@ -161,12 +178,14 @@ public class QualityConfiguration {
                 ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic,
                 java.util.concurrent.ExecutorService qualityJudgeExecutor,
                 java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal> qualityAuxPrice,
-                MeterRegistry meters) {
+                MeterRegistry meters, ModelRegistry registry) {
             java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
                     name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
                             .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
-            return new dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector(props, ledger, byName,
+            var collector = new dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector(props, ledger, byName,
                     qualityJudgeExecutor, qualityAuxPrice, meters, ThreadLocalRandom::current, Instant::now);
+            collector.setRegistry(registry::snapshot);
+            return collector;
         }
 
         @Bean
@@ -176,6 +195,31 @@ public class QualityConfiguration {
                 ObjectProvider<dev.pointsman.gateway.quality.observation.AlternativeAnswerCollector> alternatives) {
             return new dev.pointsman.gateway.quality.observation.QualityDecisionObserver(snapshot, strategy, meters,
                     alternatives.getIfAvailable());
+        }
+
+        /** The bounded cascade (S7): present only when the operator enabled it; startup refuses a bad verifier. */
+        @Bean
+        @ConditionalOnProperty(prefix = "pointsman.quality.cascade", name = "enabled", havingValue = "true")
+        dev.pointsman.gateway.quality.cascade.QualityCascade qualityCascade(
+                QualityProperties props, dev.pointsman.gateway.quality.auxiliary.QualityAuxLedger ledger,
+                java.util.List<dev.pointsman.gateway.routing.LlmProvider> providers,
+                ObjectProvider<dev.pointsman.gateway.routing.DynamicProviderSource> dynamic, ModelRegistry registry,
+                dev.pointsman.gateway.routing.FallbackLadder ladder,
+                java.util.concurrent.ExecutorService qualityJudgeExecutor,
+                java.util.function.BiFunction<String, dev.pointsman.gateway.api.dto.ChatCompletionResponse, java.math.BigDecimal> qualityAuxPrice,
+                ObjectProvider<dev.pointsman.gateway.config.RoutingProperties> routing,
+                MeterRegistry meters) {
+            dev.pointsman.gateway.config.RoutingProperties rp = routing.getIfAvailable();
+            dev.pointsman.gateway.quality.cascade.QualityCascade.requireQualityGroups(props.cascade().groups(), g -> {
+                var group = rp == null || rp.groups() == null ? null : rp.groups().get(g);
+                return group == null ? null
+                        : dev.pointsman.gateway.routing.strategy.RoutingStrategies.canonical(group.strategy());
+            });
+            java.util.function.Function<String, java.util.Optional<dev.pointsman.gateway.routing.LlmProvider>> byName =
+                    name -> providers.stream().filter(p -> p.name().equals(name)).findFirst()
+                            .or(() -> java.util.Optional.ofNullable(dynamic.getIfAvailable()).flatMap(d -> d.forName(name)));
+            return new dev.pointsman.gateway.quality.cascade.QualityCascade(props, ledger, byName, registry::snapshot,
+                    ladder::destinationViolation, qualityJudgeExecutor, qualityAuxPrice, meters);
         }
 
         @Bean

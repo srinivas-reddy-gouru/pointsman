@@ -57,6 +57,13 @@ public class AlternativeAnswerCollector {
     private final MeterRegistry meters;
     private final Supplier<RandomGenerator> rng;
     private final Supplier<Instant> clock;
+    /** The live registry, for the target row's prices and output cap (review 07, R2). Null = unbounded = refused. */
+    private volatile Supplier<dev.pointsman.gateway.registry.RegistrySnapshot> registry = () -> null;
+
+    public void setRegistry(Supplier<dev.pointsman.gateway.registry.RegistrySnapshot> registry) {
+        this.registry = registry;
+    }
+
     private final AtomicReference<Instant> minute = new AtomicReference<>(Instant.EPOCH);
     private final AtomicInteger inMinute = new AtomicInteger();
     private final Deque<Attempt> recent = new ArrayDeque<>(BUFFER);
@@ -90,6 +97,19 @@ public class AlternativeAnswerCollector {
             count("skipped_unsupported");
             return;
         }
+        // R2: bound the request exactly as it would be sent - its output cap made explicit (the caller's, else the
+        // row's maximum output). One that cannot be bounded is skipped BEFORE the draw, so it neither spends nor
+        // consumes the per-minute allowance meant for attempts that can actually run.
+        var snap = registry.get();
+        var entry = snap == null ? null : snap.entry(target.model());
+        ChatCompletionRequest alt = dev.pointsman.gateway.quality.auxiliary.AuxBounds.withEnforcedCap(
+                new ChatCompletionRequest(target.model(), request.messages(), request.maxTokens(), request.temperature(),
+                        false), entry);
+        Long bound = alt == null ? null : dev.pointsman.gateway.quality.auxiliary.AuxBounds.upperBoundMicros(entry, alt);
+        if (bound == null) {
+            count("skipped_unbounded");
+            return;
+        }
         if (rng.get().nextDouble() >= props.observation().alternativeRate()) {
             return;
         }
@@ -97,7 +117,7 @@ public class AlternativeAnswerCollector {
             count("skipped_rate_limited");
             return;
         }
-        executor.submit(() -> run(decisionId, target, request));
+        executor.submit(() -> run(decisionId, target, alt, bound));
     }
 
     private boolean admitMinute() {
@@ -109,19 +129,18 @@ public class AlternativeAnswerCollector {
         return inMinute.incrementAndGet() <= props.observation().maxAlternativesPerMinute();
     }
 
-    void run(String decisionId, RouteCandidate target, ChatCompletionRequest request) {
+    void run(String decisionId, RouteCandidate target, ChatCompletionRequest alt, Long bound) {
         Optional<LlmProvider> provider = providers.apply(target.providerName());
         if (provider.isEmpty()) {
             record(decisionId, target.model(), "skipped_no_provider", null, null);
             return;
         }
-        QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.ALTERNATIVE, decisionId == null ? "none" : decisionId);
+        QualityAuxLedger.Result r = ledger.reserve(QualityAuxAttempt.Kind.ALTERNATIVE, decisionId == null ? "none" : decisionId,
+                bound);
         if (!(r instanceof QualityAuxLedger.Admitted admitted)) {
             record(decisionId, target.model(), "refused_" + ((QualityAuxLedger.Refused) r).reason(), null, null);
             return;
         }
-        ChatCompletionRequest alt = new ChatCompletionRequest(target.model(), request.messages(), request.maxTokens(),
-                request.temperature(), false);
         long t0 = System.nanoTime();
         Future<ChatCompletionResponse> call = executor.submit(() -> provider.get().complete(alt));
         try {

@@ -47,7 +47,11 @@ public class QualityAuxLedger implements AuxAllowance {
     }
 
     public record Snapshot(String accountId, long callsUsed, long spentMicros, long reservedMicros, long unknownMicros,
-                           int inFlight, QualityProperties.Aux limits) {
+                           int inFlight, QualityProperties.Aux limits, boolean fenced, String fenceReason) {
+        public Snapshot(String accountId, long callsUsed, long spentMicros, long reservedMicros, long unknownMicros,
+                        int inFlight, QualityProperties.Aux limits) {
+            this(accountId, callsUsed, spentMicros, reservedMicros, unknownMicros, inFlight, limits, false, null);
+        }
     }
 
     private final JdbcTemplate jdbc;
@@ -84,18 +88,24 @@ public class QualityAuxLedger implements AuxAllowance {
     }
 
     @Override
-    public Result reserve(QualityAuxAttempt.Kind kind, String correlation) {
+    public Result reserve(QualityAuxAttempt.Kind kind, String correlation, Long boundMicros) {
         if (!aux.enabled()) {
             return refused("aux_disabled");
         }
-        long r = aux.reservationMicros();
+        if (boundMicros == null || boundMicros < 0) {
+            return refused("unbounded");
+        }
+        if (boundMicros > aux.maxAttemptMicros()) {
+            return refused("attempt_over_ceiling");
+        }
+        long r = boundMicros;
         Instant now = clock.get();
         Result result = tx.execute(status -> {
             int updated = jdbc.update("UPDATE quality_aux_accounts SET calls_used = calls_used + 1, "
                             + "reserved_micros = reserved_micros + ?, in_flight = in_flight + 1, updated_at = ? "
                             + "WHERE account_id = ? AND calls_used < ? "
                             + "AND spent_micros + reserved_micros + unknown_micros + ? <= ? "
-                            + "AND in_flight < ? AND unknown_micros <= ?",
+                            + "AND in_flight < ? AND unknown_micros <= ? AND fenced_at IS NULL",
                     r, ts(now), aux.accountId(), aux.maxCalls(), r, aux.maxSpendMicros(), aux.maxConcurrent(),
                     aux.maxUnknownMicros());
             if (updated != 1) {
@@ -142,9 +152,22 @@ public class QualityAuxLedger implements AuxAllowance {
                 return false;   // a racing settle won
             }
             if (actualMicros != null) {
+                // The OBSERVED cost is what was spent, even above the admitted bound: it is recorded, never clipped. An
+                // overrun means the bound was wrong for this provider, so the account is FENCED - no further attempt
+                // is admitted until an operator has looked (unfence).
                 jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, spent_micros = "
                         + "spent_micros + ?, in_flight = in_flight - 1, updated_at = ? WHERE account_id = ?",
                         r, actualMicros, ts(now), account);
+                if (actualMicros > r) {
+                    jdbc.update("UPDATE quality_aux_attempts SET note = ? WHERE id = ?",
+                            bounded("overrun: actual " + actualMicros + " > admitted bound " + r
+                                    + (note == null ? "" : "; " + note)), attemptId);
+                    jdbc.update("UPDATE quality_aux_accounts SET fenced_at = ?, fence_reason = ? WHERE account_id = ? "
+                                    + "AND fenced_at IS NULL", ts(now),
+                            bounded("attempt " + attemptId + " cost " + actualMicros + " above its admitted bound " + r),
+                            account);
+                    meters.counter("pointsman.quality.aux.overrun").increment();
+                }
             } else if (possiblySent) {
                 jdbc.update("UPDATE quality_aux_accounts SET reserved_micros = reserved_micros - ?, unknown_micros = "
                         + "unknown_micros + ?, in_flight = in_flight - 1, updated_at = ? WHERE account_id = ?",
@@ -160,6 +183,13 @@ public class QualityAuxLedger implements AuxAllowance {
                     actualMicros != null ? "settled" : possiblySent ? "unknown" : "released").increment();
         }
         return Boolean.TRUE.equals(done);
+    }
+
+    /** Clears an overrun fence after an operator has reviewed it; the overrun itself stays recorded as spent. */
+    public boolean unfence(String actor, String reason) {
+        return jdbc.update("UPDATE quality_aux_accounts SET fenced_at = NULL, fence_reason = ?, updated_at = ? "
+                        + "WHERE account_id = ? AND fenced_at IS NOT NULL",
+                bounded("cleared by " + actor + ": " + reason), ts(clock.get()), aux.accountId()) == 1;
     }
 
     /** Reservations past their deadline become UNKNOWN exposure (conservative: they may have executed). */
@@ -208,11 +238,13 @@ public class QualityAuxLedger implements AuxAllowance {
         }
         Map<String, Object> r = rows.get(0);
         return new Snapshot(aux.accountId(), num(r, "calls_used"), num(r, "spent_micros"), num(r, "reserved_micros"),
-                num(r, "unknown_micros"), (int) num(r, "in_flight"), aux);
+                num(r, "unknown_micros"), (int) num(r, "in_flight"), aux, r.get("fenced_at") != null || r.get("FENCED_AT") != null,
+                (String) (r.get("fence_reason") != null ? r.get("fence_reason") : r.get("FENCE_REASON")));
     }
 
     private String whyRefused(long r) {
         Snapshot s = snapshot();
+        if (s.fenced()) return "fenced_after_overrun";
         if (s.callsUsed() >= aux.maxCalls()) return "call_limit";
         if (s.unknownMicros() > aux.maxUnknownMicros()) return "unknown_exposure_limit";
         if (s.inFlight() >= aux.maxConcurrent()) return "concurrency_limit";

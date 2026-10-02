@@ -46,6 +46,12 @@ public final class Adjudicator {
         if (s == null) {
             return List.of("spec is missing");
         }
+        if (EvaluationSpec.SCHEMA_V1.equals(s.schema())) {
+            errors.add("spec " + EvaluationSpec.SCHEMA_V1 + " is no longer accepted: its corpus hash is self-declared "
+                    + "and its membership cannot be verified (stored v1 epochs stay readable and never promote); use "
+                    + EvaluationSpec.SCHEMA + " with a manifest or an audit_window");
+            return errors;
+        }
         if (!EvaluationSpec.SCHEMA.equals(s.schema())) errors.add("schema must be " + EvaluationSpec.SCHEMA);
         if (!token(s.profileId())) errors.add("profile_id is a required token");
         if (s.rubric() == null || !token(s.rubric().id()) || !token(s.rubric().version())) {
@@ -86,8 +92,11 @@ public final class Adjudicator {
         } else if (s.design() == null) {
             errors.add("design is required");
         }
-        if (s.corpusSha256() == null || !SHA256.matcher(s.corpusSha256()).matches()) {
-            errors.add("corpus_sha256 must pin the evaluation corpus (64 lowercase hex)");
+        frame(s, errors);
+        String derived = s.derivedCorpus();
+        if (s.corpusSha256() != null && (!SHA256.matcher(s.corpusSha256()).matches() || !s.corpusSha256().equals(derived))) {
+            errors.add("corpus_sha256 differs from the server-derived identity of the spec's manifest or window ("
+                    + derived + "); it is checked, never trusted - omit it or restate the derived value");
         }
         if (s.evidenceTtlDays() == null || s.evidenceTtlDays() < 1 || s.evidenceTtlDays() > 365) {
             errors.add("evidence_ttl_days must be in [1, 365]");
@@ -95,14 +104,84 @@ public final class Adjudicator {
         if (s.pipeline() == null || s.pipeline().taskSource() == null
                 || !java.util.Set.of("group_default", "hint", "jev").contains(s.pipeline().taskSource())) {
             errors.add("pipeline.task_source must be group_default, hint or jev");
-        } else if ("jev".equals(s.pipeline().taskSource()) && !token(s.pipeline().classifier())) {
-            errors.add("pipeline.classifier must name the classifier version when task_source is jev");
+        } else {
+            if ("jev".equals(s.pipeline().taskSource()) && !token(s.pipeline().classifier())) {
+                errors.add("pipeline.classifier must name the classifier version when task_source is jev");
+            }
+            if (s.pipeline().taskTypes() == null || !s.pipeline().taskTypes().stream().allMatch(Adjudicator::token)) {
+                errors.add("pipeline.task_types is required: the task labels that select this profile ([] when none)");
+            }
+            if (s.pipeline().baselineFallbacks() == null || !s.pipeline().baselineFallbacks().stream().allMatch(Adjudicator::token)) {
+                errors.add("pipeline.baseline_fallbacks is required: the evaluated baseline's declared fallbacks ([] when none)");
+            }
+            if (s.pipeline().cascade() == null || s.pipeline().cascade().isBlank() || s.pipeline().cascade().length() > 512) {
+                errors.add("pipeline.cascade is required: \"none\", or the cascade verifier the evaluated answers passed");
+            }
         }
         if (s.scope() == null || s.scope().orgs() == null) {
             errors.add("scope.orgs is required (an explicit list; empty means an operator corpus with no tenant "
                     + "traffic)");
         }
         return errors;
+    }
+
+    /**
+     * Exactly one sampling frame. A MANIFEST names every expected task, its group and (optionally) its model subset;
+     * an AUDIT WINDOW is a preregistered live interval scoped to named organizations.
+     */
+    private static void frame(EvaluationSpec s, List<String> errors) {
+        if ((s.manifest() == null) == (s.auditWindow() == null)) {
+            errors.add("exactly one of manifest (an offline cohort) or audit_window (a live window) is required");
+            return;
+        }
+        Set<String> modelNames = new HashSet<>();
+        if (ref(s.baseline())) modelNames.add(s.baseline().model());
+        if (s.candidates() != null) s.candidates().stream().filter(Adjudicator::ref).forEach(c -> modelNames.add(c.model()));
+        if (s.manifest() != null) {
+            List<EvaluationSpec.ManifestTask> tasks = s.manifest().tasks();
+            if (tasks == null || tasks.isEmpty()) {
+                errors.add("manifest.tasks must list the expected tasks");
+                return;
+            }
+            Set<String> ids = new HashSet<>();
+            Set<String> covered = new HashSet<>();
+            for (EvaluationSpec.ManifestTask t : tasks) {
+                if (t == null || !token(t.taskId()) || !ids.add(t.taskId())) {
+                    errors.add("manifest task ids must be distinct tokens");
+                    return;
+                }
+                if (t.group() == null || s.groups() == null || !s.groups().contains(t.group())) {
+                    errors.add("manifest task " + t.taskId() + " names a group outside the spec's required groups");
+                    return;
+                }
+                if (t.models() != null && (t.models().isEmpty() || !modelNames.containsAll(t.models()))) {
+                    errors.add("manifest task " + t.taskId() + " lists models outside the spec (or none)");
+                    return;
+                }
+                covered.add(t.group());
+            }
+            if (s.groups() != null && !covered.containsAll(s.groups())) {
+                errors.add("every required group needs at least one manifest task (an empty group cannot vanish)");
+            }
+        } else {
+            EvaluationSpec.AuditWindow w = s.auditWindow();
+            try {
+                if (!w.fromInstant().isBefore(w.toInstant())) {
+                    errors.add("audit_window.from must be before audit_window.to");
+                }
+            } catch (RuntimeException e) {
+                errors.add("audit_window.from and audit_window.to must be ISO-8601 instants");
+            }
+            if (!List.of("all").equals(s.groups())) {
+                errors.add("an audit window carries no subgroup labels; its groups must be [\"all\"]");
+            }
+            if (s.scope() != null && s.scope().orgs() != null && s.scope().orgs().isEmpty()) {
+                errors.add("an audit window samples tenant traffic: scope.orgs must name the organizations it covers");
+            }
+            if (modelNames.size() != 1 + (s.candidates() == null ? 0 : s.candidates().size())) {
+                errors.add("an audit window cannot tell two versions of one model name apart: one version per model");
+            }
+        }
     }
 
     public static Adjudication adjudicate(EvaluationSpec spec, String specSha, EvaluationBatch batch, String batchSha) {
@@ -165,6 +244,34 @@ public final class Adjudicator {
                         + "recorded task distribution and rubric. Not a per-answer guarantee; not evidence for any "
                         + "other model version, rubric, task profile or pipeline."
                         + (Boolean.TRUE.equals(spec.illustrative()) ? " ILLUSTRATIVE spec: not a production threshold." : ""));
+    }
+
+    /**
+     * An AUDIT WINDOW is observational: routing chose which model answered which request (cheapest qualified first,
+     * the baseline otherwise), so the candidate and baseline cells hold DIFFERENT task populations and the relative
+     * test compares them without a common task distribution. This keeps every count, bound and REJECTED/INCOMPLETE
+     * verdict (an absolute failure is still a failure) and turns QUALIFIED into INSUFFICIENT with the reason. The
+     * interval arithmetic is untouched. Qualification comes from a frozen manifest where every model answers the
+     * same tasks.
+     */
+    public static Adjudication observational(Adjudication a) {
+        if (a.status() != Adjudication.Status.ADJUDICATED) {
+            return a;
+        }
+        String why = "observational audit window: candidate and baseline answered different, route-selected task "
+                + "populations, so the relative comparison is unsupported and this window cannot qualify";
+        Map<String, Adjudication.CandidateResult> out = new LinkedHashMap<>();
+        a.candidates().forEach((k, c) -> {
+            if (c.verdict() != Adjudication.Verdict.QUALIFIED) {
+                out.put(k, c);
+                return;
+            }
+            List<String> reasons = new ArrayList<>(c.reasons());
+            reasons.add(why);
+            out.put(k, new Adjudication.CandidateResult(Adjudication.Verdict.INSUFFICIENT, c.groups(), List.copyOf(reasons)));
+        });
+        return new Adjudication(a.schema(), a.specSha256(), a.batchSha256(), a.status(), a.refusal(), a.familySize(),
+                a.alphaPerInterval(), a.baseline(), out, a.illustrative(), a.statement() + " " + why + ".");
     }
 
     private static Adjudication.Cell cell(EvaluationSpec spec, long[] c, Adjudication.Cell base, String g, double alpha) {
@@ -231,11 +338,12 @@ public final class Adjudicator {
         if (b == null || !EvaluationBatch.SCHEMA.equals(b.schema())) {
             return "batch schema must be " + EvaluationBatch.SCHEMA;
         }
-        if (b.rows() == null || b.declaredRows() == null || b.declaredRows() != b.rows().size()) {
-            return "declared_rows does not match the number of rows (count mismatch)";
+        if (b.rows() == null) {
+            return "rows are required";
         }
-        if (b.corpusSha256() == null || !b.corpusSha256().equals(spec.corpusSha256())) {
-            return "the batch's corpus_sha256 differs from the spec's pinned corpus (altered or substituted corpus)";
+        Map<String, EvaluationSpec.ManifestTask> manifest = new LinkedHashMap<>();
+        if (spec.manifest() != null) {
+            spec.manifest().tasks().forEach(t -> manifest.put(t.taskId(), t));
         }
         Set<String> models = new LinkedHashSet<>();
         models.add(spec.baseline().key());
@@ -268,6 +376,34 @@ public final class Adjudicator {
             if (!seen.add(r.model() + "@" + r.modelVersion() + "|" + r.taskId())) {
                 return "UNSUPPORTED: task " + r.taskId() + " appears twice for " + r.model() + "@" + r.modelVersion()
                         + "; duplicated tasks are not independent observations";
+            }
+            if (spec.manifest() != null) {
+                EvaluationSpec.ManifestTask t = manifest.get(r.taskId());
+                if (t == null) {
+                    return "row " + i + ": task " + r.taskId() + " is not in the frozen manifest";
+                }
+                if (!t.group().equals(r.group())) {
+                    return "row " + i + ": task " + r.taskId() + " belongs to group " + t.group() + " in the manifest, not "
+                            + r.group();
+                }
+                if (!spec.expectedKeys(t).contains(r.model() + "@" + r.modelVersion())) {
+                    return "row " + i + ": " + r.model() + "@" + r.modelVersion() + " is not expected for task " + r.taskId();
+                }
+            }
+        }
+        if (spec.manifest() != null) {
+            List<String> absent = new ArrayList<>();
+            for (EvaluationSpec.ManifestTask t : spec.manifest().tasks()) {
+                for (String key : spec.expectedKeys(t)) {
+                    if (!seen.contains(key + "|" + t.taskId())) {
+                        absent.add(t.taskId() + "/" + key);
+                    }
+                }
+            }
+            if (!absent.isEmpty()) {
+                return absent.size() + " expected (task, model) pair(s) are missing from the batch (first: "
+                        + absent.get(0) + "); send outcome \"missing\" for an absent label - an omitted row is not "
+                        + "an absent failure";
             }
         }
         return null;

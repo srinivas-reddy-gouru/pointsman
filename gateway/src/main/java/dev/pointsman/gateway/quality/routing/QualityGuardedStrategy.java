@@ -75,6 +75,14 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
     }
 
     /** Jev as a TASK SOURCE for profiles that declare {@code task_source: jev} (present only when Jev is enabled). */
+    /** How a profile's served pipeline is computed; the configuration wires the cascade groups in. */
+    private volatile dev.pointsman.gateway.quality.policy.QualityPipelines pipelines =
+            dev.pointsman.gateway.quality.policy.QualityPipelines.none();
+
+    public void setPipelines(dev.pointsman.gateway.quality.policy.QualityPipelines pipelines) {
+        this.pipelines = pipelines;
+    }
+
     private volatile dev.pointsman.gateway.routing.jev.JevProperties jevProps;
     private volatile dev.pointsman.gateway.routing.jev.JevClassifier jevClassifier;
 
@@ -128,8 +136,12 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                 // Not counted here: the router calls this once more before select(), and select() counts the
                 // outcome exactly once (baseline_evidence_stale when every qualified entry went stale).
                 RegistrySnapshot.ModelEntry entry = reg.entry(q.model());
+                // The pipeline is re-checked per request too: a cascade switched on, off or to another verifier for this
+                // group after promotion is a different pipeline from the one the evidence was gathered through. A
+                // pre-repair entry (no bound pipeline) never serves as qualified.
                 if (entry == null || !q.evidenceExpiresAt().isAfter(now)
-                        || !q.registryDigest().equals(RegistryDigests.of(entry))) {
+                        || !q.registryDigest().equals(RegistryDigests.of(entry))
+                        || q.pipelineDigest() == null || !q.pipelineDigest().equals(pipelines.of(profile))) {
                     stale++;
                 } else {
                     qualified.add(q.model());

@@ -660,3 +660,36 @@ export const KEY_EFFECTIVE_LIMITS = {
   concurrency: { set: null, effective: null, ceiling: null, ceiling_source: null },
   budget_window: "MONTHLY",
 };
+
+// ── quality-guarded routing (dev preview only; every value is illustrative) ──
+export const QUALITY_STATUS = {
+  enabled: true, policy_loaded: true, last_problem: null, policy_version: 2,
+  policy_expires_at: "2026-10-20T00:00:00Z", policy_expired: false,
+  profiles: [
+    { id: "invoice-extract", group: "support-extract", default_for_group: true, rubric: "fields@3",
+      baseline_chain: ["gpt-4o"], baseline_evidence: "baseline_unqualified", orgs: "all", task_source: "group_default",
+      exploration_epsilon: 0,
+      qualified: [
+        { model: "gpt-4o-mini", model_version: "2024-07-18", epoch_id: "7f3c2a10-sample", evidence_expires_at: "2026-10-28T00:00:00Z", state: "qualified" },
+        { model: "claude-haiku", model_version: "2025-10-01", epoch_id: "1b9e44d0-sample", evidence_expires_at: "2026-09-30T00:00:00Z", state: "stale" }] },
+    { id: "refund-triage", group: "support-triage", default_for_group: true, rubric: "label@1",
+      baseline_chain: ["gpt-4o"], baseline_evidence: "baseline_unqualified", orgs: "all", task_source: "group_default",
+      exploration_epsilon: 0, qualified: [] }],
+  cascade: { enabled: true, groups: ["support-extract"], verifier: "json-fields:total,currency", check: "format",
+    semantic_verification: "not_implemented", evidence: "a format acceptance is never quality evidence" },
+};
+export const QUALITY_EPOCHS = [
+  { id: "7f3c2a10-sample", profile_id: "invoice-extract", status: "ADJUDICATED", spec_sha256: "a".repeat(64), illustrative: false,
+    respecified_after_look: false, registered_at: "2026-09-28T10:00:00Z", adjudicated_at: "2026-09-28T12:00:00Z", result_status: "COMPLETE" },
+  { id: "c0ffee00-sample", profile_id: "refund-triage", status: "REGISTERED", spec_sha256: "b".repeat(64), illustrative: true,
+    respecified_after_look: false, registered_at: "2026-09-29T09:00:00Z", adjudicated_at: null, result_status: null },
+];
+export const QUALITY_VERSIONS = [
+  { version: 2, status: "ACTIVE", document_sha256: "c".repeat(64), expires_at: "2026-10-20T00:00:00Z", created_at: "2026-09-28T12:30:00Z", created_by: "admin", reason: "qualify gpt-4o-mini for invoice extraction", rollback_of: null },
+  { version: 1, status: "SUPERSEDED", document_sha256: "d".repeat(64), expires_at: "2026-10-15T00:00:00Z", created_at: "2026-09-27T08:00:00Z", created_by: "admin", reason: "baseline only", rollback_of: null },
+];
+export const QUALITY_AUX = { enabled: true, account_id: "ops-eval", calls_used: 41, max_calls: 500, spent_micros: 18_420,
+  reserved_micros: 2_000, unknown_exposure_micros: null, max_spend_micros_including_reserved_and_unknown: 5_000_000,
+  max_attempt_micros: 20_000, in_flight: 2, fenced: false, fence_reason: null, billing_owner: "operator" };
+export const QUALITY_AUDIT = { enabled: true, sample_rate: 0.02, queued: 3, dropped_since_process_start: 0,
+  jobs_by_status: { SELECTED: 12, LABELLED: 30, EXPIRED: 2 } };

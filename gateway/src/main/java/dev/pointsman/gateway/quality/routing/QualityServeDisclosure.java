@@ -64,6 +64,13 @@ public class QualityServeDisclosure {
         this.audit = audit;
     }
 
+    /** (group, profile id) -> the evaluation-pipeline digest of the profile that is serving, or null if unknown. */
+    private volatile java.util.function.BiFunction<String, String, String> pipelineOf = (g, p) -> null;
+
+    public void setPipelineOf(java.util.function.BiFunction<String, String, String> pipelineOf) {
+        this.pipelineOf = pipelineOf;
+    }
+
     public void disclose(HttpServletResponse resp, RoutingOutcome.Capture capture, String servedModel,
                          IdentityBundle bundle, RegistrySnapshot snapshot) {
         disclose(resp, capture, servedModel, bundle, snapshot, null);
@@ -108,7 +115,9 @@ public class QualityServeDisclosure {
             lane.select(() -> new dev.pointsman.gateway.quality.audit.QualityAuditService.Ticket(java.util.UUID.randomUUID(),
                             bundle.orgId(), q.decisionId(), q.profileId(), q.policyVersion(), servedModel, 0.0,
                             java.time.Instant.now(), q.rubricId(), q.rubricVersion(), servingKey,
-                            lane.wantsPayload() && response != null ? payloadOf(q, servedModel, capture, response) : null))
+                            lane.wantsPayload() && response != null ? payloadOf(q, servedModel, capture, response) : null,
+                            // R5: what ACTUALLY served, captured now - sealing compares it with what was evaluated
+                            registryDigest, pipelineOf.apply(q.group(), q.profileId())))
                     .ifPresent(p -> resp.setHeader("X-Quality-Audit", "selected; lane=audit; p=" + p));
         }
     }

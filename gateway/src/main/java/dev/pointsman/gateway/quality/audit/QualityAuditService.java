@@ -53,7 +53,8 @@ public class QualityAuditService {
     /** What a worker needs; built at serve time from the decision's constraint and the served attempt. */
     public record Ticket(UUID jobId, UUID orgId, String decisionId, String profileId, Long policyVersion,
                          String servedModel, double inclusionProbability, Instant selectedAt, String rubricId,
-                         String rubricVersion, String servingKey, EvidencePayload payload) {
+                         String rubricVersion, String servingKey, EvidencePayload payload,
+                         String servedRegistryDigest, String servingPipeline) {
     }
 
     private final QualityProperties.Audit audit;
@@ -116,7 +117,7 @@ public class QualityAuditService {
         // The lane, not the caller, states the inclusion probability: it is the probability this lane used.
         Ticket t = new Ticket(built.jobId(), built.orgId(), built.decisionId(), built.profileId(), built.policyVersion(),
                 built.servedModel(), audit.sampleRate(), built.selectedAt(), built.rubricId(), built.rubricVersion(),
-                built.servingKey(), built.payload());
+                built.servingKey(), built.payload(), built.servedRegistryDigest(), built.servingPipeline());
         if (!queue.offer(t)) {
             dropped.incrementAndGet();
             pendingDrops.computeIfAbsent(t.profileId() + "|" + t.selectedAt().truncatedTo(ChronoUnit.HOURS), k -> new AtomicLong())
@@ -223,7 +224,7 @@ public class QualityAuditService {
     private void persist(Ticket t, QualityAuditJob.Status status, String reason) {
         tx.executeWithoutResult(s -> {
             QualityAuditJob job = new QualityAuditJob(t.jobId(), t.orgId(), t.decisionId(), t.profileId(), t.policyVersion(),
-                    t.servedModel(), t.inclusionProbability(), t.selectedAt());
+                    t.servedModel(), t.inclusionProbability(), t.selectedAt(), t.servedRegistryDigest(), t.servingPipeline());
             if (status != QualityAuditJob.Status.SELECTED || reason != null) {
                 job.transition(status, reason, clock.get());
             }

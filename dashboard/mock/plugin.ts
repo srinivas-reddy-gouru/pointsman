@@ -115,6 +115,16 @@ export function mockApi(): Plugin {
           const auth = req.headers.authorization ?? "";
           return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);
         }
+        // ── quality-guarded routing ──
+        if (url === "/admin/quality/status") return send(F.QUALITY_STATUS);
+        if (url === "/admin/quality/epochs") return send(F.QUALITY_EPOCHS);
+        if (url === "/admin/quality/policy/versions") return send(F.QUALITY_VERSIONS);
+        if (url === "/admin/quality/auxiliary") return send(F.QUALITY_AUX);
+        if (url === "/admin/quality/audit") return send(F.QUALITY_AUDIT);
+        if (url === "/admin/quality/policy/preview" && req.method === "POST") {
+          return send({ valid: false, activeVersion: 2, warnings: [], diff: {},
+            errors: ["mock: the preview needs the real gateway; nothing was validated"] });
+        }
         // ── the control canvas ──
         if (url === "/admin/guardrails/dry-run" && req.method === "POST") return send(F.DRY_RUN);
 

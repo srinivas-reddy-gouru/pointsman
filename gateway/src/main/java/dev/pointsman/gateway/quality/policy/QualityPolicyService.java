@@ -5,6 +5,7 @@ import dev.pointsman.gateway.quality.EvidenceKeys;
 import dev.pointsman.gateway.quality.QualityProperties;
 import dev.pointsman.gateway.quality.QualityRefusal;
 import dev.pointsman.gateway.quality.adjudication.Adjudication;
+import dev.pointsman.gateway.quality.adjudication.EvaluationPipeline;
 import dev.pointsman.gateway.quality.adjudication.EvaluationSpec;
 import dev.pointsman.gateway.quality.adjudication.QualityEpoch;
 import dev.pointsman.gateway.quality.adjudication.QualityEpochRepository;
@@ -88,6 +89,18 @@ public class QualityPolicyService {
     /** Wired to {@code ControlPlaneChange.changed()} so a promotion reaches every instance. */
     public void setControlChanged(Runnable controlChanged) {
         this.controlChanged = controlChanged == null ? () -> { } : controlChanged;
+    }
+
+    /** How a profile's served pipeline is computed (the cascade groups come from configuration). */
+    private volatile QualityPipelines pipelines = QualityPipelines.none();
+
+    public void setPipelines(QualityPipelines pipelines) {
+        this.pipelines = pipelines;
+    }
+
+    /** Fixture seam: the cascade verifier of each group ("none" where the cascade is off for it). */
+    public void setCascadeVerifier(java.util.function.Function<String, String> cascadeVerifierOfGroup) {
+        this.pipelines = new QualityPipelines(cascadeVerifierOfGroup);
     }
 
     public Preview preview(String draftJson) {
@@ -296,8 +309,10 @@ public class QualityPolicyService {
             errors.add("qualified entries need model and model_version");
             return null;
         }
-        if (!rebinding && (q.registryDigest() != null || q.specSha256() != null || q.evidenceExpiresAt() != null)) {
-            errors.add(m + ": registry_digest, spec_sha256 and evidence_expires_at are bound by the server, not the draft");
+        if (!rebinding && (q.registryDigest() != null || q.specSha256() != null || q.evidenceExpiresAt() != null
+                || q.pipelineDigest() != null)) {
+            errors.add(m + ": registry_digest, spec_sha256, evidence_expires_at and pipeline_digest are bound by the "
+                    + "server, not the draft");
             return null;
         }
         if (!groupModels.contains(q.model())) {
@@ -331,6 +346,16 @@ public class QualityPolicyService {
             return null;
         }
         EvaluationSpec spec = epochService.spec(epoch);
+        if (!spec.isV2() || epoch.getEvaluatedIdentity() == null) {
+            errors.add(m + ": epoch " + epochId + " is a legacy (v1) epoch: its membership and evaluated identity were "
+                    + "never verified (legacy_v1_unverified_membership); its verdict stays readable but cannot promote");
+            return null;
+        }
+        if (spec.auditWindow() != null) {
+            errors.add(m + ": epoch " + epochId + " is an observational audit window; it can reject or monitor but "
+                    + "never qualify (route-selected populations are not comparable)");
+            return null;
+        }
         Adjudication result = epochService.result(epoch);
         if (result == null || result.status() != Adjudication.Status.ADJUDICATED) {
             errors.add(m + ": epoch " + epochId + " produced no verdicts (" + (result == null ? "no result" : result.status()) + ")");
@@ -363,16 +388,39 @@ public class QualityPolicyService {
         if (!evidenceExpiry.isAfter(now)) {
             errors.add(m + ": the evidence of epoch " + epochId + " expired at " + evidenceExpiry);
         }
-        String digest = RegistryDigests.of(entry);
-        if (rebinding && q.registryDigest() != null && !q.registryDigest().equals(digest)) {
-            errors.add(m + ": the registry row changed since this entry was bound (model drift); re-evaluate");
+        // R4: bind the EVALUATED identity, never "whatever the row says now". The server captured each evaluated
+        // model's registry digest at registration, before any batch existed; a row repointed since then (an alias
+        // moved to another upstream model) breaks the evidence on the FIRST promotion as well as on every later one.
+        Map<String, String> evaluated = epochService.evaluatedIdentity(epoch);
+        String digest = evaluated.get(key);
+        String current = RegistryDigests.of(entry);
+        if (digest == null) {
+            errors.add(m + ": epoch " + epochId + " recorded no evaluated identity for " + key);
+        } else if (!digest.equals(current)) {
+            errors.add(m + ": the registry row for " + q.model() + " changed since it was evaluated in epoch " + epochId
+                    + " (model drift); re-evaluate");
+        }
+        if (!p.baseline().equals(spec.baseline().model())) {
+            errors.add(m + ": epoch " + epochId + " was evaluated against baseline " + spec.baseline().model()
+                    + "; the profile's baseline is " + p.baseline() + ", so the relative evidence does not apply");
+        } else {
+            String baselineEvaluated = evaluated.get(spec.baseline().key());
+            if (baselineEvaluated == null || !baselineEvaluated.equals(RegistryDigests.of(reg.entry(p.baseline())))) {
+                errors.add(m + ": the evaluated baseline " + spec.baseline().key() + " changed in the registry since epoch "
+                        + epochId + "; the relative evidence no longer describes the served baseline");
+            }
+        }
+        String pipeline = EvaluationPipeline.of(spec);
+        if (!pipeline.equals(pipelines.of(p))) {
+            errors.add(m + ": epoch " + epochId + " evaluated a different pipeline (task source, classifier, task-type "
+                    + "mapping, baseline chain or cascade verifier) than this profile serves; re-evaluate through it");
         }
         if (!errors.isEmpty()) {
             return null;
         }
         Instant bounded = policyExpiry != null && policyExpiry.isBefore(evidenceExpiry) ? policyExpiry : evidenceExpiry;
         return new QualityPolicyDocument.Qualified(q.model(), q.modelVersion(), epochId.toString(), epoch.getSpecSha256(),
-                digest, bounded);
+                digest, bounded, pipeline);
     }
 
     private static QualityPolicyDocument stripBindings(QualityPolicyDocument doc) {

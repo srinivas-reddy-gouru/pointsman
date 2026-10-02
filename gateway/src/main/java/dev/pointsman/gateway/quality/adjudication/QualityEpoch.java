@@ -39,7 +39,7 @@ public class QualityEpoch {
     @Column(name = "profile_id", nullable = false, updatable = false)
     private String profileId;
 
-    @Column(nullable = false, updatable = false, length = 262_144)
+    @Column(nullable = false, updatable = false, length = 4_194_304)
     private String spec;
 
     @Column(name = "spec_sha256", nullable = false, updatable = false)
@@ -82,7 +82,21 @@ public class QualityEpoch {
     @Column(name = "adjudicated_by")
     private String adjudicatedBy;
 
+    /**
+     * Server-captured at registration, BEFORE any evaluation: each evaluated model@version key mapped to the registry
+     * digest of the row that answered for it (canonical JSON). Null on epochs registered before V59: they carry no
+     * evaluated identity and never promote.
+     */
+    @Column(name = "evaluated_identity", updatable = false, length = 65_536)
+    private String evaluatedIdentity;
+
     protected QualityEpoch() {
+    }
+
+    public QualityEpoch(String profileId, String spec, String specSha256, String corpusSha256, boolean illustrative,
+                        boolean respecifiedAfterLook, int priorLooks, String registeredBy, String evaluatedIdentity) {
+        this(profileId, spec, specSha256, corpusSha256, illustrative, respecifiedAfterLook, priorLooks, registeredBy);
+        this.evaluatedIdentity = evaluatedIdentity;
     }
 
     public QualityEpoch(String profileId, String spec, String specSha256, String corpusSha256, boolean illustrative,
@@ -128,4 +142,5 @@ public class QualityEpoch {
     public String getRegisteredBy() { return registeredBy; }
     public Instant getAdjudicatedAt() { return adjudicatedAt; }
     public String getAdjudicatedBy() { return adjudicatedBy; }
+    public String getEvaluatedIdentity() { return evaluatedIdentity; }
 }

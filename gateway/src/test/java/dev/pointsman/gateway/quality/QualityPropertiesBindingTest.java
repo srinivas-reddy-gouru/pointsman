@@ -68,7 +68,7 @@ class QualityPropertiesBindingTest {
                 "pointsman.quality.aux.max-calls", "100",
                 "pointsman.quality.aux.max-spend-micros", "5000000",
                 "pointsman.quality.aux.max-concurrent", "2",
-                "pointsman.quality.aux.reservation-micros", "20000"));
+                "pointsman.quality.aux.max-attempt-micros", "20000"));
         QualityProperties env = bindEnv(Map.of(
                 "POINTSMAN_QUALITY_ENABLED", "true",
                 "POINTSMAN_QUALITY_SNAPSHOT_REFRESH_MS", "5000",
@@ -79,7 +79,7 @@ class QualityPropertiesBindingTest {
                 "POINTSMAN_QUALITY_AUX_MAX_CALLS", "100",
                 "POINTSMAN_QUALITY_AUX_MAX_SPEND_MICROS", "5000000",
                 "POINTSMAN_QUALITY_AUX_MAX_CONCURRENT", "2",
-                "POINTSMAN_QUALITY_AUX_RESERVATION_MICROS", "20000"));
+                "POINTSMAN_QUALITY_AUX_MAX_ATTEMPT_MICROS", "20000"));
         assertThat(env).isEqualTo(yaml);
         assertThat(yaml.aux().accountId()).isEqualTo("ops-eval");
         assertThat(env.snapshotRefreshMs()).isEqualTo(5000);   // not the default: the env value really bound
@@ -117,5 +117,55 @@ class QualityPropertiesBindingTest {
         e.getPropertySources().addFirst(new MapPropertySource("not-env", Map.of("POINTSMAN_QUALITY_ENABLED", "true")));
         QualityProperties p = new Binder(ConfigurationPropertySources.get(e)).bindOrCreate("pointsman.quality", QualityProperties.class);
         assertThat(p.enabled()).isFalse();
+    }
+
+    static Map<String, Object> kv(Object... a) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < a.length; i += 2) m.put((String) a[i], a[i + 1]);
+        return m;
+    }
+
+    @Test
+    void theCascadeAndAttemptCeilingBindFromYamlAndEnvironmentAlike() {
+        QualityProperties yaml = bindYaml(kv(
+                "pointsman.quality.enabled", "true",
+                "pointsman.quality.aux.enabled", "true", "pointsman.quality.aux.account-id", "ops",
+                "pointsman.quality.aux.max-calls", "10", "pointsman.quality.aux.max-spend-micros", "100000",
+                "pointsman.quality.aux.max-concurrent", "2", "pointsman.quality.aux.max-attempt-micros", "40000",
+                "pointsman.quality.cascade.enabled", "true", "pointsman.quality.cascade.groups", "qa,qb",
+                "pointsman.quality.cascade.verifier", "json-fields:total", "pointsman.quality.cascade.max-stage-micros", "30000",
+                "pointsman.quality.cascade.escalation-timeout-ms", "5000"));
+        QualityProperties env = bindEnv(kv(
+                "POINTSMAN_QUALITY_ENABLED", "true",
+                "POINTSMAN_QUALITY_AUX_ENABLED", "true", "POINTSMAN_QUALITY_AUX_ACCOUNT_ID", "ops",
+                "POINTSMAN_QUALITY_AUX_MAX_CALLS", "10", "POINTSMAN_QUALITY_AUX_MAX_SPEND_MICROS", "100000",
+                "POINTSMAN_QUALITY_AUX_MAX_CONCURRENT", "2", "POINTSMAN_QUALITY_AUX_MAX_ATTEMPT_MICROS", "40000",
+                "POINTSMAN_QUALITY_CASCADE_ENABLED", "true", "POINTSMAN_QUALITY_CASCADE_GROUPS", "qa,qb",
+                "POINTSMAN_QUALITY_CASCADE_VERIFIER", "json-fields:total", "POINTSMAN_QUALITY_CASCADE_MAX_STAGE_MICROS", "30000",
+                "POINTSMAN_QUALITY_CASCADE_ESCALATION_TIMEOUT_MS", "5000"));
+        assertThat(env).isEqualTo(yaml);
+        assertThat(yaml.cascade().groups()).containsExactly("qa", "qb");
+        assertThat(yaml.aux().maxAttemptMicros()).isEqualTo(40_000);
+        assertThat(env.cascade().escalationTimeoutMs()).isEqualTo(5_000);
+    }
+
+    @Test
+    void theRetiredFixedReservationRefusesStartupByNameFromEitherSource() {
+        assertThatThrownBy(() -> bindYaml(kv("pointsman.quality.aux.reservation-micros", "1000")))
+                .isInstanceOf(BindException.class).rootCause().hasMessageContaining("reservation-micros is retired");
+        assertThatThrownBy(() -> bindEnv(kv("POINTSMAN_QUALITY_AUX_RESERVATION_MICROS", "1000")))
+                .isInstanceOf(BindException.class).rootCause().hasMessageContaining("reservation-micros is retired");
+    }
+
+    @Test
+    void aSemanticVerifierRefusesStartupAsNotImplemented() {
+        assertThatThrownBy(() -> bindYaml(kv(
+                "pointsman.quality.enabled", "true",
+                "pointsman.quality.aux.enabled", "true", "pointsman.quality.aux.account-id", "ops",
+                "pointsman.quality.aux.max-calls", "10", "pointsman.quality.aux.max-spend-micros", "100000",
+                "pointsman.quality.aux.max-concurrent", "2", "pointsman.quality.aux.max-attempt-micros", "40000",
+                "pointsman.quality.cascade.enabled", "true", "pointsman.quality.cascade.groups", "qa",
+                "pointsman.quality.cascade.verifier", "semantic:invoice@1", "pointsman.quality.cascade.max-stage-micros", "30000")))
+                .isInstanceOf(BindException.class).rootCause().hasMessageContaining("NOT IMPLEMENTED");
     }
 }

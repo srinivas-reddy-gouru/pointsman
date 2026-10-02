@@ -115,6 +115,15 @@ public class QualityAdminController {
         var loaded = snap == null ? null : snap.current().orElse(null);
         out.put("policy_loaded", loaded != null);
         out.put("last_problem", snap == null ? "feature_disabled" : snap.lastProblem());
+        // R7: what a cascade acceptance means, stated where operators look - a FORMAT check, never correctness.
+        Map<String, Object> cascade = new LinkedHashMap<>();
+        cascade.put("enabled", props.enabled() && props.cascade().enabled());
+        cascade.put("groups", props.cascade().groups());
+        cascade.put("verifier", props.cascade().enabled() ? props.cascade().verifier() : null);
+        cascade.put("check", "format");
+        cascade.put("semantic_verification", "not_implemented");
+        cascade.put("evidence", "a format acceptance is never quality evidence and moves no success count");
+        out.put("cascade", cascade);
         if (loaded != null) {
             Instant now = Instant.now();
             out.put("policy_version", loaded.version());
@@ -343,7 +352,7 @@ public class QualityAdminController {
         Instant t = instant(to);
         return Map.of("profile_id", profileId, "from", f.toString(), "to", t.toString(),
                 "corpus_sha256", QualityEpochService.auditWindowCorpus(profileId, f, t),
-                "use", "pin this as the spec's corpus_sha256 BEFORE sealing the window");
+                "use", "the identity a v2 spec with this audit_window derives; register the spec BEFORE the window opens");
     }
 
     public record WindowRequest(@JsonProperty("from") String from, @JsonProperty("to") String to) {
@@ -381,8 +390,32 @@ public class QualityAdminController {
         out.put("max_spend_micros_including_reserved_and_unknown", props.aux().maxSpendMicros());
         out.put("max_unknown_micros", props.aux().maxUnknownMicros());
         out.put("in_flight", snap.inFlight());
+        out.put("max_attempt_micros", props.aux().maxAttemptMicros());
+        out.put("reservation", "each attempt reserves its own computed upper bound (prompt bytes + enforced output cap "
+                + "at the row's prices); unpriced or capless attempts are refused before dispatch");
+        out.put("fenced", snap.fenced());
+        out.put("fence_reason", snap.fenceReason());
         out.put("billing_owner", "operator");
         return out;
+    }
+
+    public record UnfenceRequest(@JsonProperty("reason") String reason) {
+    }
+
+    /** Clears an overrun fence after review (review 07, R2). The overrun stays recorded as spent. */
+    @PostMapping("/auxiliary/unfence")
+    public Map<String, Object> unfence(@RequestBody UnfenceRequest req) {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        var ledger = auxLedger.getIfAvailable();
+        if (ledger == null || !props.aux().enabled()) {
+            throw new QualityRefusal(409, "aux_disabled", "the operator account is not enabled");
+        }
+        if (req == null || req.reason() == null || req.reason().isBlank()) {
+            throw new QualityRefusal(400, "reason_required", "clearing a fence needs a reason");
+        }
+        boolean cleared = ledger.unfence(actor(), req.reason());
+        auditor.record("quality.aux.unfence", "QUALITY_AUX_ACCOUNT", null, Map.of("cleared", cleared, "reason", req.reason()));
+        return Map.of("cleared", cleared);
     }
 
     public record ReconcileRequest(@JsonProperty("actual_micros") Long actualMicros, @JsonProperty("note") String note) {

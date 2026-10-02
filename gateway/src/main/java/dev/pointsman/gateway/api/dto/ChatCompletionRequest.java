@@ -232,6 +232,23 @@ public record ChatCompletionRequest(
                 responseFormat, n, audio, modalities, prediction, webSearchOptions);
     }
 
+    /** A copy with {@code max_tokens} replaced: the effective outbound cap an auxiliary attempt's bound is computed
+     *  from (AuxBounds sets {@code max_completion_tokens} separately, through its own copy method). */
+    public ChatCompletionRequest withMaxTokens(Integer cap) {
+        return new ChatCompletionRequest(model, messages, cap, temperature, stream,
+                serviceTier, tools, toolChoice, parallelToolCalls, maxCompletionTokens, stop, topP,
+                seed, presencePenalty, frequencyPenalty, logitBias, logprobs, topLogprobs,
+                responseFormat, n, audio, modalities, prediction, webSearchOptions);
+    }
+
+    /** A copy with {@code max_completion_tokens} replaced. */
+    public ChatCompletionRequest withMaxCompletionTokens(Integer cap) {
+        return new ChatCompletionRequest(model, messages, maxTokens, temperature, stream,
+                serviceTier, tools, toolChoice, parallelToolCalls, cap, stop, topP,
+                seed, presencePenalty, frequencyPenalty, logitBias, logprobs, topLogprobs,
+                responseFormat, n, audio, modalities, prediction, webSearchOptions);
+    }
+
     /** A copy with {@code service_tier} replaced (null = stripped) — the REQ-S9-08 gate: the
      *  tier is forwarded only to providers whose model record claims {@code service_tiers}. */
     public ChatCompletionRequest withServiceTier(String tier) {

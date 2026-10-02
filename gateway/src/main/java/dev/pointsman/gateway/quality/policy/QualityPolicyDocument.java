@@ -74,6 +74,15 @@ public record QualityPolicyDocument(
                             @JsonProperty("epoch_id") String epochId,
                             @JsonProperty("spec_sha256") String specSha256,
                             @JsonProperty("registry_digest") String registryDigest,
-                            @JsonProperty("evidence_expires_at") Instant evidenceExpiresAt) {
+                            @JsonProperty("evidence_expires_at") Instant evidenceExpiresAt,
+                            /** Server-bound (review 07, R4): the evaluation-pipeline digest the evidence was gathered
+                             *  through, equal to the profile's at promotion. Null = a pre-repair entry: never served
+                             *  as qualified. */
+                            @JsonProperty("pipeline_digest") String pipelineDigest) {
+
+        public Qualified(String model, String modelVersion, String epochId, String specSha256, String registryDigest,
+                         Instant evidenceExpiresAt) {
+            this(model, modelVersion, epochId, specSha256, registryDigest, evidenceExpiresAt, null);
+        }
     }
 }
