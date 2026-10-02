@@ -125,7 +125,12 @@ class BoundedReconcilerTest {
         Files.writeString(capture.resolve("journal-replicas.txt"), "8080\n");
         Path j = Files.createDirectories(capture.resolve("journal-8080"));
         Files.writeString(j.resolve("R3.json"), ReconcilerTest.pendingSettlement("R3", "lts-d-ssl-A-3", "D3", CALL));
-        Files.writeString(j.resolve("R10.json"), ReconcilerTest.pendingSettlement("R10", "lts-d-ssl-A-10", "D10", "0.000099"));
+        // the epoch layout keeps records in slot directories (s00..sff); both engines walk them the same way
+        Path slot = Files.createDirectories(j.resolve("s01"));
+        Files.writeString(slot.resolve("R10.json"), ReconcilerTest.pendingSettlement("R10", "lts-d-ssl-A-10", "D10", "0.000099"));
+        Files.writeString(slot.resolve("R17.D17s.dispatch.json"), "{\"dispatchId\":\"D17s\",\"requestId\":\"R17\",\"sequenceNo\":4,"
+                + "\"outcome\":\"OBSERVED\",\"httpStatus\":200,\"promptTokens\":1,\"completionTokens\":1,\"costUsd\":0.000035,"
+                + "\"usageProvenance\":\"OBSERVED\"}");
         // a pending settlement that breaks a ledger rule (UNKNOWN provenance, charged): pending rows are judged too
         Files.writeString(j.resolve("R294.json"), ReconcilerTest.pendingSettlement("R294", "lts-d-syn-A-294", "D294", CALL)
                 .replace("\"usageProvenance\":\"OBSERVED\"", "\"usageProvenance\":\"UNKNOWN\""));
