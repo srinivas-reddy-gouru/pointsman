@@ -84,8 +84,13 @@ public final class BoundedReconcilerMain {
         long t0 = System.nanoTime();
         Reconciler.Report report;
         KeyFiles keys = new KeyFiles(out.resolve("categories"), false);
+        // RECONCILE_ENGINE=memory runs the in-memory engine into the same files, for differential runs at a scale
+        // the in-memory engine can still hold; its key files then hold only what its report sampled
+        boolean memory = SoakScenario.env("RECONCILE_ENGINE", "bounded").equals("memory");
+        receipt.put("engine", memory ? "memory" : "bounded");
         try (keys) {
-            report = BoundedReconciler.reconcile(evidence, options, budget, keys);
+            report = memory ? Reconciler.reconcileInMemory(evidence, options)
+                    : BoundedReconciler.reconcile(evidence, options, budget, keys);
         } catch (Throwable e) {
             receipt.put("outcome", "ENGINE FAILED");
             receipt.put("error", e.toString());
@@ -107,7 +112,7 @@ public final class BoundedReconcilerMain {
             e.put("severity", level);
             e.put("count", report.count(c));
             e.put("sample_keys", report.keys(c));
-            boolean streamed = keys.streamed(c, level);
+            boolean streamed = !memory && keys.streamed(c, level);
             e.put("keys_file", streamed ? "categories/" + c + ".keys" : null);
             e.put("keys_complete", streamed && keys.written.getOrDefault(c, 0L) == report.count(c));
             categories.put(c, e);
@@ -116,7 +121,7 @@ public final class BoundedReconcilerMain {
         dump.put("money", new java.util.TreeMap<>(report.moneyView()));
         dump.put("populations", new java.util.TreeMap<>(report.populationsView()));
         json.writerWithDefaultPrettyPrinter().writeValue(out.resolve("reconciliation.bounded.json").toFile(), dump);
-        BoundedReconciler.Stats stats = BoundedReconciler.LAST.get();
+        BoundedReconciler.Stats stats = memory ? new BoundedReconciler.Stats() : BoundedReconciler.LAST.get();
         receipt.put("outcome", report.verdict());
         receipt.put("elapsed_s", (System.nanoTime() - t0) / 1e9);
         receipt.put("buckets", stats.buckets);
