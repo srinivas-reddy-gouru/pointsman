@@ -126,5 +126,31 @@ class RuleTest(unittest.TestCase):
         self.assertEqual('skipped', c.classify({'id': 't', 'label': 'code', 'tools': True, 'outcomes': {}})['outcome'])
 
 
+class LiveSeamTest(unittest.TestCase):
+    """Quality-guarded routing S1: the live arm reads the served model from the gateway, never from pick()."""
+
+    def test_a_response_without_the_served_model_is_refused(self):
+        with self.assertRaises(SystemExit):
+            jev.live_observation('c1', 200, {'X-Pointsman-Request-ID': 'r1'})
+        with self.assertRaises(SystemExit):
+            jev.live_observation('c1', 200, {'X-Provider-Model': 'm'})
+
+    def test_the_served_model_is_the_gateway_header(self):
+        o = jev.live_observation('c1', 200, {'X-Provider-Model': 'model-b', 'X-Pointsman-Request-ID': 'r1'}, True)
+        self.assertEqual(o['served_model'], 'model-b')
+        self.assertEqual(jev.summarize_live([o]), {'model-b': {'n': 1, 'labelled': 1, 'success': 1}})
+
+    def test_summarize_live_never_routes_locally(self):
+        import ast, inspect
+        tree = ast.parse(inspect.getsource(jev.summarize_live) + inspect.getsource(jev.live_observation))
+        called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertNotIn('pick', called)
+        self.assertNotIn('FakeClassifier', called)
+
+    def test_a_non_gateway_observation_is_refused(self):
+        with self.assertRaises(SystemExit):
+            jev.summarize_live([{'case': 'c', 'served_model': 'm', 'success': True, 'source': 'simulation'}])
+
+
 if __name__ == '__main__':
     unittest.main()

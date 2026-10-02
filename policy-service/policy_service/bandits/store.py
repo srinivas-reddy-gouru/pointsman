@@ -406,6 +406,20 @@ class BanditStore:
         conn.executemany("INSERT INTO lints_decision_state VALUES (?, ?, ?, ?, ?)",
                          [(decision_id, k, m, json.dumps(x), reward) for k, m, x, reward in rows])
 
+    def event_counts(self) -> dict[str, dict[str, int]]:
+        """Ledger rows per signal kind: currently applied, and recorded-but-not-applied (stale or superseded)."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT signal_kind, applied, COUNT(*) FROM reward_events GROUP BY signal_kind, applied").fetchall()
+        finally:
+            conn.close()
+        out: dict[str, dict[str, int]] = {}
+        for kind, applied, n in rows:
+            out.setdefault(kind, {"applied_rows": 0, "not_applied_rows": 0})[
+                "applied_rows" if applied else "not_applied_rows"] = int(n)
+        return out
+
     def mark_superseded(self, decision_id: str, signal_kind: str, revision: int,
                         conn: sqlite3.Connection) -> None:
         conn.execute(

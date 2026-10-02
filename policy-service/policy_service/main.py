@@ -184,6 +184,15 @@ def seed(req: SeedRequest) -> SeedResponse:
     return SeedResponse.model_validate(result)
 
 
+@app.get("/policy/receipts")
+def receipts() -> dict[str, object]:
+    """What happened to posted reward events (quality-guarded routing S1): applied versus duplicate, stale and
+    conflicting posts. The live evaluator reconciles feedback against THIS, never against gateway 202s."""
+    if thompson_registry is None:
+        raise HTTPException(status_code=503, detail="Thompson registry not initialized")
+    return thompson_registry.receipts()
+
+
 @app.post("/policy/reward", status_code=202)
 def reward(req: RewardRequest) -> dict[str, object]:
     # WP3 1b self-describing path: the gateway decided in-process and names the arm that

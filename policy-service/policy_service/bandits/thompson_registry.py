@@ -98,6 +98,11 @@ class ThompsonRegistry:
         # learner publishes LinTS state and never samples it. (BANDIT_LINTS_V was read here into
         # a field nothing used until 2026-09-02.)
         self._lints: dict[str, LinTSSampler] = {}
+        #: Quality-guarded routing S1: what happened to each POSTED event, counted in this process. A post
+        #: is not an application: a duplicate repeats the original ack (`applied` included) and moves
+        #: nothing, a stale revision is recorded and not applied, a conflict is refused. Observational
+        #: only - nothing reads these to decide anything. Durable truth is the reward_events ledger.
+        self._receipt_counts: dict[str, dict[str, int]] = {}
         self._load_persisted()
         self._load_lints_persisted()
 
@@ -237,10 +242,12 @@ class ThompsonRegistry:
                 existing = self._store.find_event(decision_id, signal_kind, revision, conn)
                 if existing is not None:
                     if existing.payload_hash != event_hash:
+                        self._count_receipt(signal_kind, "conflict")
                         raise EventConflict(
                             f"event {identity} was already applied with a different payload")
                     # The ORIGINAL acknowledgement, verbatim: `applied` says whether the event
                     # ever moved the state, not whether this particular post did.
+                    self._count_receipt(signal_kind, "duplicate")
                     return {"accepted": True, "applied": existing.ack_applied, "version": existing.ack_version}
 
                 prior = self._store.latest_applied_event(decision_id, signal_kind, conn)
@@ -250,6 +257,7 @@ class ThompsonRegistry:
                     self._store.insert_event(RewardEventRow(
                         decision_id, signal_kind, revision, event_hash, key, arm,
                         0.0, 0.0, 0, 0, None, None, self._version, applied=False), conn)
+                    self._count_receipt(signal_kind, "stale_revision_not_applied")
                     return {"accepted": True, "applied": False, "version": self._version}
 
                 old_lints_events = self._store.active_decision_events(decision_id, conn)
@@ -409,6 +417,7 @@ class ThompsonRegistry:
                 lints._A[a] = a_m
                 lints._b[a] = b_v
             self._version = new_version
+            self._count_receipt(signal_kind, "applied")
             return {"accepted": True, "applied": True, "version": new_version}
 
     #: R7: the RULED shipped default for how many live observations an offline prior is WORTH.
@@ -518,6 +527,18 @@ class ThompsonRegistry:
         )
         return {"strength": n, "source": source, "seeded": seeded, "refused": refused,
                 "version": self._version}
+
+    def _count_receipt(self, signal_kind: str, outcome: str) -> None:
+        kinds = self._receipt_counts.setdefault(signal_kind, {})
+        kinds[outcome] = kinds.get(outcome, 0) + 1
+
+    def receipts(self) -> dict[str, object]:
+        """Posted-event outcomes since this process started, plus the durable ledger's row counts."""
+        with self._lock:
+            process = {k: dict(v) for k, v in self._receipt_counts.items()}
+        return {"process_since_start": process, "durable_ledger": self._store.event_counts(),
+                "note": "a duplicate post repeats the original acknowledgement and applies nothing; count "
+                        "applied ratings from 'applied', never from HTTP 202s"}
 
     def parameters_doc(self) -> dict[str, object]:
         """The published document the gateway snapshots: version + per-key per-arm Beta(α,β)."""

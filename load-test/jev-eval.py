@@ -195,6 +195,41 @@ def evaluate(spec, cases, seed):
     return report, (classifier.invocations, classifier.admitted_calls), hint_calls
 
 
+LIVE_REQUIRED_HEADERS = ("x-provider-model", "x-pointsman-request-id")
+
+
+def live_observation(case_id, status, headers, success=None):
+    """THE ONLY SOURCE OF A LIVE ARM'S SERVED MODEL: the gateway's response headers.
+
+    Fake mode scores arms with pick(), a Python restatement of the gateway's rule, which is fine for a fake
+    transport and wrong for a live claim: a live comparison must measure what the Java route actually served
+    (fallbacks, health, budget and affinity included). So a live observation is built from the response and
+    nothing else, and summarize_live never calls pick(). A response that does not name its served model is
+    refused, never filled in from a local ranking (quality-guarded routing S1).
+    """
+    lower = {str(k).lower(): v for k, v in (headers or {}).items()}
+    missing = [h for h in LIVE_REQUIRED_HEADERS if not lower.get(h)]
+    if missing:
+        raise SystemExit(f"case {case_id}: gateway response lacks {missing}; a live arm must report the model the "
+                         "gateway served, not one a local simulation would have chosen")
+    return {"case": case_id, "status": int(status), "served_model": lower["x-provider-model"],
+            "request_id": lower["x-pointsman-request-id"], "success": success, "source": "gateway"}
+
+
+def summarize_live(observations):
+    """Per served model: count and labelled success, from gateway observations only."""
+    out = {}
+    for o in observations:
+        if o.get("source") != "gateway":
+            raise SystemExit(f"case {o.get('case')}: not a gateway observation")
+        cell = out.setdefault(o["served_model"], {"n": 0, "labelled": 0, "success": 0})
+        cell["n"] += 1
+        if o["success"] is not None:
+            cell["labelled"] += 1
+            cell["success"] += 1 if o["success"] else 0
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--spec", required=True)

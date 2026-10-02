@@ -1,0 +1,25 @@
+{
+  "schema": "sparse-eval-spec/v1",
+  "mode": "synthetic",
+  "registered": "2026-10-01",
+  "purpose": "Characterise how the shipped learners (Thompson and LinTS, real registry code, shipped defaults) respond to sparse, biased and faulty voluntary feedback on anonymous synthetic arms. Not evidence about any provider, model or workload.",
+  "seeds": [101, 202, 303, 404, 505],
+  "decisions": 3000,
+  "params_refresh_decisions": 50,
+  "exploration_floor": 0.05,
+  "lints_v": 0.5,
+  "learner_settings": "LearnerSettings() defaults: decay gamma 0.999, posterior cap 1000, change-point off",
+  "reward": "gateway additive composition at defaults (latency target 2000 ms, cost weight 1.0); late rating weight min(99, p/(1-p))",
+  "learners": ["thompson", "lints"],
+  "worlds": ["cheap_fails_hard", "cheap_is_best", "task_dependent"],
+  "blocks": [
+    {"name": "rate_sweep", "mechanisms": ["random"], "rates": [0.0, 0.001, 0.01, 0.05, 0.1, 1.0], "preferences": [0.3]},
+    {"name": "mechanism_sweep", "mechanisms": ["dissatisfied", "positive_only", "arm_dependent"], "rates": [0.01, 0.1], "preferences": [0.3]},
+    {"name": "preference_alternative", "mechanisms": ["random"], "rates": [0.01, 0.1, 1.0], "preferences": [0.9]},
+    {"name": "delivery_faults", "mechanisms": ["random"], "rates": [0.1], "preferences": [0.3],
+     "faults": {"loss": 0.2, "duplicate": 0.2, "max_delay": 200, "revise": 0.1, "reorder": true}},
+    {"name": "model_change", "mechanisms": ["random"], "rates": [0.01, 0.1, 1.0], "preferences": [0.3],
+     "worlds": ["cheap_is_best"], "change_world_to": "cheap_fails_hard", "change_at": 1500}
+  ],
+  "verdict_rule": "A synthetic run can never produce a live or qualification verdict. Dilution is REPRODUCED for a learner when, in cheap_fails_hard at the default preference, the late-window code success at 1% applied feedback is within 0.05 of the 0% result for the median seed AND below the best fixed arm by at least 0.25. Otherwise the report records 'not reproduced' with the numbers."
+}

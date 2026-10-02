@@ -113,6 +113,17 @@ TASK_TYPES = {
 }
 
 
+def feedback_outcome(status):
+    """Classify one /v1/feedback POST by what the gateway SAID. Acknowledged is not applied (AQ07)."""
+    if status == 202:
+        return "_fb_acknowledged"
+    if status == 429:
+        return "_fb_rate_limited"
+    if status == 0:
+        return "_fb_transport_error"
+    return "_fb_refused"
+
+
 def post(path, payload, want_headers=False, stream=False, timeout=180, no_cache=False,
          task_type=None):
     body = json.dumps(payload).encode()
@@ -359,17 +370,20 @@ def main():
                     else:
                         verdict = grade(rec, response)
                     if verdict is not None:
-                        post("/v1/feedback",
-                             {"decision_id": decision, "rating": 1 if verdict else -1},
-                             timeout=15)
-                        counts["_rated"] += 1
+                        fstatus, _, _, _ = post("/v1/feedback",
+                                                {"decision_id": decision, "rating": 1 if verdict else -1},
+                                                timeout=15)
+                        counts["_rated"] += 1   # ATTEMPTED, whatever happened next
+                        counts[feedback_outcome(fstatus)] += 1
 
             if i % 50 == 0 or i == len(todo):
                 elapsed = time.monotonic() - started_all
                 rate = i / elapsed if elapsed else 0
                 served = {k: v for k, v in counts.items() if not k.startswith("_")}
                 print(f"  {i}/{len(todo)}  {rate:.1f}/s  failed={counts['_failed']}  "
-                      f"rated={counts['_rated']}  cached={counts['_cached']}  served={served}")
+                      f"feedback attempted={counts['_rated']} acknowledged={counts['_fb_acknowledged']} "
+                      f"rate_limited={counts['_fb_rate_limited']} refused={counts['_fb_refused']} "
+                      f"transport_error={counts['_fb_transport_error']}  cached={counts['_cached']}  served={served}")
 
             if interval:
                 time.sleep(max(0, interval - (time.monotonic() - t0)))
@@ -379,6 +393,12 @@ def main():
         print("feedback was posted for them. If that is most of the run, the group is")
         print("not bandit-routed and this run measures nothing about learning.")
 
+    if args.mode == "bandit" and not args.no_feedback:
+        print(f"\nfeedback: attempted={counts['_rated']} acknowledged(202)={counts['_fb_acknowledged']} "
+              f"rate_limited(429)={counts['_fb_rate_limited']} refused={counts['_fb_refused']} "
+              f"transport_error={counts['_fb_transport_error']}")
+        print("APPLIED IS UNKNOWN from here: the gateway answers 202 whether or not the rating was correlated, "
+              "enqueued or applied. Count applied ratings from the learner (GET /policy/receipts), never from 202s.")
     print(f"\ndone. score with:\n  python3 score.py {args.corpus} {args.out}")
 
 
