@@ -1,0 +1,605 @@
+"""The S9 live runner against a FAKE gateway on localhost: no paid call, no secret, no real provider.
+
+Every protection is exercised by driving the fake into the failure it guards against, and every refusal
+is checked to happen before the fake sees a single request.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from policy_service.sparse_eval import __main__ as cli
+from policy_service.sparse_eval.live import LiveRefused, validate_permit
+from policy_service.sparse_eval.live_contract import Arm, Case, Grader, parse_spec
+from policy_service.sparse_eval.live_runner import (
+    JOURNAL,
+    Hooks,
+    LeakageRefused,
+    SimulatedCrash,
+    feedback_rating,
+    run_live,
+)
+
+KEY_ENV = "POINTSMAN_EVAL_KEY"
+KEY = "pm-test-key-not-a-secret-4f1c"
+
+
+# ── the fake gateway ─────────────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class Fake:
+    """behaviours: a list consumed one per chat request (last one repeats); answers: last user text -> reply."""
+    behaviours: list[str] = field(default_factory=lambda: ["ok"])
+    answers: dict[str, str] = field(default_factory=dict)
+    served: str = "model-a"
+    requests: list[dict[str, Any]] = field(default_factory=list)
+    feedback: list[dict[str, Any]] = field(default_factory=list)
+    in_flight: int = 0
+    max_in_flight: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    url: str = ""
+
+    def next_behaviour(self) -> str:
+        with self.lock:
+            n = len(self.requests)
+        return self.behaviours[min(n - 1, len(self.behaviours) - 1)]
+
+
+def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a: Any) -> None:
+            pass
+
+        def _send(self, status: int, headers: dict[str, str], body: bytes) -> None:
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            if self.path == "/v1/feedback":
+                with fake.lock:
+                    fake.feedback.append({"body": body, "headers": hdrs})
+                self._send(202, {}, b'{"accepted":true}')
+                return
+            with fake.lock:
+                fake.requests.append({"body": body, "headers": hdrs})
+                fake.in_flight += 1
+                fake.max_in_flight = max(fake.max_in_flight, fake.in_flight)
+            try:
+                self._chat(body, hdrs, fake.next_behaviour())
+            finally:
+                with fake.lock:
+                    fake.in_flight -= 1
+
+        def _chat(self, body: dict[str, Any], hdrs: dict[str, str], b: str) -> None:
+            n = len(fake.requests)
+            text = fake.answers.get(body["messages"][-1]["content"], "nothing")
+            served = "model-z" if b == "wrong_model" else fake.served
+            headers = {"X-Provider-Model": served, "X-Pointsman-Request-ID": f"req-{n}",
+                       "X-Decision-Id": f"dec-{n}", "X-Quality-Route": "qualified"}
+            usage: dict[str, Any] | None = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            if b == "slow":
+                time.sleep(1.5)
+            if b in ("503", "429", "401", "500"):
+                self._send(int(b), {"X-Pointsman-Request-ID": f"req-{n}"}, b'{"error":{}}')
+                return
+            if b == "missing_headers":
+                headers.pop("X-Provider-Model")
+            if b == "no_usage":
+                usage = None
+            if b == "estimated_usage":
+                usage = {"prompt_tokens": 10, "completion_tokens": 5, "x_pointsman_estimated": True}
+            if b == "huge_usage":
+                usage = {"prompt_tokens": 10_000_000, "completion_tokens": 10_000_000}
+            if b == "share_overrun":
+                usage = {"prompt_tokens": 30, "completion_tokens": 200}   # at model-a: 0.0003 + 0.006 = 0.0063
+            if b == "ladder3":
+                headers["X-Attempted-Models"] = "model-a,model-b,model-a"
+            if b == "malformed":
+                self._send(200, headers, b"{not json")
+                return
+            if b == "oversized":
+                self._send(200, headers, b"x" * 300_000)
+                return
+            doc: dict[str, Any] = {"choices": [{"message": {"role": "assistant", "content": text}}]}
+            if usage is not None:
+                doc["usage"] = usage
+            self._send(200, headers, json.dumps(doc).encode())
+    return H
+
+
+@pytest.fixture
+def fake() -> Iterator[Fake]:
+    f = Fake()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(f))
+    f.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f
+    srv.shutdown()
+    srv.server_close()
+
+
+# ── fixtures on disk ─────────────────────────────────────────────────────────────────────────────────────
+
+def corpus_lines() -> list[dict[str, Any]]:
+    def case(cid: str, split: str, question: str, kind: str = "exact", value: str | None = "yes") -> dict[str, Any]:
+        g: dict[str, Any] = {"kind": kind}
+        if value is not None:
+            g["value"] = value
+        return {"id": cid, "split": split, "stratum": "plain",
+                "messages": [{"role": "user", "content": question}], "grader": g}
+    return [case("d1", "dev", "q-d1"), case("d2", "dev", "q-d2"), case("d3", "dev", "q-d3"),
+            case("d4", "dev", "q-d4"), case("h1", "held_out", "q-h1"), case("h2", "held_out", "q-h2")]
+
+
+def spec_doc(**over: Any) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "schema": "pointsman.live-eval-spec/v1", "stage": "pilot", "frozen": False, "splits": ["dev"],
+        "arms": [{"name": "baseline", "model": "quality-group", "candidates": ["model-a", "model-b"],
+                  "quality_mode": True}],
+        "feedback": {"mode": "none"},
+        "request": {"max_tokens": 64, "timeout_seconds": 1.0, "max_response_bytes": 200_000},
+    }
+    doc.update(over)
+    return doc
+
+
+def live_section(**over: Any) -> dict[str, Any]:
+    live: dict[str, Any] = {
+        "enabled": True, "authorized_by_user": True, "deployment": "http://127.0.0.1:1",
+        "candidate_commit": "1ae7cfebff80901f1e9306ce9f6e747449e01de4",
+        "candidate_tree": "c189e4231e4d3f6f23b1d4f9e7b6394d0af75f42",
+        "corpus_path": "/nonexistent/corpus.jsonl", "corpus_sha256": "0" * 64, "corpus_use_authorized": True,
+        "evaluation_spec_sha256": "0" * 64,
+        "approved_models_and_versions": [
+            {"model": "model-a", "version": "a-2026-10", "input_per_1k": "0.01", "output_per_1k": "0.03"},
+            {"model": "model-b", "version": "b-2026-10", "input_per_1k": "0.02", "output_per_1k": "0.06"}],
+        "credential_reference_names_only": [KEY_ENV], "billing_owner": "operator", "account_id": "eval-acct",
+        "max_total_calls_including_retries_and_assessment": 100, "max_input_tokens": 1_000_000,
+        "max_output_tokens": 1_000_000, "max_total_spend_usd_including_reserved_exposure": "5.00",
+        "max_unknown_exposure_usd": "1.00", "max_concurrency": 4, "max_wall_minutes": 10,
+        "external_judge_enabled": False, "raw_evidence_retention_hours": 0, "automatic_top_up": False,
+    }
+    live.update(over)
+    return live
+
+
+def permit_doc(live: dict[str, Any]) -> dict[str, Any]:
+    return {"schema_version": "pointsman-quality-run-permit-v1", "remote": {"enabled": False},
+            "live_evaluation": live,
+            "deployment_actions": {"production_canary_enabled": False, "endurance_enabled": False,
+                                   "merge_enabled": False, "push_enabled": False}}
+
+
+@dataclass
+class Setup:
+    permit: str
+    spec: str
+    out: str
+    env: dict[str, str]
+
+
+def setup(tmp: Path, fake: Fake, *, spec: dict[str, Any] | None = None, corpus: list[dict[str, Any]] | None = None,
+          **live_over: Any) -> Setup:
+    tmp.mkdir(parents=True, exist_ok=True)
+    corpus_path = tmp / "corpus.jsonl"
+    corpus_path.write_text("".join(json.dumps(c) + "\n" for c in (corpus or corpus_lines())))
+    spec_path = tmp / "spec.json"
+    spec_path.write_text(json.dumps(spec or spec_doc()))
+    live = live_section(deployment=fake.url, corpus_path=str(corpus_path),
+                        corpus_sha256=hashlib.sha256(corpus_path.read_bytes()).hexdigest(),
+                        evaluation_spec_sha256=hashlib.sha256(spec_path.read_bytes()).hexdigest())
+    live.update(live_over)
+    permit_path = tmp / "permit.json"
+    permit_path.write_text(json.dumps(permit_doc(live)))
+    return Setup(str(permit_path), str(spec_path), str(tmp / "out"), {KEY_ENV: KEY})
+
+
+def go(s: Setup, **kw: Any) -> dict[str, Any]:
+    return run_live(s.permit, s.spec, s.out, env=s.env, **kw)
+
+
+def outputs(s: Setup) -> str:
+    return "".join(p.read_text() for p in Path(s.out).iterdir())
+
+
+# ── refusals before any network activity ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("override, match", [
+    ({"surprise": 1}, "unknown fields"),
+    ({"max_total_calls_including_retries_and_assessment": 0}, "outside"),
+    ({"max_total_calls_including_retries_and_assessment": 10.0}, "integer"),
+    ({"max_total_calls_including_retries_and_assessment": True}, "integer"),
+    ({"max_total_spend_usd_including_reserved_exposure": "-1"}, "non-negative"),
+    ({"max_total_spend_usd_including_reserved_exposure": "0"}, "positive"),
+    ({"max_unknown_exposure_usd": "NaN"}, "finite"),
+    ({"max_unknown_exposure_usd": None}, "number"),
+    ({"max_unknown_exposure_usd": "9"}, "cannot exceed"),
+    ({"max_concurrency": 65}, "outside"),
+    ({"automatic_top_up": True}, "top-up"),
+    ({"external_judge_enabled": True}, "judge"),
+    ({"billing_owner": "tenant"}, "operator"),
+    ({"credential_reference_names_only": ["sk-live-abc"]}, "NAME"),
+    ({"credential_reference_names_only": [KEY_ENV, "OTHER_KEY"]}, "exactly one"),
+    ({"approved_models_and_versions": []}, "at least one"),
+    ({"candidate_commit": "1ae7cfeb"}, "wrong form"),
+    ({"corpus_use_authorized": False}, "corpus_use_authorized"),
+    ({"deployment": "http://user:pw@127.0.0.1:1"}, "bare"),
+])
+def test_an_invalid_permit_refuses_before_any_request(tmp_path: Path, fake: Fake, override: dict[str, Any],
+                                                      match: str) -> None:
+    s = setup(tmp_path, fake, **override)
+    with pytest.raises(LiveRefused, match=match):
+        go(s)
+    assert fake.requests == [] and fake.feedback == []
+    assert not Path(s.out).exists()
+
+
+def test_non_finite_json_constants_are_refused(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake)
+    text = Path(s.permit).read_text().replace('"max_unknown_exposure_usd": "1.00"', '"max_unknown_exposure_usd": NaN')
+    Path(s.permit).write_text(text)
+    with pytest.raises(LiveRefused, match="non-finite"):
+        go(s)
+    assert fake.requests == []
+
+
+def test_a_deployment_action_in_the_permit_refuses(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake)
+    doc = json.loads(Path(s.permit).read_text())
+    doc["deployment_actions"]["endurance_enabled"] = True
+    Path(s.permit).write_text(json.dumps(doc))
+    with pytest.raises(LiveRefused, match="endurance_enabled"):
+        go(s)
+    assert fake.requests == []
+
+
+def test_identity_mismatches_refuse_before_any_request(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path / "a", fake, corpus_sha256="1" * 64)
+    with pytest.raises(LiveRefused, match="corpus sha256"):
+        go(s)
+    s = setup(tmp_path / "b", fake, evaluation_spec_sha256="2" * 64)
+    with pytest.raises(LiveRefused, match="evaluation spec sha256"):
+        go(s)
+    assert fake.requests == []
+
+
+def test_a_missing_credential_reference_refuses_and_no_key_is_read_elsewhere(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake)
+    with pytest.raises(LiveRefused, match=KEY_ENV):
+        run_live(s.permit, s.spec, s.out, env={"OPENAI_API_KEY": "ambient"})
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize("spec_over, match", [
+    ({"splits": ["dev", "held_out"]}, "may not read the held_out"),
+    ({"stage": "held_out", "splits": ["held_out"], "frozen": False}, "frozen"),
+    ({"stage": "held_out", "splits": ["held_out"], "frozen": True, "feedback": {"mode": "sparse_random", "rate": 0.1}},
+     "no feedback"),
+    ({"feedback": {"mode": "sparse_random", "rate": 0.1, "training_splits": ["held_out"]}}, "only dev"),
+    ({"arms": [{"name": "x", "model": "g", "candidates": ["unlisted"]}]}, "approved"),
+    ({"arms": [{"name": "x", "model": "g", "candidates": ["model-a"], "headers": {"Authorization": "x"}}]}, "headers"),
+    ({"request": {"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 2048, "zero_exposure_statuses": [500]}},
+     "door refusals"),
+    ({"request": {"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 2048, "max_retries": 9}}, "max_retries"),
+    ({"extra": 1}, "keys"),
+])
+def test_an_invalid_spec_refuses_before_any_request(tmp_path: Path, fake: Fake, spec_over: dict[str, Any],
+                                                    match: str) -> None:
+    s = setup(tmp_path, fake, spec=spec_doc(**spec_over))
+    with pytest.raises(LiveRefused, match=match):
+        go(s)
+    assert fake.requests == []
+
+
+def test_zero_unknown_exposure_is_a_strict_limit_not_a_missing_value(tmp_path: Path, fake: Fake) -> None:
+    validate_permit(permit_doc(live_section(max_unknown_exposure_usd=0)))      # accepted
+    fake.behaviours = ["no_usage"]
+    s = setup(tmp_path, fake, max_unknown_exposure_usd="0")
+    r = go(s)
+    assert len(fake.requests) == 1                    # the first uncertain call stops the run
+    assert r["status"] == "INCOMPLETE" and r["stop_reasons"] == ["unknown_exposure_limit"]
+    assert r["arms"]["baseline"]["quality"]["not_run"] == 3
+
+
+# ── the healthy path ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_complete_run_records_what_the_gateway_served_and_writes_no_text_or_key(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": "yes", "q-d2": "yes", "q-d3": "no", "q-d4": "yes"}
+    s = setup(tmp_path, fake)
+    r = go(s)
+    assert r["status"] == "COMPLETE" and r["mode"] == "live" and r["stop_reasons"] == []
+    q = r["arms"]["baseline"]["quality"]
+    assert (q["planned"], q["success"], q["quality_failure"], q["not_run"]) == (4, 3, 1, 0)
+    assert q["success_rate_all_planned"]["method"] == "clopper-pearson-95"
+    assert r["arms"]["baseline"]["served_models"] == {"model-a": 4}
+    assert r["arms"]["baseline"]["quality_routes"] == {"qualified": 4}
+    # 10 prompt + 5 completion tokens at model-a's approved rates, per call: 0.0001 + 0.00015
+    assert r["budget"]["settled_usd"] == "0.001" and r["budget"]["unknown_exposure_usd"] == "0"
+    assert r["budget"]["outstanding_usd"] == "0" and r["budget"]["calls"] == 4
+    assert len(fake.requests) == 4
+    sent = fake.requests[0]
+    assert sent["headers"]["authorization"] == f"Bearer {KEY}"
+    assert sent["headers"]["x-cache-control"] == "no-store"     # evaluator calls never use or fill the cache
+    assert sent["body"]["model"] == "quality-group" and sent["body"]["max_tokens"] == 64
+    text = outputs(s)
+    assert KEY not in text and "q-d1" not in text and '"yes"' not in text
+    assert hashlib.sha256(b"yes").hexdigest() not in text and hashlib.sha256(b"no").hexdigest() not in text
+    results = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
+    assert {x["request_id"] for x in results if x["type"] == "case_result"} == {"req-1", "req-2", "req-3", "req-4"}
+
+
+def test_concurrency_never_exceeds_the_spec(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["ok"]
+    spec = spec_doc(request={"max_tokens": 8, "timeout_seconds": 2, "max_response_bytes": 4096, "concurrency": 2})
+    corpus = [dict(c, id=f"c{i}", split="dev") for i, c in enumerate(corpus_lines() * 3)]
+    s = setup(tmp_path, fake, spec=spec, corpus=corpus)
+    assert go(s)["status"] == "COMPLETE"
+    assert 1 <= fake.max_in_flight <= 2
+
+
+def test_format_only_cases_never_count_as_quality(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": '{"a":1}', "q-d2": "yes"}
+    corpus = [dict(corpus_lines()[0], grader={"kind": "json_format"}), corpus_lines()[1]]
+    s = setup(tmp_path, fake, corpus=corpus)
+    r = go(s)["arms"]["baseline"]
+    assert r["quality"]["planned"] == 1 and r["quality"]["success"] == 1
+    assert r["format_only_not_quality"] == {"planned": 1, "format_pass": 1, "format_fail": 0,
+                                            "service_failure": 0, "not_run": 0}
+
+
+# ── limits and exposure ──────────────────────────────────────────────────────────────────────────────────
+
+def test_the_call_limit_stops_the_run_and_unrun_cases_stay_in_the_denominator(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake, max_total_calls_including_retries_and_assessment=2,
+              spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096,
+                                     "concurrency": 1}))
+    fake.answers = {f"q-d{i}": "yes" for i in range(1, 5)}
+    r = go(s)
+    assert len(fake.requests) == 2
+    assert r["status"] == "INCOMPLETE" and r["stop_reasons"] == ["call_limit"]
+    q = r["arms"]["baseline"]["quality"]
+    assert (q["success"], q["not_run"], q["planned"]) == (2, 2, 4)
+    assert q["success_rate_all_planned"]["n"] == 4         # never 2/2 = a cherry-picked 100 %
+
+
+def test_the_spend_limit_refuses_a_reservation_before_sending(tmp_path: Path, fake: Fake) -> None:
+    # one reservation: (32 + 16 + 4 + 4 bytes) * 0.02/1k + 64 * 0.06/1k at model-b's price = 0.00496 USD
+    s = setup(tmp_path, fake, max_total_spend_usd_including_reserved_exposure="0.005", max_unknown_exposure_usd="0",
+              spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096,
+                                     "concurrency": 1}))
+    r = go(s)
+    assert len(fake.requests) == 1          # the second: 0.00025 settled + 0.00496 reserved > 0.005
+    assert r["stop_reasons"] == ["spend_limit"] and r["status"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize("behaviour, cls", [
+    ("slow", "client_timeout"), ("malformed", "malformed_response"), ("oversized", "oversized_response"),
+    ("missing_headers", "missing_route_headers"), ("500", "http_error"),
+])
+def test_service_failures_keep_full_exposure_and_are_not_quality_failures(tmp_path: Path, fake: Fake,
+                                                                          behaviour: str, cls: str) -> None:
+    fake.behaviours = [behaviour]
+    s = setup(tmp_path, fake, corpus=corpus_lines()[:1])
+    r = go(s)
+    q = r["arms"]["baseline"]["quality"]
+    assert q["service_failure"] == {cls: 1} and q["quality_failure"] == 0 and q["success"] == 0
+    assert q["success_rate_all_planned"]["n"] == 1          # the failure stays in the denominator
+    assert r["budget"]["unknown_exposure_usd"] == "0.00496"  # never zero for an uncertain outcome
+
+
+def test_estimated_usage_is_unknown_exposure_not_a_settled_cost(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["estimated_usage"]
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1]))
+    assert r["budget"]["settled_usd"] == "0" and r["budget"]["unknown_exposure_usd"] == "0.00496"
+
+
+def test_a_door_refusal_is_zero_exposure_and_a_retryable_error_keeps_its_exposure(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["401"]
+    r = go(setup(tmp_path / "a", fake, corpus=corpus_lines()[:1]))
+    assert r["budget"]["unknown_exposure_usd"] == "0" and r["budget"]["calls"] == 1
+    fake.requests.clear()
+    fake.behaviours = ["503", "ok"]
+    fake.answers = {"q-d1": "yes"}
+    spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "max_retries": 1})
+    r = go(setup(tmp_path / "b", fake, corpus=corpus_lines()[:1], spec=spec))
+    assert r["arms"]["baseline"]["quality"]["success"] == 1 and r["budget"]["calls"] == 2
+    assert r["budget"]["unknown_exposure_usd"] == "0.00496"     # the 503 attempt may have been billed
+
+
+def test_a_served_model_outside_the_arm_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["wrong_model"]
+    r = go(setup(tmp_path, fake, spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1,
+                                                        "max_response_bytes": 4096, "concurrency": 1})))
+    assert r["stop_reasons"] == ["unapproved_served_model"] and len(fake.requests) == 1
+    assert r["arms"]["baseline"]["quality"]["service_failure"] == {"unapproved_served_model": 1}
+
+
+def test_usage_above_the_reservation_is_an_overrun_that_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["huge_usage"]
+    r = go(setup(tmp_path, fake, max_total_spend_usd_including_reserved_exposure="10000",
+                 spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096,
+                                        "concurrency": 1})))
+    assert "bound_overrun" in r["stop_reasons"] and len(fake.requests) == 1
+    assert r["budget"]["overruns"] == 1
+
+
+def test_one_attempt_above_its_share_is_an_overrun_even_inside_the_total(tmp_path: Path, fake: Fake) -> None:
+    # Two upstream attempts reserved (2 x 0.00496); the served attempt alone bills 0.0063 > its 0.00496 share.
+    fake.behaviours = ["share_overrun"]
+    spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1,
+                             "max_upstream_attempts": 2})
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec))
+    assert r["stop_reasons"] == ["bound_overrun"]
+
+
+def test_more_upstream_attempts_than_reserved_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["ladder3"]
+    r = go(setup(tmp_path, fake, spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1,
+                                                        "max_response_bytes": 4096, "concurrency": 1})))
+    assert r["stop_reasons"] == ["upstream_attempts_exceeded_reservation"]
+
+
+def test_a_wall_clock_deadline_is_incomplete(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake)
+    ticks = iter([0.0] + [0.0] * 2 + [10_000.0] * 100)
+    r = run_live(s.permit, s.spec, s.out, env=s.env, clock=lambda: next(ticks))
+    assert r["status"] == "INCOMPLETE" and r["stop_reasons"] == ["wall_time_limit"]
+
+
+# ── crash safety ─────────────────────────────────────────────────────────────────────────────────────────
+
+def crash_after_first_reserve() -> Hooks:
+    def boom(attempt_id: str) -> None:
+        raise SimulatedCrash(attempt_id)
+    return Hooks(after_reserve=boom)
+
+
+def test_an_interrupted_attempt_is_unknown_exposure_on_resume(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {f"q-d{i}": "yes" for i in range(1, 5)}
+    spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1})
+    s = setup(tmp_path, fake, spec=spec)
+    with pytest.raises(SimulatedCrash):
+        go(s, hooks=crash_after_first_reserve())
+    assert fake.requests == []                         # crashed between the durable reserve and the send
+    r = go(s)
+    assert r["budget"]["interrupted_on_resume"] == 1
+    assert r["budget"]["unknown_exposure_usd"] == "0.00496"
+    assert r["status"] == "COMPLETE" and r["budget"]["calls"] == 5
+    assert r["arms"]["baseline"]["quality"]["success"] == 4
+    assert len(fake.requests) == 4                     # completed cases are never re-sent
+
+
+def test_a_resumed_run_does_not_resend_finished_cases_or_double_settle(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake, corpus=corpus_lines()[:2])
+    first = go(s)
+    journal = Path(s.out) / JOURNAL
+    settle = next(line for line in journal.read_text().splitlines() if '"settle"' in line)
+    with journal.open("a") as f:
+        f.write(settle + "\n")                         # a duplicate settlement delivered twice
+    again = go(s)
+    assert len(fake.requests) == 2
+    assert again["budget"]["duplicate_settlements_ignored"] == 1
+    assert again["budget"]["settled_usd"] == first["budget"]["settled_usd"]
+
+
+def test_a_torn_final_journal_line_is_repaired_and_a_corrupt_one_refuses(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake, corpus=corpus_lines()[:1])
+    go(s)
+    journal = Path(s.out) / JOURNAL
+    with journal.open("a") as f:
+        f.write('{"type": "settle", "attem')
+    assert go(s)["journal_torn_tail_repaired"] is True
+    lines = journal.read_text().splitlines()
+    lines.insert(1, "{broken")
+    journal.write_text("\n".join(lines) + "\n")
+    with pytest.raises(LiveRefused, match="corrupt"):
+        go(s)
+
+
+def test_a_resume_does_not_restart_the_wall_clock_limit(tmp_path: Path, fake: Fake) -> None:
+    spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1})
+    s = setup(tmp_path, fake, spec=spec, max_wall_minutes=10)
+    with pytest.raises(SimulatedCrash):
+        run_live(s.permit, s.spec, s.out, env=s.env, hooks=crash_after_first_reserve(), clock=lambda: 1000.0)
+    # resumed 11 minutes after the FIRST start: the 10-minute limit has passed, nothing more is sent
+    r = run_live(s.permit, s.spec, s.out, env=s.env, clock=lambda: 1000.0 + 11 * 60)
+    assert r["stop_reasons"] == ["wall_time_limit"] and fake.requests == []
+
+
+def test_a_journal_from_another_identity_refuses_to_resume(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake, corpus=corpus_lines()[:1])
+    go(s)
+    other = setup(tmp_path / "other", fake, corpus=corpus_lines()[:2])
+    with pytest.raises(LiveRefused, match="different run identity"):
+        run_live(other.permit, other.spec, s.out, env=s.env)
+
+
+# ── feedback: separate from quality, never from held-out ─────────────────────────────────────────────────
+
+def feedback_run(tmp: Path, fake: Fake, feedback: dict[str, Any]) -> dict[str, Any]:
+    fake.answers = {"q-d1": "yes", "q-d2": "no", "q-d3": "yes", "q-d4": "no"}
+    fake.feedback.clear()
+    return go(setup(tmp, fake, spec=spec_doc(feedback=feedback)))
+
+
+def test_no_feedback_sends_none(tmp_path: Path, fake: Fake) -> None:
+    feedback_run(tmp_path, fake, {"mode": "none"})
+    assert fake.feedback == []
+
+
+def test_sparse_random_feedback_rates_what_the_grader_saw(tmp_path: Path, fake: Fake) -> None:
+    r = feedback_run(tmp_path, fake, {"mode": "sparse_random", "rate": 1.0, "seed": 7})
+    ratings = sorted(f["body"]["rating"] for f in fake.feedback)
+    assert ratings == [-1, -1, 1, 1]
+    assert all(f["body"]["decision_id"].startswith("dec-") for f in fake.feedback)
+    assert r["feedback"]["results"] == {"acknowledged_202": 4}
+    assert r["feedback"]["applied"].startswith("unknown")
+
+
+def test_biased_feedback_follows_the_declared_mechanism(tmp_path: Path, fake: Fake) -> None:
+    feedback_run(tmp_path, fake, {"mode": "biased", "satisfied_rate": 0.0, "dissatisfied_rate": 1.0, "seed": 7})
+    assert sorted(f["body"]["rating"] for f in fake.feedback) == [-1, -1]
+
+
+def test_quality_is_measured_the_same_whatever_feedback_the_learner_gets(tmp_path: Path, fake: Fake) -> None:
+    runs = [feedback_run(tmp_path / m, fake, fb) for m, fb in
+            (("n", {"mode": "none"}), ("s", {"mode": "sparse_random", "rate": 0.5, "seed": 3}),
+             ("b", {"mode": "biased", "satisfied_rate": 0.1, "dissatisfied_rate": 0.9, "seed": 3}))]
+    assert len({json.dumps(r["arms"]["baseline"]["quality"], sort_keys=True) for r in runs}) == 1
+
+
+def test_a_held_out_case_can_never_produce_training_feedback(fake: Fake) -> None:
+    permit = validate_permit(permit_doc(live_section()))
+    spec = parse_spec(spec_doc(feedback={"mode": "sparse_random", "rate": 1.0}), permit)
+    held = Case("h1", "held_out", "plain", (("user", "q"),), Grader("exact", "yes"))
+    arm = Arm("baseline", "g", {}, False, ("model-a",))
+    with pytest.raises(LeakageRefused):
+        feedback_rating(held, arm, True, spec)
+
+
+def test_a_held_out_stage_reads_only_held_out_and_sends_no_feedback(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-h1": "yes", "q-h2": "yes"}
+    s = setup(tmp_path, fake, spec=spec_doc(stage="held_out", splits=["held_out"], frozen=True))
+    r = go(s)
+    assert r["status"] == "COMPLETE" and r["planned"] == 2
+    assert {q["body"]["messages"][0]["content"] for q in fake.requests} == {"q-h1", "q-h2"}
+    assert fake.feedback == [] and r["feedback"]["held_out_feedback"] == 0
+
+
+# ── structure and CLI ────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_live_runner_computes_no_route() -> None:
+    root = Path(__file__).resolve().parents[1] / "policy_service" / "sparse_eval"
+    for name in ("live_runner.py", "live_contract.py"):
+        source = (root / name).read_text()
+        for forbidden in ("learners", "ThompsonPolicy", "LinTSPolicy", "select(", "pick(", "from .runner",
+                          "thompson_registry"):
+            assert forbidden not in source, (name, forbidden)
+
+
+def test_cli_exit_codes(tmp_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch,
+                        capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv(KEY_ENV, KEY)
+    s = setup(tmp_path / "ok", fake, corpus=corpus_lines()[:1])
+    assert cli.main(["--mode", "live", "--permit", s.permit, "--live-spec", s.spec, "--out", s.out]) == 0
+    s = setup(tmp_path / "inc", fake, max_total_calls_including_retries_and_assessment=1)
+    assert cli.main(["--mode", "live", "--permit", s.permit, "--live-spec", s.spec, "--out", s.out]) == 3
+    assert cli.main(["--mode", "live", "--permit", s.permit, "--out", s.out]) == 2
+    assert cli.main(["--mode", "live", "--permit", str(tmp_path / "none.json"), "--live-spec", s.spec,
+                     "--out", s.out]) == 2
