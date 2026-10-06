@@ -34,7 +34,11 @@ LIVE_KEYS: frozenset[str] = frozenset({
     "max_total_calls_including_retries_and_assessment", "max_input_tokens", "max_output_tokens",
     "max_total_spend_usd_including_reserved_exposure", "max_unknown_exposure_usd", "max_concurrency",
     "max_wall_minutes", "external_judge_enabled", "raw_evidence_retention_hours", "automatic_top_up",
+    # review 23 F1: the gateway envelope is verified and every attempt settled through an operator READ credential
+    "execution_profile", "operator_credential_reference", "evaluation_org_id",
 })
+EXECUTION_PROFILES: tuple[str, ...] = ("single_attempt_smoke", "multi_attempt")
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 DEPLOYMENT_ACTIONS: tuple[str, ...] = ("production_canary_enabled", "endurance_enabled", "merge_enabled",
                                        "push_enabled")
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -105,6 +109,9 @@ class LivePermit:
     max_concurrency: int
     max_wall_minutes: int
     raw_evidence_retention_hours: int
+    execution_profile: str
+    operator_env: str
+    evaluation_org_id: str
 
 
 def _reject_constant(name: str) -> Any:
@@ -219,6 +226,14 @@ def validate_permit(permit: Any) -> LivePermit:
         raise LiveRefused("credential_reference_names_only must be exactly one environment variable NAME "
                           "(the gateway virtual key); a key value is never a permit field")
 
+    profile = live.get("execution_profile")
+    if profile not in EXECUTION_PROFILES:
+        raise LiveRefused(f"execution_profile must be one of {EXECUTION_PROFILES}")
+    operator = live.get("operator_credential_reference")
+    if not isinstance(operator, str) or not _ENV_NAME.match(operator) or operator == creds[0]:
+        raise LiveRefused("operator_credential_reference must be the NAME of an environment variable (user:password of a "
+                          "read-only operator, distinct from the tenant key): it verifies the gateway envelope and reads "
+                          "each request's recorded attempts")
     spend = _usd(live.get("max_total_spend_usd_including_reserved_exposure"),
                  "max_total_spend_usd_including_reserved_exposure")
     if spend <= 0:
@@ -245,6 +260,9 @@ def validate_permit(permit: Any) -> LivePermit:
         max_concurrency=_int(live, "max_concurrency", low=1, high=MAX_CONCURRENCY),
         max_wall_minutes=_int(live, "max_wall_minutes", low=1, high=MAX_WALL_MINUTES),
         raw_evidence_retention_hours=_int(live, "raw_evidence_retention_hours", low=0),
+        execution_profile=profile,
+        operator_env=operator,
+        evaluation_org_id=_str(live, "evaluation_org_id", _UUID),
     )
 
 
