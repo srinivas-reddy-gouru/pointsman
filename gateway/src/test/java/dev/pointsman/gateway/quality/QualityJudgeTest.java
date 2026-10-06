@@ -218,6 +218,58 @@ class QualityJudgeTest {
         assertThat(ledger.log).containsExactly("reserve JUDGE", "settle actual=null possiblySent=true note=judge_timeout");
     }
 
+    /**
+     * AQ56 (overnight 2026-10-06): a timed-out judge call that is still PHYSICALLY in flight keeps its concurrency slot.
+     * The provider below ignores interrupts, as a blocking HTTP read can: cancel(true) does not end it. Before the fix the
+     * slot was released at the timeout, so the next audit job dispatched a second concurrent judge call (the fake
+     * provider in the AQ56 run saw 3 concurrent judge calls against judge.max-concurrent=1).
+     */
+    @Test
+    void aTimedOutCallStillInFlightKeepsItsSlotUntilItReallyEnds() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger maxInFlight = new AtomicInteger();
+        CountDownLatch firstEnded = new CountDownLatch(1);
+        FakeProvider p = new FakeProvider(r -> {
+            maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+            boolean interrupted = false;
+            try {
+                while (true) {
+                    try {
+                        if (release.await(30, TimeUnit.SECONDS)) {
+                            break;
+                        }
+                    } catch (InterruptedException e) {
+                        interrupted = true;                     // ignored, like a blocking socket read
+                    }
+                }
+            } finally {
+                inFlight.decrementAndGet();
+                firstEnded.countDown();
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return says("{\"verdict\":\"pass\",\"severe\":false}");
+        });
+        QualityJudgeService s = service(props(true, true, 1000), new Recorder(), p, BigDecimal.ONE);
+        assertThat(s.assess(payload("m", "q", "a")).status()).isEqualTo(QualityJudgeService.Status.TIMED_OUT);
+        // the first call is still running: the bound (max-concurrent 1) must refuse a second one
+        assertThat(s.assess(payload("m", "q", "a")).status()).isEqualTo(QualityJudgeService.Status.SKIPPED_BUSY);
+        assertThat(p.calls.get()).isEqualTo(1);
+        assertThat(maxInFlight.get()).isEqualTo(1);
+        release.countDown();
+        assertThat(firstEnded.await(10, TimeUnit.SECONDS)).isTrue();
+        // once it really ended, exactly one slot is free again: one call proceeds, and the bound still holds
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        QualityJudgeService.Status st;
+        do {
+            st = s.assess(payload("m", "q", "a")).status();
+        } while (st == QualityJudgeService.Status.SKIPPED_BUSY && System.nanoTime() < deadline);
+        assertThat(st).isEqualTo(QualityJudgeService.Status.COMPLETED);
+        assertThat(maxInFlight.get()).isEqualTo(1);
+    }
+
     @Test
     void aProvenUnsentFailureReleasesAndAnUnpricedAnswerStaysUnknown() {
         FakeProvider refused = new FakeProvider(r -> {

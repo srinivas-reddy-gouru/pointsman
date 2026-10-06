@@ -105,6 +105,35 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
                 usage = {"prompt_tokens": 10, "completion_tokens": 5, "x_pointsman_estimated": True}
             if b == "huge_usage":
                 usage = {"prompt_tokens": 10_000_000, "completion_tokens": 10_000_000}
+            if b == "drip":                     # headers at once, then the body one byte at a time
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "yes"}}],
+                                   "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode()
+                self.send_response(200)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                for i in range(len(body)):
+                    try:
+                        self.wfile.write(body[i:i + 1])
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                    time.sleep(0.25)
+                return
+            if b == "drip_headers":              # the status line, then one header byte at a time
+                raw = b"X-Provider-Model: model-a\r\nX-Pointsman-Request-ID: r\r\n" * 20
+                try:
+                    self.wfile.write(b"HTTP/1.0 200 OK\r\n")
+                    for i in range(len(raw)):
+                        self.wfile.write(raw[i:i + 1])
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+                return
+            if b == "ladder_unapproved":
+                headers["X-Attempted-Models"] = "model-z,model-a"
             if b == "share_overrun":
                 usage = {"prompt_tokens": 30, "completion_tokens": 200}   # at model-a: 0.0003 + 0.006 = 0.0063
             if b == "ladder3":
@@ -240,6 +269,8 @@ def outputs(s: Setup) -> str:
     ({"candidate_commit": "1ae7cfeb"}, "wrong form"),
     ({"corpus_use_authorized": False}, "corpus_use_authorized"),
     ({"deployment": "http://user:pw@127.0.0.1:1"}, "bare"),
+    ({"deployment": "http://gateway.example.com"}, "https"),
+    ({"deployment": "http://10.0.0.5:8080"}, "https"),
 ])
 def test_an_invalid_permit_refuses_before_any_request(tmp_path: Path, fake: Fake, override: dict[str, Any],
                                                       match: str) -> None:
@@ -248,6 +279,11 @@ def test_an_invalid_permit_refuses_before_any_request(tmp_path: Path, fake: Fake
         go(s)
     assert fake.requests == [] and fake.feedback == []
     assert not Path(s.out).exists()
+
+
+def test_https_or_loopback_deployments_are_accepted() -> None:
+    for url in ("https://gateway.example.com", "http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"):
+        validate_permit(permit_doc(live_section(deployment=url)))
 
 
 def test_non_finite_json_constants_are_refused(tmp_path: Path, fake: Fake) -> None:
@@ -446,6 +482,33 @@ def test_one_attempt_above_its_share_is_an_overrun_even_inside_the_total(tmp_pat
                              "max_upstream_attempts": 2})
     r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec))
     assert r["stop_reasons"] == ["bound_overrun"]
+
+
+def test_a_dripping_response_is_bounded_by_the_total_timeout(tmp_path: Path, fake: Fake) -> None:
+    # every byte arrives within the per-read timeout, but the whole body takes ~20 s against a 1 s request timeout
+    fake.behaviours = ["drip"]
+    t = time.monotonic()
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1]))
+    assert time.monotonic() - t < 6
+    assert r["arms"]["baseline"]["quality"]["service_failure"] == {"client_timeout": 1}
+    assert r["budget"]["unknown_exposure_usd"] == "0.00496"
+
+
+def test_dripping_headers_are_bounded_by_the_total_timeout(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["drip_headers"]
+    t = time.monotonic()
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1]))
+    assert time.monotonic() - t < 6
+    assert r["arms"]["baseline"]["quality"]["service_failure"] == {"client_timeout": 1}
+
+
+def test_a_fallback_rung_outside_the_approved_candidates_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["ladder_unapproved"]
+    spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1,
+                             "max_upstream_attempts": 2})
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec))
+    assert r["stop_reasons"] == ["unapproved_attempted_model"]
+    assert r["budget"]["unknown_exposure_usd"] == "0.00992"     # nothing about the unapproved rung is assumed
 
 
 def test_more_upstream_attempts_than_reserved_stops_the_run(tmp_path: Path, fake: Fake) -> None:

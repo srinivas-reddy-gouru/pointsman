@@ -107,6 +107,11 @@ public class QualityJudgeService {
         if (!slots.tryAcquire()) {
             return Outcome.of(Status.SKIPPED_BUSY, "judge concurrency bound reached");
         }
+        // The slot bounds PHYSICAL judge calls. Once a call is handed to the executor, the task releases the slot when
+        // the dispatch really returns: a timed-out call that ignores cancel(true) (a blocking socket read can) is still
+        // in flight and keeps it. Whoever claims first releases - the task when it ran, the caller when it never did.
+        java.util.concurrent.atomic.AtomicBoolean claimed = new java.util.concurrent.atomic.AtomicBoolean();
+        boolean handedOff = false;
         try {
             ChatCompletionRequest request = new ChatCompletionRequest(judge.model(), List.of(
                     new ChatMessage("system", JudgePrompt.SYSTEM), new ChatMessage("user", JudgePrompt.user(payload))),
@@ -132,7 +137,17 @@ public class QualityJudgeService {
             }
             dev.pointsman.gateway.routing.strategy.RouteCandidate judgeTarget =
                     dev.pointsman.gateway.routing.strategy.RouteCandidate.of(judge.provider(), judge.model());
-            Future<ChatCompletionResponse> call = executor.submit(() -> dispatch.complete(provider.get(), judgeTarget, request));
+            Future<ChatCompletionResponse> call = executor.submit(() -> {
+                if (!claimed.compareAndSet(false, true)) {
+                    return null;                       // the caller gave up before this started and released the slot
+                }
+                try {
+                    return dispatch.complete(provider.get(), judgeTarget, request);
+                } finally {
+                    slots.release();
+                }
+            });
+            handedOff = true;
             ChatCompletionResponse response;
             try {
                 response = call.get(judge.timeoutMs(), TimeUnit.MILLISECONDS);
@@ -159,7 +174,9 @@ public class QualityJudgeService {
                             : new Outcome(Status.COMPLETED, v, null))
                     .orElse(Outcome.of(Status.MALFORMED, "judge output was not the one allowed JSON shape"));
         } finally {
-            slots.release();
+            if (!handedOff || claimed.compareAndSet(false, true)) {
+                slots.release();                       // never handed off, or the task never started: ours to release
+            }
         }
     }
 }
