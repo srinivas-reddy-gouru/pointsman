@@ -26,10 +26,12 @@ INCOMPLETE. A complete run is evidence for review, never a qualification by itse
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
 import os
+import socket
 import threading
 import time
 from collections import Counter
@@ -60,6 +62,7 @@ RESULTS = "results.json"
 EVALUATOR_SOURCES: tuple[str, ...] = ("live.py", "live_contract.py", "live_runner.py")
 SERVICE_CLASSES: tuple[str, ...] = ("connect_failed", "client_timeout", "http_error", "malformed_response",
                                     "oversized_response", "missing_route_headers", "unapproved_served_model",
+                                    "unapproved_attempted_model",
                                     "interrupted")
 
 
@@ -231,6 +234,20 @@ def http_post(base: str, path: str, payload: bytes, headers: Mapping[str, str], 
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = cls(url.hostname or "", url.port, timeout=timeout)
     t0 = time.monotonic()
+    # The socket timeout bounds each read, not the call: a peer that trickles bytes resets it on every recv. The
+    # watchdog bounds the WHOLE call (connect, send, headers, body) by shutting the socket at the deadline.
+    expired = threading.Event()
+    held: list[socket.socket] = []      # the connected socket: http.client may drop conn.sock once a response arrives
+
+    def expire() -> None:
+        expired.set()
+        for sock in held:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    watchdog = threading.Timer(timeout, expire)
+    watchdog.daemon = True
+    watchdog.start()
 
     def done(sent: bool, status: int | None, hdrs: dict[str, str], body: bytes | None, err: str | None) -> HttpResult:
         return HttpResult(sent, status, hdrs, body, err, (time.monotonic() - t0) * 1000.0)
@@ -238,6 +255,8 @@ def http_post(base: str, path: str, payload: bytes, headers: Mapping[str, str], 
     try:
         try:
             conn.connect()
+            if conn.sock is not None:
+                held.append(conn.sock)
         except OSError:
             return done(False, None, {}, None, "connect_failed")     # certainly never sent
         try:
@@ -252,17 +271,22 @@ def http_post(base: str, path: str, payload: bytes, headers: Mapping[str, str], 
         total = 0
         try:
             while True:
-                chunk = resp.read(65536)
+                chunk = resp.read1(65536)          # what has arrived, so the watchdog can interrupt between reads
+                if expired.is_set() or time.monotonic() - t0 > timeout:
+                    return done(True, resp.status, hdrs, None, "client_timeout")
                 if not chunk:
                     break
                 total += len(chunk)
                 if total > max_bytes:
                     return done(True, resp.status, hdrs, None, "oversized_response")
                 chunks.append(chunk)
-        except (TimeoutError, OSError, http.client.HTTPException):
+        except (TimeoutError, OSError, http.client.HTTPException, ValueError):
+            return done(True, resp.status, hdrs, None, "client_timeout")
+        if expired.is_set():
             return done(True, resp.status, hdrs, None, "client_timeout")
         return done(True, resp.status, hdrs, b"".join(chunks), None)
     finally:
+        watchdog.cancel()
         conn.close()
 
 
@@ -317,7 +341,10 @@ def classify(r: HttpResult, arm: Arm, res: Reservation, spec: LiveSpec, permit: 
     assert served is not None
     if served not in arm.candidates:
         return out("unapproved_served_model", stop="unapproved_served_model", **common)
-    attempted = [m for m in (h.get("x-attempted-models") or "").split(",") if m.strip()]
+    attempted = [m.strip() for m in (h.get("x-attempted-models") or "").split(",") if m.strip()]
+    if any(m not in arm.candidates for m in attempted):
+        # a fallback rung outside the approved candidates may bill at a price no reservation covered
+        return out("unapproved_attempted_model", stop="unapproved_attempted_model", **common)
     if len(attempted) > spec.request.max_upstream_attempts:
         return out("http_error", stop="upstream_attempts_exceeded_reservation", **common)
     try:

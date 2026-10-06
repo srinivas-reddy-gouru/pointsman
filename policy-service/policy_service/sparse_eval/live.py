@@ -41,6 +41,7 @@ _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
 MAX_CONCURRENCY = 64
+LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_WALL_MINUTES = 24 * 60
 
 
@@ -188,6 +189,9 @@ def validate_permit(permit: Any) -> LivePermit:
     if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password \
             or url.query or url.fragment or url.path not in ("", "/"):
         raise LiveRefused("deployment must be a bare http(s) base URL with no credentials, path or query")
+    if url.scheme == "http" and url.hostname not in LOOPBACK_HOSTS:
+        raise LiveRefused("deployment must use https unless it is a loopback address: the gateway key is a bearer "
+                          "credential and is never sent in cleartext over a network")
     _true(live, "corpus_use_authorized")
     _false(live, "automatic_top_up", "automatic top-up is never permitted")
     _false(live, "external_judge_enabled", "live evaluation has no judge; a judge needs its own contract")
