@@ -31,6 +31,9 @@ from policy_service.sparse_eval.live_runner import (
 
 KEY_ENV = "POINTSMAN_EVAL_KEY"
 KEY = "pm-test-key-not-a-secret-4f1c"
+OP_ENV = "POINTSMAN_EVAL_OPERATOR"
+OP = "viewer:op-test-password-not-a-secret"
+ORG = "11111111-2222-3333-4444-555555555555"
 
 
 # ── the fake gateway ─────────────────────────────────────────────────────────────────────────────────────
@@ -47,6 +50,12 @@ class Fake:
     max_in_flight: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
     url: str = ""
+    # the operator surface (review 23 F1): effective envelope and the attempts recorded per request
+    envelope: dict[str, Any] = field(default_factory=lambda: {"max_attempts": 1, "jev": False, "cascade": False,
+                                                             "aux": False})
+    dispatches: dict[str, list[tuple[int, str, str]]] = field(default_factory=dict)
+    truncated: set[str] = field(default_factory=set)
+    admin_gets: int = 0
 
     def next_behaviour(self) -> str:
         with self.lock:
@@ -66,6 +75,43 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            import base64
+            from urllib.parse import parse_qs, urlsplit
+            with fake.lock:
+                fake.admin_gets += 1
+            if self.headers.get("Authorization") != "Basic " + base64.b64encode(OP.encode()).decode():
+                self._send(401, {}, b"{}")
+                return
+            u = urlsplit(self.path)
+            e = fake.envelope
+            if u.path == "/admin/control/effective":
+                doc: Any = {"routing": [{"key": "pointsman.fallback.max-attempts", "value": e["max_attempts"]},
+                                        {"key": "pointsman.jev.enabled", "value": e["jev"]}],
+                            "guardrails": [], "budgets": [], "cache": []}
+            elif u.path == "/admin/quality/status":
+                doc = {"enabled": True, "cascade": {"enabled": e["cascade"]}, "policy_version": 1}
+            elif u.path == "/admin/quality/auxiliary":
+                doc = {"enabled": e["aux"]}
+            elif u.path == "/admin/observe/requests":
+                assert parse_qs(u.query)["org"] == [ORG]
+                with fake.lock:
+                    rids = list(fake.dispatches)
+                doc = {"items": [{"id": i, "request_id": r} for i, r in enumerate(rids)], "page": 0, "size": 200,
+                       "total_items": len(rids), "total_pages": 1}
+            elif u.path.startswith("/admin/observe/requests/") and u.path.endswith("/dispatches"):
+                i = int(u.path.split("/")[4])
+                with fake.lock:
+                    rid = list(fake.dispatches)[i]
+                    rows = fake.dispatches[rid]
+                doc = {"request_id": rid, "correlation_available": True, "page": 0,
+                       "has_next": rid in fake.truncated,
+                       "items": [{"sequence": q, "model": m, "outcome": o} for q, m, o in rows]}
+            else:
+                self._send(404, {}, b"{}")
+                return
+            self._send(200, {}, json.dumps(doc).encode())
 
         def do_POST(self) -> None:  # noqa: N802
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -91,6 +137,24 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             served = "model-z" if b == "wrong_model" else fake.served
             headers = {"X-Provider-Model": served, "X-Pointsman-Request-ID": f"req-{n}",
                        "X-Decision-Id": f"dec-{n}", "X-Quality-Route": "qualified"}
+            rows = {"500": [(1, served, "ERROR_RESPONSE")], "503": [(1, served, "ERROR_RESPONSE")],
+                    "429": [(1, served, "ERROR_RESPONSE")],
+                    # two deployments of ONE model: the header names it once, the gateway recorded two attempts
+                    "dep2_fail_then_ok": [(1, served, "UNKNOWN"), (2, served, "OBSERVED")],
+                    "dep3": [(1, served, "ERROR_RESPONSE"), (2, served, "ERROR_RESPONSE"), (3, served, "OBSERVED")],
+                    "intermediate_unapproved": [(1, "model-z", "ERROR_RESPONSE"), (2, served, "OBSERVED")],
+                    "excess": [(1, served, "NOT_SENT"), (2, served, "ERROR_RESPONSE"), (3, served, "OBSERVED")],
+                    "not_sent_then_ok": [(1, served, "NOT_SENT"), (2, served, "OBSERVED")],
+                    }.get(b, [(1, served, "OBSERVED")])
+            if b in ("dep2_fail_then_ok", "dep3"):
+                headers["X-Attempted-Models"] = served
+            if b == "env_change":
+                fake.envelope["max_attempts"] = 5
+            if b != "evidence_missing":
+                with fake.lock:
+                    fake.dispatches[f"req-{n}"] = rows
+                    if b == "evidence_truncated":
+                        fake.truncated.add(f"req-{n}")
             usage: dict[str, Any] | None = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
             if b == "slow":
                 time.sleep(1.5)
@@ -203,6 +267,8 @@ def live_section(**over: Any) -> dict[str, Any]:
         "max_output_tokens": 1_000_000, "max_total_spend_usd_including_reserved_exposure": "5.00",
         "max_unknown_exposure_usd": "1.00", "max_concurrency": 4, "max_wall_minutes": 10,
         "external_judge_enabled": False, "raw_evidence_retention_hours": 0, "automatic_top_up": False,
+        "execution_profile": "single_attempt_smoke", "operator_credential_reference": OP_ENV,
+        "evaluation_org_id": ORG,
     }
     live.update(over)
     return live
@@ -236,7 +302,7 @@ def setup(tmp: Path, fake: Fake, *, spec: dict[str, Any] | None = None, corpus: 
     live.update(live_over)
     permit_path = tmp / "permit.json"
     permit_path.write_text(json.dumps(permit_doc(live)))
-    return Setup(str(permit_path), str(spec_path), str(tmp / "out"), {KEY_ENV: KEY})
+    return Setup(str(permit_path), str(spec_path), str(tmp / "out"), {KEY_ENV: KEY, OP_ENV: OP})
 
 
 def go(s: Setup, **kw: Any) -> dict[str, Any]:
@@ -478,9 +544,10 @@ def test_usage_above_the_reservation_is_an_overrun_that_stops_the_run(tmp_path: 
 def test_one_attempt_above_its_share_is_an_overrun_even_inside_the_total(tmp_path: Path, fake: Fake) -> None:
     # Two upstream attempts reserved (2 x 0.00496); the served attempt alone bills 0.0063 > its 0.00496 share.
     fake.behaviours = ["share_overrun"]
+    fake.envelope["max_attempts"] = 2
     spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1,
                              "max_upstream_attempts": 2})
-    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec))
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec, execution_profile="multi_attempt"))
     assert r["stop_reasons"] == ["bound_overrun"]
 
 
@@ -504,18 +571,115 @@ def test_dripping_headers_are_bounded_by_the_total_timeout(tmp_path: Path, fake:
 
 def test_a_fallback_rung_outside_the_approved_candidates_stops_the_run(tmp_path: Path, fake: Fake) -> None:
     fake.behaviours = ["ladder_unapproved"]
+    fake.envelope["max_attempts"] = 2
     spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1,
                              "max_upstream_attempts": 2})
-    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec))
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1], spec=spec, execution_profile="multi_attempt"))
     assert r["stop_reasons"] == ["unapproved_attempted_model"]
     assert r["budget"]["unknown_exposure_usd"] == "0.00992"     # nothing about the unapproved rung is assumed
 
 
-def test_more_upstream_attempts_than_reserved_stops_the_run(tmp_path: Path, fake: Fake) -> None:
-    fake.behaviours = ["ladder3"]
-    r = go(setup(tmp_path, fake, spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1,
-                                                        "max_response_bytes": 4096, "concurrency": 1})))
-    assert r["stop_reasons"] == ["upstream_attempts_exceeded_reservation"]
+# ── F1 (review 23): attempts are settled from the gateway's recorded attempts, never from header NAMES ─────────
+
+def multi(tmp: Path, fake: Fake, k: int, **kw: Any) -> Setup:
+    fake.envelope["max_attempts"] = k
+    spec = spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096, "concurrency": 1,
+                             "max_upstream_attempts": k})
+    return setup(tmp, fake, corpus=corpus_lines()[:1], spec=spec, execution_profile="multi_attempt", **kw)
+
+
+def test_three_deployments_of_one_model_keep_both_failed_attempts_as_exposure(tmp_path: Path, fake: Fake) -> None:
+    # the header says "model-a" once; the gateway recorded three physical attempts, two failed (possibly billed)
+    fake.behaviours = ["dep3"]
+    fake.answers = {"q-d1": "yes"}
+    r = go(multi(tmp_path, fake, 3))
+    assert r["arms"]["baseline"]["quality"]["success"] == 1
+    # served attempt priced exactly (0.00025); each failed attempt keeps its share of the 3-attempt reservation
+    assert r["budget"]["settled_usd"] == "0.00025"
+    assert r["budget"]["unknown_exposure_usd"] == "0.00992"     # 2 x 0.00496, never released by a name count
+
+
+def test_an_uncertain_failed_attempt_then_success_is_not_released(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["dep2_fail_then_ok"]
+    r = go(multi(tmp_path, fake, 2))
+    assert r["budget"]["settled_usd"] == "0.00025" and r["budget"]["unknown_exposure_usd"] == "0.00496"
+    assert r["stop_reasons"] == []
+
+
+def test_a_proven_not_sent_retry_costs_nothing(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["not_sent_then_ok"]
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1]))
+    assert r["budget"]["settled_usd"] == "0.00025" and r["budget"]["unknown_exposure_usd"] == "0"
+
+
+@pytest.mark.parametrize("behaviour, stop", [("evidence_missing", "attempt_evidence_missing"),
+                                             ("evidence_truncated", "attempt_evidence_missing")])
+def test_absent_or_truncated_attempt_history_keeps_the_whole_reservation(tmp_path: Path, fake: Fake,
+                                                                        behaviour: str, stop: str) -> None:
+    fake.behaviours = [behaviour]
+    r = go(multi(tmp_path, fake, 3))
+    assert stop in r["stop_reasons"] and r["status"] == "INCOMPLETE"
+    assert r["budget"]["settled_usd"] == "0" and r["budget"]["unknown_exposure_usd"] == "0.01488"   # all 3 shares
+
+
+def test_a_disallowed_intermediate_model_stops_further_calls(tmp_path: Path, fake: Fake) -> None:
+    # the header does not even name it: only the recorded attempts reveal it (after the fact, never prevented)
+    fake.behaviours = ["intermediate_unapproved"]
+    s = multi(tmp_path, fake, 2)
+    s2 = Setup(s.permit, s.spec, s.out, s.env)
+    corpus = corpus_lines()[:3]
+    s2 = setup(tmp_path / "b", fake, corpus=corpus, execution_profile="multi_attempt",
+               spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096,
+                                      "concurrency": 1, "max_upstream_attempts": 2}))
+    n0 = len(fake.requests)
+    r = go(s2)
+    assert "unapproved_attempted_model" in r["stop_reasons"] and len(fake.requests) - n0 == 1
+    assert r["budget"]["unknown_exposure_usd"] == "0.00496"     # the unapproved attempt is exposure, never priced
+
+
+def test_more_recorded_attempts_than_reserved_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["excess"]                    # NOT_SENT + 2 sent against 1 reserved
+    r = go(setup(tmp_path, fake, corpus=corpus_lines()[:1]))
+    assert "attempts_exceed_reservation" in r["stop_reasons"] or "bound_overrun" in r["stop_reasons"]
+    assert r["status"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize("env_over, match", [
+    ({"max_attempts": 3}, "single_attempt_smoke needs"),
+    ({"jev": True}, "Jev"),
+    ({"cascade": True}, "cascade"),
+    ({"aux": True}, "auxiliary account"),
+])
+def test_an_unsupported_envelope_refuses_before_any_request(tmp_path: Path, fake: Fake, env_over: dict[str, Any],
+                                                           match: str) -> None:
+    fake.envelope.update(env_over)
+    with pytest.raises(LiveRefused, match=match):
+        go(setup(tmp_path, fake))
+    assert fake.requests == []
+
+
+def test_a_multi_attempt_envelope_wider_than_the_reservation_refuses(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["max_attempts"] = 5
+    with pytest.raises(LiveRefused, match="only 2 are reserved"):
+        go(setup(tmp_path, fake, execution_profile="multi_attempt",
+                 spec=spec_doc(request={"max_tokens": 64, "timeout_seconds": 1, "max_response_bytes": 4096,
+                                        "max_upstream_attempts": 2})))
+    assert fake.requests == []
+
+
+def test_an_unreadable_envelope_refuses_and_a_wrong_operator_credential_refuses(tmp_path: Path, fake: Fake) -> None:
+    s = setup(tmp_path, fake)
+    with pytest.raises(LiveRefused, match="not verifiable"):
+        run_live(s.permit, s.spec, s.out, env={KEY_ENV: KEY, OP_ENV: "viewer:wrong"})
+    with pytest.raises(LiveRefused, match=OP_ENV):
+        run_live(s.permit, s.spec, s.out, env={KEY_ENV: KEY})
+    assert fake.requests == []
+
+
+def test_an_envelope_change_during_the_run_invalidates_it(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["env_change", "ok"]
+    r = go(setup(tmp_path, fake))
+    assert "envelope_changed" in r["stop_reasons"] and r["status"] == "INCOMPLETE"
 
 
 def test_a_wall_clock_deadline_is_incomplete(tmp_path: Path, fake: Fake) -> None:
@@ -659,6 +823,7 @@ def test_the_live_runner_computes_no_route() -> None:
 def test_cli_exit_codes(tmp_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch,
                         capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv(KEY_ENV, KEY)
+    monkeypatch.setenv(OP_ENV, OP)
     s = setup(tmp_path / "ok", fake, corpus=corpus_lines()[:1])
     assert cli.main(["--mode", "live", "--permit", s.permit, "--live-spec", s.spec, "--out", s.out]) == 0
     s = setup(tmp_path / "inc", fake, max_total_calls_including_retries_and_assessment=1)
