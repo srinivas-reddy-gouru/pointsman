@@ -27,11 +27,14 @@ INCOMPLETE. A complete run is evidence for review, never a qualification by itse
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import socket
+import ssl
 import threading
 import time
 from collections import Counter
@@ -40,9 +43,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
+from select import (
+    select as _io_wait,  # I/O readiness (stdlib), aliased: no route is ever 'selected' here
+)
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import live_envelope as envelope
 from .live import QUALITY_HEADER, REQUIRED_HEADERS, LivePermit, LiveRefused, load_permit
 from .live_contract import (
     Arm,
@@ -58,9 +65,10 @@ from .live_contract import (
 )
 
 JOURNAL = "journal.jsonl"
+ENVELOPE_RECHECK_EVERY = 20
 RESULTS = "results.json"
-EVALUATOR_SOURCES: tuple[str, ...] = ("live.py", "live_contract.py", "live_runner.py")
-SERVICE_CLASSES: tuple[str, ...] = ("connect_failed", "client_timeout", "http_error", "malformed_response",
+EVALUATOR_SOURCES: tuple[str, ...] = ("live.py", "live_contract.py", "live_envelope.py", "live_runner.py")
+SERVICE_CLASSES: tuple[str, ...] = ("connect_failed", "connect_timeout", "resolver_busy", "run_deadline", "client_timeout", "http_error", "malformed_response",
                                     "oversized_response", "missing_route_headers", "unapproved_served_model",
                                     "unapproved_attempted_model",
                                     "interrupted")
@@ -228,51 +236,185 @@ class HttpResult:
     latency_ms: float
 
 
+# Process-local seams (tests patch them; production uses the defaults).
+def _new_socket(family: int) -> Any:
+    return socket.socket(family, socket.SOCK_STREAM)
+
+
+def _before_send() -> None:
+    """Called once, immediately before the request's first byte is written (a test seam; a no-op)."""
+
+
+RESOLVER_SLOTS_MAX = 4
+_RESOLVER_SLOTS = threading.BoundedSemaphore(RESOLVER_SLOTS_MAX)
+
+
+class _NotSent(Exception):
+    """The call ended before any request byte could have been written: certainly not sent."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _remaining(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _NotSent("connect_timeout")
+    return left
+
+
+def _resolve(host: str, port: int, deadline: float) -> list[Any]:
+    """getaddrinfo has no timeout of its own. It runs in a resolver thread that can ONLY resolve (it never touches a
+    socket), bounded to RESOLVER_SLOTS_MAX at a time; a late answer is simply dropped."""
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))   # a literal address needs no resolver (and never calls one)
+        family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (str(ip), port))]
+    except ValueError:
+        pass                                            # a name: resolve it under the deadline
+    if not _RESOLVER_SLOTS.acquire(blocking=False):
+        raise _NotSent("resolver_busy")
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            box["addrs"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as e:
+            box["error"] = e
+        finally:
+            _RESOLVER_SLOTS.release()
+
+    t = threading.Thread(target=work, name="live-resolve", daemon=True)
+    t.start()
+    t.join(_remaining(deadline))
+    if t.is_alive():
+        raise _NotSent("connect_timeout")
+    if "error" in box or not box.get("addrs"):
+        raise _NotSent("connect_failed")
+    return list(box["addrs"])
+
+
+def _connect(addrs: list[Any], deadline: float) -> Any:
+    """Non-blocking connect, gated by select: waiting for the handshake is bounded by the deadline."""
+    last = "connect_failed"
+    for family, _type, _proto, _canon, sockaddr in addrs:
+        sock = _new_socket(family)
+        try:
+            sock.setblocking(False)
+            err = sock.connect_ex(sockaddr)
+            if err not in (0, errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+                last = "connect_failed"
+                sock.close()
+                continue
+            if err != 0:
+                _, writable, _ = _io_wait([], [sock], [], _remaining(deadline))
+                if not writable:
+                    raise _NotSent("connect_timeout")
+                if sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0:
+                    last = "connect_failed"
+                    sock.close()
+                    continue
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+    raise _NotSent(last)
+
+
+def _tls(sock: Any, host: str, deadline: float) -> Any:
+    """Non-blocking TLS handshake under the deadline. A handshake carries no request bytes or credentials."""
+    ctx = ssl.create_default_context()
+    tls = ctx.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+    try:
+        while True:
+            try:
+                tls.do_handshake()
+                return tls
+            except ssl.SSLWantReadError:
+                readable, _, _ = _io_wait([tls], [], [], _remaining(deadline))
+                if not readable:
+                    raise _NotSent("connect_timeout") from None
+            except ssl.SSLWantWriteError:
+                _, writable, _ = _io_wait([], [tls], [], _remaining(deadline))
+                if not writable:
+                    raise _NotSent("connect_timeout") from None
+            except (ssl.SSLError, OSError):
+                raise _NotSent("connect_failed") from None
+    except BaseException:
+        tls.close()
+        raise
+
+
 def http_post(base: str, path: str, payload: bytes, headers: Mapping[str, str], timeout: float,
-              max_bytes: int) -> HttpResult:
-    url = urlsplit(base)
-    cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    conn = cls(url.hostname or "", url.port, timeout=timeout)
+              max_bytes: int, run_deadline: float | None = None) -> HttpResult:
+    return http_request("POST", base, path, payload, headers, timeout, max_bytes, run_deadline)
+
+
+def http_request(method: str, base: str, path: str, payload: bytes | None, headers: Mapping[str, str],
+                 timeout: float, max_bytes: int, run_deadline: float | None = None) -> HttpResult:
+    """One POST under ONE monotonic deadline covering resolution, connect, TLS, send, headers and body (review 23 F2).
+
+    The deadline is the call timeout, further bounded by the run's own wall-clock deadline (``run_deadline``, epoch
+    seconds). Until the request's first byte is written the outcome is certainly NOT SENT (``sent=False``): an expiry
+    there sends nothing, ever - no resolver or socket survives that could dispatch later. After the first byte,
+    every failure is SENT and uncertain.
+    """
     t0 = time.monotonic()
-    # The socket timeout bounds each read, not the call: a peer that trickles bytes resets it on every recv. The
-    # watchdog bounds the WHOLE call (connect, send, headers, body) by shutting the socket at the deadline.
-    expired = threading.Event()
-    held: list[socket.socket] = []      # the connected socket: http.client may drop conn.sock once a response arrives
-
-    def expire() -> None:
-        expired.set()
-        for sock in held:
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
-
-    watchdog = threading.Timer(timeout, expire)
-    watchdog.daemon = True
-    watchdog.start()
+    budget = timeout if run_deadline is None else min(timeout, run_deadline - time.time())
 
     def done(sent: bool, status: int | None, hdrs: dict[str, str], body: bytes | None, err: str | None) -> HttpResult:
         return HttpResult(sent, status, hdrs, body, err, (time.monotonic() - t0) * 1000.0)
 
+    if budget <= 0:
+        return done(False, None, {}, None, "run_deadline")
+    deadline = t0 + budget
+    url = urlsplit(base)
+    host = url.hostname or ""
+    port = url.port or (443 if url.scheme == "https" else 80)
+    sock: Any = None
     try:
+        addrs = _resolve(host, port, deadline)
+        sock = _connect(addrs, deadline)
+        if url.scheme == "https":
+            sock = _tls(sock, host, deadline)
+        sock.setblocking(True)
+        sock.settimeout(_remaining(deadline))
+    except _NotSent as e:
+        if sock is not None:
+            sock.close()
+        return done(False, None, {}, None, e.reason)
+    cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = cls(host, port, timeout=max(0.001, deadline - time.monotonic()))
+    conn.sock = sock                                 # established under the deadline; never reconnected by http.client
+    # The socket timeout bounds each read, not the call: a peer that trickles bytes resets it on every recv. The
+    # watchdog bounds the rest of the call by shutting THIS socket (registered before anything is sent) at the deadline.
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+    watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), expire)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        _before_send()
+        if expired.is_set() or time.monotonic() >= deadline:
+            return done(False, None, {}, None, "connect_timeout")   # nothing written yet: certainly not sent
         try:
-            conn.connect()
-            if conn.sock is not None:
-                held.append(conn.sock)
-        except OSError:
-            return done(False, None, {}, None, "connect_failed")     # certainly never sent
-        try:
-            conn.request("POST", path, body=payload, headers=dict(headers))
+            conn.request(method, path, body=payload, headers=dict(headers))
             resp = conn.getresponse()
-        except TimeoutError:
-            return done(True, None, {}, None, "client_timeout")
-        except (OSError, http.client.HTTPException):
-            return done(True, None, {}, None, "client_timeout")      # sent, outcome unknown
+        except (TimeoutError, OSError, http.client.HTTPException):
+            return done(True, None, {}, None, "client_timeout")      # bytes may have been written: uncertain
         hdrs = {k.lower(): v for k, v in resp.getheaders()}
         chunks: list[bytes] = []
         total = 0
         try:
             while True:
                 chunk = resp.read1(65536)          # what has arrived, so the watchdog can interrupt between reads
-                if expired.is_set() or time.monotonic() - t0 > timeout:
+                if expired.is_set() or time.monotonic() >= deadline:
                     return done(True, resp.status, hdrs, None, "client_timeout")
                 if not chunk:
                     break
@@ -288,6 +430,8 @@ def http_post(base: str, path: str, payload: bytes, headers: Mapping[str, str], 
     finally:
         watchdog.cancel()
         conn.close()
+        with contextlib.suppress(OSError):
+            sock.close()
 
 
 # ── one attempt's outcome ────────────────────────────────────────────────────────────────────────────────
@@ -306,6 +450,8 @@ class Outcome:
     latency_ms: float
     retryable: bool = False
     stop: str | None = None
+    served_exact: int | None = None    # the serving attempt's cost from the response's exact usage, if known
+    header_models: tuple[str, ...] = ()   # X-Attempted-Models: a cross-check on the recorded attempts, never a count
 
 
 def classify(r: HttpResult, arm: Arm, res: Reservation, spec: LiveSpec, permit: LivePermit) -> Outcome:
@@ -315,8 +461,9 @@ def classify(r: HttpResult, arm: Arm, res: Reservation, spec: LiveSpec, permit: 
         base.update(kw)
         return Outcome(cls, actual=actual, unknown=unknown, **base)
 
-    if not r.sent:
-        return out("connect_failed", actual=0, unknown=0, retryable=True)
+    if not r.sent:      # nothing was written: certainly not billed (reason kept: connect_failed / connect_timeout / ...)
+        reason = r.error or "connect_failed"
+        return out(reason, actual=0, unknown=0, retryable=reason != "run_deadline")
     if r.error == "client_timeout":
         return out("client_timeout")
     h = r.headers
@@ -334,6 +481,8 @@ def classify(r: HttpResult, arm: Arm, res: Reservation, spec: LiveSpec, permit: 
         missing.append(QUALITY_HEADER)
     served = h.get("x-provider-model")
     common: dict[str, Any] = dict(served_model=served, request_id=h.get("x-pointsman-request-id"),
+                                  header_models=tuple(m.strip() for m in (h.get("x-attempted-models") or "").split(",")
+                                                      if m.strip()),
                                   quality_route=h.get(QUALITY_HEADER),
                                   decision_ref=h.get("x-decision-receipt") or h.get("x-decision-id"))
     if missing:
@@ -341,12 +490,11 @@ def classify(r: HttpResult, arm: Arm, res: Reservation, spec: LiveSpec, permit: 
     assert served is not None
     if served not in arm.candidates:
         return out("unapproved_served_model", stop="unapproved_served_model", **common)
+    # X-Attempted-Models is a set of distinct NAMES (several deployments of one model appear once): an early STOP
+    # signal for a model outside the arm, never a count of attempts (settlement reads the recorded attempts).
     attempted = [m.strip() for m in (h.get("x-attempted-models") or "").split(",") if m.strip()]
     if any(m not in arm.candidates for m in attempted):
-        # a fallback rung outside the approved candidates may bill at a price no reservation covered
         return out("unapproved_attempted_model", stop="unapproved_attempted_model", **common)
-    if len(attempted) > spec.request.max_upstream_attempts:
-        return out("http_error", stop="upstream_attempts_exceeded_reservation", **common)
     try:
         doc = json.loads(r.body or b"")
         content = doc["choices"][0]["message"]["content"]
@@ -356,14 +504,13 @@ def classify(r: HttpResult, arm: Arm, res: Reservation, spec: LiveSpec, permit: 
         return out("malformed_response", **common)
     usage = doc.get("usage") if isinstance(doc, dict) else None
     per_attempt = res.micros // spec.request.max_upstream_attempts
-    extra_unknown = per_attempt * max(0, len(attempted) - 1)   # failed ladder rungs: possibly billed
     if isinstance(usage, dict) and usage.get("x_pointsman_estimated") is not True \
             and _count(usage.get("prompt_tokens")) is not None and _count(usage.get("completion_tokens")) is not None:
         exact = actual_micros(served, _count(usage["prompt_tokens"]) or 0,
                               _count(usage["completion_tokens"]) or 0, permit)
         overrun = "bound_overrun" if exact > per_attempt else None   # the estimate's assumptions failed
-        return out("ok", actual=exact, unknown=extra_unknown, content=content, stop=overrun, **common)
-    return out("ok", actual=None, unknown=per_attempt + extra_unknown, content=content, **common)
+        return out("ok", content=content, stop=overrun, served_exact=exact, **common)
+    return out("ok", content=content, **common)
 
 
 def _count(v: Any) -> int | None:
@@ -422,13 +569,29 @@ class LiveRun:
         if not key.strip():
             raise LiveRefused(f"environment variable {self.permit.credential_env} (named by the permit) is unset")
         self._key = key
+        operator = environ.get(self.permit.operator_env, "")
+        if ":" not in operator:
+            raise LiveRefused(f"environment variable {self.permit.operator_env} (the operator read credential named by "
+                              "the permit) is unset or not user:password")
+        self._operator = envelope.basic_auth(operator)
         self.hooks = hooks or Hooks()
+        self._clock = clock
+        # The gateway envelope (review 23 F1): verified BEFORE the first dispatch, through operator GETs only. An
+        # unverifiable or unsupported envelope refuses; no tenant request has been sent at this point.
+        try:
+            self.envelope = envelope.collect(self._operator_get)
+        except envelope.EnvelopeRefused as e:
+            raise LiveRefused(f"gateway envelope not verifiable: {e}") from e
+        problems = envelope.check(self.envelope, self.permit.execution_profile, self.spec.request.max_upstream_attempts)
+        if problems:
+            raise LiveRefused("gateway envelope does not support this run: " + "; ".join(problems))
         self.out = Path(out_dir)
         self.out.mkdir(parents=True, exist_ok=True)
         self.identity = {"permit_sha256": self.permit_sha, "spec_sha256": self.spec_sha,
                          "corpus_sha256": self.corpus_sha, "evaluator_sha256": evaluator_sha256(),
                          "candidate_commit": self.permit.candidate_commit,
-                         "candidate_tree": self.permit.candidate_tree, "stage": self.spec.stage}
+                         "candidate_tree": self.permit.candidate_tree, "stage": self.spec.stage,
+                         "envelope_sha256": self.envelope.digest}
         self.journal = Journal(self.out / JOURNAL, self.identity, started_at=clock())
         # The wall-clock limit runs from the FIRST start recorded in the journal: a resume never restarts it.
         started = float(self.journal.records[0].get("started_at", clock()))
@@ -440,8 +603,50 @@ class LiveRun:
         self._lock = threading.Lock()
         self._abort = threading.Event()
         self._journaled_stops: set[str] = set()
+        self._settled_count = 0
         self._replay()
         self._sync_stops()
+
+    def _operator_get(self, path: str) -> tuple[int | None, Any]:
+        """A GET with the operator read credential - the only thing this credential is ever used for."""
+        # bounded by the request timeout, not the run deadline: verification reads spend nothing and the FINAL
+        # envelope check must still run after the wall-clock limit has stopped dispatch
+        r = http_request("GET", self.permit.deployment, path, None, {"Authorization": self._operator},
+                         self.spec.request.timeout_seconds, 4 * 1024 * 1024)
+        if r.status is None or r.body is None:
+            return None, None
+        try:
+            return r.status, json.loads(r.body)
+        except ValueError:
+            return r.status, None
+
+    def _recheck_envelope(self) -> None:
+        """The envelope must not change during the experiment: any difference invalidates further execution."""
+        try:
+            now = envelope.collect(self._operator_get)
+        except envelope.EnvelopeRefused:
+            self.ledger.stop("envelope_unverifiable")
+            return
+        if now.digest != self.envelope.digest:
+            self.ledger.stop("envelope_changed")
+            self.journal.append({"type": "envelope_changed", "before": self.envelope.values, "after": now.values})
+
+    def _settle_from_attempts(self, outcome: Outcome, res: Reservation, arm: Arm, t_send: float) -> tuple[int | None, int, str | None]:
+        """Settle one SENT gateway request from the attempts the gateway recorded for it (never from header names)."""
+        if outcome.request_id is None:
+            return None, res.micros, None                       # no response to correlate: the whole reservation
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        t_from = time.strftime(fmt, time.gmtime(t_send - 120))
+        t_to = time.strftime(fmt, time.gmtime(self._clock() + 120))
+        wait = max(0.0, min(15.0, self.ledger.deadline - self._clock()))
+        rows = envelope.find_attempts(self._operator_get, self.permit.evaluation_org_id, outcome.request_id,
+                                      t_from, t_to, wait)
+        actual, unknown, stop = envelope.settle(rows, outcome.served_model if outcome.cls == "ok" else None,
+                                                outcome.served_exact, res.micros, self.spec.request.max_upstream_attempts,
+                                                arm.candidates, header_models=outcome.header_models)
+        self.journal.append({"type": "attempt_evidence", "request_id": outcome.request_id,
+                             "rows": None if rows is None else [[r.sequence, r.model, r.outcome] for r in rows]})
+        return actual, unknown, stop
 
     def _replay(self) -> None:
         for rec in self.journal.records[1:]:
@@ -516,12 +721,23 @@ class LiveRun:
                                  "micros": res.micros})
             if self.hooks.after_reserve:
                 self.hooks.after_reserve(attempt_id)
+            t_send = self._clock()
             r = http_post(self.permit.deployment, "/v1/chat/completions", body, self._headers(arm, attempt_id),
-                          self.spec.request.timeout_seconds, self.spec.request.max_response_bytes)
+                          self.spec.request.timeout_seconds, self.spec.request.max_response_bytes,
+                          run_deadline=self.ledger.deadline)
             outcome = classify(r, arm, res, self.spec, self.permit)
-            self._settle(attempt_id, actual=outcome.actual, unknown=outcome.unknown, cls=outcome.cls)
-            if outcome.stop:
-                self.ledger.stop(outcome.stop)
+            actual, unknown, stop = outcome.actual, outcome.unknown, outcome.stop
+            if r.sent and not (outcome.cls == "http_error" and outcome.unknown == 0):
+                actual, unknown, evidence_stop = self._settle_from_attempts(outcome, res, arm, t_send)
+                stop = stop or evidence_stop
+            self._settle(attempt_id, actual=actual, unknown=unknown, cls=outcome.cls)
+            if stop:
+                self.ledger.stop(stop)
+            with self._lock:
+                self._settled_count += 1
+                due = self._settled_count % ENVELOPE_RECHECK_EVERY == 0
+            if due:
+                self._recheck_envelope()
             self._sync_stops()
             if not (outcome.retryable and not self.ledger.stopped):
                 break
@@ -553,7 +769,7 @@ class LiveRun:
             payload = json.dumps({"decision_id": outcome.decision_ref, "rating": rating}).encode()
             r = http_post(self.permit.deployment, "/v1/feedback", payload,
                           {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"},
-                          self.spec.request.timeout_seconds, 65536)
+                          self.spec.request.timeout_seconds, 65536, run_deadline=self.ledger.deadline)
             result = "acknowledged_202" if r.status == 202 else f"not_acknowledged_{r.status or r.error}"
         with self._lock:
             self.feedback[result] += 1
@@ -572,6 +788,8 @@ class LiveRun:
             pool.shutdown(wait=True, cancel_futures=True)
             raise
         pool.shutdown(wait=True)
+        self._recheck_envelope()           # the envelope held for the WHOLE experiment, or the run is INCOMPLETE
+        self._sync_stops()
         report = self.report()
         tmp = self.out / (RESULTS + ".tmp")
         tmp.write_text(json.dumps(report, indent=2, sort_keys=True))
@@ -623,6 +841,14 @@ class LiveRun:
             "status": "COMPLETE" if complete else "INCOMPLETE",
             "stop_reasons": list(lg.stop_reasons),
             "identity": self.identity,
+            "envelope": {"profile": self.permit.execution_profile, "values": self.envelope.values,
+                         "sha256": self.envelope.digest,
+                         "verified": f"before the first dispatch, every {ENVELOPE_RECHECK_EVERY} settled attempts and "
+                                     "at the end; a change stops the run",
+                         "settlement": "from the gateway's recorded physical attempts (provider_dispatches), never "
+                                       "from X-Attempted-Models; missing evidence keeps the whole reservation",
+                         "limits": "an attempt on an unexpected model is detected after the gateway answered: it stops "
+                                   "further calls but cannot un-send that call or price an unknown model"},
             "planned": planned, "finished": len(self.results),
             "arms": arms,
             "budget": {
