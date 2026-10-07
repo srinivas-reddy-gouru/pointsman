@@ -10,8 +10,8 @@ Adaptive-evaluation plan, repair 6.3 (7 October 2026). The output is a corpus in
   ``chat_corpus_3000.jsonl``) is dropped, as is a repeat inside one source. dev and held_out are disjoint by construction.
 - Supply that cannot fill the requested sizes REFUSES the build; nothing is silently shrunk.
 - Graders are reference regexes the live grader applies with ``re.search``: math requires the final ``#### <number>``
-  line at the very end of the reply (thousands separators allowed); multiple choice requires the reply to open with the
-  letter. A sidecar records each case's source reference and gold for audit (the corpus schema admits no extra keys).
+  line at the very end of the reply and no second '####' answer (thousands separators allowed); multiple choice requires
+  the reply to be the single letter alone (optional brackets or a full stop). A sidecar records each case's source reference and gold for audit (the corpus schema admits no extra keys).
 """
 from __future__ import annotations
 
@@ -78,13 +78,16 @@ def numeric_regex(gold: str) -> str:
     forms = sorted({whole, grouped}, key=len, reverse=True)
     number = "(?:" + "|".join(re.escape(f) for f in forms) + ")"
     tail = (r"\." + re.escape(frac.rstrip("0")) + "0*") if frac.rstrip("0") else r"(?:\.0+)?"
-    return r"####[ \t]*\$?[ \t]*" + re.escape(sign) + number + tail + r"[ \t]*\s*\Z"
+    # exactly ONE answer line, the last: a reply carrying two '####' answers is contradictory and fails (review 36)
+    return r"\A(?![\s\S]*####[\s\S]*####)[\s\S]*####[ \t]*\$?[ \t]*" + re.escape(sign) + number + tail + r"[ \t]*\s*\Z"
 
 
 def letter_regex(letter: str) -> str:
     if letter not in "ABCD" or len(letter) != 1:
         raise BuildRefused(f"multiple-choice gold {letter!r} is not A-D")
-    return r"\A\s*\(?" + letter + r"(?![A-Za-z])"
+    # the prompt's contract is "a single letter and nothing else": optional brackets or a full stop, nothing more, so a
+    # reply naming a second option ("B, or maybe C") cannot pass on its prefix (review 36)
+    return r"\A\s*(?:\(" + letter + r"\)|" + letter + r"\)?\.?)\s*\Z"
 
 
 def load_gsm8k(path: Path) -> list[Item]:

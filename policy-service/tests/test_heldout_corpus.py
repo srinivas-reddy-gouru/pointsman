@@ -114,7 +114,8 @@ def g(regex, reply):
 
 @pytest.mark.parametrize("gold,right,wrong", [
     ("1018", ["work\n#### 1018", "#### 1,018\n", "#### $1018.00", "x\n####1018"],
-     ["#### 1018\nso the answer", "#### 10180", "#### 1019", "the answer is 1018", "#### 11018"]),
+     ["#### 1018\nso the answer", "#### 10180", "#### 1019", "the answer is 1018", "#### 11018",
+      "#### 7\nactually\n#### 1018"]),
     ("-3", ["#### -3"], ["#### 3", "#### --3"]),
     ("0.5", ["#### 0.5", "#### 0.50"], ["#### 0.55", "#### 5"]),
     ("7", ["#### 7", "#### 7.0"], ["#### 70", "#### 17"]),
@@ -127,8 +128,9 @@ def test_math_grader_requires_the_final_answer_line(gold, right, wrong):
 
 def test_letter_grader_requires_the_leading_letter():
     rx = hc.letter_regex("B")
-    assert all(g(rx, r) for r in ["B", " B.", "(B)", "B\n", "B) because"])
-    assert not any(g(rx, w) for w in ["A", "Because B", "BA", "b", "The answer is B"])
+    assert all(g(rx, r) for r in ["B", " B.", "(B)", "B\n", "B)"])
+    assert not any(g(rx, w) for w in ["A", "Because B", "BA", "b", "The answer is B", "B) because", "B, or maybe C",
+                                      "B\nC", "(B", "B or C"])
 
 
 def test_cli_refusal_exit_code(tmp_path):
