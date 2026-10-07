@@ -30,8 +30,9 @@ import static org.mockito.Mockito.when;
 /**
  * The audit lane's declared retention (AQ56 file/retention, R5 of the release-candidate acceptance matrix): the daily
  * purge removes only FINISHED jobs older than pointsman.quality.audit.retention-days, measured on the service's own
- * clock, and never a SELECTED or ADMITTED job. Pins the service's arguments and the repository's predicate; the JPQL
- * itself runs only where the quality schema is booted (no Spring context is added for it here, by the repository's rule).
+ * clock, and never a SELECTED or ADMITTED job. Pins the service's arguments and the repository's predicate. The JPQL
+ * itself is executed on real Postgres by RetentionServiceTest#auditPurgeRemovesOnlyFinishedJobsStrictlyOlderThanTheWindow,
+ * inside that class's existing context.
  */
 class QualityAuditRetentionTest {
     static final Instant NOW = Instant.parse("2026-10-06T12:00:00Z");

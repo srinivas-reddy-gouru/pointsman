@@ -11,6 +11,17 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import dev.pointsman.gateway.quality.QualityEvidenceService;
+import dev.pointsman.gateway.quality.QualityProperties;
+import dev.pointsman.gateway.quality.audit.QualityAuditJob;
+import dev.pointsman.gateway.quality.audit.QualityAuditJobRepository;
+import dev.pointsman.gateway.quality.audit.QualityAuditService;
+import dev.pointsman.gateway.quality.judge.QualityJudgeService;
+import org.mockito.Mockito;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -21,7 +32,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.random.RandomGenerator;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -75,6 +90,8 @@ class RetentionServiceTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired IdentityAdminService identityAdmin;
+    @Autowired QualityAuditJobRepository auditJobs;
+    @Autowired PlatformTransactionManager txManager;
 
     private static final long DAY = Duration.ofDays(1).toMillis();
 
@@ -92,6 +109,8 @@ class RetentionServiceTest {
         jdbc.update("delete from users");
         jdbc.update("delete from apps");
         jdbc.update("delete from organizations");
+        jdbc.update("delete from quality_audit_jobs");
+        jdbc.update("delete from quality_aux_attempts");
     }
 
     // ── builders ─────────────────────────────────────────────────────────────
@@ -592,5 +611,72 @@ class RetentionServiceTest {
         assertThat(acquired)
                 .as("released by the death itself - no expiry to guess, no window with two holders")
                 .isTrue();
+    }
+
+    // ── the quality audit lane's retention, through the REAL repository on Postgres (AQ56 R5) ──────────
+
+    private QualityAuditService auditService(int retentionDays) {
+        QualityProperties props = new Binder(new MapConfigurationPropertySource(Map.of(
+                "pointsman.quality.audit.enabled", "true",
+                "pointsman.quality.audit.retention-days", String.valueOf(retentionDays),
+                "pointsman.quality.judge.provider", "jp",
+                "pointsman.quality.judge.model", "jm")))
+                .bindOrCreate("pointsman.quality", QualityProperties.class);
+        return new QualityAuditService(props, auditJobs, jdbc, new TransactionTemplate(txManager),
+                Mockito.mock(QualityJudgeService.class), Mockito.mock(QualityEvidenceService.class),
+                new SimpleMeterRegistry(), () -> now, () -> RandomGenerator.of("L64X128MixRandom"));
+    }
+
+    private UUID auditJob(String name, QualityAuditJob.Status status, Instant updatedAt) {
+        UUID id = UUID.randomUUID();
+        QualityAuditJob job = new QualityAuditJob(id, UUID.randomUUID(), "d-" + name, "profile", 1L, "served-model", 0.5,
+                updatedAt.minus(Duration.ofHours(1)));
+        if (status != QualityAuditJob.Status.SELECTED) job.transition(status, "seeded", updatedAt);
+        else job.transition(QualityAuditJob.Status.SELECTED, null, updatedAt);
+        auditJobs.saveAndFlush(job);
+        return id;
+    }
+
+    private Set<UUID> auditJobIds() {
+        return jdbc.queryForList("select id from quality_audit_jobs", UUID.class).stream().collect(Collectors.toSet());
+    }
+
+    @Test
+    @DisplayName("the audit purge, through the real repository on Postgres, removes only finished jobs strictly older than the window and leaves SELECTED, ADMITTED, boundary, young and dependent accounting rows")
+    void auditPurgeRemovesOnlyFinishedJobsStrictlyOlderThanTheWindow() {
+        Instant cutoff = now.minus(Duration.ofDays(30));
+        Instant old = cutoff.minus(Duration.ofDays(1)), young = cutoff.plus(Duration.ofDays(1));
+        Set<UUID> purged = Set.of(
+                auditJob("old-completed", QualityAuditJob.Status.COMPLETED, old),
+                auditJob("old-ungraded", QualityAuditJob.Status.UNGRADED, old),
+                auditJob("old-failed", QualityAuditJob.Status.FAILED, old),
+                auditJob("old-expired", QualityAuditJob.Status.EXPIRED, old.minus(Duration.ofDays(400))));
+        Set<UUID> kept = Set.of(
+                auditJob("boundary-completed", QualityAuditJob.Status.COMPLETED, cutoff),   // exactly AT the cutoff: strictly-older rule keeps it
+                auditJob("young-completed", QualityAuditJob.Status.COMPLETED, young),
+                auditJob("old-selected", QualityAuditJob.Status.SELECTED, old.minus(Duration.ofDays(400))),
+                auditJob("old-admitted", QualityAuditJob.Status.ADMITTED, old.minus(Duration.ofDays(400))));
+        // a representative dependent accounting row: the JUDGE spend of a purged job, logically linked by decision id only
+        jdbc.update("insert into quality_aux_attempts (id, account_id, kind, correlation, state, reserved_micros, actual_micros, "
+                + "created_at, deadline_at, settled_at) values (?, 'acct', 'JUDGE', 'd-old-completed', 'SETTLED', 100, 40, ?, ?, ?)",
+                UUID.randomUUID(), Timestamp.from(old), Timestamp.from(old.plusSeconds(60)), Timestamp.from(old.plusSeconds(5)));
+
+        assertThat(auditService(30).purge()).isEqualTo(4);
+        assertThat(auditJobIds()).containsExactlyInAnyOrderElementsOf(kept).doesNotContainAnyElementsOf(purged);
+        assertThat(jdbc.queryForObject("select count(*) from quality_aux_attempts where correlation = 'd-old-completed'", Integer.class))
+                .as("the spend ledger is never touched by the audit purge").isEqualTo(1);
+        assertThat(auditService(30).purge()).as("a repeat at the same instant deletes nothing").isZero();
+        assertThat(auditJobIds()).containsExactlyInAnyOrderElementsOf(kept);
+    }
+
+    @Test
+    @DisplayName("the audit purge joins its caller's transaction: rolled back, every finished job is still there")
+    void auditPurgeIsTransactional() {
+        Instant old = now.minus(Duration.ofDays(31));
+        Set<UUID> all = Set.of(auditJob("tx-a", QualityAuditJob.Status.COMPLETED, old), auditJob("tx-b", QualityAuditJob.Status.FAILED, old));
+        TransactionTemplate outer = new TransactionTemplate(txManager);
+        Integer deleted = outer.execute(status -> { int n = auditService(30).purge(); status.setRollbackOnly(); return n; });
+        assertThat(deleted).isEqualTo(2);
+        assertThat(auditJobIds()).containsExactlyInAnyOrderElementsOf(all);
     }
 }
