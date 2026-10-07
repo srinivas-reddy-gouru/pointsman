@@ -1,4 +1,5 @@
 """Restore preflight and terminal lifecycle regressions; fake commands, no containers."""
+import json
 import os
 import pathlib
 import subprocess
@@ -59,6 +60,38 @@ class RestoreLifecycleTest(unittest.TestCase):
           assert (root/'terminal.json').exists()
           pass
 
+
+    def test_a_failed_run_keeps_its_owned_fixture_as_evidence(self):
+        # Review 36: the 7 October restore failure lost its source state to cleanup. A run that did not pass now stops its
+        # writers and keeps containers and volumes; RESTORE_RETAIN_ON_FAILURE=0 restores the old removal.
+        text = SCRIPT.read_text()
+        fn = text[text.index("cleanup() {"):text.index("\nnow()")]
+        for retain, failures, expect_down in [('1', '3', False), ('0', '3', True), ('1', '0', True)]:
+         with tempfile.TemporaryDirectory(prefix='restore-retain-') as td:
+          root=pathlib.Path(td);bin=root/'bin';bin.mkdir();(root/'status').write_text('RUNNING\n');calls=root/'calls'
+          docker=bin/'docker';docker.write_text('#!/bin/sh\nprintf "docker %s\\n" "$*" >> "$CALLS"\ncase "$*" in "volume ls"*) [ "$RETAIN" = 1 ] && [ "$FAILS" != 0 ] && echo fixture_pg_source;; esac\nexit 0\n');docker.chmod(0o755)
+          script='''set -Eeuo pipefail
+        PROJECT=fixture
+        EVIDENCE_DIR="$EVIDENCE"
+        KEEP_STACK=0
+        completed=1
+        failures=$FAILS
+        RESTORE_RETAIN_ON_FAILURE=$RETAIN
+        compose() { printf 'compose %s\\n' "$*" >> "$CALLS"; }
+        '''+fn+'''\ntrap cleanup EXIT
+        if [ "$FAILS" != 0 ]; then exit 1; fi
+        exit 0
+        '''
+          r=subprocess.run(['bash','-c',script],env=os.environ|{'PATH':str(bin)+':'+os.environ['PATH'],'EVIDENCE':str(root),'CALLS':str(calls),'RETAIN':retain,'FAILS':failures},capture_output=True,text=True,timeout=5)
+          log=calls.read_text()
+          term=json.loads((root/'terminal.json').read_text())
+          if expect_down:
+           assert 'compose down --volumes' in log,(retain,failures,log)
+          else:
+           assert 'compose down' not in log and 'volume rm' not in log and 'compose stop' in log,(log)
+           assert (root/'retained-volumes.txt').read_text().strip()=='fixture_pg_source'
+           assert term['stack_retained']=='retained-on-failure'
+          assert (root/'status').read_text().strip()==('PASS' if failures=='0' else 'FAIL'),(retain,failures)
 
 if __name__ == "__main__":
     unittest.main()

@@ -97,7 +97,15 @@ cleanup() {
   set +e
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || cleanup_rc=15
   compose logs --no-color gateway postgres redis-stack ${EXTRA_LOG_SERVICES:-} >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
-  if [ "$KEEP_STACK" != 1 ]; then
+  # Review 36: a failing run's owned fixture is evidence. Unless RESTORE_RETAIN_ON_FAILURE=0, a run that did not pass
+  # stops its writers and keeps its containers and volumes (named in retained-volumes.txt) instead of removing them.
+  if [ "$KEEP_STACK" != 1 ] && [ "${RESTORE_RETAIN_ON_FAILURE:-1}" = 1 ] && { [ "$run_rc" -ne 0 ] || [ "$completed" != 1 ] || [ "${failures:-0}" != 0 ]; }; then
+    compose stop --timeout 30 >"$EVIDENCE_DIR/cleanup.log" 2>&1 || cleanup_rc=15
+    docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" >"$EVIDENCE_DIR/retained-volumes.txt" 2>&1 || cleanup_rc=15
+    [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT")" ] || cleanup_rc=15
+    KEEP_STACK=retained-on-failure
+  fi
+  if [ "$KEEP_STACK" = 0 ]; then
     compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || cleanup_rc=15
     # Swapped-out source and scenario-A volumes are not in the current service config.
     docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker volume rm \
@@ -108,7 +116,7 @@ cleanup() {
   fi
   [ "$completed" = 1 ] || { [ "$run_rc" -ne 0 ] || run_rc=2; }
   jq -n --argjson run_exit "$run_rc" --argjson cleanup_exit "$cleanup_rc" \
-    --argjson completed "$completed" --argjson stack_retained "$KEEP_STACK" \
+    --argjson completed "$completed" --arg stack_retained "$KEEP_STACK" \
     '{run_exit:$run_exit,cleanup_exit:$cleanup_exit,completed:$completed,stack_retained:$stack_retained}' \
     >"$EVIDENCE_DIR/terminal.json" || cleanup_rc=15
   [ "$cleanup_rc" = 0 ] || run_rc="$cleanup_rc"
@@ -245,6 +253,63 @@ redis_counters() {
 
 ledger_micros() {
   psql_q "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where api_key_id in ('$ACTIVE_KEY_ID', '$BUDGET_KEY_ID') and origin = 'UPSTREAM'"
+}
+
+# ---- D-2 diagnostics (7 Oct 2026; review 36) ----------------------------------------------------------------------
+# RESTORE_DIAG=true captures the state needed to explain a failing recovery assertion at each named boundary, into
+# diag/<nn>-<label>/: the COMPLETE counter keyspace (a full scan of the project's private counter store; every key
+# with its type, PTTL and content - hashes, sets and sorted sets included, so reservation hashes and apply/dedupe
+# markers are kept), every row of the manifest and ledger tables named in the migrations, and a byte copy of the
+# journal with its manifest. Stores that are down at a boundary are recorded as down, never fabricated. Captures are
+# taken one store after another: each file carries its own capture time, and meta.tsv records which services were
+# running, so a cross-store set is never presented as one simultaneous snapshot. Off by default.
+DIAG_SEQ=0
+DIAG_TABLES="counter_reservation usage_charges usage_events provider_dispatches budget_trust budget_counter_init budget_fence_install budget_rollup recovery_inclusions"
+diag_running() { compose ps --status running --services 2>/dev/null | grep -qx "$1"; }
+diag() {
+  [ "${RESTORE_DIAG:-false}" = true ] || return 0
+  DIAG_SEQ=$((DIAG_SEQ + 1))
+  local d; d="$EVIDENCE_DIR/diag/$(printf '%02d' "$DIAG_SEQ")-$1"; mkdir -p "$d"
+  { printf 'label\t%s\nstarted\t%s\n' "$1" "$(now)"; compose ps -a --format '{{.Service}} {{.State}}' 2>&1 | sed 's/^/service\t/'; } >"$d/meta.tsv"
+  if diag_running "$COUNTER_SERVICE"; then
+    compose exec -T "$COUNTER_SERVICE" sh -c '
+      redis-cli --scan | sort | while read -r key; do
+        type="$(redis-cli TYPE "$key")"; pttl="$(redis-cli PTTL "$key")"
+        case "$type" in
+          string) v="$(redis-cli GET "$key")" ;;
+          hash) v="$(redis-cli HGETALL "$key" | tr "\n" "|")" ;;
+          set) v="$(redis-cli SMEMBERS "$key" | sort | tr "\n" "|")" ;;
+          zset) v="$(redis-cli ZRANGE "$key" 0 -1 WITHSCORES | tr "\n" "|")" ;;
+          list) v="$(redis-cli LRANGE "$key" 0 -1 | tr "\n" "|")" ;;
+          *) v="-" ;;
+        esac
+        printf "%s\t%s\t%s\t%s\n" "$key" "$type" "$pttl" "$v"
+      done' | tr -d '\r' >"$d/counter-store.tsv" 2>"$d/counter-store.err"
+    printf 'counter_store\tcaptured\t%s\n' "$(now)" >>"$d/meta.tsv"
+  else
+    printf 'counter_store\tdown\t%s\n' "$(now)" >>"$d/meta.tsv"
+  fi
+  if diag_running postgres; then
+    mkdir -p "$d/db"
+    local t
+    for t in $DIAG_TABLES; do
+      if [ "$(psql_q "select count(*) from information_schema.tables where table_schema = 'public' and table_name = '$t'")" = 1 ]; then
+        compose exec -T postgres psql -U pointsman -d pointsman -v ON_ERROR_STOP=1 \
+          -c "copy (select * from $t order by 1) to stdout with (format csv, header)" >"$d/db/$t.csv" 2>"$d/db/$t.err"
+      else
+        printf 'absent\n' >"$d/db/$t.absent"
+      fi
+    done
+    printf 'postgres\tcaptured\t%s\n' "$(now)" >>"$d/meta.tsv"
+  else
+    printf 'postgres\tdown\t%s\n' "$(now)" >>"$d/meta.tsv"
+  fi
+  if [ -n "${JOURNAL_DIR:-}" ] && [ -d "$JOURNAL_DIR" ]; then
+    mkdir -p "$d/journal"; cp -a "$JOURNAL_DIR"/. "$d/journal"/
+    journal_manifest "$d/journal" >"$d/journal.sha256"
+    printf 'journal\tcaptured\t%s\n' "$(now)" >>"$d/meta.tsv"
+  fi
+  printf 'finished\t%s\n' "$(now)" >>"$d/meta.tsv"
 }
 
 # restore_into <volume> <label>: fresh Postgres volume, restore the dump, fingerprint before any gateway boot.
@@ -521,6 +586,7 @@ psql_q "select id || '|' || status from api_keys order by id" >"$EVIDENCE_DIR/sn
 SNAPSHOT_SCHEMA="$(schema_version)"
 SNAPSHOT_LEDGER_MICROS="$(ledger_micros)"
 redis_counters snapshot-redis-counters.tsv
+diag backup-snapshot
 # Organisation A's tag: the tag of the active key's cost counter. The post-backup traffic runs on that key only.
 ORG_A_TAG="$(cost_counters snapshot-redis-counters.tsv \
   | awk -F '\t' -v credential="credential=$ACTIVE_KEY_ID:" 'index($1, credential) > 0 { key = $1; sub(/^\{/, "", key); sub(/\}.*$/, "", key); print key; exit }')"
@@ -572,6 +638,7 @@ sleep 1
 psql_q "select event_id from usage_events where created_at > to_timestamp($BACKUP_EPOCH) order by 1" >"$EVIDENCE_DIR/window-acknowledged-event-ids.txt"
 check window.acknowledged_rows_after_backup "$POST_BACKUP_REQUESTS" "$(sed '/^$/d' "$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | wc -l | tr -d ' ')"
 WINDOW_LOST_MICROS="$(psql_q "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where created_at > to_timestamp($BACKUP_EPOCH)")"
+diag window-drained
 
 held_marker="$MARKER-held"
 curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" --data "$(jq -nc --arg m "$held_marker" '
@@ -612,6 +679,7 @@ HELD_DISPATCH_ID="$(jq -er '.attemptId' "$held_file")"
 check window.held_dispatch_entry_present yes \
   "$([ "$(journal_scan "$JOURNAL_DIR" count --name "$HELD_EVENT_ID.$HELD_DISPATCH_ID.dispatch.json")" = 1 ] && echo yes || echo no)"
 
+diag held-journaled
 # The failure point: gateway stops with the held entry still on its journal volume.
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
 FAILURE_AT="$(now)"
@@ -626,9 +694,11 @@ journal_manifest "$JOURNAL_FAILURE_COPY" >"$EVIDENCE_DIR/journal-at-failure.sha2
 check failure.journal_copy_matches_volume "$(journal_manifest "$JOURNAL_DIR" | sha256sum | cut -d' ' -f1)" \
   "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)"
 redis_counters failure-redis-counters.tsv
+diag failure-point
 compose up --detach --no-deps postgres >"$EVIDENCE_DIR/failure-source-postgres-read.log" 2>&1
 wait_for_postgres
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/source-event-ids.txt"
+diag failure-source-db
 if [ -s "$EVIDENCE_DIR/backup-owed.tsv" ]; then
   # The arithmetic's premise, checked rather than assumed: every correction owed at backup was applied by the failure.
   ids="$(cut -f1 "$EVIDENCE_DIR/backup-owed.tsv" | sed "s/.*/'&'/" | paste -sd, -)"
@@ -675,6 +745,7 @@ cost_counters restore-a-redis-counters.tsv \
 check restore-a.recovery.org_a_counters_found 1 "$(sed '/^$/d' "$EVIDENCE_DIR/restore-a-org-a-counter.txt" | wc -l | tr -d ' ')"
 check restore-a.recovery.org_counter_leads_restored_ledger_by_lost_window_micros "$WINDOW_LOST_MICROS" \
   "$(( $(head -1 "$EVIDENCE_DIR/restore-a-org-a-counter.txt") - RESTORE_A_LEDGER_MICROS ))"
+diag restore-a-end
 record restore-a.rto_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-a.postgres_ready_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$RESTORE_PG_READY_AT")"
 record restore-a.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"
@@ -731,6 +802,7 @@ while IFS=$'\t' read -r key snapshot_micros; do
   if [ "$lost" != 0 ]; then unrecovered_counters=$((unrecovered_counters + 1)); fi
 done <"$EVIDENCE_DIR/snapshot-cost-counters.tsv"
 record restore-b.recovery.unrecovered_spend_micros_total "$unrecovered_total"
+diag restore-b-end
 if [ -s "$EVIDENCE_DIR/backup-owed.tsv" ]; then
   # The restored database holds the backup's OWED rows again; on a lost counter store the applier cannot apply them and
   # PRESERVES them (manual attestation does not include old owed operations - operating notes, step 6). They must be
