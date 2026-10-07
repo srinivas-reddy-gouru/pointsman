@@ -172,9 +172,14 @@ def tango_z(b: int, c: int, n: int, margin: float) -> float:
 
 def exact_boundary_size(n: int, p21: float, margin: float, level: float) -> float:
     """The test's exact rejection probability at the H0 boundary p12 = p21 - margin (trinomial enumeration)."""
-    p12 = p21 - margin
-    if p12 < 0 or p12 + p21 > 1:
-        raise ValueError("p21 must be >= margin and p12 + p21 <= 1")
+    return exact_rejection(n, p21 - margin, p21, margin, level)
+
+
+def exact_rejection(n: int, p12: float, p21: float, margin: float, level: float) -> float:
+    """P(the test qualifies) when the true discordant probabilities are p12 (arm-only pass) and p21 (baseline-only
+    pass): the SIZE at the boundary, the POWER elsewhere. Exact trinomial enumeration, no normal approximation."""
+    if p12 < 0 or p21 < 0 or p12 + p21 > 1:
+        raise ValueError("p12, p21 >= 0 and p12 + p21 <= 1 are required")
     zc = NormalDist().inv_cdf(1 - level)
     total = 0.0
     lg = math.lgamma
@@ -188,6 +193,27 @@ def exact_boundary_size(n: int, p21: float, margin: float, level: float) -> floa
             if tango_z(b, c, n, margin) >= zc:
                 total += math.exp(lp)
     return total
+
+
+def required_pairs(p12: float, p21: float, margin: float, level: float, power: float, n_max: int = 20_000) -> int | None:
+    """The smallest n whose EXACT power is >= power under the assumed truth (p12, p21); None if none up to n_max. The
+    search starts from the normal-approximation size and verifies exactly, stepping until the exact power holds."""
+    if not 0 < power < 1:
+        raise ValueError("power must be in (0, 1)")
+    d = p12 - p21
+    if d + margin <= 0:
+        return None                                  # the assumed truth is itself at or below the margin
+    za, zb = NormalDist().inv_cdf(1 - level), NormalDist().inv_cdf(power)
+    psi = p12 + p21
+    n = max(2, int(((za + zb) ** 2) * max(psi - d * d, 1e-9) / (d + margin) ** 2 * 0.8))
+    step = max(1, n // 50)
+    while n <= n_max and exact_rejection(n, p12, p21, margin, level) < power:
+        n += step
+    if n > n_max:
+        return None
+    while n > 2 and exact_rejection(n - 1, p12, p21, margin, level) >= power:
+        n -= 1
+    return n
 
 
 def p95(values: list[float]) -> float:

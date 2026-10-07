@@ -414,3 +414,15 @@ def test_a_boundary_breach_fails(tmp_path: Path) -> None:
 def test_quality_arm_declarations_are_strict(over: dict[str, Any]) -> None:
     with pytest.raises(lv.VerdictSpecError):
         lv.parse_spec(spec_doc(10, **over))
+
+
+def test_exact_rejection_is_the_boundary_size_at_the_margin_and_power_elsewhere() -> None:
+    assert lv.exact_rejection(80, 0.07, 0.1, 0.03, 0.05) == pytest.approx(lv.exact_boundary_size(80, 0.1, 0.03, 0.05))
+    assert lv.exact_rejection(80, 0.1, 0.1, 0.03, 0.05) > lv.exact_boundary_size(80, 0.1, 0.03, 0.05)
+
+
+def test_required_pairs_is_the_smallest_n_with_the_exact_power() -> None:
+    n = lv.required_pairs(0.1, 0.1, 0.1, 0.05, 0.8)
+    assert n is not None
+    assert lv.exact_rejection(n, 0.1, 0.1, 0.1, 0.05) >= 0.8 > lv.exact_rejection(n - 1, 0.1, 0.1, 0.1, 0.05)
+    assert lv.required_pairs(0.05, 0.1, 0.03, 0.05, 0.8) is None     # true difference already beyond the margin
