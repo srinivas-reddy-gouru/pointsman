@@ -1,129 +1,377 @@
-"""The predeclared held-out verdict (adaptive-evaluation plan section 4): every rule must be able to FAIL, missing evidence
-is INCOMPLETE, and the cheap-wins guard holds. Synthetic journals in the live runner's own record format."""
+"""Verdict contract v2 (review 36): every incomplete, inconsistent or unaccounted bundle is INCOMPLETE - never PASS - and
+the paired non-inferiority test cannot qualify on a handful of identical outcomes. Synthetic bundles in the live runner's
+record format, plus real runner artifacts from the fake gateway (test_live_runner's fixtures) and damaged copies."""
+from __future__ import annotations
+
+import copy
+import hashlib
 import json
+import math
+import threading
+from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from policy_service.sparse_eval import live_verdict as lv
+from tests import test_live_runner as tlr
 
-SPEC = {"schema": lv.SPEC_SCHEMA, "baseline_arm": "best", "candidate_arms": ["adaptive"], "regime": "sparse_random_0.05",
-        "alpha": 0.05, "quality_margin": 0.03, "cost_ratio_max": 0.70, "cost_ratio_upper_max": 0.85,
-        "latency_p95_ratio_max": 1.25, "failure_rate_max": 0.01, "failure_excess_max": 0.005,
-        "bootstrap_samples": 2000, "bootstrap_seed": 7}
-
-
-def journal(tmp_path, arms):
-    """arms: {arm: [(case, stratum, graded_pass, cls, latency_ms, cost_micros, unknown_micros), ...]}"""
-    lines = []
-    for arm, rows in arms.items():
-        for case, st, ok, cls, lat, cost, unk in rows:
-            att = f"{arm}:{case}:1"
-            lines.append({"type": "reserve", "attempt": att, "arm": arm, "case": case})
-            lines.append({"type": "settle", "attempt": att, "actual": cost, "unknown": unk})
-            lines.append({"type": "case_result", "arm": arm, "case": case, "split": "held_out", "stratum": st,
-                          "measures_quality": True, "graded_pass": ok, "class": cls, "latency_ms": lat})
-    (tmp_path / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
-    return tmp_path
+IDENT = {"permit_sha256": "p" * 64, "spec_sha256": "s" * 64, "corpus_sha256": "k" * 64, "evaluator_sha256": "e" * 64,
+         "candidate_commit": "c" * 40, "candidate_tree": "t" * 40, "stage": "held_out", "envelope_sha256": "v" * 64}
 
 
-def rows(n, strata=("math", "knowledge"), acc=0.9, cost=100, lat=1000.0, fail_every=0, unk=0, seed_offset=0):
-    out = []
-    for i in range(n):
-        st = strata[i % len(strata)]
-        ok = (i * 7919 + seed_offset) % 1000 < acc * 1000
-        cls = "service_failure" if fail_every and i % fail_every == 0 else "ok"
-        out.append((f"c{i}", st, ok, cls, lat + (i % 10), cost, unk))
-    return out
+def spec_doc(n: int, strata: tuple[str, ...] = ("math",), **over: Any) -> dict[str, Any]:
+    doc = {"schema": lv.SPEC_SCHEMA, "method": lv.METHOD, "identity": dict(IDENT), "baseline_arm": "best",
+           "candidate_arms": ["adaptive"], "comparator_arms": [], "regime": "sparse_random_0.05",
+           "population": {s: n for s in strata}, "family_size": len(strata), "alpha": 0.05, "quality_margin": 0.03,
+           "cost_ratio_max": 0.70, "cost_ratio_upper_max": 0.85, "latency_p95_ratio_max": 1.25,
+           "failure_rate_max": 0.01, "failure_excess_max": 0.005, "bootstrap_samples": 2000, "bootstrap_seed": 7}
+    doc.update(over)
+    return doc
 
 
-def verdict(tmp_path, arms, **spec_over):
-    spec = lv.parse_spec(dict(SPEC, **spec_over))
-    return lv.qualify(journal(tmp_path, arms), spec)["arms"]["adaptive"]
+class Bundle:
+    """A contract-correct run: arms x cases, one attempt each, every reserve settled, results.json COMPLETE."""
+
+    def __init__(self, n: int, strata: tuple[str, ...] = ("math",), arm_cost: int = 50, base_cost: int = 100,
+                 arm_pass=lambda i: True, base_pass=lambda i: True):
+        self.cases = [(f"{st}-{i}", st) for st in strata for i in range(n)]
+        self.corpus = [{"id": c, "split": "held_out", "stratum": st, "messages": [{"role": "user", "content": c}],
+                        "grader": {"kind": "exact", "value": "yes"}} for c, st in self.cases]
+        self.corpus.append({"id": "dev-0", "split": "dev", "stratum": strata[0],
+                            "messages": [{"role": "user", "content": "d"}], "grader": {"kind": "exact", "value": "yes"}})
+        self.n, self.strata = n, strata
+        self.journal: list[dict[str, Any]] = [{"type": "header", "started_at": 1.0, **IDENT}]
+        for arm, cost, ok in (("best", base_cost, base_pass), ("adaptive", arm_cost, arm_pass)):
+            for i, (c, st) in enumerate(self.cases):
+                att = f"{arm}:{c}:1"
+                self.journal.append({"type": "reserve", "attempt": att, "arm": arm, "case": c, "input_tokens": 10,
+                                     "output_tokens": 10, "micros": 1000})
+                self.journal.append({"type": "settle", "attempt": att, "actual": cost, "unknown": 0, "class": "ok"})
+                self.journal.append({"type": "case_result", "arm": arm, "case": c, "split": "held_out", "stratum": st,
+                                     "grader": "exact", "measures_quality": True, "class": "ok", "graded_pass": ok(i),
+                                     "status": 200, "latency_ms": 100.0 + (i % 10), "attempts": 1})
+        self.report: dict[str, Any] = {"status": "COMPLETE", "stop_reasons": [], "identity": dict(IDENT),
+                                       "planned": 2 * len(self.cases), "finished": 2 * len(self.cases),
+                                       "budget": {"overruns": 0}}
+
+    def write(self, d: Path, **spec_over: Any) -> tuple[Path, lv.VerdictSpec, Path]:
+        d.mkdir(parents=True, exist_ok=True)
+        corpus = d / "corpus.jsonl"
+        corpus.write_text("".join(json.dumps(c) + "\n" for c in self.corpus))
+        sha = hashlib.sha256(corpus.read_bytes()).hexdigest()
+        for rec in (self.journal[0], self.report["identity"]):
+            if rec.get("corpus_sha256") == IDENT["corpus_sha256"]:
+                rec["corpus_sha256"] = sha
+        (d / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in self.journal))
+        (d / "results.json").write_text(json.dumps(self.report))
+        doc = spec_doc(self.n, self.strata, **spec_over)
+        doc["identity"]["corpus_sha256"] = sha
+        return d, lv.parse_spec(doc), corpus
+
+    def drop(self, pred) -> Bundle:
+        self.journal = [r for r in self.journal if not pred(r)]
+        return self
+
+    def edit(self, pred, **fields: Any) -> Bundle:
+        for r in self.journal:
+            if pred(r):
+                r.update(fields)
+        return self
 
 
-def test_equal_quality_half_cost_passes(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800), "adaptive": rows(800, cost=50)})
+def verdict(tmp: Path, b: Bundle, **spec_over: Any) -> dict[str, Any]:
+    run, spec, corpus = b.write(tmp, **spec_over)
+    out = lv.qualify(run, spec, corpus)
+    return dict(out["arms"]["adaptive"], problems=out["evidence_problems"])
+
+
+def is_type(t: str, arm: str | None = None, case: str | None = None):
+    return lambda r: r.get("type") == t and (arm is None or r.get("arm", r.get("attempt", "").split(":")[0]) == arm) \
+        and (case is None or r.get("case", r.get("attempt", ":").split(":")[1]) == case)
+
+
+N = 300   # enough identical pairs to qualify at M = 0.03 (zero discordance needs n > z^2 (1 - M) / M ~ 88 at z = 1.645)
+
+
+# ── the controls: a complete, accounted run qualifies; its quality and cost rules can each fail ──────────
+
+def test_a_complete_accounted_run_with_equal_quality_and_half_cost_passes(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N))
     assert v["verdict"] == "PASS", v
 
 
-def test_quality_drop_fails(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800, acc=0.9), "adaptive": rows(800, acc=0.8, cost=50)})
-    assert v["verdict"] == "FAIL" and any(f.startswith("quality") for f in v["failed"])
+def test_cheap_wins_without_quality_fails(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N, arm_pass=lambda i: i % 5 != 0, arm_cost=10))
+    assert v["verdict"] == "FAIL" and v["checks"]["cost"]["pass"] and any("observed_degradation" in f for f in v["failed"])
 
 
-def test_cheap_wins_without_quality_is_a_failure_not_savings(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800, acc=0.9), "adaptive": rows(800, acc=0.6, cost=10)})
-    assert v["verdict"] == "FAIL" and v["checks"]["cost"]["pass"] is True and any(f.startswith("quality") for f in v["failed"])
+# ── review 36 false-PASS cases, each now refused ─────────────────────────────────────────────────────────
+
+def test_review36_missing_all_candidate_settlements_is_incomplete_not_free(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N).drop(is_type("settle", "adaptive")))
+    assert v["verdict"] == "INCOMPLETE" and any("never settled" in p for p in v["problems"])
 
 
-def test_insufficient_savings_fails(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800), "adaptive": rows(800, cost=90)})
-    assert v["verdict"] == "FAIL" and any(f.startswith("cost") for f in v["failed"])
+def test_review36_one_shared_case_is_incomplete_against_the_declared_population(tmp_path: Path) -> None:
+    b = Bundle(8)
+    keep = {"math-0"}
+    b.drop(lambda r: r.get("type") in ("reserve", "settle", "case_result")
+           and (r.get("case") or r.get("attempt", "::").split(":")[1]) not in keep)
+    v = verdict(tmp_path, b)
+    assert v["verdict"] == "INCOMPLETE" and any("missing a result" in p for p in v["problems"])
 
 
-def test_latency_regression_fails(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800), "adaptive": rows(800, cost=50, lat=1500.0)})
-    assert v["verdict"] == "FAIL" and any(f.startswith("latency") for f in v["failed"])
+def test_review36_missing_latencies_are_incomplete(tmp_path: Path) -> None:
+    b = Bundle(8)
+    seen = 0
+    for r in b.journal:
+        if r.get("type") == "case_result" and r["arm"] == "adaptive" and seen < 7:
+            r["latency_ms"] = None
+            seen += 1
+    v = verdict(tmp_path, b)
+    assert v["verdict"] == "INCOMPLETE" and any("latency_ms missing" in p for p in v["problems"])
 
 
-def test_service_failures_fail(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800), "adaptive": rows(800, cost=50, fail_every=20)})
-    assert v["verdict"] == "FAIL" and any(f.startswith("failure") for f in v["failed"])
+@pytest.mark.parametrize("n", [1, 8, 50])
+def test_review36_a_few_identical_pairs_cannot_establish_non_inferiority(tmp_path: Path, n: int) -> None:
+    v = verdict(tmp_path, Bundle(n))
+    assert v["verdict"] == "FAIL" and any("insufficient_evidence" in f for f in v["failed"])
+    assert v["checks"]["quality"]["math"]["tango_z"] == pytest.approx(math.sqrt(n * 0.03 / 0.97), abs=1e-5)
 
 
-def test_unknown_exposure_fails(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800), "adaptive": rows(800, cost=50, unk=1)})
-    assert v["verdict"] == "FAIL" and any(f.startswith("unknown") for f in v["failed"])
+# ── accounting ───────────────────────────────────────────────────────────────────────────────────────────
+
+def test_one_missing_settlement_is_unresolved_exposure(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N).drop(is_type("settle", "adaptive", "math-3")))
+    assert v["verdict"] == "INCOMPLETE" and any("never settled" in p for p in v["problems"])
 
 
-def test_missing_result_is_incomplete(tmp_path):
-    v = verdict(tmp_path, {"best": rows(800), "adaptive": rows(800, cost=50)[:-1]})
+def test_a_baseline_missing_settlement_is_also_incomplete(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N).drop(is_type("settle", "best", "math-3")))
     assert v["verdict"] == "INCOMPLETE"
 
 
-def test_no_baseline_is_incomplete(tmp_path):
-    v = verdict(tmp_path, {"other": rows(10), "adaptive": rows(10, cost=50)})
-    assert v["verdict"] == "INCOMPLETE"
+def test_baseline_unknown_exposure_is_treated_adversely(tmp_path: Path) -> None:
+    # the baseline's true cost is uncertain: its unknown part is NOT counted in the denominator
+    b = Bundle(N, arm_cost=60, base_cost=100).edit(is_type("settle", "best"), actual=80, unknown=20)
+    v = verdict(tmp_path, b)
+    assert v["checks"]["cost"]["conservative_ratio"] == pytest.approx(0.75) and v["verdict"] == "FAIL"
 
 
-def test_bonferroni_widens_the_interval(tmp_path):
-    # paired: the arm loses on some cases and wins on others; more candidate arms -> larger m -> a wider interval
-    base = rows(1600, acc=0.9)
-    arm = [(c, st, (not ok) if i % 9 == 0 else ok, cls, lat, 50, unk) for i, (c, st, ok, cls, lat, cost, unk) in enumerate(base)]
-    one = verdict(tmp_path, {"best": base, "adaptive": arm}, alpha=0.20)
-    many = lv.qualify(journal(tmp_path, {"best": base, "adaptive": arm, "a2": arm, "a3": arm, "a4": arm}),
-                      lv.parse_spec(dict(SPEC, alpha=0.20, candidate_arms=["adaptive", "a2", "a3", "a4"])))["arms"]["adaptive"]
-    lo1 = min(q["lower"] for q in one["checks"]["quality"].values())
-    lo4 = min(q["lower"] for q in many["checks"]["quality"].values())
-    assert lo4 < lo1
+def test_a_duplicate_settlement_is_a_contract_breach(tmp_path: Path) -> None:
+    b = Bundle(N)
+    dup = next(r for r in b.journal if r.get("type") == "settle")
+    b.journal.append(copy.deepcopy(dup))
+    assert verdict(tmp_path, b)["verdict"] == "INCOMPLETE"
 
 
-def test_unpaired_noise_with_equal_accuracy_is_not_a_pass_for_free(tmp_path):
-    # equal marginal accuracy but the arm disagrees with the baseline on many cases: the paired interval is wide and,
-    # at this size, cannot confirm a 3-point margin -> FAIL (the sample-size table in the plan exists for this)
-    base = rows(800, acc=0.9)
-    arm = [(c, st, (not ok) if i % 4 == 0 else ok, cls, lat, 50, unk) for i, (c, st, ok, cls, lat, cost, unk) in enumerate(base)]
-    v = verdict(tmp_path, {"best": base, "adaptive": arm})
-    assert v["verdict"] == "FAIL" and any(f.startswith("quality") for f in v["failed"])
+def test_a_conflicting_duplicate_case_result_is_a_contract_breach(tmp_path: Path) -> None:
+    b = Bundle(N)
+    r = copy.deepcopy(next(x for x in b.journal if x.get("type") == "case_result" and x["arm"] == "adaptive"))
+    r["graded_pass"] = False
+    b.journal.append(r)
+    v = verdict(tmp_path, b)
+    assert v["verdict"] == "INCOMPLETE" and any("duplicate case_result" in p for p in v["problems"])
 
 
-def test_newcombe_matches_a_known_value():
-    d, lo, hi = lv.newcombe_difference(56, 70, 48, 80, 1.959964)   # Newcombe (1998) table II example: 0.2 (0.0524, 0.3339)
-    assert round(d, 4) == 0.2 and round(lo, 4) == 0.0524 and round(hi, 4) == 0.3339
+def test_an_attempt_outside_the_population_is_a_contract_breach(tmp_path: Path) -> None:
+    b = Bundle(N)
+    b.journal.append({"type": "reserve", "attempt": "adaptive:dev-0:1", "arm": "adaptive", "case": "dev-0",
+                      "input_tokens": 1, "output_tokens": 1, "micros": 10})
+    assert verdict(tmp_path, b)["verdict"] == "INCOMPLETE"
 
 
-@pytest.mark.parametrize("bad", [{"extra": 1}, {"alpha": 1.5}, {"candidate_arms": ["best"]}, {"bootstrap_samples": 500}])
-def test_spec_is_strict(bad):
+@pytest.mark.parametrize("fields", [{"actual": -1}, {"actual": 1.5}, {"unknown": None}, {"actual": True},
+                                    {"actual": 900, "unknown": 200}])
+def test_invalid_or_overrunning_settlement_amounts_are_refused(tmp_path: Path, fields: dict[str, Any]) -> None:
+    assert verdict(tmp_path, Bundle(N).edit(is_type("settle", "adaptive", "math-0"), **fields))["verdict"] == "INCOMPLETE"
+
+
+def test_a_retry_counts_in_cost_and_must_match_the_result(tmp_path: Path) -> None:
+    b = Bundle(N)
+    i = next(k for k, r in enumerate(b.journal) if r.get("type") == "case_result" and r["arm"] == "adaptive")
+    b.journal[i:i] = [{"type": "reserve", "attempt": "adaptive:math-0:2", "arm": "adaptive", "case": "math-0",
+                       "input_tokens": 10, "output_tokens": 10, "micros": 1000},
+                      {"type": "settle", "attempt": "adaptive:math-0:2", "actual": 50, "unknown": 0, "class": "ok"}]
+    assert verdict(tmp_path / "a", b)["verdict"] == "INCOMPLETE"          # the result still says attempts 1
+    b.edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-0", attempts=2)
+    v = verdict(tmp_path / "b", b)
+    assert v["verdict"] == "PASS" and v["checks"]["cost"]["arm_all_in_mean_micros"] == pytest.approx(50 + 50 / N, abs=1e-3)
+
+
+# ── closure and identity ─────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("report_over", [{"status": "INCOMPLETE"}, {"stop_reasons": ["spend_limit"]}, {"finished": 1},
+                                         {"budget": {"overruns": 1}}, {"budget": {}}])
+def test_an_incomplete_terminal_receipt_is_incomplete(tmp_path: Path, report_over: dict[str, Any]) -> None:
+    b = Bundle(N)
+    b.report.update(report_over)
+    assert verdict(tmp_path, b)["verdict"] == "INCOMPLETE"
+
+
+def test_a_missing_terminal_receipt_is_incomplete(tmp_path: Path) -> None:
+    run, spec, corpus = Bundle(N).write(tmp_path)
+    (run / "results.json").unlink()
+    assert lv.qualify(run, spec, corpus)["arms"]["adaptive"]["verdict"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize("key", ["candidate_commit", "envelope_sha256", "evaluator_sha256"])
+def test_a_changed_identity_is_incomplete(tmp_path: Path, key: str) -> None:
+    b = Bundle(N)
+    b.journal[0][key] = "x" * 40
+    assert verdict(tmp_path / "j", b)["verdict"] == "INCOMPLETE"
+    b = Bundle(N)
+    b.report["identity"][key] = "x" * 40
+    assert verdict(tmp_path / "r", b)["verdict"] == "INCOMPLETE"
+
+
+def test_a_changed_corpus_is_incomplete(tmp_path: Path) -> None:
+    run, spec, corpus = Bundle(N).write(tmp_path)
+    corpus.write_text(corpus.read_text() + "\n")
+    assert lv.qualify(run, spec, corpus)["arms"]["adaptive"]["verdict"] == "INCOMPLETE"
+
+
+def test_a_corpus_smaller_than_the_declared_population_is_incomplete(tmp_path: Path) -> None:
+    b = Bundle(N)
+    run, _, corpus = b.write(tmp_path)
+    doc = spec_doc(N + 1)
+    doc["identity"]["corpus_sha256"] = hashlib.sha256(corpus.read_bytes()).hexdigest()
+    out = lv.qualify(run, lv.parse_spec(doc), corpus)
+    assert out["arms"]["adaptive"]["verdict"] == "INCOMPLETE" and any("population" in p for p in out["evidence_problems"])
+
+
+@pytest.mark.parametrize("rec", [{"type": "stop", "reason": "spend_limit"}, {"type": "envelope_changed"},
+                                 {"type": "feedback", "arm": "adaptive", "case": "math-0", "rating": 1},
+                                 {"type": "mystery"}])
+def test_stop_envelope_change_held_out_feedback_or_unknown_records_are_incomplete(tmp_path: Path, rec: dict[str, Any]) -> None:
+    b = Bundle(N)
+    b.journal.append(rec)
+    assert verdict(tmp_path, b)["verdict"] == "INCOMPLETE"
+
+
+# ── result consistency ───────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("fields", [{"class": "ok", "graded_pass": None}, {"class": "timeout", "graded_pass": True},
+                                    {"measures_quality": False}, {"stratum": "other"}, {"grader": "json_format"},
+                                    {"latency_ms": float("nan")}, {"latency_ms": -1}, {"latency_ms": "100"}])
+def test_contradictory_or_mismatched_case_results_are_incomplete(tmp_path: Path, fields: dict[str, Any]) -> None:
+    b = Bundle(N).edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-1",
+                       **fields)
+    assert verdict(tmp_path, b)["verdict"] == "INCOMPLETE"
+
+
+def test_service_failures_count_against_quality_latency_and_failure_rate(tmp_path: Path) -> None:
+    b = Bundle(N).edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive"
+                       and int(r["case"].split("-")[1]) % 10 == 0, **{"class": "timeout", "graded_pass": None})
+    v = verdict(tmp_path, b)
+    assert v["verdict"] == "FAIL"
+    assert v["checks"]["latency"]["arm_p95_ms"] == math.inf and not v["checks"]["failures"]["pass"]
+    assert not v["checks"]["quality"]["math"]["pass"]
+
+
+# ── the statistics ──────────────────────────────────────────────────────────────────────────────────────
+
+def test_family_size_must_cover_the_declared_comparisons() -> None:
+    with pytest.raises(lv.VerdictSpecError, match="family_size"):
+        lv.parse_spec(spec_doc(10, ("math", "knowledge"), family_size=1))
+
+
+@pytest.mark.parametrize("over", [{"quality_margin": 0}, {"method": "bootstrap"}, {"extra": 1},
+                                  {"identity": {**IDENT, "stage": "pilot"}}, {"comparator_arms": ["best"]}])
+def test_spec_is_strict(over: dict[str, Any]) -> None:
     with pytest.raises(lv.VerdictSpecError):
-        lv.parse_spec(dict(SPEC, **bad))
+        lv.parse_spec(spec_doc(10, **over))
 
 
-def test_cli_exit_codes(tmp_path):
-    d = journal(tmp_path, {"best": rows(400), "adaptive": rows(400, cost=50)})
-    (tmp_path / "spec.json").write_text(json.dumps(SPEC))
-    assert lv.main([str(d), str(tmp_path / "spec.json"), "--out", str(tmp_path / "q.json")]) == 0
-    assert json.loads((tmp_path / "q.json").read_text())["arms"]["adaptive"]["verdict"] == "PASS"
-    (tmp_path / "spec.json").write_text(json.dumps(dict(SPEC, cost_ratio_max=0.4, cost_ratio_upper_max=0.45)))
-    assert lv.main([str(d), str(tmp_path / "spec.json"), "--out", str(tmp_path / "q2.json")]) == 1
+@pytest.mark.parametrize("n,level", [(50, 0.05), (100, 0.05), (200, 0.05 / 6), (400, 0.05 / 6)])
+def test_the_exact_size_at_the_margin_stays_near_nominal(n: int, level: float) -> None:
+    # independent of the normal approximation: the trinomial enumeration of the rejection region at H0's boundary
+    worst = max(lv.exact_boundary_size(n, p21, 0.03, level) for p21 in (0.03, 0.06, 0.1, 0.2, 0.3))
+    assert worst <= 1.10 * level, worst
+
+
+def test_score_statistic_is_monotone_and_matches_its_closed_form_without_discordance() -> None:
+    n, m = 400, 0.03
+    assert lv.tango_z(0, 0, n, m) == pytest.approx(math.sqrt(n * m / (1 - m)))
+    assert lv.tango_z(10, 5, n, m) > lv.tango_z(9, 5, n, m) > lv.tango_z(9, 6, n, m)
+    # at the boundary the statistic is centred: b - c = -n M gives Z = 0
+    assert lv.tango_z(20, 32, n, m) == pytest.approx(0.0, abs=1e-12)
+
+
+# ── real runner artifacts (the fake gateway of test_live_runner) and damaged copies ────────────────────
+
+@pytest.fixture
+def gateway() -> Iterator[Any]:
+    f = tlr.Fake()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), tlr.handler_for(f))
+    f.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f
+    srv.shutdown()
+    srv.server_close()
+
+
+def _real_bundle(tmp_path: Path, gateway: Any) -> tuple[Path, lv.VerdictSpec, Path]:
+    corpus = [{"id": f"h{i}", "split": "held_out", "stratum": "plain", "messages": [{"role": "user", "content": f"q-h{i}"}],
+               "grader": {"kind": "exact", "value": "yes"}} for i in range(6)]
+    gateway.answers = {f"q-h{i}": "yes" for i in range(6)}
+    arms = [{"name": "best", "model": "model-a", "candidates": ["model-a"]},
+            {"name": "adaptive", "model": "model-a", "candidates": ["model-a"]}]
+    s = tlr.setup(tmp_path, gateway, corpus=corpus,
+                  spec=tlr.spec_doc(stage="held_out", splits=["held_out"], frozen=True, arms=arms))
+    report = tlr.go(s)
+    assert report["status"] == "COMPLETE", report
+    doc = spec_doc(6, ("plain",))
+    doc["identity"] = dict(report["identity"])
+    return Path(s.out), lv.parse_spec(doc), Path(tmp_path / "corpus.jsonl")
+
+
+def test_real_runner_artifacts_satisfy_the_evidence_contract(tmp_path: Path, gateway: Any) -> None:
+    run, spec, corpus = _real_bundle(tmp_path, gateway)
+    out = lv.qualify(run, spec, corpus)
+    assert out["evidence_problems"] == [], out["evidence_problems"]
+    # six identical pairs: the contract holds, but the evidence cannot establish non-inferiority
+    assert out["arms"]["adaptive"]["verdict"] in ("FAIL", "INCOMPLETE")
+    assert any("insufficient_evidence" in f for f in out["arms"]["adaptive"]["failed"]) or \
+        out["arms"]["adaptive"]["incomplete"] == ["baseline settled cost is zero: no ratio"]
+
+
+@pytest.mark.parametrize("damage", ["drop_one_settle", "drop_symmetric", "duplicate_settle", "null_latency",
+                                    "running_status", "other_identity"])
+def test_damaged_copies_of_real_runner_artifacts_are_incomplete(tmp_path: Path, gateway: Any, damage: str) -> None:
+    run, spec, corpus = _real_bundle(tmp_path, gateway)
+    lines = [json.loads(x) for x in (run / "journal.jsonl").read_text().splitlines() if x.strip()]
+    report = json.loads((run / "results.json").read_text())
+    settles = [r for r in lines if r.get("type") == "settle"]
+    if damage == "drop_one_settle":
+        lines.remove(settles[0])
+    elif damage == "drop_symmetric":   # the same case removed from BOTH arms: the old checker accepted this
+        lines = [r for r in lines if (r.get("case") or r.get("attempt", "::").split(":")[1]) != "h0"]
+    elif damage == "duplicate_settle":
+        lines.append(settles[0])
+    elif damage == "null_latency":
+        next(r for r in lines if r.get("type") == "case_result")["latency_ms"] = None
+    elif damage == "running_status":
+        report["status"] = "INCOMPLETE"
+    elif damage == "other_identity":
+        report["identity"]["candidate_tree"] = "0" * 40
+    (run / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
+    (run / "results.json").write_text(json.dumps(report))
+    out = lv.qualify(run, spec, corpus)
+    assert out["arms"]["adaptive"]["verdict"] == "INCOMPLETE" and out["evidence_problems"], damage
+
+
+def test_cli_exit_codes(tmp_path: Path) -> None:
+    run, spec, corpus = Bundle(N).write(tmp_path)
+    doc = spec_doc(N)
+    doc["identity"] = spec.identity
+    (tmp_path / "spec.json").write_text(json.dumps(doc))
+    assert lv.main([str(run), str(tmp_path / "spec.json"), str(corpus), "--out", str(tmp_path / "q.json")]) == 0
     (tmp_path / "bad.json").write_text("{}")
-    assert lv.main([str(d), str(tmp_path / "bad.json"), "--out", str(tmp_path / "q3.json")]) == 2
+    assert lv.main([str(run), str(tmp_path / "bad.json"), str(corpus), "--out", str(tmp_path / "q2.json")]) == 2
+    (run / "results.json").unlink()
+    assert lv.main([str(run), str(tmp_path / "spec.json"), str(corpus), "--out", str(tmp_path / "q3.json")]) == 3

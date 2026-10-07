@@ -1,39 +1,69 @@
-"""Predeclared qualification verdict for a live held-out run (adaptive-evaluation plan, section 4).
+"""Predeclared qualification verdict for a live held-out run (adaptive-evaluation plan, section 4) - contract v2.
 
-The live runner reports; it never qualifies (``"qualification": "none"``). This module is the separate, frozen decision:
-it reads a held-out run's crash-safe journal and a FROZEN verdict spec, compares every candidate arm with the declared
-baseline arm on the SAME cases, and returns PASS / FAIL / INCOMPLETE per arm with every measured value. Nothing here
-calls a provider. The thresholds come only from the spec (written and hashed before the held-out run); this module has
-no defaults that could be tuned after the results are seen.
+The live runner reports; it never qualifies (``"qualification": "none"``). This module is the separate, frozen decision.
+It reads the runner's COMPLETE artifact bundle (``journal.jsonl`` and ``results.json``), the frozen corpus and a frozen
+verdict spec, and returns PASS / FAIL / INCOMPLETE per candidate arm with every measured value. Nothing here calls a
+provider; every threshold comes from the spec, written and hashed before the held-out run.
 
-Rules (each arm vs the baseline, held-out split only):
-  quality   per stratum, PAIRED (every arm answers the same held-out cases): the lower bound of the paired-bootstrap
-            percentile interval for mean(pass_arm - pass_base) at confidence 1 - alpha/m, m = strata x candidate arms
-            (Bonferroni), must be >= -quality_margin. The independent-sample Newcombe interval is reported for information
-            only: it ignores the pairing and would demand several times the cases for the same margin.
-  cost      mean all-in cost per case (settled micros + unknown exposure at its FULL reservation) relative to the baseline:
-            point <= cost_ratio_max and the paired-bootstrap upper quantile <= cost_ratio_upper_max
-  latency   p95(arm) <= latency_p95_ratio_max x p95(base)
-  failures  service-failure rate <= failure_rate_max and <= base rate + failure_excess_max
-  exposure  total unknown exposure of the arm == 0
-The cheap-wins guard is structural: an arm that meets cost but not quality FAILS. Missing results, unequal case sets,
-a stratum without quality-measuring cases, or a malformed journal make the arm INCOMPLETE - never PASS.
-"""
+v2 (7 October 2026, review 36) replaces v1 (`8447b694`, source sha256 537fecc7...), which falsely qualified incomplete
+evidence: a candidate with NO settlements read as free (cost ratio 0); one shared case, or seven missing latencies,
+still passed; and identical outcomes gave a zero-width quality interval. v1's results are superseded development
+evidence; ``evidence/evaluator/v1-false-pass-reproduction.txt`` keeps the reproduction.
+
+EVIDENCE CONTRACT - any breach makes EVERY arm INCOMPLETE, never PASS:
+  identity   ``results.json`` identity and the journal header equal the spec's frozen identity (permit, spec, corpus,
+             evaluator, candidate commit and tree, stage ``held_out``, envelope digest); the corpus file's sha256 equals it.
+  population the frozen corpus's held-out cases are exactly the declared population: per stratum the declared size, every
+             case a reference (quality-measuring) grader. Every declared arm has exactly one case_result per population
+             case and none outside it; split, stratum, grader kind and measures_quality match the corpus; attempts equals
+             the reserves journalled for that (arm, case).
+  closure    ``results.json`` status COMPLETE, no stop reasons, finished == planned == arms x population, no overruns;
+             no ``stop`` or ``envelope_changed`` record; no held-out feedback.
+  accounting every reserve has a unique attempt id ``<arm>:<case>:<n>`` (n = 1, 2, ... per pair), positive integer micros
+             and non-negative integer tokens; every reserve settles EXACTLY ONCE, after it, with integer actual (or null)
+             and unknown >= 0 whose sum stays within the reservation. A reserve without a settle is UNRESOLVED exposure,
+             never zero cost; a duplicate or orphan settle is a contract breach (the runner's ledger journals a settle
+             only once).
+  results    ``class`` is a string; class ``ok`` carries a boolean graded_pass, any other class a null one; latency_ms
+             is a finite number >= 0 on every case_result.
+
+RULES per candidate arm vs the baseline, over the WHOLE population (no survivor selection):
+  quality   per stratum, paired binary outcomes (a case passes only with class ok and graded_pass true; a service
+            failure is a quality failure). Non-inferiority H0: p_arm - p_base <= -M against H1: > -M by Tango's (1998)
+            score test for paired proportions, one-sided at alpha / family_size (Bonferroni over the DECLARED family).
+            Zero discordance gives Z = sqrt(n M / (1 - M)): a handful of identical pairs cannot qualify. The plan must
+            check the test's exact size at the frozen n (``exact_boundary_size``) before the run.
+  cost      all-in micros per case = settled actual + unknown exposure at its full amount, every attempt (retries
+            included). The ratio is CONSERVATIVE: arm all-in over the baseline's settled actual only; point <=
+            cost_ratio_max and the paired-bootstrap 95th percentile <= cost_ratio_upper_max.
+  latency   p95 over every population case; a case whose class is not ``ok`` counts as +infinity (it did not serve).
+  failures  non-ok rate <= failure_rate_max and <= baseline rate + failure_excess_max.
+  exposure  the arm's unknown exposure == 0. The baseline's is reported; the cost rule already treats it adversely.
+The cheap-wins guard is structural: an arm that meets cost but not quality FAILS. A quality FAIL is labelled
+``observed_degradation`` (point estimate below -M) or ``insufficient_evidence`` (the data cannot exclude it)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
 
-SPEC_SCHEMA = "pointsman.live-verdict/v1"
-SPEC_KEYS = {"schema", "baseline_arm", "candidate_arms", "regime", "alpha", "quality_margin", "cost_ratio_max",
-             "cost_ratio_upper_max", "latency_p95_ratio_max", "failure_rate_max", "failure_excess_max",
-             "bootstrap_samples", "bootstrap_seed"}
+from .live_contract import REFERENCE_GRADERS
+
+SPEC_SCHEMA = "pointsman.live-verdict/v2"
+METHOD = "tango-1998-paired-score-noninferiority"
+IDENTITY_KEYS = ("permit_sha256", "spec_sha256", "corpus_sha256", "evaluator_sha256", "candidate_commit",
+                 "candidate_tree", "stage", "envelope_sha256")
+SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "comparator_arms", "regime", "population",
+             "family_size", "alpha", "quality_margin", "cost_ratio_max", "cost_ratio_upper_max", "latency_p95_ratio_max",
+             "failure_rate_max", "failure_excess_max", "bootstrap_samples", "bootstrap_seed"}
+JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed"}
 
 
 class VerdictSpecError(ValueError):
@@ -42,9 +72,13 @@ class VerdictSpecError(ValueError):
 
 @dataclass(frozen=True)
 class VerdictSpec:
+    identity: dict[str, str]
     baseline_arm: str
     candidate_arms: tuple[str, ...]
+    comparator_arms: tuple[str, ...]
     regime: str
+    population: dict[str, int]
+    family_size: int
     alpha: float
     quality_margin: float
     cost_ratio_max: float
@@ -55,46 +89,93 @@ class VerdictSpec:
     bootstrap_samples: int
     bootstrap_seed: int
 
+    @property
+    def arms(self) -> tuple[str, ...]:
+        return (self.baseline_arm, *self.candidate_arms, *self.comparator_arms)
 
-def parse_spec(doc: dict[str, Any]) -> VerdictSpec:
+
+def _finite(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def parse_spec(doc: Any) -> VerdictSpec:
     if not isinstance(doc, dict) or set(doc) != SPEC_KEYS or doc.get("schema") != SPEC_SCHEMA:
         raise VerdictSpecError(f"verdict spec must be exactly {sorted(SPEC_KEYS)} with schema {SPEC_SCHEMA}")
-    arms = doc["candidate_arms"]
-    if not isinstance(arms, list) or not arms or len(set(arms)) != len(arms) or doc["baseline_arm"] in arms:
-        raise VerdictSpecError("candidate_arms must be a non-empty list of distinct arms not including the baseline")
-    for k in ("alpha", "quality_margin", "failure_rate_max", "failure_excess_max"):
-        if not (isinstance(doc[k], (int, float)) and 0 <= doc[k] < 1):
+    if doc["method"] != METHOD:
+        raise VerdictSpecError(f"method must be {METHOD}")
+    ident = doc["identity"]
+    if not isinstance(ident, dict) or set(ident) != set(IDENTITY_KEYS) or not all(isinstance(ident[k], str) and ident[k]
+                                                                                   for k in IDENTITY_KEYS):
+        raise VerdictSpecError(f"identity must name exactly {list(IDENTITY_KEYS)}")
+    if ident["stage"] != "held_out":
+        raise VerdictSpecError("a qualification verdict reads a held_out stage only")
+    cand, comp = doc["candidate_arms"], doc["comparator_arms"]
+    if not (isinstance(cand, list) and cand and isinstance(comp, list) and isinstance(doc["baseline_arm"], str)):
+        raise VerdictSpecError("baseline_arm, candidate_arms (non-empty) and comparator_arms are required")
+    every = [doc["baseline_arm"], *cand, *comp]
+    if len(set(every)) != len(every) or not all(isinstance(a, str) and a for a in every):
+        raise VerdictSpecError("arm names must be distinct non-empty strings")
+    pop = doc["population"]
+    if not (isinstance(pop, dict) and pop and all(isinstance(k, str) and _int(v) and v > 0 for k, v in pop.items())):
+        raise VerdictSpecError("population must declare a positive case count per stratum")
+    if not (_int(doc["family_size"]) and doc["family_size"] >= len(pop) * len(cand)):
+        raise VerdictSpecError("family_size must be an integer >= strata x candidate arms (the declared comparisons)")
+    for k in ("alpha", "failure_rate_max", "failure_excess_max"):
+        if not (_finite(doc[k]) and 0 <= doc[k] < 1):
             raise VerdictSpecError(f"{k} must be in [0, 1)")
+    if not (_finite(doc["alpha"]) and doc["alpha"] > 0):
+        raise VerdictSpecError("alpha must be > 0")
+    if not (_finite(doc["quality_margin"]) and 0 < doc["quality_margin"] < 1):
+        raise VerdictSpecError("quality_margin must be in (0, 1): a zero margin has no score-test variance at the boundary")
     for k in ("cost_ratio_max", "cost_ratio_upper_max", "latency_p95_ratio_max"):
-        if not (isinstance(doc[k], (int, float)) and doc[k] > 0):
+        if not (_finite(doc[k]) and doc[k] > 0):
             raise VerdictSpecError(f"{k} must be > 0")
-    if not (isinstance(doc["bootstrap_samples"], int) and 2000 <= doc["bootstrap_samples"] <= 100_000):
-        raise VerdictSpecError("bootstrap_samples must be an integer in [2000, 100000] (enough draws for a Bonferroni tail)")
-    return VerdictSpec(doc["baseline_arm"], tuple(arms), str(doc["regime"]), float(doc["alpha"]), float(doc["quality_margin"]),
-                       float(doc["cost_ratio_max"]), float(doc["cost_ratio_upper_max"]), float(doc["latency_p95_ratio_max"]),
+    if not (_int(doc["bootstrap_samples"]) and 2000 <= doc["bootstrap_samples"] <= 100_000):
+        raise VerdictSpecError("bootstrap_samples must be an integer in [2000, 100000]")
+    if not _int(doc["bootstrap_seed"]):
+        raise VerdictSpecError("bootstrap_seed must be an integer")
+    return VerdictSpec(dict(ident), doc["baseline_arm"], tuple(cand), tuple(comp), str(doc["regime"]), dict(pop),
+                       doc["family_size"], float(doc["alpha"]), float(doc["quality_margin"]), float(doc["cost_ratio_max"]),
+                       float(doc["cost_ratio_upper_max"]), float(doc["latency_p95_ratio_max"]),
                        float(doc["failure_rate_max"]), float(doc["failure_excess_max"]), doc["bootstrap_samples"],
-                       int(doc["bootstrap_seed"]))
+                       doc["bootstrap_seed"])
 
 
-def wilson(k: int, n: int, z: float) -> tuple[float, float]:
-    if n == 0:
-        return 0.0, 1.0
-    p = k / n
-    den = 1 + z * z / n
-    centre = (p + z * z / (2 * n)) / den
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
-    return max(0.0, centre - half), min(1.0, centre + half)
+# ── the statistics ──────────────────────────────────────────────────────────────────────────────────────
+
+def tango_z(b: int, c: int, n: int, margin: float) -> float:
+    """Tango's score statistic for H0: p12 - p21 = -margin (b counts p12 = arm pass & base fail, c counts p21)."""
+    d0 = -margin
+    a = 2 * n
+    bb = -b - c + (2 * n - b + c) * d0
+    cc = -c * d0 * (1 - d0)
+    p21 = (-bb + math.sqrt(max(bb * bb - 4 * a * cc, 0.0))) / (2 * a)
+    var = n * (2 * p21 + d0 * (1 - d0))
+    return (b - c - n * d0) / math.sqrt(var)
 
 
-def newcombe_difference(k1: int, n1: int, k2: int, n2: int, z: float) -> tuple[float, float, float]:
-    """Newcombe's hybrid score interval (method 10) for p1 - p2. Returns (point, lower, upper)."""
-    p1, p2 = k1 / n1, k2 / n2
-    l1, u1 = wilson(k1, n1, z)
-    l2, u2 = wilson(k2, n2, z)
-    d = p1 - p2
-    lower = d - math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2)
-    upper = d + math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2)
-    return d, lower, upper
+def exact_boundary_size(n: int, p21: float, margin: float, level: float) -> float:
+    """The test's exact rejection probability at the H0 boundary p12 = p21 - margin (trinomial enumeration)."""
+    p12 = p21 - margin
+    if p12 < 0 or p12 + p21 > 1:
+        raise ValueError("p21 must be >= margin and p12 + p21 <= 1")
+    zc = NormalDist().inv_cdf(1 - level)
+    total = 0.0
+    lg = math.lgamma
+    for b in range(n + 1):
+        for c in range(n + 1 - b):
+            k = n - b - c
+            if (b and p12 == 0) or (k and p12 + p21 == 1):
+                continue
+            lp = lg(n + 1) - lg(b + 1) - lg(c + 1) - lg(k + 1) + (b * math.log(p12) if b else 0.0) \
+                + (c * math.log(p21) if c else 0.0) + (k * math.log(1 - p12 - p21) if k else 0.0)
+            if tango_z(b, c, n, margin) >= zc:
+                total += math.exp(lp)
+    return total
 
 
 def p95(values: list[float]) -> float:
@@ -102,15 +183,61 @@ def p95(values: list[float]) -> float:
     return s[max(0, math.ceil(0.95 * len(s)) - 1)]
 
 
-def load(run_dir: str | Path) -> dict[str, Any]:
-    """Per arm: {case: result} for held-out cases, and per (arm, case) all-in micros (settled + unknown)."""
-    results: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    cost: dict[tuple[str, str], int] = defaultdict(int)
-    unknown: dict[str, int] = defaultdict(int)
-    attempt_owner: dict[str, tuple[str, str]] = {}
+# ── the evidence ────────────────────────────────────────────────────────────────────────────────────────
+
+def _population(corpus_path: Path, spec: VerdictSpec, problems: list[str]) -> dict[str, dict[str, Any]]:
+    raw = corpus_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != spec.identity["corpus_sha256"]:
+        problems.append("corpus sha256 differs from the frozen identity")
+    pop: dict[str, dict[str, Any]] = {}
+    for line in raw.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        c = json.loads(line)
+        if c.get("split") != "held_out":
+            continue
+        kind = (c.get("grader") or {}).get("kind")
+        pop[c["id"]] = {"stratum": c.get("stratum"), "grader": kind, "measures_quality": kind in REFERENCE_GRADERS}
+    counts = Counter(v["stratum"] for v in pop.values())
+    if dict(counts) != spec.population:
+        problems.append(f"held-out population {dict(counts)} differs from the declared {spec.population}")
+    if any(not v["measures_quality"] for v in pop.values()):
+        problems.append("a population case has no reference grader: it cannot measure quality")
+    return pop
+
+
+def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dict[str, Any]:
+    run = Path(run_dir)
     problems: list[str] = []
-    path = Path(run_dir) / "journal.jsonl"
-    for i, line in enumerate(path.read_text().splitlines()):
+    pop = _population(Path(corpus_path), spec, problems)
+    arms = set(spec.arms)
+    # closure
+    try:
+        report = json.loads((run / "results.json").read_text())
+    except (OSError, ValueError):
+        report = None
+        problems.append("results.json missing or unreadable: the run has no terminal receipt")
+    if isinstance(report, dict):
+        if report.get("identity") != spec.identity:
+            problems.append("results.json identity differs from the frozen identity")
+        if report.get("status") != "COMPLETE" or report.get("stop_reasons"):
+            problems.append(f"run not COMPLETE: status {report.get('status')}, stops {report.get('stop_reasons')}")
+        planned = len(arms) * len(pop)
+        if report.get("planned") != planned or report.get("finished") != planned:
+            problems.append(f"planned/finished {report.get('planned')}/{report.get('finished')} != {planned}")
+        if (report.get("budget") or {}).get("overruns") != 0:
+            problems.append("results.json reports reservation overruns (or none recorded)")
+    # journal
+    reserves: dict[str, dict[str, Any]] = {}
+    settles: dict[str, dict[str, Any]] = {}
+    per_pair: dict[tuple[str, str], list[str]] = defaultdict(list)
+    results: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    try:
+        lines = (run / "journal.jsonl").read_text().splitlines()
+    except OSError:
+        lines = []
+        problems.append("journal.jsonl missing")
+    for i, line in enumerate(lines):
         if not line.strip():
             continue
         try:
@@ -118,128 +245,177 @@ def load(run_dir: str | Path) -> dict[str, Any]:
         except ValueError:
             problems.append(f"journal line {i + 1} unreadable")
             continue
-        t = rec.get("type")
-        if t == "reserve":
-            attempt_owner[rec["attempt"]] = (rec["arm"], rec["case"])
+        t = rec.get("type") if isinstance(rec, dict) else None
+        if i == 0:
+            if t != "header" or {k: rec.get(k) for k in IDENTITY_KEYS} != spec.identity:
+                problems.append("journal header missing or its identity differs from the frozen identity")
+            continue
+        if t not in JOURNAL_TYPES or t == "header":
+            problems.append(f"journal line {i + 1}: unexpected record type {t!r}")
+        elif t == "reserve":
+            att, arm, case = rec.get("attempt"), rec.get("arm"), rec.get("case")
+            m = re.fullmatch(r"(.+):(.+):([1-9][0-9]*)", att) if isinstance(att, str) else None
+            if att in reserves:
+                problems.append(f"attempt {att} reserved twice")
+            elif not m or (m.group(1), m.group(2)) != (arm, case):
+                problems.append(f"attempt id {att!r} does not name its arm and case")
+            elif arm not in arms or case not in pop:
+                problems.append(f"attempt {att} is outside the frozen population")
+            elif int(m.group(3)) != len(per_pair[(arm, case)]) + 1:
+                problems.append(f"attempt {att} is out of sequence")
+            elif not (_int(rec.get("micros")) and rec["micros"] > 0 and _int(rec.get("input_tokens"))
+                      and rec["input_tokens"] >= 0 and _int(rec.get("output_tokens")) and rec["output_tokens"] >= 0):
+                problems.append(f"attempt {att}: reservation amounts are not valid integers")
+            else:
+                reserves[att] = rec
+                per_pair[(arm, case)].append(att)
         elif t == "settle":
-            owner = attempt_owner.get(rec["attempt"])
-            if owner is None:
-                problems.append(f"settle without reserve: {rec.get('attempt')}")
-                continue
-            cost[owner] += int(rec.get("actual") or 0) + int(rec.get("unknown") or 0)
-            unknown[owner[0]] += int(rec.get("unknown") or 0)
-        elif t == "case_result" and rec.get("split") == "held_out":
-            results[rec["arm"]][rec["case"]] = rec
-    return {"results": results, "cost": cost, "unknown": unknown, "problems": problems}
+            att = rec.get("attempt")
+            actual, unk = rec.get("actual"), rec.get("unknown")
+            if att not in reserves:
+                problems.append(f"settle without a prior reserve: {att!r}")
+            elif att in settles:
+                problems.append(f"attempt {att} settled twice")
+            elif not ((actual is None or (_int(actual) and actual >= 0)) and _int(unk) and unk >= 0):
+                problems.append(f"attempt {att}: settlement amounts are not valid non-negative integers")
+            elif (actual or 0) + unk > reserves[att]["micros"]:
+                problems.append(f"attempt {att}: settlement exceeds its reservation (overrun)")
+            else:
+                settles[att] = rec
+        elif t == "case_result":
+            arm, case = rec.get("arm"), rec.get("case")
+            if arm not in arms or case not in pop:
+                problems.append(f"case_result outside the frozen population: {arm}/{case}")
+            elif case in results[arm]:
+                problems.append(f"duplicate case_result for {arm}/{case}")
+            else:
+                results[arm][case] = rec
+        elif t in ("stop", "envelope_changed"):
+            problems.append(f"journal records {t}: {rec.get('reason', '')}")
+        elif t == "feedback" and rec.get("rating") is not None:
+            problems.append(f"held-out feedback was sent for {rec.get('arm')}/{rec.get('case')}")
+    unresolved = [a for a in reserves if a not in settles]
+    if unresolved:
+        problems.append(f"{len(unresolved)} reservation(s) never settled: unresolved exposure, not zero cost")
+    for arm in spec.arms:
+        got = results.get(arm, {})
+        if set(got) != set(pop):
+            problems.append(f"arm {arm}: {len(set(pop) - set(got))} population case(s) missing a result")
+        for case, r in got.items():
+            exp = pop[case]
+            if (r.get("split"), r.get("stratum"), r.get("grader"), r.get("measures_quality")) != \
+                    ("held_out", exp["stratum"], exp["grader"], exp["measures_quality"]):
+                problems.append(f"{arm}/{case}: result metadata differs from the frozen corpus")
+            if r.get("attempts") != len(per_pair[(arm, case)]):
+                problems.append(f"{arm}/{case}: attempts {r.get('attempts')} != {len(per_pair[(arm, case)])} reserves")
+            cls = r.get("class")
+            if not isinstance(cls, str) or (cls == "ok" and not isinstance(r.get("graded_pass"), bool)) \
+                    or (cls != "ok" and r.get("graded_pass") is not None):
+                problems.append(f"{arm}/{case}: class and graded_pass contradict each other")
+            if not (_finite(r.get("latency_ms")) and r["latency_ms"] >= 0):
+                problems.append(f"{arm}/{case}: latency_ms missing or not a finite non-negative number")
+    cost: dict[tuple[str, str], int] = defaultdict(int)
+    actual_only: dict[tuple[str, str], int] = defaultdict(int)
+    unknown: dict[str, int] = defaultdict(int)
+    for att, s in settles.items():
+        key = (reserves[att]["arm"], reserves[att]["case"])
+        cost[key] += (s["actual"] or 0) + s["unknown"]
+        actual_only[key] += s["actual"] or 0
+        unknown[key[0]] += s["unknown"]
+    return {"population": pop, "results": results, "cost": cost, "actual": actual_only, "unknown": unknown,
+            "problems": problems}
 
 
-def qualify(run_dir: str | Path, spec: VerdictSpec) -> dict[str, Any]:
-    data = load(run_dir)
-    res, cost = data["results"], data["cost"]
-    out: dict[str, Any] = {"schema": "pointsman.live-qualification/v1", "regime": spec.regime, "baseline_arm": spec.baseline_arm,
-           "journal_problems": data["problems"], "arms": {}}
-    base = res.get(spec.baseline_arm, {})
-    strata = sorted({r.get("stratum") for r in base.values()})
-    m = max(1, len(strata) * len(spec.candidate_arms))
-    z = NormalDist().inv_cdf(1 - spec.alpha / (2 * m))
-    out["bonferroni"] = {"m": m, "alpha": spec.alpha, "z": round(z, 6)}
+def _passes(r: dict[str, Any]) -> int:
+    return 1 if r.get("class") == "ok" and r.get("graded_pass") is True else 0
 
-    def cost_mean(arm: str, cases: list[str]) -> float:
-        return float(sum(cost.get((arm, c), 0) for c in cases)) / len(cases)
 
+def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dict[str, Any]:
+    data = load(run_dir, spec, corpus_path)
+    pop, res, cost, actual = data["population"], data["results"], data["cost"], data["actual"]
+    level = spec.alpha / spec.family_size
+    zc = NormalDist().inv_cdf(1 - level)
+    out: dict[str, Any] = {"schema": "pointsman.live-qualification/v2", "method": METHOD, "regime": spec.regime,
+                           "baseline_arm": spec.baseline_arm, "evidence_problems": data["problems"],
+                           "family": {"size": spec.family_size, "alpha": spec.alpha, "one_sided_level": level,
+                                      "z_critical": round(zc, 6)},
+                           "baseline_unknown_exposure_micros": data["unknown"].get(spec.baseline_arm, 0), "arms": {}}
+    if data["problems"]:
+        for arm in spec.candidate_arms:
+            out["arms"][arm] = {"verdict": "INCOMPLETE", "incomplete": ["evidence contract breached"], "failed": [],
+                                "checks": {}}
+        return out
+    base = res[spec.baseline_arm]
+    cases = sorted(pop)
     for arm in spec.candidate_arms:
-        a = res.get(arm, {})
-        incomplete: list[str] = []
+        a = res[arm]
         fails: list[str] = []
         checks: dict[str, Any] = {}
-        if data["problems"]:
-            incomplete.append("journal problems")
-        if not base or not a:
-            incomplete.append("baseline or arm has no held-out results")
-        elif set(a) != set(base):
-            incomplete.append(f"case sets differ ({len(set(a) ^ set(base))} cases)")
-        if incomplete:
-            out["arms"][arm] = {"verdict": "INCOMPLETE", "incomplete": incomplete, "failed": [], "checks": checks}
-            continue
-        cases = sorted(base)
-        # quality, per stratum
         q: dict[str, Any] = {}
-        for st in strata:
-            sc = [c for c in cases if base[c].get("stratum") == st]
-            measured = [c for c in sc if base[c].get("measures_quality") and a[c].get("measures_quality")]
-            if not measured:
-                incomplete.append(f"stratum {st} has no quality-measuring case")
-                continue
-            kb = sum(1 for c in measured if base[c].get("graded_pass") is True and base[c].get("class") == "ok")
-            ka = sum(1 for c in measured if a[c].get("graded_pass") is True and a[c].get("class") == "ok")
-            pairs = [(1 if (a[c].get("graded_pass") is True and a[c].get("class") == "ok") else 0)
-                     - (1 if (base[c].get("graded_pass") is True and base[c].get("class") == "ok") else 0) for c in measured]
-            d = sum(pairs) / len(pairs)
-            prng = random.Random(f"{spec.bootstrap_seed}:{arm}:{st}")
-            bd = sorted(sum(pairs[prng.randrange(len(pairs))] for _ in pairs) / len(pairs) for _ in range(spec.bootstrap_samples))
-            tail = spec.alpha / (2 * m)
-            lo = bd[max(0, math.floor(tail * len(bd)))]
-            hi = bd[min(len(bd) - 1, math.ceil((1 - tail) * len(bd)) - 1)]
-            nd, nlo, nhi = newcombe_difference(ka, len(measured), kb, len(measured), z)
-            ok = lo >= -spec.quality_margin
-            q[st] = {"n": len(measured), "arm": ka / len(measured), "baseline": kb / len(measured), "diff": round(d, 6),
-                     "lower": round(lo, 6), "upper": round(hi, 6), "discordant": sum(1 for x in pairs if x != 0),
-                     "newcombe_unpaired_info": [round(nlo, 6), round(nhi, 6)], "pass": ok}
+        for st in sorted(spec.population):
+            sc = [c for c in cases if pop[c]["stratum"] == st]
+            b = sum(1 for c in sc if _passes(a[c]) and not _passes(base[c]))
+            cnt = sum(1 for c in sc if not _passes(a[c]) and _passes(base[c]))
+            n = len(sc)
+            z = tango_z(b, cnt, n, spec.quality_margin)
+            d = (b - cnt) / n
+            ok = z >= zc
+            q[st] = {"n": n, "arm_rate": round(sum(_passes(a[c]) for c in sc) / n, 6),
+                     "baseline_rate": round(sum(_passes(base[c]) for c in sc) / n, 6), "diff": round(d, 6),
+                     "arm_only_pass": b, "baseline_only_pass": cnt, "tango_z": round(z, 6), "pass": ok}
             if not ok:
-                fails.append(f"quality {st}: lower {lo:.4f} < -{spec.quality_margin}")
+                label = "observed_degradation" if d < -spec.quality_margin else "insufficient_evidence"
+                fails.append(f"quality {st}: Tango Z {z:.3f} < {zc:.3f} ({label})")
         checks["quality"] = q
-        # cost (all-in, unknown exposure at full reservation), paired bootstrap over cases
-        cb, ca = cost_mean(spec.baseline_arm, cases), cost_mean(arm, cases)
+        cb = sum(actual[(spec.baseline_arm, c)] for c in cases) / len(cases)
+        ca = sum(cost[(arm, c)] for c in cases) / len(cases)
         if cb <= 0:
-            incomplete.append("baseline cost is zero: no ratio")
-        else:
-            ratio = ca / cb
-            rng = random.Random(spec.bootstrap_seed)
-            boots = []
-            for _ in range(spec.bootstrap_samples):
-                s = [cases[rng.randrange(len(cases))] for _ in cases]
-                sb = sum(cost.get((spec.baseline_arm, c), 0) for c in s)
-                boots.append((sum(cost.get((arm, c), 0) for c in s) / sb) if sb > 0 else float("inf"))
-            boots.sort()
-            upper = boots[min(len(boots) - 1, math.ceil(0.95 * len(boots)) - 1)]
-            ok = ratio <= spec.cost_ratio_max and upper <= spec.cost_ratio_upper_max
-            checks["cost"] = {"arm_mean_micros": round(ca, 3), "baseline_mean_micros": round(cb, 3), "ratio": round(ratio, 6),
-                              "bootstrap_upper": round(upper, 6), "pass": ok}
-            if not ok:
-                fails.append(f"cost ratio {ratio:.3f} (upper {upper:.3f})")
-        # latency
-        la = [float(a[c]["latency_ms"]) for c in cases if a[c].get("latency_ms") is not None]
-        lb = [float(base[c]["latency_ms"]) for c in cases if base[c].get("latency_ms") is not None]
-        if not la or not lb:
-            incomplete.append("latency missing")
-        else:
-            r = p95(la) / p95(lb) if p95(lb) > 0 else float("inf")
-            ok = r <= spec.latency_p95_ratio_max
-            checks["latency"] = {"arm_p95_ms": p95(la), "baseline_p95_ms": p95(lb), "ratio": round(r, 6), "pass": ok}
-            if not ok:
-                fails.append(f"latency p95 ratio {r:.3f}")
-        # service failures (any class other than ok)
-        fa = sum(1 for c in cases if a[c].get("class") != "ok") / len(cases)
-        fb = sum(1 for c in cases if base[c].get("class") != "ok") / len(cases)
+            out["arms"][arm] = {"verdict": "INCOMPLETE", "incomplete": ["baseline settled cost is zero: no ratio"],
+                                "failed": fails, "checks": checks}
+            continue
+        ratio = ca / cb
+        rng = random.Random(spec.bootstrap_seed)
+        boots = []
+        for _ in range(spec.bootstrap_samples):
+            s = [cases[rng.randrange(len(cases))] for _ in cases]
+            sb = sum(actual[(spec.baseline_arm, c)] for c in s)
+            boots.append(sum(cost[(arm, c)] for c in s) / sb if sb > 0 else math.inf)
+        boots.sort()
+        upper = boots[min(len(boots) - 1, math.ceil(0.95 * len(boots)) - 1)]
+        ok = ratio <= spec.cost_ratio_max and upper <= spec.cost_ratio_upper_max
+        checks["cost"] = {"arm_all_in_mean_micros": round(ca, 3), "baseline_settled_mean_micros": round(cb, 3),
+                          "conservative_ratio": round(ratio, 6), "bootstrap_upper": round(upper, 6), "pass": ok}
+        if not ok:
+            fails.append(f"cost ratio {ratio:.3f} (upper {upper:.3f})")
+        la = [float(a[c]["latency_ms"]) if a[c]["class"] == "ok" else math.inf for c in cases]
+        lb = [float(base[c]["latency_ms"]) if base[c]["class"] == "ok" else math.inf for c in cases]
+        pa, pb = p95(la), p95(lb)
+        r = pa / pb if 0 < pb < math.inf else math.inf
+        ok = r <= spec.latency_p95_ratio_max
+        checks["latency"] = {"arm_p95_ms": pa, "baseline_p95_ms": pb, "ratio": r if math.isfinite(r) else "inf",
+                             "pass": ok}
+        if not ok:
+            fails.append(f"latency p95 ratio {r}")
+        fa = sum(1 for c in cases if a[c]["class"] != "ok") / len(cases)
+        fb = sum(1 for c in cases if base[c]["class"] != "ok") / len(cases)
         ok = fa <= spec.failure_rate_max and fa <= fb + spec.failure_excess_max
         checks["failures"] = {"arm_rate": round(fa, 6), "baseline_rate": round(fb, 6), "pass": ok}
         if not ok:
             fails.append(f"failure rate {fa:.4f} (baseline {fb:.4f})")
-        # exposure
         ue = data["unknown"].get(arm, 0)
         checks["unknown_exposure_micros"] = ue
         if ue != 0:
             fails.append(f"unknown exposure {ue} micros")
-        verdict = "FAIL" if fails else ("INCOMPLETE" if incomplete else "PASS")
-        out["arms"][arm] = {"verdict": verdict, "failed": fails, "incomplete": incomplete, "checks": checks}
+        out["arms"][arm] = {"verdict": "FAIL" if fails else "PASS", "failed": fails, "incomplete": [], "checks": checks}
     return out
 
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="qualify a live held-out run against a frozen verdict spec")
+    ap = argparse.ArgumentParser(description="qualify a live held-out run against a frozen verdict spec (contract v2)")
     ap.add_argument("run_dir")
     ap.add_argument("verdict_spec")
+    ap.add_argument("corpus")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
@@ -247,11 +423,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as e:
         print(f"REFUSED: {e}")
         return 2
-    report = qualify(a.run_dir, spec)
+    report = qualify(a.run_dir, spec, a.corpus)
     Path(a.out).write_text(json.dumps(report, indent=1, sort_keys=True))
     verdicts = {k: v["verdict"] for k, v in report["arms"].items()}
     print(json.dumps(verdicts))
-    return 0 if verdicts and all(v == "PASS" for v in verdicts.values()) else (3 if any(v == "INCOMPLETE" for v in verdicts.values()) else 1)
+    if verdicts and all(v == "PASS" for v in verdicts.values()):
+        return 0
+    return 3 if any(v == "INCOMPLETE" for v in verdicts.values()) else 1
 
 
 if __name__ == "__main__":
