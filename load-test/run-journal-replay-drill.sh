@@ -64,12 +64,20 @@ if [ "${DRILL_V1:-false}" = true ]; then
   V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml")
   COUNTER_SERVICE=redis-counter
 fi
+# DRILL_SUBNET (7 Oct 2026, as run-dependency-outage.sh's OUTAGE_SUBNET): an explicit subnet for the project network on a
+# host whose predefined Docker address pools are exhausted by retained projects. Unset = the original behaviour.
+SUBNET_OVERLAY=()
+if [ -n "${DRILL_SUBNET:-}" ]; then
+  SUBNET_FILE="$(mktemp /tmp/journal-drill-subnet.XXXXXX.yml)"
+  printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$DRILL_SUBNET" >"$SUBNET_FILE"
+  SUBNET_OVERLAY=(-f "$SUBNET_FILE")
+fi
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
   JOURNAL_WIREMOCK_PORT="$WIREMOCK_PORT" JOURNAL_WIREMOCK_DIR="$HERE/wiremock" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test POSTGRES_PASSWORD=postgres \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-  docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" "${V1_OVERLAY[@]}" "$@"
+  docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" "${V1_OVERLAY[@]}" "${SUBNET_OVERLAY[@]}" "$@"
 }
 # shellcheck disable=SC1091
 . "$HERE/evidence-capture.sh"

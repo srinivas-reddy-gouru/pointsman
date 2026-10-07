@@ -71,6 +71,13 @@ if [ -d "$EVIDENCE_DIR" ] && [ -n "$(ls -A "$EVIDENCE_DIR")" ]; then
 fi
 mkdir -p "$EVIDENCE_DIR"
 chmod 700 "$EVIDENCE_DIR"
+# RESTORE_SUBNET (7 Oct 2026, as run-dependency-outage.sh's OUTAGE_SUBNET): an explicit project subnet when the host's
+# predefined Docker address pools are exhausted. Unset = the original behaviour.
+SUBNET_OVERLAY=()
+if [ -n "${RESTORE_SUBNET:-}" ]; then
+  printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$RESTORE_SUBNET" >"$EVIDENCE_DIR/subnet.compose.yml"
+  SUBNET_OVERLAY=(-f "$EVIDENCE_DIR/subnet.compose.yml")
+fi
 : >"$EVIDENCE_DIR/verdicts.tsv"
 failures=0
 completed=0
@@ -81,7 +88,7 @@ compose() {
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
-    -f "$ROOT/load-test/backup-restore.compose.yml" "${V1_OVERLAY[@]}" "$@"
+    -f "$ROOT/load-test/backup-restore.compose.yml" "${V1_OVERLAY[@]}" "${SUBNET_OVERLAY[@]}" "$@"
 }
 
 cleanup() {
