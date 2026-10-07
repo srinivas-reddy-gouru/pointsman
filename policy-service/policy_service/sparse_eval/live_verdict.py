@@ -76,7 +76,7 @@ SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "
              "quality_policy_version", "calibration"}
 DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed",
-                 "quality_policy"}
+                 "quality_policy", "learner_state"}
 
 
 class VerdictSpecError(ValueError):

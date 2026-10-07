@@ -597,6 +597,7 @@ class LiveRun:
         self.journal = Journal(self.out / JOURNAL, self.identity, started_at=clock())
         if any(a.quality_mode for a in self.spec.arms):
             self._record_quality_policy()
+        self._record_learner_state("before")
         # The wall-clock limit runs from the FIRST start recorded in the journal: a resume never restarts it.
         started = float(self.journal.records[0].get("started_at", clock()))
         self.ledger = Ledger(self.permit, started + self.permit.max_wall_minutes * 60.0, clock)
@@ -640,6 +641,18 @@ class LiveRun:
         (self.out / QUALITY_POLICY).write_bytes(raw)
         if not prior:
             self.journal.append({"type": "quality_policy", "version": version, "sha256": sha})
+
+    def _record_learner_state(self, phase: str) -> None:
+        """E-3 (review 36): the legacy bandit routing belief for the evaluation org, read through the operator GET before and
+        after the run. Sampling keys are ``org:taskType``, so this org's workloads are exactly what the run could have
+        trained; the record shows whether completion rewards moved them. Recorded, never gated: a disabled or unfetched
+        learner is a state to disclose, not a refusal."""
+        st, doc = self._operator_get(f"/admin/bandit/state?org={self.permit.evaluation_org_id}")
+        rec: dict[str, Any] = {"type": "learner_state", "phase": phase, "status": st}
+        if st == 200 and isinstance(doc, dict):
+            rec.update({k: doc.get(k) for k in ("enabled", "fetched", "version", "lintsCount")})
+            rec["workloads"] = doc.get("workloads") if isinstance(doc.get("workloads"), list) else None
+        self.journal.append(rec)
 
     def _recheck_envelope(self) -> None:
         """The envelope must not change during the experiment: any difference invalidates further execution."""
@@ -814,6 +827,7 @@ class LiveRun:
             raise
         pool.shutdown(wait=True)
         self._recheck_envelope()           # the envelope held for the WHOLE experiment, or the run is INCOMPLETE
+        self._record_learner_state("after")
         self._sync_stops()
         report = self.report()
         tmp = self.out / (RESULTS + ".tmp")

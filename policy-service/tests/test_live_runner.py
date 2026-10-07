@@ -57,6 +57,7 @@ class Fake:
     truncated: set[str] = field(default_factory=set)
     pending: dict[str, int] = field(default_factory=dict)     # request id -> reads that still show an unfinished row
     admin_gets: int = 0
+    bandit_reads: int = 0
 
     def next_behaviour(self) -> str:
         with self.lock:
@@ -94,6 +95,13 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             elif u.path == "/admin/quality/status":
                 doc = {"enabled": e.get("quality", True), "cascade": {"enabled": e["cascade"]},
                        "policy_version": e.get("policy_version", 1), "policy_expired": e.get("policy_expired", False)}
+            elif u.path == "/admin/bandit/state":
+                assert parse_qs(u.query)["org"] == [ORG]
+                with fake.lock:
+                    fake.bandit_reads += 1
+                    version = fake.bandit_reads
+                doc = {"enabled": True, "fetched": True, "version": version, "lintsCount": 0,
+                       "workloads": [{"samplingKey": f"{ORG}:chat", "arms": []}]}
             elif u.path.startswith("/admin/quality/policy/versions/"):
                 doc = {"version": int(u.path.rsplit("/", 1)[1]), "document": e.get("policy_doc", {
                     "profiles": [{"id": "p1", "group": "quality-group", "baseline": "model-b", "baseline_fallbacks": [],
@@ -950,3 +958,14 @@ def test_an_unreadable_promoted_policy_refuses_before_any_request(tmp_path: Path
     with pytest.raises(LiveRefused, match="promoted quality policy"):
         go(s)
     assert fake.requests == []
+
+
+
+def test_the_learner_state_of_the_evaluation_org_is_recorded_before_and_after(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": "yes"}
+    s = setup(tmp_path, fake)
+    assert go(s)["status"] == "COMPLETE"
+    recs = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
+    states = [r for r in recs if r.get("type") == "learner_state"]
+    assert [r["phase"] for r in states] == ["before", "after"]
+    assert [r["version"] for r in states] == [1, 2] and states[0]["workloads"][0]["samplingKey"] == f"{ORG}:chat"
