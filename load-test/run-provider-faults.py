@@ -49,8 +49,19 @@ def check(name, ok, detail):
     log(('PASS ' if ok else 'FAIL ') + name + ': ' + str(detail))
 
 
+
+def subnet_overlay():
+    """FAULTS_SUBNET (7 Oct 2026, as run-dependency-outage.sh's OUTAGE_SUBNET): an explicit subnet for the project network on a
+    host whose predefined Docker address pools are exhausted by retained projects. Unset = the original behaviour."""
+    subnet = os.environ.get('FAULTS_SUBNET')
+    if not subnet:
+        return []
+    path = EVIDENCE / 'subnet.compose.yml'
+    path.write_text('networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' % subnet)
+    return ['-f', str(path)]
+
 def compose(*args):
-    return subprocess.run(['docker', 'compose', '-p', PROJECT, '-f', 'docker-compose.yml', '-f', 'soak-stores.compose.yml', *args],
+    return subprocess.run(['docker', 'compose', '-p', PROJECT, '-f', 'docker-compose.yml', '-f', 'soak-stores.compose.yml', *subnet_overlay(), *args],
                           cwd=HERE, text=True, capture_output=True)
 
 

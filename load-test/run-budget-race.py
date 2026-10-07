@@ -51,8 +51,19 @@ def run(args, **kw):
     return subprocess.run(args, cwd=HERE, text=True, capture_output=True, **kw)
 
 
+
+def subnet_overlay():
+    """RACE_SUBNET (7 Oct 2026, as run-dependency-outage.sh's OUTAGE_SUBNET): an explicit subnet for the project network on a
+    host whose predefined Docker address pools are exhausted by retained projects. Unset = the original behaviour."""
+    subnet = os.environ.get('RACE_SUBNET')
+    if not subnet:
+        return []
+    path = EVIDENCE / 'subnet.compose.yml'
+    path.write_text('networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' % subnet)
+    return ['-f', str(path)]
+
 def compose(*args):
-    return run(['docker', 'compose', '-p', PROJECT, '-f', 'docker-compose.yml', '-f', 'soak-stores.compose.yml', *args])
+    return run(['docker', 'compose', '-p', PROJECT, '-f', 'docker-compose.yml', '-f', 'soak-stores.compose.yml', *subnet_overlay(), *args])
 
 
 def psql(sql):
