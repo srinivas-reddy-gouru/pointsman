@@ -34,8 +34,11 @@ from typing import Any
 from .live import LivePermit, LiveRefused, parse_json_strict, usd_to_micros
 
 SPEC_SCHEMA = "pointsman.live-eval-spec/v1"
-STAGES: tuple[str, ...] = ("smoke", "pilot", "held_out")
-SPLITS: tuple[str, ...] = ("dev", "held_out")
+# calibration (7 Oct 2026, review 36): the split that produces quality-guarded routing's evaluated policy - labelled
+# per candidate model, pinned, never trained on and never reported as held-out success. dev trains, calibration
+# qualifies, held_out validates; each stage reads exactly its own split.
+STAGES: tuple[str, ...] = ("smoke", "pilot", "calibration", "held_out")
+SPLITS: tuple[str, ...] = ("dev", "calibration", "held_out")
 FEEDBACK_MODES: tuple[str, ...] = ("none", "sparse_random", "biased")
 ARM_HEADERS: frozenset[str] = frozenset({"X-Task-Type", "X-Route-Preference", "X-Routing-Mode"})
 REFERENCE_GRADERS: frozenset[str] = frozenset({"exact", "contains", "regex"})
@@ -157,11 +160,13 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     if not isinstance(splits, list) or not splits or any(s not in SPLITS for s in splits) \
             or len(set(splits)) != len(splits):
         raise LiveRefused(f"splits must be a non-empty list drawn from {SPLITS}")
-    if stage == "held_out":
-        if splits != ["held_out"] or d["frozen"] is not True:
-            raise LiveRefused("a held_out stage reads exactly the held_out split and requires frozen: true")
+    if stage in ("calibration", "held_out"):
+        if splits != [stage] or d["frozen"] is not True:
+            raise LiveRefused(f"a {stage} stage reads exactly the {stage} split and requires frozen: true")
     elif "held_out" in splits:
         raise LiveRefused(f"a {stage} stage may not read the held_out split; freeze the plan first")
+    elif "calibration" in splits:
+        raise LiveRefused(f"a {stage} stage may not read the calibration split: it qualifies the policy")
     case_limit = None if d.get("case_limit") is None else _int(d["case_limit"], "case_limit", 1, 1_000_000)
 
     arms_raw = d["arms"]
@@ -188,6 +193,9 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
         quality_mode = a.get("quality_mode", False)
         if not isinstance(quality_mode, bool):
             raise LiveRefused(f"arm {name} quality_mode must be a boolean")
+        if stage == "calibration" and (quality_mode or cands != [model]):
+            raise LiveRefused(f"calibration arm {name} must pin exactly one model (candidates == [model], quality_mode "
+                              "false): its labels are evidence for that model alone")
         arms.append(Arm(name, model, dict(headers), quality_mode, tuple(cands)))
 
     f = _exact_keys(d["feedback"], "feedback", {"mode"},
@@ -210,8 +218,8 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
         raise LiveRefused("sparse_random feedback needs 0 < rate <= 1")
     if mode == "biased" and feedback.satisfied_rate == feedback.dissatisfied_rate:
         raise LiveRefused("biased feedback needs satisfied_rate != dissatisfied_rate")
-    if mode != "none" and stage == "held_out":
-        raise LiveRefused("a held_out stage sends no feedback")
+    if mode != "none" and stage in ("calibration", "held_out"):
+        raise LiveRefused(f"a {stage} stage sends no feedback")
 
     r = _exact_keys(d["request"], "request", {"max_tokens", "timeout_seconds", "max_response_bytes"},
                     frozenset({"max_retries", "retry_statuses", "zero_exposure_statuses", "max_upstream_attempts",

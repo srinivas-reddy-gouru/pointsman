@@ -1,7 +1,9 @@
 """Build the adaptive-routing evaluation corpus (dev + held_out) from public sources bound by hash.
 
 Adaptive-evaluation plan, repair 6.3 (7 October 2026). The output is a corpus in exactly the live evaluator's schema
-(``live_contract.load_corpus``: id, split, stratum, messages, grader), so a held-out run reads it with no conversion.
+(``live_contract.load_corpus``: id, split, stratum, messages, grader), so every stage reads it with no conversion. Three
+disjoint splits: dev (training feedback), calibration (labels that qualify quality-guarded routing's policy) and held_out
+(final validation, never used to qualify or tune).
 
 - Strata: ``math`` (GSM8K **train**: the August corpus consumed 1,000 of the 1,319 test items), ``knowledge`` (MMLU test)
   and ``commonsense`` (HellaSwag validation). Code is not built here: it needs an execution grader (plan repair 6.2).
@@ -31,6 +33,8 @@ GSM_SUFFIX = ("\n\nSolve this step by step. End your reply with the final numeri
               "answer on its own last line, in exactly this form:\n#### <number>")
 MC_SUFFIX = "\n\nAnswer with a single letter (A, B, C, or D) and nothing else."
 STRATA = ("math", "knowledge", "commonsense")
+# dev trains, calibration qualifies quality-guarded routing's policy, held_out validates: disjoint by construction
+SPLIT_ORDER = ("dev", "calibration", "held_out")
 
 
 class BuildRefused(Exception):
@@ -160,9 +164,9 @@ def parse_spec(doc: Any) -> dict[str, Any]:
     _exact_keys(d["exclude"], "exclude", {"path", "sha256"})
     sizes = _exact_keys(d["sizes"], "sizes", set(STRATA))
     for st, s in sizes.items():
-        s = _exact_keys(s, f"sizes.{st}", {"dev", "held_out"})
-        if any(not isinstance(s[k], int) or s[k] < 0 for k in ("dev", "held_out")) or s["held_out"] == 0:
-            raise BuildRefused(f"sizes.{st}: dev >= 0 and held_out >= 1 integers")
+        s = _exact_keys(s, f"sizes.{st}", set(SPLIT_ORDER))
+        if any(not isinstance(s[k], int) or s[k] < 0 for k in SPLIT_ORDER) or s["held_out"] == 0:
+            raise BuildRefused(f"sizes.{st}: dev, calibration >= 0 and held_out >= 1 integers")
     return d
 
 
@@ -208,13 +212,14 @@ def build(spec_path: Path, out_corpus: Path, out_sidecar: Path, out_receipt: Pat
                 continue
             usable.append(item)
         want = spec["sizes"][stratum]
-        need = want["dev"] + want["held_out"]
+        need = sum(want[k] for k in SPLIT_ORDER)
         if len(usable) < need:
             raise BuildRefused(f"{stratum}: {len(usable)} usable items after exclusion, {need} requested")
         rng.shuffle(usable)
         chosen = usable[:need]
+        bounds = [(k, sum(want[x] for x in SPLIT_ORDER[:j + 1])) for j, k in enumerate(SPLIT_ORDER)]
         for i, item in enumerate(chosen):
-            split = "dev" if i < want["dev"] else "held_out"
+            split = next(k for k, end in bounds if i < end)
             cid = f"{stratum}-{split}-{i:05d}"
             cases.append({"id": cid, "split": split, "stratum": stratum,
                           "messages": [{"role": "user", "content": item.prompt}],
@@ -222,7 +227,7 @@ def build(spec_path: Path, out_corpus: Path, out_sidecar: Path, out_receipt: Pat
             sidecar.append({"id": cid, "source": item.source_ref, "gold": item.gold})
         counts[stratum] = {"source_items": len(pools[stratum]), "dropped_excluded": dropped_excluded,
                            "dropped_repeat_or_empty": dropped_repeat, "usable": len(usable),
-                           "dev": want["dev"], "held_out": want["held_out"]}
+                           **{k: want[k] for k in SPLIT_ORDER}}
     rng.shuffle(cases)   # interleave strata; split membership is fixed above
     corpus_bytes = "".join(json.dumps(c, ensure_ascii=False, sort_keys=True) + "\n" for c in cases).encode("utf-8")
     sidecar_bytes = "".join(json.dumps(s, sort_keys=True) + "\n" for s in sidecar).encode("utf-8")

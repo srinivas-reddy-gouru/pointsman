@@ -92,7 +92,8 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
                                         {"key": "pointsman.jev.enabled", "value": e["jev"]}],
                             "guardrails": [], "budgets": [], "cache": []}
             elif u.path == "/admin/quality/status":
-                doc = {"enabled": True, "cascade": {"enabled": e["cascade"]}, "policy_version": 1}
+                doc = {"enabled": e.get("quality", True), "cascade": {"enabled": e["cascade"]},
+                       "policy_version": e.get("policy_version", 1), "policy_expired": e.get("policy_expired", False)}
             elif u.path == "/admin/quality/auxiliary":
                 doc = {"enabled": e["aux"]}
             elif u.path == "/admin/observe/requests":
@@ -882,3 +883,57 @@ def test_cli_exit_codes(tmp_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPa
     assert cli.main(["--mode", "live", "--permit", s.permit, "--out", s.out]) == 2
     assert cli.main(["--mode", "live", "--permit", str(tmp_path / "none.json"), "--live-spec", s.spec,
                      "--out", s.out]) == 2
+
+
+# ── review 36: quality-guarded arms need an evaluable policy; calibration is its own frozen split ──────────
+
+@pytest.mark.parametrize("env_over, match", [({"policy_version": None}, "active, unexpired"),
+                                             ({"policy_expired": True}, "active, unexpired"),
+                                             ({"quality": False}, "active, unexpired")])
+def test_a_quality_arm_refuses_without_an_active_unexpired_policy(tmp_path: Path, fake: Fake,
+                                                                  env_over: dict[str, Any], match: str) -> None:
+    fake.envelope.update(env_over)
+    s = setup(tmp_path, fake)       # the default arm is quality_mode: true
+    with pytest.raises(LiveRefused, match=match):
+        go(s)
+    assert fake.requests == []
+
+
+def test_a_non_quality_arm_runs_without_a_policy(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope.update({"policy_version": None})
+    s = setup(tmp_path, fake, spec=spec_doc(arms=[{"name": "pinned", "model": "model-a", "candidates": ["model-a"]}]))
+    assert go(s)["status"] == "COMPLETE"
+
+
+def calibration_corpus() -> list[dict[str, Any]]:
+    return corpus_lines() + [{"id": f"k{i}", "split": "calibration", "stratum": "plain",
+                              "messages": [{"role": "user", "content": f"q-k{i}"}],
+                              "grader": {"kind": "exact", "value": "yes"}} for i in range(3)]
+
+
+@pytest.mark.parametrize("spec_over, match", [
+    ({"stage": "calibration", "splits": ["calibration"], "frozen": False}, "frozen"),
+    ({"stage": "calibration", "splits": ["calibration", "dev"], "frozen": True}, "exactly the calibration"),
+    ({"stage": "pilot", "splits": ["dev", "calibration"]}, "may not read the calibration"),
+    ({"stage": "calibration", "splits": ["calibration"], "frozen": True}, "pin exactly one model"),
+    ({"stage": "calibration", "splits": ["calibration"], "frozen": True, "feedback": {"mode": "sparse_random", "rate": 0.5},
+      "arms": [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]}, "no feedback"),
+])
+def test_calibration_stage_rules(tmp_path: Path, fake: Fake, spec_over: dict[str, Any], match: str) -> None:
+    s = setup(tmp_path, fake, spec=spec_doc(**spec_over), corpus=calibration_corpus())
+    with pytest.raises(LiveRefused, match=match):
+        go(s)
+    assert fake.requests == []
+
+
+def test_a_calibration_stage_reads_only_calibration_cases_per_pinned_model(tmp_path: Path, fake: Fake) -> None:
+    # one pinned arm: the fake serves model-a whatever is requested (a second pinned arm would correctly stop the run as
+    # an unexpected-model attempt)
+    arms = [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]
+    fake.answers = {f"q-k{i}": "yes" for i in range(3)}
+    s = setup(tmp_path, fake, spec=spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms),
+              corpus=calibration_corpus())
+    r = go(s)
+    assert r["status"] == "COMPLETE" and r["planned"] == 3, (r["status"], r["stop_reasons"])
+    sent = {q["body"]["messages"][0]["content"] for q in fake.requests}
+    assert sent == {"q-k0", "q-k1", "q-k2"}

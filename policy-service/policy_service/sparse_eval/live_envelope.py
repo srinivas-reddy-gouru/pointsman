@@ -75,6 +75,9 @@ def collect(get: Getter) -> Envelope:
     values["quality.enabled"] = quality.get("enabled")
     values["quality.cascade.enabled"] = (quality.get("cascade") or {}).get("enabled")
     values["quality.policy_version"] = quality.get("policy_version")
+    # review 36: a policy that EXPIRES during the run changes the digest, so the run stops rather than validating evidence
+    # that lapsed half-way
+    values["quality.policy_expired"] = quality.get("policy_expired")
     st, aux = get("/admin/quality/auxiliary")
     if st != 200 or not isinstance(aux, dict) or "enabled" not in aux:
         raise EnvelopeRefused(f"/admin/quality/auxiliary unreadable (status {st})")
@@ -83,8 +86,9 @@ def collect(get: Getter) -> Envelope:
     return Envelope(values, hashlib.sha256(canon.encode()).hexdigest())
 
 
-def check(env: Envelope, profile: str, max_upstream_attempts: int) -> list[str]:
-    """Problems that refuse the run under this profile (empty = the envelope supports it)."""
+def check(env: Envelope, profile: str, max_upstream_attempts: int, *, quality_arms: bool = False) -> list[str]:
+    """Problems that refuse the run under this profile (empty = the envelope supports it). ``quality_arms``: the spec
+    runs a quality-guarded arm, which is only evaluable against an enabled feature with an active, unexpired policy."""
     if profile not in PROFILES:
         return [f"execution_profile must be one of {PROFILES}"]
     v = env.values
@@ -101,6 +105,11 @@ def check(env: Envelope, profile: str, max_upstream_attempts: int) -> list[str]:
         problems.append("the Jev classifier is not verified OFF (its calls are outside this evaluator's accounting)")
     if v.get("quality.cascade.enabled") is not False:
         problems.append("the quality cascade is not verified OFF (escalations are operator-funded auxiliary spend)")
+    if quality_arms and not (v.get("quality.enabled") is True and v.get("quality.policy_version") is not None
+                             and v.get("quality.policy_expired") is False):
+        problems.append("a quality-guarded arm needs quality enabled with an active, unexpired promoted policy "
+                        f"(enabled {v.get('quality.enabled')!r}, policy {v.get('quality.policy_version')!r}, expired "
+                        f"{v.get('quality.policy_expired')!r})")
     if v.get("quality.aux.enabled") is not False:
         problems.append("the auxiliary account is not verified OFF: judge / alternative / cascade spend is unsupported "
                         "by this evaluator and is refused rather than left unaccounted")

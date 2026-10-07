@@ -1,0 +1,89 @@
+"""quality_batch: a COMPLETE calibration run becomes exactly the gateway's adjudication cohort; anything less refuses.
+Real runner artifacts from the fake gateway (test_live_runner's fixtures), plus damaged copies."""
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from policy_service.sparse_eval import quality_batch as qb
+from tests import test_live_runner as tlr
+
+# The gateway's EvaluationBatch.Row JSON properties (gateway/.../quality/adjudication/EvaluationBatch.java)
+JAVA_ROW = Path(__file__).resolve().parents[2] / "gateway/src/main/java/dev/pointsman/gateway/quality/adjudication/EvaluationBatch.java"
+
+
+@pytest.fixture
+def gateway() -> Iterator[Any]:
+    f = tlr.Fake()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), tlr.handler_for(f))
+    f.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f
+    srv.shutdown()
+    srv.server_close()
+
+
+def calibration_run(tmp: Path, fake: Any, answers: dict[str, str]) -> tlr.Setup:
+    fake.answers = answers
+    arms = [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]
+    s = tlr.setup(tmp, fake, corpus=tlr.calibration_corpus(),
+                  spec=tlr.spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms))
+    assert tlr.go(s)["status"] == "COMPLETE"
+    return s
+
+
+def test_a_complete_calibration_run_is_exactly_the_cohort(tmp_path: Path, gateway: Any) -> None:
+    s = calibration_run(tmp_path, gateway, {"q-k0": "yes", "q-k1": "no", "q-k2": "yes"})
+    out = qb.build(s.out, tmp_path / "corpus.jsonl", s.permit)
+    assert out["manifest"]["tasks"] == [{"task_id": f"k{i}", "group": "plain"} for i in range(3)]
+    rows = out["batch"]["rows"]
+    assert [(r["task_id"], r["outcome"]) for r in rows] == [("k0", "success"), ("k1", "failure"), ("k2", "success")]
+    assert {r["model"] for r in rows} == {"model-a"} and {r["model_version"] for r in rows} == {"a-2026-10"}
+    java = set(re.findall(r'@JsonProperty\("([a-z_]+)"\)', JAVA_ROW.read_text().split("public record Row(")[1]))
+    assert set(rows[0]) <= java, (set(rows[0]), java)
+    assert out["batch"]["schema"] == "pointsman.quality-eval-batch/v2"
+
+
+@pytest.mark.parametrize("damage", ["drop_settle", "drop_result", "other_model", "incomplete", "other_stage",
+                                    "duplicate_result"])
+def test_damaged_calibration_artifacts_refuse(tmp_path: Path, gateway: Any, damage: str) -> None:
+    s = calibration_run(tmp_path, gateway, {f"q-k{i}": "yes" for i in range(3)})
+    run = Path(s.out)
+    lines = [json.loads(x) for x in (run / "journal.jsonl").read_text().splitlines() if x.strip()]
+    report = json.loads((run / "results.json").read_text())
+    if damage == "drop_settle":
+        lines.remove(next(r for r in lines if r.get("type") == "settle"))
+    elif damage == "drop_result":
+        lines.remove(next(r for r in lines if r.get("type") == "case_result"))
+    elif damage == "other_model":
+        next(r for r in lines if r.get("type") == "case_result")["served_model"] = "model-b"
+    elif damage == "incomplete":
+        report["status"] = "INCOMPLETE"
+    elif damage == "other_stage":
+        report["identity"]["stage"] = "held_out"
+        lines[0]["stage"] = "held_out"
+    elif damage == "duplicate_result":
+        lines.append(next(r for r in lines if r.get("type") == "case_result"))
+    (run / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
+    (run / "results.json").write_text(json.dumps(report))
+    with pytest.raises(qb.BatchRefused):
+        qb.build(run, tmp_path / "corpus.jsonl", s.permit)
+
+
+def test_a_service_failure_is_a_missing_row_not_an_omission(tmp_path: Path, gateway: Any) -> None:
+    s = calibration_run(tmp_path, gateway, {f"q-k{i}": "yes" for i in range(3)})
+    run = Path(s.out)
+    lines = [json.loads(x) for x in (run / "journal.jsonl").read_text().splitlines() if x.strip()]
+    r = next(x for x in lines if x.get("type") == "case_result" and x["case"] == "k1")
+    r.update({"class": "timeout", "graded_pass": None, "served_model": None})
+    (run / "journal.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    rows = qb.build(run, tmp_path / "corpus.jsonl", s.permit)["batch"]["rows"]
+    assert [(x["task_id"], x["outcome"]) for x in rows] == [("k0", "success"), ("k1", "missing"), ("k2", "success")]

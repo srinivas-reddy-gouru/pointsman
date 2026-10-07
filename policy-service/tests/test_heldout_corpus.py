@@ -38,7 +38,7 @@ def spec(d, exclude_lines=(), sizes=None, **over):
                        "mmlu_test_dir": {"path": "mmlu", "sha256": hc.sha256_dir(d / "mmlu", "*_test.csv")},
                        "hellaswag_val": {"path": "hs.jsonl", "sha256": sha(d / "hs.jsonl")}},
            "exclude": {"path": "aug.jsonl", "sha256": sha(d / "aug.jsonl")},
-           "sizes": sizes or {s: {"dev": 10, "held_out": 20} for s in hc.STRATA}}
+           "sizes": sizes or {s: {"dev": 10, "calibration": 5, "held_out": 15} for s in hc.STRATA}}
     doc.update(over)
     (d / "spec.json").write_text(json.dumps(doc))
     return d / "spec.json"
@@ -59,11 +59,13 @@ def test_builds_the_live_schema_with_disjoint_splits(tmp_path):
     assert r["cases"] == len(cs) == 90
     for c in cs:
         assert set(c) == {"id", "split", "stratum", "messages", "grader"}
-        assert c["grader"]["kind"] == "regex" and c["split"] in ("dev", "held_out")
+        assert c["grader"]["kind"] == "regex" and c["split"] in hc.SPLIT_ORDER
     for st in hc.STRATA:
-        dev = {c["messages"][0]["content"] for c in cs if c["stratum"] == st and c["split"] == "dev"}
-        held = {c["messages"][0]["content"] for c in cs if c["stratum"] == st and c["split"] == "held_out"}
-        assert len(dev) == 10 and len(held) == 20 and not dev & held
+        got = {sp: {c["messages"][0]["content"] for c in cs if c["stratum"] == st and c["split"] == sp}
+               for sp in hc.SPLIT_ORDER}
+        assert [len(got[sp]) for sp in hc.SPLIT_ORDER] == [10, 5, 15]
+        assert not (got["dev"] & got["calibration"]) and not (got["dev"] & got["held_out"]) \
+            and not (got["calibration"] & got["held_out"])
     assert r["corpus_sha256"] == sha(tmp_path / "o.jsonl")
 
 

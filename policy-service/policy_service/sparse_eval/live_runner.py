@@ -582,7 +582,8 @@ class LiveRun:
             self.envelope = envelope.collect(self._operator_get)
         except envelope.EnvelopeRefused as e:
             raise LiveRefused(f"gateway envelope not verifiable: {e}") from e
-        problems = envelope.check(self.envelope, self.permit.execution_profile, self.spec.request.max_upstream_attempts)
+        problems = envelope.check(self.envelope, self.permit.execution_profile, self.spec.request.max_upstream_attempts,
+                                  quality_arms=any(a.quality_mode for a in self.spec.arms))
         if problems:
             raise LiveRefused("gateway envelope does not support this run: " + "; ".join(problems))
         self.out = Path(out_dir)
