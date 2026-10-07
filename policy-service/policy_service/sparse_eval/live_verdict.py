@@ -39,6 +39,9 @@ RULES per candidate arm vs the baseline, over the WHOLE population (no survivor 
   latency   p95 over every population case; a case whose class is not ``ok`` counts as +infinity (it did not serve).
   failures  non-ok rate <= failure_rate_max and <= baseline rate + failure_excess_max.
   exposure  the arm's unknown exposure == 0. The baseline's is reported; the cost rule already treats it adversely.
+  receipts  a declared quality arm: every served result carries ``X-Quality-Route`` under the frozen policy version (else
+            INCOMPLETE); any ``outside`` state is a FAIL (a boundary breach); the qualified / baseline(+reason) mix is
+            reported, so "served by the declared baseline because nothing qualified" is visible, never silently counted.
 The cheap-wins guard is structural: an arm that meets cost but not quality FAILS. A quality FAIL is labelled
 ``observed_degradation`` (point estimate below -M) or ``insufficient_evidence`` (the data cannot exclude it)."""
 from __future__ import annotations
@@ -62,7 +65,8 @@ IDENTITY_KEYS = ("permit_sha256", "spec_sha256", "corpus_sha256", "evaluator_sha
                  "candidate_tree", "stage", "envelope_sha256")
 SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "comparator_arms", "regime", "population",
              "family_size", "alpha", "quality_margin", "cost_ratio_max", "cost_ratio_upper_max", "latency_p95_ratio_max",
-             "failure_rate_max", "failure_excess_max", "bootstrap_samples", "bootstrap_seed"}
+             "failure_rate_max", "failure_excess_max", "bootstrap_samples", "bootstrap_seed", "quality_arms",
+             "quality_policy_version"}
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed"}
 
 
@@ -88,6 +92,8 @@ class VerdictSpec:
     failure_excess_max: float
     bootstrap_samples: int
     bootstrap_seed: int
+    quality_arms: tuple[str, ...] = ()
+    quality_policy_version: int | None = None
 
     @property
     def arms(self) -> tuple[str, ...]:
@@ -138,11 +144,17 @@ def parse_spec(doc: Any) -> VerdictSpec:
         raise VerdictSpecError("bootstrap_samples must be an integer in [2000, 100000]")
     if not _int(doc["bootstrap_seed"]):
         raise VerdictSpecError("bootstrap_seed must be an integer")
+    qa, qv = doc["quality_arms"], doc["quality_policy_version"]
+    if not (isinstance(qa, list) and len(set(qa)) == len(qa) and set(qa) <= set(cand) | set(comp)):
+        raise VerdictSpecError("quality_arms must name distinct candidate or comparator arms")
+    if bool(qa) != (_int(qv) and qv > 0):
+        raise VerdictSpecError("quality_policy_version is the promoted policy the quality arms were served under: a "
+                               "positive integer exactly when quality_arms is non-empty, null otherwise")
     return VerdictSpec(dict(ident), doc["baseline_arm"], tuple(cand), tuple(comp), str(doc["regime"]), dict(pop),
                        doc["family_size"], float(doc["alpha"]), float(doc["quality_margin"]), float(doc["cost_ratio_max"]),
                        float(doc["cost_ratio_upper_max"]), float(doc["latency_p95_ratio_max"]),
                        float(doc["failure_rate_max"]), float(doc["failure_excess_max"]), doc["bootstrap_samples"],
-                       doc["bootstrap_seed"])
+                       doc["bootstrap_seed"], tuple(qa), qv)
 
 
 # ── the statistics ──────────────────────────────────────────────────────────────────────────────────────
@@ -314,6 +326,22 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
                 problems.append(f"{arm}/{case}: class and graded_pass contradict each other")
             if not (_finite(r.get("latency_ms")) and r["latency_ms"] >= 0):
                 problems.append(f"{arm}/{case}: latency_ms missing or not a finite non-negative number")
+    routes: dict[str, Counter[str]] = {}
+    for arm in spec.quality_arms:
+        c: Counter[str] = Counter()
+        for case, r in results.get(arm, {}).items():
+            if r.get("class") != "ok":
+                continue
+            m = re.fullmatch(r"(qualified|baseline|outside); profile=([^;]+); policy=(\d+)(?:; reason=([a-z_]+))?",
+                             str(r.get("quality_route") or ""))
+            if not m:
+                problems.append(f"{arm}/{case}: served without a quality-route receipt ({r.get('quality_route')!r})")
+                continue
+            if int(m.group(3)) != spec.quality_policy_version:
+                problems.append(f"{arm}/{case}: served under policy {m.group(3)}, not the frozen "
+                                f"{spec.quality_policy_version}")
+            c[m.group(1) + (":" + m.group(4) if m.group(4) else "")] += 1
+        routes[arm] = c
     cost: dict[tuple[str, str], int] = defaultdict(int)
     actual_only: dict[tuple[str, str], int] = defaultdict(int)
     unknown: dict[str, int] = defaultdict(int)
@@ -323,7 +351,7 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
         actual_only[key] += s["actual"] or 0
         unknown[key[0]] += s["unknown"]
     return {"population": pop, "results": results, "cost": cost, "actual": actual_only, "unknown": unknown,
-            "problems": problems}
+            "problems": problems, "routes": routes}
 
 
 def _passes(r: dict[str, Any]) -> int:
@@ -402,6 +430,11 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
         checks["failures"] = {"arm_rate": round(fa, 6), "baseline_rate": round(fb, 6), "pass": ok}
         if not ok:
             fails.append(f"failure rate {fa:.4f} (baseline {fb:.4f})")
+        if arm in spec.quality_arms:
+            rc = data["routes"][arm]
+            checks["quality_routes"] = dict(rc)
+            if rc.get("outside"):
+                fails.append(f"quality boundary breached on {rc['outside']} case(s)")
         ue = data["unknown"].get(arm, 0)
         checks["unknown_exposure_micros"] = ue
         if ue != 0:

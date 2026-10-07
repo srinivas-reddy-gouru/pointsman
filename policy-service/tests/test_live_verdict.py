@@ -27,7 +27,8 @@ def spec_doc(n: int, strata: tuple[str, ...] = ("math",), **over: Any) -> dict[s
            "candidate_arms": ["adaptive"], "comparator_arms": [], "regime": "sparse_random_0.05",
            "population": {s: n for s in strata}, "family_size": len(strata), "alpha": 0.05, "quality_margin": 0.03,
            "cost_ratio_max": 0.70, "cost_ratio_upper_max": 0.85, "latency_p95_ratio_max": 1.25,
-           "failure_rate_max": 0.01, "failure_excess_max": 0.005, "bootstrap_samples": 2000, "bootstrap_seed": 7}
+           "failure_rate_max": 0.01, "failure_excess_max": 0.005, "bootstrap_samples": 2000, "bootstrap_seed": 7,
+           "quality_arms": [], "quality_policy_version": None}
     doc.update(over)
     return doc
 
@@ -375,3 +376,41 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     assert lv.main([str(run), str(tmp_path / "bad.json"), str(corpus), "--out", str(tmp_path / "q2.json")]) == 2
     (run / "results.json").unlink()
     assert lv.main([str(run), str(tmp_path / "spec.json"), str(corpus), "--out", str(tmp_path / "q3.json")]) == 3
+
+
+# ── quality-guarded arm receipts (review 36: the new design is a primary candidate) ─────────────────────
+
+def quality_bundle(route: Any) -> Bundle:
+    b = Bundle(N)
+    for r in b.journal:
+        if r.get("type") == "case_result" and r["arm"] == "adaptive":
+            r["quality_route"] = route(r) if callable(route) else route
+    return b
+
+
+def test_a_quality_arm_served_under_the_frozen_policy_passes_and_reports_its_route_mix(tmp_path: Path) -> None:
+    b = quality_bundle(lambda r: "baseline; profile=p; policy=4; reason=no_qualified_model" if r["case"] == "math-0"
+                       else "qualified; profile=p; policy=4")
+    v = verdict(tmp_path, b, quality_arms=["adaptive"], quality_policy_version=4)
+    assert v["verdict"] == "PASS", v
+    assert v["checks"]["quality_routes"] == {"qualified": N - 1, "baseline:no_qualified_model": 1}
+
+
+@pytest.mark.parametrize("route", [None, "qualified; profile=p", "qualified; profile=p; policy=5"])
+def test_a_missing_or_foreign_policy_receipt_is_incomplete(tmp_path: Path, route: Any) -> None:
+    v = verdict(tmp_path, quality_bundle(route), quality_arms=["adaptive"], quality_policy_version=4)
+    assert v["verdict"] == "INCOMPLETE"
+
+
+def test_a_boundary_breach_fails(tmp_path: Path) -> None:
+    b = quality_bundle(lambda r: "outside; profile=p; policy=4" if r["case"] == "math-7" else "qualified; profile=p; policy=4")
+    v = verdict(tmp_path, b, quality_arms=["adaptive"], quality_policy_version=4)
+    assert v["verdict"] == "FAIL" and any("boundary" in f for f in v["failed"])
+
+
+@pytest.mark.parametrize("over", [{"quality_arms": ["adaptive"], "quality_policy_version": None},
+                                  {"quality_arms": [], "quality_policy_version": 3},
+                                  {"quality_arms": ["nobody"], "quality_policy_version": 3}])
+def test_quality_arm_declarations_are_strict(over: dict[str, Any]) -> None:
+    with pytest.raises(lv.VerdictSpecError):
+        lv.parse_spec(spec_doc(10, **over))
