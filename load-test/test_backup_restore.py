@@ -93,5 +93,34 @@ class RestoreLifecycleTest(unittest.TestCase):
            assert term['stack_retained']=='retained-on-failure'
           assert (root/'status').read_text().strip()==('PASS' if failures=='0' else 'FAIL'),(retain,failures)
 
+    def test_a_failed_diagnostic_read_is_recorded_and_never_stops_the_drill(self):
+        # Review 38: a capture must distinguish a failed read from a store that is down, and must not change the drill.
+        text = SCRIPT.read_text()
+        fn = text[text.index("DIAG_SEQ=0"):text.index("# restore_into <volume>")]
+        with tempfile.TemporaryDirectory(prefix='restore-diag-') as td:
+          root=pathlib.Path(td);(root/'journal').mkdir();(root/'journal'/'x.json').write_text('{}')
+          script='''set -Eeuo pipefail
+        EVIDENCE_DIR="$ROOT"; JOURNAL_DIR="$ROOT/journal"; COUNTER_SERVICE=redis-counter; RESTORE_DIAG=true
+        now() { echo 1; }
+        journal_manifest() { echo manifest; }
+        compose() {
+          case "$1 $2" in
+            "ps --status") printf 'redis-counter\\npostgres\\n';;
+            "ps -a") echo "redis-counter running";;
+            "exec -T") return 3;;
+          esac
+        }
+        psql_q() { return 4; }
+        '''+fn+'''
+        diag failing-reads
+        echo survived
+        '''
+          r=subprocess.run(['bash','-c',script],env=os.environ|{'ROOT':str(root)},capture_output=True,text=True,timeout=10)
+          assert r.returncode==0 and 'survived' in r.stdout,(r.returncode,r.stderr)
+          meta=(root/'diag'/'01-failing-reads'/'meta.tsv').read_text()
+          assert 'counter_store\tcaptured\t1\t3' in meta,meta
+          assert 'table\tusage_charges\tread_failed' in meta and 'absent' not in meta,meta
+          assert 'journal\tcaptured' in meta,meta
+
 if __name__ == "__main__":
     unittest.main()

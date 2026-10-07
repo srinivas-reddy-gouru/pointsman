@@ -268,6 +268,8 @@ DIAG_TABLES="counter_reservation usage_charges usage_events provider_dispatches 
 diag_running() { compose ps --status running --services 2>/dev/null | grep -qx "$1"; }
 diag() {
   [ "${RESTORE_DIAG:-false}" = true ] || return 0
+  # A capture never changes the drill: a failed read is RECORDED (its exit status in meta.tsv), not fatal.
+  set +e
   DIAG_SEQ=$((DIAG_SEQ + 1))
   local d; d="$EVIDENCE_DIR/diag/$(printf '%02d' "$DIAG_SEQ")-$1"; mkdir -p "$d"
   { printf 'label\t%s\nstarted\t%s\n' "$1" "$(now)"; compose ps -a --format '{{.Service}} {{.State}}' 2>&1 | sed 's/^/service\t/'; } >"$d/meta.tsv"
@@ -285,7 +287,8 @@ diag() {
         esac
         printf "%s\t%s\t%s\t%s\n" "$key" "$type" "$pttl" "$v"
       done' | tr -d '\r' >"$d/counter-store.tsv" 2>"$d/counter-store.err"
-    printf 'counter_store\tcaptured\t%s\n' "$(now)" >>"$d/meta.tsv"
+    local rc="${PIPESTATUS[0]}"
+    printf 'counter_store\tcaptured\t%s\t%s\n' "$(now)" "$rc" >>"$d/meta.tsv"
   else
     printf 'counter_store\tdown\t%s\n' "$(now)" >>"$d/meta.tsv"
   fi
@@ -293,11 +296,16 @@ diag() {
     mkdir -p "$d/db"
     local t
     for t in $DIAG_TABLES; do
-      if [ "$(psql_q "select count(*) from information_schema.tables where table_schema = 'public' and table_name = '$t'")" = 1 ]; then
+      local present; present="$(psql_q "select count(*) from information_schema.tables where table_schema = 'public' and table_name = '$t'")"
+      if [ $? -ne 0 ]; then
+        printf 'table\t%s\tread_failed\n' "$t" >>"$d/meta.tsv"
+      elif [ "$present" = 1 ]; then
         compose exec -T postgres psql -U pointsman -d pointsman -v ON_ERROR_STOP=1 \
           -c "copy (select * from $t order by 1) to stdout with (format csv, header)" >"$d/db/$t.csv" 2>"$d/db/$t.err"
+        printf 'table\t%s\t%s\n' "$t" "$?" >>"$d/meta.tsv"
       else
         printf 'absent\n' >"$d/db/$t.absent"
+        printf 'table\t%s\tabsent\n' "$t" >>"$d/meta.tsv"
       fi
     done
     printf 'postgres\tcaptured\t%s\n' "$(now)" >>"$d/meta.tsv"
@@ -310,6 +318,7 @@ diag() {
     printf 'journal\tcaptured\t%s\n' "$(now)" >>"$d/meta.tsv"
   fi
   printf 'finished\t%s\n' "$(now)" >>"$d/meta.tsv"
+  set -e
 }
 
 # restore_into <volume> <label>: fresh Postgres volume, restore the dump, fingerprint before any gateway boot.
@@ -679,6 +688,15 @@ HELD_DISPATCH_ID="$(jq -er '.attemptId' "$held_file")"
 check window.held_dispatch_entry_present yes \
   "$([ "$(journal_scan "$JOURNAL_DIR" count --name "$HELD_EVENT_ID.$HELD_DISPATCH_ID.dispatch.json")" = 1 ] && echo yes || echo no)"
 
+# D-2 (review 38): the analyzer's EXPECTED population is the drill's own known facts, never inferred from the charges
+# it finds - the organisation and active key, the acknowledged window requests, the held request and its journalled cost.
+if [ "${RESTORE_DIAG:-false}" = true ]; then
+  mkdir -p "$EVIDENCE_DIR/diag"
+  jq -n --arg tag "$ORG_A_TAG" --arg key "$ACTIVE_KEY_ID" --arg held "$HELD_EVENT_ID" --argjson held_cost "$HELD_COST_MICROS" \
+    --argjson backup_epoch "$BACKUP_EPOCH" --rawfile window "$EVIDENCE_DIR/window-acknowledged-event-ids.txt" \
+    '{org_tag:$tag, active_key_id:$key, held_event_id:$held, held_cost_micros:$held_cost, backup_epoch:$backup_epoch,
+      window_event_ids:($window | split("\n") | map(select(length > 0)))}' >"$EVIDENCE_DIR/diag/scope.json"
+fi
 diag held-journaled
 # The failure point: gateway stops with the held entry still on its journal volume.
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1

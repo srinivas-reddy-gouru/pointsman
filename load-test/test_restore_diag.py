@@ -1,8 +1,9 @@
-"""restore-diag.py: the D-2 reconciliation names the phase, the request and the broken equality - and passes a consistent
-run. Synthetic captures in the harness's diag/ layout; no containers."""
+"""restore-diag.py (D-2, review 38): the expected population comes from the drill's scope, every mandatory capture and
+read is required, and differences are located to an interval without a causal label. Synthetic captures in the
+harness's diag/ layout; no containers."""
+import contextlib
 import importlib.util
 import io
-import contextlib
 import json
 import pathlib
 import tempfile
@@ -13,87 +14,174 @@ rd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rd)
 
 TAG = 'e4232ad0-7508-dc6b-72ab-a92e2b074233'
+KEY = 'd50db702-2b20-4208-ae40-b68d26173b63'
 ORG = '{%s}:limitrule:62708cc3:m24321' % TAG
-KEY = '{%s}:limitrule:ec333b0e:credential=d50db702:m24321' % TAG
+CRED = '{%s}:limitrule:ec333b0e:credential=%s:m24321' % (TAG, KEY)
+OTHER = '{%s}:limitrule:b31425b2:credential=06417b1f:m24321' % TAG
+HELD = 'held-0001'
+LABELS = ('backup-snapshot', 'window-drained', 'held-journaled', 'failure-point', 'failure-source-db')
+COLS = {'usage_events': ['event_id', 'cost_usd', 'created_at', 'api_key_id'],
+        'usage_charges': ['event_id', 'counter_reservation_id', 'counter_key', 'micros'],
+        'counter_reservation': ['counter_reservation_id', 'request_id', 'counter_key', 'reserved_micros',
+                                'settled_micros', 'state', 'apply_state', 'apply_status']}
 
 
-def write(ev, n, label, started, counters=None, db=None):
-    d = ev / 'diag' / ('%02d-%s' % (n, label))
-    d.mkdir(parents=True)
-    (d / 'meta.tsv').write_text('label\t%s\nstarted\t%s\n' % (label, started))
-    if counters is not None:
-        (d / 'counter-store.tsv').write_text(''.join('%s\tstring\t-1\t%d\n' % kv for kv in counters.items())
-                                             + '{%s}:rsv:x\thash\t-1\tstate|SETTLED|\n' % TAG)
-    if db is not None:
-        (d / 'db').mkdir()
-        for table, rows in db.items():
-            cols = list(rows[0]) if rows else ['event_id']
-            (d / 'db' / ('%s.csv' % table)).write_text(','.join(cols) + '\n' + ''.join(','.join(str(r[c]) for c in cols) + '\n' for r in rows))
+class Run:
+    """A consistent drill: 3 window requests of 35 micros on the active key, then a held request of 35."""
+
+    def __init__(self, window=3, cost='0.000035', held_cost=35):
+        self.window = ['w%d' % i for i in range(window)]
+        self.cost = cost
+        self.held_cost = held_cost
+        w = sum(rd.micros(cost) for _ in self.window)
+        self.counters = {
+            'backup-snapshot': {ORG: 245, CRED: 175, OTHER: 70},
+            'window-drained': {ORG: 245 + w, CRED: 175 + w, OTHER: 70},
+            'held-journaled': {ORG: 245 + w + held_cost, CRED: 175 + w + held_cost, OTHER: 70},
+            'failure-point': {ORG: 245 + w + held_cost, CRED: 175 + w + held_cost, OTHER: 70}}
+        self.events = [{'event_id': e, 'cost_usd': cost, 'created_at': '2026-10-07 07:44:0%d.25+00' % i, 'api_key_id': KEY}
+                       for i, e in enumerate(self.window)]
+        self.events.append({'event_id': 'old', 'cost_usd': '0.000035', 'created_at': '2026-10-07 07:40:00+00',
+                            'api_key_id': KEY})
+        self.charges = [{'event_id': e, 'counter_reservation_id': '%s-%d' % (e, j), 'counter_key': k,
+                         'micros': rd.micros(cost)} for e in self.window for j, k in enumerate((ORG, CRED))]
+        self.reservations = [{'counter_reservation_id': '%s-%d' % (e, j), 'request_id': e, 'counter_key': k,
+                              'reserved_micros': 36, 'settled_micros': rd.micros(cost), 'state': 'SETTLED',
+                              'apply_state': 'APPLIED', 'apply_status': ''} for e in self.window for j, k in enumerate((ORG, CRED))]
+        self.reservations += [{'counter_reservation_id': 'h-%d' % j, 'request_id': HELD, 'counter_key': k, 'reserved_micros': 36,
+                               'settled_micros': '', 'state': 'ADMITTED', 'apply_state': '', 'apply_status': ''}
+                              for j, k in enumerate((ORG, CRED))]
+        self.table_rc = {}
+        self.counter_rc = {}
+        self.held_record = True
+        self.skip = set()
+
+    def write(self, ev):
+        diag = ev / 'diag'
+        diag.mkdir(parents=True)
+        (diag / 'scope.json').write_text(json.dumps({
+            'org_tag': TAG, 'active_key_id': KEY, 'held_event_id': HELD, 'held_cost_micros': self.held_cost,
+            'backup_epoch': 1791358980.0, 'window_event_ids': self.window}))   # 07:43:00Z: after 'old', before the window
+        for n, label in enumerate(LABELS, 1):
+            if label in self.skip:
+                continue
+            d = diag / ('%02d-%s' % (n, label))
+            d.mkdir()
+            meta = ['label\t%s' % label, 'started\t1']
+            if label in self.counters:
+                rc = self.counter_rc.get(label, '0')
+                meta.append('counter_store\tcaptured\t2\t%s' % rc if rc != 'down' else 'counter_store\tdown\t2')
+                if rc != 'down':
+                    (d / 'counter-store.tsv').write_text(''.join('%s\tstring\t-1\t%d\n' % kv for kv in self.counters[label].items()))
+            if label in ('backup-snapshot', 'window-drained', 'failure-source-db'):
+                meta.append('postgres\tcaptured\t3')
+                (d / 'db').mkdir()
+                for t, rows in (('usage_events', self.events), ('usage_charges', self.charges),
+                                ('counter_reservation', self.reservations)):
+                    rc = self.table_rc.get((label, t), '0')
+                    meta.append('table\t%s\t%s' % (t, rc))
+                    (d / 'db' / ('%s.csv' % t)).write_text(','.join(COLS[t]) + '\n' + ''.join(
+                        ','.join(str(r[c]) for c in COLS[t]) + '\n' for r in rows))
+            else:
+                meta.append('postgres\tdown\t3')
+            if label in ('held-journaled', 'failure-point') and self.held_record:
+                (d / 'journal' / 's01').mkdir(parents=True)
+                (d / 'journal' / 's01' / ('%s.json' % HELD)).write_text(json.dumps({'eventId': HELD, 'costUsd': 0.000035}))
+            (d / 'meta.tsv').write_text('\n'.join(meta) + '\n')
 
 
-def run(costs, charges, org_after, reservations_state='SETTLED'):
-    """costs: post-backup cost_usd strings; charges: their charge micros on both counters; org_after: counter at failure."""
-    td = tempfile.TemporaryDirectory()
-    ev = pathlib.Path(td.name)
-    before = {ORG: 245, KEY: 175}
-    write(ev, 1, 'backup-snapshot', 1000.0, before)
-    write(ev, 2, 'window-drained', 1100.0, {ORG: 245 + sum(charges[:-1]), KEY: 175 + sum(charges[:-1])})
-    write(ev, 3, 'failure-point', 1200.0, {ORG: org_after, KEY: 175 + (org_after - 245)})
-    events = [{'event_id': 'e%d' % i, 'cost_usd': c, 'created_at': '1970-01-01 00:18:%02d.5+00' % (30 + i)} for i, c in enumerate(costs)]
-    events.append({'event_id': 'old', 'cost_usd': '0.000035', 'created_at': '1970-01-01 00:10:00+00'})
-    uc = [{'event_id': 'e%d' % i, 'counter_reservation_id': 'r%d%s' % (i, k[-6:]), 'counter_key': k, 'micros': m}
-          for i, m in enumerate(charges) for k in (ORG, KEY)]
-    cr = [{'counter_reservation_id': 'r%d%s' % (i, k[-6:]), 'request_id': 'e%d' % i, 'counter_key': k, 'reserved_micros': 36,
-           'settled_micros': m, 'state': reservations_state if i == 0 else 'SETTLED', 'apply_state': 'APPLIED', 'apply_status': ''}
-          for i, m in enumerate(charges) for k in (ORG, KEY)]
-    write(ev, 4, 'failure-source-db', 1210.0, None, {'usage_events': events, 'usage_charges': uc, 'counter_reservation': cr})
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        rc = rd.main(['restore-diag.py', str(ev), TAG])
-    report = json.loads((ev / 'restore-diag.json').read_text())
-    td.cleanup()
-    return rc, report
+def run(r):
+    with tempfile.TemporaryDirectory() as td:
+        ev = pathlib.Path(td)
+        r.write(ev)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = rd.main(['restore-diag.py', str(ev)])
+        return rc, json.loads((ev / 'restore-diag.json').read_text())
 
 
 class RestoreDiagTest(unittest.TestCase):
-    def test_a_consistent_run_passes(self):
-        rc, r = run(['0.000035'] * 4, [35] * 4, 245 + 140)
-        self.assertEqual(rc, 0)
-        self.assertTrue(all(all(c['checks'].values()) for c in r['counters'].values()))
+    def test_a_consistent_run_matches(self):
+        rc, r = run(Run())
+        self.assertEqual((rc, r['status']), (0, 'MATCH'), r)
+        self.assertEqual(r['counters'][ORG]['observed_delta'], 140)
+        self.assertEqual(r['counters'][OTHER]['expected_delta'], 0)
 
-    def test_a_request_charged_below_its_cost_is_named(self):
-        rc, r = run(['0.000035'] * 4, [35, 34, 35, 35], 245 + 139)
-        c = r['counters'][ORG]
-        self.assertEqual(rc, 1)
-        self.assertTrue(c['checks']['counter_delta_equals_charges'])
-        self.assertFalse(c['checks']['charges_equal_rounded_costs'])
-        self.assertEqual([m['event_id'] for m in c['mismatched_requests']], ['e1'])
+    def test_review38_an_uncharged_window_request_is_not_silently_dropped(self):
+        x = Run(window=4)
+        x.charges = [c for c in x.charges if c['event_id'] != 'w3']
+        for k in (ORG, CRED):                                  # the counter moved only for the three charged requests
+            for label in ('window-drained', 'held-journaled', 'failure-point'):
+                x.counters[label][k] -= 35
+        rc, r = run(x)
+        self.assertEqual((rc, r['status']), (1, 'MISMATCH'))
+        self.assertTrue(any('w3 charged None' in f for f in r['facts']), r['facts'])
+        self.assertTrue(any('difference -35' in f for f in r['facts']), r['facts'])
 
-    def test_a_counter_that_lost_a_micro_its_charges_record_is_an_apply_failure(self):
-        rc, r = run(['0.000035'] * 4, [35] * 4, 245 + 139)
-        c = r['counters'][ORG]
-        self.assertEqual(rc, 1)
-        self.assertFalse(c['checks']['counter_delta_equals_charges'])
-        self.assertTrue(c['checks']['charges_equal_rounded_costs'])
-        self.assertEqual(c['mismatched_requests'], [])
-        self.assertIn(('02-window-drained', 105), [tuple(d) for d in c['deltas']])
+    def test_review38_no_cost_counters_captured_is_incomplete(self):
+        x = Run()
+        for label in x.counters:
+            x.counters[label] = {}
+        rc, r = run(x)
+        self.assertEqual((rc, r['status']), (2, 'INCOMPLETE'))
 
-    def test_sum_of_rounded_costs_differs_from_rounded_sum(self):
-        rc, r = run(['0.0000345', '0.0000345'], [35, 35], 245 + 70)
-        c = r['counters'][ORG]
-        self.assertEqual((c['rounded_costs_sum'], c['rounded_aggregate']), (70, 69))
-        self.assertFalse(c['checks']['rounded_costs_equal_rounded_sum'])
+    def test_a_missing_expected_counter_is_incomplete(self):
+        x = Run()
+        del x.counters['failure-point'][CRED]
+        rc, r = run(x)
+        self.assertEqual(r['status'], 'INCOMPLETE')
+        self.assertTrue(any(CRED in m for m in r['missing']))
 
-    def test_outstanding_reservation_is_reported(self):
-        rc, r = run(['0.000035'] * 2, [35, 35], 245 + 70, reservations_state='ADMITTED')
-        self.assertFalse(r['counters'][ORG]['checks']['no_outstanding_reservations'])
+    def test_a_failed_or_absent_table_read_is_incomplete(self):
+        for rc_value in ('1', 'absent', 'read_failed'):
+            x = Run()
+            x.table_rc[('failure-source-db', 'usage_charges')] = rc_value
+            self.assertEqual(run(x)[1]['status'], 'INCOMPLETE', rc_value)
 
-    def test_missing_captures_refuse(self):
+    def test_a_down_or_failed_counter_store_is_incomplete(self):
+        for rc_value in ('down', '1'):
+            x = Run()
+            x.counter_rc['window-drained'] = rc_value
+            self.assertEqual(run(x)[1]['status'], 'INCOMPLETE', rc_value)
+
+    def test_a_missing_capture_or_scope_is_incomplete(self):
+        x = Run()
+        x.skip = {'held-journaled'}
+        self.assertEqual(run(x)[1]['status'], 'INCOMPLETE')
         with tempfile.TemporaryDirectory() as td:
-            ev = pathlib.Path(td)
-            write(ev, 1, 'backup-snapshot', 1.0, {ORG: 1})
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(rd.main(['x', str(ev), TAG]), 2)
+            (pathlib.Path(td) / 'diag').mkdir()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rd.main(['x', td]), 2)
+
+    def test_the_held_request_is_accounted_from_the_journal(self):
+        rc, r = run(Run())
+        held = next(q for q in r['requests'] if q['kind'] == 'held')
+        self.assertFalse(held['in_source_usage_events'])
+        self.assertEqual([x['state'] for x in held['reservations']], ['ADMITTED', 'ADMITTED'])
+        x = Run()
+        x.held_record = False
+        self.assertEqual(run(x)[1]['status'], 'INCOMPLETE')
+
+    def test_a_one_micro_deficit_is_located_to_its_interval_without_a_cause(self):
+        x = Run()
+        for k in (ORG, CRED):
+            for label in ('window-drained', 'held-journaled', 'failure-point'):
+                x.counters[label][k] -= 1
+        rc, r = run(x)
+        self.assertEqual((rc, r['status']), (1, 'MISMATCH'))
+        self.assertTrue(any('backup-snapshot -> window-drained moved 104, expected 105' in f for f in r['facts']), r['facts'])
+        self.assertFalse(any('idempoten' in f or 'duplicate' in f for f in r['facts']))
+
+    def test_out_of_scope_requests_are_listed_and_named_only_when_they_charge_the_organisation(self):
+        x = Run()
+        x.events.append({'event_id': 'stranger', 'cost_usd': '0.000035', 'created_at': '2026-10-07 07:46:00+00',
+                         'api_key_id': 'other-key'})
+        rc, r = run(x)
+        self.assertEqual(r['status'], 'MATCH')
+        self.assertEqual([o['request_id'] for o in r['outside_scope']], ['stranger'])
+        x.charges.append({'event_id': 'stranger', 'counter_reservation_id': 's', 'counter_key': ORG, 'micros': 35})
+        rc, r = run(x)
+        self.assertEqual(r['status'], 'MISMATCH')
+        self.assertTrue(any('stranger' in f for f in r['facts']))
 
 
 if __name__ == '__main__':
