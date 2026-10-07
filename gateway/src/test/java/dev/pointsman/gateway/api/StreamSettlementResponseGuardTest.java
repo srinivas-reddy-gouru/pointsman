@@ -62,6 +62,21 @@ class StreamSettlementResponseGuardTest {
                 .contains("streamSettlement.settle(accepted, () -> {");
     }
 
+    @Test
+    @DisplayName("the stream's settlement does not depend on its upstream's cancel returning normally")
+    void settlementSitsAboveCancelContainment() throws Exception {
+        // cqb2-g4drv, 7 October 2026: an upstream cancel threw and doFinally, which cancels upstream before its callback,
+        // never settled the request. The containment must wrap the stream that the settling doFinally is applied to.
+        String source = Files.readString(CONTROLLER);
+        int anchor = source.indexOf(ANCHOR);
+        int subscribed = source.lastIndexOf("subscription.update(", anchor);
+        assertThat(subscribed).as("the subscribed chain that carries the settlement").isNotNegative();
+        String chain = source.substring(subscribed, anchor);
+        assertThat(chain).as("CancelContainment wraps streamFlux directly beneath the settlement")
+                .contains("subscription.update(dev.pointsman.gateway.streaming.CancelContainment.contain(streamFlux,")
+                .doesNotContain(".subscribe(");
+    }
+
     /** The settlement body from its opening brace to the matching one, line comments removed before braces are counted. */
     static String doFinallyBlock(String source) {
         int start = source.indexOf(ANCHOR);

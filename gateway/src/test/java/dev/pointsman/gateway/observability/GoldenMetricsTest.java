@@ -249,6 +249,8 @@ class GoldenMetricsTest {
     void theAccountingFailureCountersAreExportedAtZeroBeforeAnyFailure() {
         String scrape = prometheus().scrape();
         assertThat(scrape).containsPattern("(?m)^gateway_stream_settlement_failures_total(\\{[^}]*\\})? 0\\.0$");
+        // cqb2-g4drv (7 Oct 2026): an upstream cancel that threw and was contained so the settlement still ran.
+        assertThat(scrape).containsPattern("(?m)^gateway_stream_cancel_contained_total(\\{[^}]*\\})? 0\\.0$");
         assertThat(scrape).containsPattern("(?m)^gateway_usage_journal_replay_failures_total(\\{[^}]*\\})? 0\\.0$");
         assertThat(scrape).containsPattern("(?m)^pointsman_limits_engine_errors_total\\{[^}]*stage=\"reconcile\"[^}]*\\} 0\\.0$");
     }

@@ -258,6 +258,7 @@ public class ChatCompletionsController {
         // Registered at construction so the counter is exported (at zero) before any failure: a soak that saw no series
         // could not tell "never failed" from "never exported". The soak's stability gate refuses an absent counter.
         meters.counter("gateway.stream.settlement.failures");
+        meters.counter("gateway.stream.cancel.contained");
         meters.counter("gateway.stream.truncated");
         this.affordabilityFilter   = affordabilityFilter;
         this.budgetOracle          = budgetOracle;
@@ -1416,7 +1417,13 @@ public class ChatCompletionsController {
         emitter.onCompletion(subscription::dispose);
         emitter.onTimeout(subscription::dispose);
         emitter.onError(ex -> subscription.dispose());
-        subscription.update(streamFlux
+        // Beneath the settling doFinally: an upstream cancel that throws (cqb2-g4drv, 7 Oct 2026 - the provider chain's
+        // overlapping buffer raced the client's cancel) would otherwise skip the settlement. See CancelContainment.
+        subscription.update(dev.pointsman.gateway.streaming.CancelContainment.contain(streamFlux, cancelFailure -> {
+                    meters.counter("gateway.stream.cancel.contained").increment();
+                    log.warn("[stream] upstream cancel threw ({}); contained so the settlement runs trace={}",
+                            cancelFailure.getClass().getSimpleName(), streamTraceId, cancelFailure);
+                })
                 .doOnNext(accumulator::add)
                 .doOnError(streamError::set)
                 // The settlement runs on its own thread and doFinally waits for it: the client's disconnect disposes the

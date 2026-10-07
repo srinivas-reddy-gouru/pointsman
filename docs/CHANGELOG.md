@@ -6,6 +6,15 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
+### A cancelled stream settles even when its upstream cancel throws (7 October)
+
+- Qualification drill cqb2-g4drv found one cancelled stream in about 1,800 that left its request unsettled and both
+  budget reservations held: the provider chain's overlapping buffer threw a `ConcurrentModificationException` while
+  the client's cancel raced its producer thread, and Reactor's `doFinally` - which cancels upstream before running
+  its callback - never settled. The settlement now sits above a containment that catches a throwing upstream cancel,
+  counts it in `gateway_stream_cancel_contained_total` (exported at zero) and logs it with the trace id, so the
+  request settles and its reservations and concurrency slot are released.
+
 ### Ingress from an independent machine, and the semantic cache's real bound (19 September)
 
 - `load-test/run-ingress.sh` publishes the soak's own stack behind nginx TLS termination, firewalled to one
