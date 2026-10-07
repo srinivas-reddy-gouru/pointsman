@@ -9,6 +9,7 @@ import json
 import math
 import threading
 from collections.abc import Iterator
+from decimal import Decimal
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -50,13 +51,17 @@ class Bundle:
                 att = f"{arm}:{c}:1"
                 self.journal.append({"type": "reserve", "attempt": att, "arm": arm, "case": c, "input_tokens": 10,
                                      "output_tokens": 10, "micros": 1000})
-                self.journal.append({"type": "settle", "attempt": att, "actual": cost, "unknown": 0, "class": "ok"})
+                self.journal.append({"type": "attempt_evidence", "attempt": att, "request_id": f"rq-{att}",
+                                     "rows": [[1, "model-a", "OBSERVED"]]})
+                self.journal.append({"type": "settle", "attempt": att, "actual": cost, "unknown": 0, "class": "ok",
+                                     "sent": True, "status": 200})
                 self.journal.append({"type": "case_result", "arm": arm, "case": c, "split": "held_out", "stratum": st,
                                      "grader": "exact", "measures_quality": True, "class": "ok", "graded_pass": ok(i),
                                      "status": 200, "latency_ms": 100.0 + (i % 10), "attempts": 1})
         self.report: dict[str, Any] = {"status": "COMPLETE", "stop_reasons": [], "identity": dict(IDENT),
                                        "planned": 2 * len(self.cases), "finished": 2 * len(self.cases),
                                        "budget": {"overruns": 0}}
+        self.reconcile_budget = True
 
     def write(self, d: Path, **spec_over: Any) -> tuple[Path, lv.VerdictSpec, Path]:
         d.mkdir(parents=True, exist_ok=True)
@@ -67,6 +72,14 @@ class Bundle:
             if rec.get("corpus_sha256") == IDENT["corpus_sha256"]:
                 rec["corpus_sha256"] = sha
         (d / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in self.journal))
+        if self.reconcile_budget:   # the terminal budget the runner would write for exactly these settlements
+            settles = [r for r in self.journal if r.get("type") == "settle"]
+            self.report["budget"] = {**self.report["budget"],
+                                     "settled_usd": str(Decimal(sum((r.get("actual") or 0) for r in settles
+                                                                    if isinstance(r.get("actual"), int))) / 1_000_000),
+                                     "unknown_exposure_usd": str(Decimal(sum(r["unknown"] for r in settles
+                                                                             if isinstance(r.get("unknown"), int))) / 1_000_000),
+                                     "outstanding_usd": "0"}
         (d / "results.json").write_text(json.dumps(self.report))
         doc = spec_doc(self.n, self.strata, **spec_over)
         doc["identity"]["corpus_sha256"] = sha
@@ -196,7 +209,10 @@ def test_a_retry_counts_in_cost_and_must_match_the_result(tmp_path: Path) -> Non
     i = next(k for k, r in enumerate(b.journal) if r.get("type") == "case_result" and r["arm"] == "adaptive")
     b.journal[i:i] = [{"type": "reserve", "attempt": "adaptive:math-0:2", "arm": "adaptive", "case": "math-0",
                        "input_tokens": 10, "output_tokens": 10, "micros": 1000},
-                      {"type": "settle", "attempt": "adaptive:math-0:2", "actual": 50, "unknown": 0, "class": "ok"}]
+                      {"type": "attempt_evidence", "attempt": "adaptive:math-0:2", "request_id": "rq-retry",
+                       "rows": [[1, "model-a", "OBSERVED"]]},
+                      {"type": "settle", "attempt": "adaptive:math-0:2", "actual": 50, "unknown": 0, "class": "ok",
+                       "sent": True, "status": 200}]
     assert verdict(tmp_path / "a", b)["verdict"] == "INCOMPLETE"          # the result still says attempts 1
     b.edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-0", attempts=2)
     v = verdict(tmp_path / "b", b)
@@ -426,3 +442,73 @@ def test_required_pairs_is_the_smallest_n_with_the_exact_power() -> None:
     assert n is not None
     assert lv.exact_rejection(n, 0.1, 0.1, 0.1, 0.05) >= 0.8 > lv.exact_rejection(n - 1, 0.1, 0.1, 0.1, 0.05)
     assert lv.required_pairs(0.05, 0.1, 0.03, 0.05, 0.8) is None     # true difference already beyond the margin
+
+
+# ── review 38: a cost is accepted only where the attempt's own record proves it ─────────────────────────
+
+@pytest.mark.parametrize("arm", ["adaptive", "best"])
+def test_review38_a_served_answer_with_null_cost_and_no_exposure_is_incomplete(tmp_path: Path, arm: str) -> None:
+    v = verdict(tmp_path, Bundle(100).edit(is_type("settle", arm), actual=None, unknown=0))
+    assert v["verdict"] == "INCOMPLETE" and any("neither a known cost" in p or "do not show" in p for p in v["problems"])
+
+
+def test_a_true_known_zero_cost_with_priced_evidence_is_accepted(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N).edit(is_type("settle", "adaptive", "math-0"), actual=0))
+    assert v["problems"] == [] and v["verdict"] == "PASS"
+
+
+def _retry_after(b: Bundle, first: dict[str, Any], evidence_rows: Any = None) -> Bundle:
+    """math-0 of the candidate: a first attempt described by ``first``, then the served retry."""
+    i = next(k for k, r in enumerate(b.journal) if r.get("type") == "reserve" and r["attempt"] == "adaptive:math-0:1")
+    att1 = [{"type": "reserve", "attempt": "adaptive:math-0:1", "arm": "adaptive", "case": "math-0", "input_tokens": 10,
+             "output_tokens": 10, "micros": 1000}]
+    if evidence_rows is not None:
+        att1.append({"type": "attempt_evidence", "attempt": "adaptive:math-0:1", "request_id": "rq-x", "rows": evidence_rows})
+    att1.append({"type": "settle", "attempt": "adaptive:math-0:1", "class": "http_error", **first})
+    for r in b.journal[i:i + 3]:
+        r["attempt"] = "adaptive:math-0:2"
+    b.journal[i:i] = att1
+    b.edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-0", attempts=2)
+    return b
+
+
+@pytest.mark.parametrize("first, rows", [
+    ({"actual": 0, "unknown": 0, "sent": False, "status": None}, None),                          # not sent
+    ({"actual": 0, "unknown": 0, "sent": True, "status": 401}, None),                            # door refusal
+    ({"actual": None, "unknown": 0, "sent": True, "status": 503}, [[1, "model-a", "NOT_SENT"]]),  # nothing dispatched
+])
+def test_proven_zero_cost_attempts_are_accepted(tmp_path: Path, first: dict[str, Any], rows: Any) -> None:
+    v = verdict(tmp_path, _retry_after(Bundle(N), first, rows))
+    assert v["problems"] == [], v["problems"]
+
+
+@pytest.mark.parametrize("first, rows", [
+    ({"actual": 0, "unknown": 0, "sent": False, "status": None, "actual_override": 5}, None),
+    ({"actual": 0, "unknown": 0, "sent": True, "status": 503}, None),                            # not a door refusal
+    ({"actual": None, "unknown": 0, "sent": True, "status": 503}, [[1, "model-a", "OBSERVED"]]),  # it WAS dispatched
+    ({"actual": None, "unknown": 0, "sent": True, "status": 503}, None),                         # no evidence at all
+    ({"actual": None, "unknown": 0, "status": 503}, [[1, "model-a", "NOT_SENT"]]),               # no send state
+])
+def test_unproven_zero_or_null_costs_are_incomplete(tmp_path: Path, first: dict[str, Any], rows: Any) -> None:
+    first = dict(first)
+    if first.pop("actual_override", None) is not None:
+        first["actual"] = 5
+    v = verdict(tmp_path, _retry_after(Bundle(N), first, rows))
+    assert v["verdict"] == "INCOMPLETE" and v["problems"], v
+
+
+def test_unknown_exposure_is_accounted_and_fails_the_exposure_rule(tmp_path: Path) -> None:
+    v = verdict(tmp_path, Bundle(N).edit(is_type("settle", "adaptive", "math-0"), actual=None, unknown=900))
+    assert v["problems"] == [] and v["verdict"] == "FAIL" and any("unknown exposure" in f for f in v["failed"])
+
+
+@pytest.mark.parametrize("budget", [{"settled_usd": "0"}, {"unknown_exposure_usd": "0.000001"}, {"outstanding_usd": "0.001"},
+                                    {"settled_usd": "not-a-number"}])
+def test_terminal_budget_totals_must_reconcile_with_the_journal(tmp_path: Path, budget: dict[str, Any]) -> None:
+    b = Bundle(N)
+    run, spec, corpus = b.write(tmp_path)
+    report = json.loads((run / "results.json").read_text())
+    report["budget"].update(budget)
+    (run / "results.json").write_text(json.dumps(report))
+    out = lv.qualify(run, spec, corpus)
+    assert out["arms"]["adaptive"]["verdict"] == "INCOMPLETE" and any("budget totals" in p for p in out["evidence_problems"])

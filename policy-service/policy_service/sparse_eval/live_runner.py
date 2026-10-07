@@ -632,7 +632,8 @@ class LiveRun:
             self.ledger.stop("envelope_changed")
             self.journal.append({"type": "envelope_changed", "before": self.envelope.values, "after": now.values})
 
-    def _settle_from_attempts(self, outcome: Outcome, res: Reservation, arm: Arm, t_send: float) -> tuple[int | None, int, str | None]:
+    def _settle_from_attempts(self, outcome: Outcome, res: Reservation, arm: Arm, t_send: float,
+                              attempt_id: str) -> tuple[int | None, int, str | None]:
         """Settle one SENT gateway request from the attempts the gateway recorded for it (never from header names)."""
         if outcome.request_id is None:
             return None, res.micros, None                       # no response to correlate: the whole reservation
@@ -645,7 +646,7 @@ class LiveRun:
         actual, unknown, stop = envelope.settle(rows, outcome.served_model if outcome.cls == "ok" else None,
                                                 outcome.served_exact, res.micros, self.spec.request.max_upstream_attempts,
                                                 arm.candidates, header_models=outcome.header_models)
-        self.journal.append({"type": "attempt_evidence", "request_id": outcome.request_id,
+        self.journal.append({"type": "attempt_evidence", "attempt": attempt_id, "request_id": outcome.request_id,
                              "rows": None if rows is None else [[r.sequence, r.model, r.outcome] for r in rows]})
         return actual, unknown, stop
 
@@ -667,13 +668,16 @@ class LiveRun:
                 self._journaled_stops.add(rec["reason"])
         for attempt_id in list(self.ledger.outstanding):     # reserved, never settled: the crash window
             res = self.ledger.outstanding[attempt_id]
-            self._settle(attempt_id, actual=None, unknown=res.micros, cls="interrupted")
+            self._settle(attempt_id, actual=None, unknown=res.micros, cls="interrupted", sent=None, status=None)
             self.interrupted_on_resume += 1
 
-    def _settle(self, attempt_id: str, *, actual: int | None, unknown: int, cls: str) -> None:
+    def _settle(self, attempt_id: str, *, actual: int | None, unknown: int, cls: str, sent: bool | None,
+                status: int | None) -> None:
+        # sent/status (review 38): the verdict proves a zero or null cost from them - not sent, a door refusal, or
+        # recorded attempts that were all NOT_SENT - instead of reading a missing cost as free inference
         if self.ledger.settle(attempt_id, actual=actual, unknown=unknown):
             self.journal.append({"type": "settle", "attempt": attempt_id, "actual": actual, "unknown": unknown,
-                                 "class": cls})
+                                 "class": cls, "sent": sent, "status": status})
 
     def _sync_stops(self) -> None:
         """Journal every stop reason the ledger holds that the journal does not yet record."""
@@ -729,9 +733,9 @@ class LiveRun:
             outcome = classify(r, arm, res, self.spec, self.permit)
             actual, unknown, stop = outcome.actual, outcome.unknown, outcome.stop
             if r.sent and not (outcome.cls == "http_error" and outcome.unknown == 0):
-                actual, unknown, evidence_stop = self._settle_from_attempts(outcome, res, arm, t_send)
+                actual, unknown, evidence_stop = self._settle_from_attempts(outcome, res, arm, t_send, attempt_id)
                 stop = stop or evidence_stop
-            self._settle(attempt_id, actual=actual, unknown=unknown, cls=outcome.cls)
+            self._settle(attempt_id, actual=actual, unknown=unknown, cls=outcome.cls, sent=r.sent, status=r.status)
             if stop:
                 self.ledger.stop(stop)
             with self._lock:

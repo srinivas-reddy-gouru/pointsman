@@ -53,6 +53,7 @@ import random
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
@@ -67,6 +68,7 @@ SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "
              "family_size", "alpha", "quality_margin", "cost_ratio_max", "cost_ratio_upper_max", "latency_p95_ratio_max",
              "failure_rate_max", "failure_excess_max", "bootstrap_samples", "bootstrap_seed", "quality_arms",
              "quality_policy_version"}
+DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed"}
 
 
@@ -270,6 +272,7 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
     settles: dict[str, dict[str, Any]] = {}
     per_pair: dict[tuple[str, str], list[str]] = defaultdict(list)
     results: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    evidence: dict[str, Any] = {}
     try:
         lines = (run / "journal.jsonl").read_text().splitlines()
     except OSError:
@@ -328,10 +331,53 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
                 problems.append(f"duplicate case_result for {arm}/{case}")
             else:
                 results[arm][case] = rec
+        elif t == "attempt_evidence":
+            att = rec.get("attempt")
+            if att not in reserves or att in evidence:
+                problems.append(f"attempt_evidence for an unknown or repeated attempt: {att!r}")
+            else:
+                evidence[att] = rec.get("rows")
         elif t in ("stop", "envelope_changed"):
             problems.append(f"journal records {t}: {rec.get('reason', '')}")
         elif t == "feedback" and rec.get("rating") is not None:
             problems.append(f"held-out feedback was sent for {rec.get('arm')}/{rec.get('case')}")
+    # The cost contract (review 38): a cost of zero, or a null actual, is accepted only where the attempt's own record
+    # proves it - never read as free inference.
+    for att, st in settles.items():
+        sent, status, actual, unk, cls = st.get("sent"), st.get("status"), st.get("actual"), st["unknown"], st.get("class")
+        why = None
+        if sent is False:
+            if (actual, unk) != (0, 0):
+                why = "not sent, yet charged"
+        elif sent is None:
+            if not (cls == "interrupted" and actual is None and unk == reserves[att]["micros"]):
+                why = "no send state: only an interrupted attempt keeping its whole reservation may omit it"
+        elif sent is not True:
+            why = "sent must be true, false or null"
+        elif status in DOOR_REFUSALS and (actual, unk) == (0, 0):
+            pass                                       # a door refusal the spec declared zero-exposure
+        elif att not in evidence:
+            why = "a sent attempt without its attempt evidence"
+        elif actual is None and unk == 0:
+            rows = evidence[att]
+            if cls == "ok" or not (isinstance(rows, list) and rows and all(r[2] == "NOT_SENT" for r in rows)):
+                why = "null cost with no exposure, but the recorded attempts do not show that nothing was dispatched"
+        elif cls == "ok" and actual is None and unk <= 0:
+            why = "a served answer with neither a known cost nor reserved exposure"
+        if why:
+            problems.append(f"attempt {att}: {why} (actual {actual}, unknown {unk}, sent {sent}, status {status})")
+    if isinstance(report, dict):
+        budget = report.get("budget") or {}
+        try:
+            settled_ok = Decimal(str(budget.get("settled_usd"))) * 1_000_000 == sum((s["actual"] or 0) for s in settles.values())
+            unknown_ok = Decimal(str(budget.get("unknown_exposure_usd"))) * 1_000_000 == sum(s["unknown"] for s in settles.values())
+            outstanding_ok = Decimal(str(budget.get("outstanding_usd"))) == 0
+        except (ArithmeticError, ValueError):
+            settled_ok = unknown_ok = outstanding_ok = False
+        if not (settled_ok and unknown_ok and outstanding_ok):
+            problems.append("results.json budget totals do not reconcile with the journal's settlements "
+                            f"(settled {budget.get('settled_usd')}, unknown {budget.get('unknown_exposure_usd')}, "
+                            f"outstanding {budget.get('outstanding_usd')})")
     unresolved = [a for a in reserves if a not in settles]
     if unresolved:
         problems.append(f"{len(unresolved)} reservation(s) never settled: unresolved exposure, not zero cost")
