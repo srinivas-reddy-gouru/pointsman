@@ -176,3 +176,29 @@ until boot recovery removes its incomplete temporary file; that consumes a bound
 `load-test/journal-records.py` supports strict root/epoch inventory, selectors, checksums and the drain check.
 Live counts are observations, not atomic accounting snapshots. Freeze or stop writers for evidence capture.
 The reconciler reads both layouts and refuses unknown directories or hidden quarantine obligations.
+
+## Quarantine and journal storage: monitoring and the operator procedure
+
+Quarantine is never erased automatically. That is deliberate: a record the gateway cannot read is evidence, and
+deleting it silently would turn an accounting question into an accounting loss. Its storage is therefore **indefinite
+until an operator acts**, not bounded. Two signals cover it:
+
+- `gateway_usage_journal_quarantine_records` and the critical alert **JournalQuarantineEvidence** (`!= 0`). This
+  fires on any quarantined record, and also on `-1`, which means the inventory is unreadable.
+- `gateway_usage_journal_volume_usable_bytes` and the critical alert **JournalVolumeLowSpace**. This fires below
+  1 GiB usable for 5 minutes, or on `-1`, which means the file store is unreadable. A full volume refuses new request
+  identities with 503 `accounting_unavailable`; this alert says so first.
+
+To resolve quarantine, with the gateway stopped (or the volume mounted read-only elsewhere):
+
+1. **Inventory:** `python3 load-test/journal-records.py <journal-root> paths --selector quarantine`.
+2. **Manifest:** `python3 load-test/journal-records.py <journal-root> manifest | grep '  q/' > quarantine.sha256`.
+   The `manifest` mode hashes every record with paths relative to the root, and quarantine lives under `q/`.
+3. **Copy off the volume and verify the copy:** copy `q/` with its relative layout, then run
+   `sha256sum -c quarantine.sha256` from the copy's root.
+4. **Reconcile** each record against the usage ledger and the reservation manifest. A record that still describes
+   unsettled usage is an accounting question, not a storage one.
+5. **Remove** the verified, reconciled files by hand. Record what was removed, and where the verified copy lives.
+
+`drain` refuses while quarantine evidence exists, so a non-zero quarantine can only reach zero through this
+procedure. Never relieve journal-volume pressure by deleting accounting evidence: grow the volume instead.

@@ -156,4 +156,11 @@ class JournalEpochStoreTest {
         assertThatThrownBy(() -> new JournalEpochStore.Options(1, 257, 60000, 250, 10000000, 1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+    @Test void volumeUsableBytesGaugeReportsTheJournalFilesystemAndIsRegistered() throws Exception {
+        SimpleMeterRegistry m = new SimpleMeterRegistry();
+        try (var s = new JournalEpochStore(root, new JournalEpochStore.Options(2, 2, 60_000, 2000, 268435456, 10), 100, m)) {
+            assertThat(s.volumeUsableBytes()).isPositive().isLessThanOrEqualTo(Files.getFileStore(root).getTotalSpace());
+            assertThat(m.get("gateway.usage.journal.volume_usable_bytes").gauge().value()).isPositive();
+        }
+    }
 }

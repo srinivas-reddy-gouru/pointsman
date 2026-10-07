@@ -22,6 +22,8 @@ import dev.pointsman.gateway.quality.audit.QualityAuditJobRepository;
 import dev.pointsman.gateway.quality.audit.QualityAuditService;
 import dev.pointsman.gateway.quality.judge.QualityJudgeService;
 import org.mockito.Mockito;
+import org.springframework.beans.factory.ObjectProvider;
+import dev.pointsman.gateway.ratelimit.ReservationManifest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -40,6 +42,7 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
  * Retention-a — the nightly purge, on a real Postgres with the real V1–V23 (native SQL against
@@ -678,5 +681,108 @@ class RetentionServiceTest {
         Integer deleted = outer.execute(status -> { int n = auditService(30).purge(); status.setRollbackOnly(); return n; });
         assertThat(deleted).isEqualTo(2);
         assertThat(auditJobIds()).containsExactlyInAnyOrderElementsOf(all);
+    }
+
+    // ── R2: billing evidence of a still-unresolved reservation survives the billing-window purge ───────────────
+
+    @SuppressWarnings("unchecked")
+    private void ensureManifest() {
+        ObjectProvider<JdbcTemplate> j = Mockito.mock(ObjectProvider.class);
+        Mockito.when(j.getIfAvailable()).thenReturn(jdbc);
+        ObjectProvider<PlatformTransactionManager> t = Mockito.mock(ObjectProvider.class);
+        Mockito.when(t.getIfAvailable()).thenReturn(txManager);
+        new ReservationManifest(true, j, t, new SimpleMeterRegistry(), "/var/lib/pointsman/journal", 35, false, 3_600_000L);
+        jdbc.update("delete from usage_charges");
+        jdbc.update("delete from counter_reservation");
+    }
+
+    private void reservation(UUID requestId, String state, String applyState, String applyStatus) {
+        jdbc.update("insert into counter_reservation (counter_reservation_id, request_id, instance_id, generation, counter_key, rule_id,"
+                + " bucket_id, period_start, period_end, reserved_micros, upper_bound_micros, state, apply_state, apply_status, settled_micros)"
+                + " values (?, ?, 'gw', 1, '{t1}:limitrule:k:p', ?, 'p', ?, ?, 1000000, 1000000, ?, ?, ?, ?)",
+                UUID.randomUUID(), requestId, UUID.randomUUID(), Timestamp.from(daysAgo(901)), Timestamp.from(daysAgo(900)),
+                state, applyState, applyStatus, "SETTLED".equals(state) ? 35L : null);
+    }
+
+    /** One old (800 d) request: a usage row and one dispatch row, both carrying requestId. */
+    private void oldRequest(UUID orgId, UUID requestId) {
+        jdbc.update("insert into usage_events (org_id, created_at, prompt_tokens, completion_tokens, total_tokens, cache_hit, request_id) "
+                + "values (?, ?, 0, 0, 0, false, ?)", orgId, Timestamp.from(daysAgo(800)), requestId);
+        jdbc.update("insert into provider_dispatches (dispatch_id, request_id, sequence_no, rung_no, try_no, "
+                + "org_id, provider, model, streaming, dispatched_at, outcome, usage_provenance) "
+                + "values (?, ?, 1, 1, 1, ?, 'openai', 'gpt-4o-mini', false, ?, 'UNKNOWN', 'UNKNOWN')",
+                UUID.randomUUID(), requestId, orgId, Timestamp.from(daysAgo(800)));
+    }
+
+    private boolean evidenceKept(UUID requestId) {
+        return count("usage_events", "request_id = ?", requestId) == 1 && count("provider_dispatches", "request_id = ?", requestId) == 1;
+    }
+
+    private static final String[][] UNRESOLVED = {
+            {"PREPARED", null, null}, {"ADMITTED", null, null}, {"UNKNOWN", null, null},
+            {"UNKNOWN", null, "reserve_unresolved:dispatched"}, {"RELEASED", null, "release_pending"},
+            {"RELEASED", null, "reserve_unresolved:marker_expired"}, {"SETTLED", "LEGACY_UNKNOWN", null},
+            {"SETTLED", "LEGACY_NOT_APPLIED", null}, {"SETTLED", "LEGACY_FENCED", null}, {"SETTLED", "OWED", null},
+            {"SETTLED", "APPLYING", null}, {"SETTLED", "PRESERVED", null}, {"SETTLED", null, null}};
+    private static final String[][] TERMINAL = {
+            {"REFUSED", null, null}, {"RELEASED", null, null}, {"RELEASED", null, "released"},
+            {"SETTLED", "LEGACY_APPLIED", null}, {"SETTLED", "LEGACY_NONE", null}, {"SETTLED", "APPLIED", null}, {"SETTLED", "VOID", null}};
+
+    @Test
+    @DisplayName("R2: usage and dispatch rows past the billing window are KEPT while their request has an unresolved reservation, and purged once it is terminal")
+    void billingEvidenceOfAnUnresolvedReservationIsKeptAndTerminalEvidencePurges() {
+        ensureManifest();
+        UUID org = org("r2-org", null);
+        java.util.List<UUID> kept = new java.util.ArrayList<>(), purged = new java.util.ArrayList<>();
+        for (String[] u : UNRESOLVED) { UUID r = UUID.randomUUID(); oldRequest(org, r); reservation(r, u[0], u[1], u[2]); kept.add(r); }
+        for (String[] t : TERMINAL) { UUID r = UUID.randomUUID(); oldRequest(org, r); reservation(r, t[0], t[1], t[2]); purged.add(r); }
+        UUID mixed = UUID.randomUUID(); oldRequest(org, mixed); reservation(mixed, "SETTLED", "APPLIED", null); reservation(mixed, "SETTLED", "OWED", null);
+        kept.add(mixed);
+        UUID none = UUID.randomUUID(); oldRequest(org, none); purged.add(none);                       // no reservation at all
+        jdbc.update("insert into usage_events (org_id, created_at, prompt_tokens, completion_tokens, total_tokens, cache_hit) "
+                + "values (?, ?, 0, 0, 0, false)", org, Timestamp.from(daysAgo(800)));                // pre-V52 row: null request_id
+
+        RetentionService svc = service();
+        svc.purge(now);
+        for (UUID r : kept) assertThat(evidenceKept(r)).as("kept " + r).isTrue();
+        for (UUID r : purged) assertThat(count("usage_events", "request_id = ?", r) + count("provider_dispatches", "request_id = ?", r))
+                .as("purged " + r).isZero();
+        assertThat(count("usage_events", "request_id is null")).isZero();
+        assertThat(svc.retainedUnresolved("usage_events")).isEqualTo(kept.size());
+        assertThat(svc.retainedUnresolved("provider_dispatches")).isEqualTo(kept.size());
+        assertThat(svc.purge(now).usageEvents()).as("a repeat deletes nothing more").isZero();
+    }
+
+    @Test
+    @DisplayName("R2: protected rows interleaved with purgeable ones never stall the batched delete; report-only counts exclude them")
+    void protectedRowsNeverStallTheBatchesAndReportOnlyExcludesThem() {
+        ensureManifest();
+        UUID org = org("r2-batch", null);
+        int protectedRows = 0;
+        for (int i = 0; i < 10; i++) {
+            UUID r = UUID.randomUUID(); oldRequest(org, r);
+            if (i % 3 == 0) { reservation(r, "UNKNOWN", null, null); protectedRows++; }
+        }
+        assertThat(service(365, 730, 30, 3, true, DAY).purge(now).usageEvents()).as("report-only").isEqualTo(10 - protectedRows);
+        long deleted = assertTimeoutPreemptively(Duration.ofSeconds(20),
+                () -> service(365, 730, 30, 3, false, DAY).purge(now).usageEvents());
+        assertThat(deleted).isEqualTo(10 - protectedRows);
+        assertThat(count("usage_events", "org_id = ?", org)).isEqualTo(protectedRows);
+        assertThat(service(365, 730, 30, 3, false, DAY).purge(now).usageEvents()).isZero();
+    }
+
+    @Test
+    @DisplayName("R2: without the reservation manifest table the billing purge is exactly the age purge it always was")
+    void withoutTheManifestTableTheBillingPurgeIsTheAgePurge() {
+        jdbc.execute("drop table if exists usage_charges");
+        jdbc.execute("drop table if exists counter_reservation");
+        UUID org = org("r2-nomanifest", null);
+        UUID r = UUID.randomUUID(); oldRequest(org, r);
+        RetentionService svc = service();
+        RetentionService.RunReport report = svc.purge(now);
+        assertThat(report.usageEvents()).isEqualTo(1);
+        assertThat(report.providerDispatches()).isEqualTo(1);
+        assertThat(svc.retainedUnresolved("usage_events")).isZero();
+        ensureManifest();                                                                            // restore for later tests
     }
 }

@@ -1,6 +1,8 @@
 package dev.pointsman.gateway.retention;
 
+import dev.pointsman.gateway.ratelimit.ManifestRetention;
 import dev.pointsman.gateway.ratelimit.RateLimitProperties;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -272,8 +274,9 @@ public class RetentionService {
      * window), then decision_log, then budget_rollup, then guardrail_events, then cache_hit_samples.
      */
     public RunReport purge(Instant now) {
-        long usage = purgeUsageEvents(now);
-        long dispatches = purgeProviderDispatches(now);
+        boolean manifest = reservationManifestPresent();
+        long usage = purgeUsageEvents(now, manifest);
+        long dispatches = purgeProviderDispatches(now, manifest);
         long decisions = purgeDecisionLog(now);
         long rollup = purgeBudgetRollup(now);
         long guardrails = purgeGuardrailEvents(now);
@@ -319,10 +322,66 @@ public class RetentionService {
 
     // ── usage_events: the operator-only billing knob ─────────────────────────
 
-    private long purgeUsageEvents(Instant now) {
+    private long purgeUsageEvents(Instant now, boolean manifest) {
         Timestamp cutoff = ts(now, usageEventsDays);
-        return apply("usage_events",
-                "from usage_events where created_at < ?", new Object[]{cutoff});
+        if (!manifest) {
+            retained("usage_events", 0);
+            return apply("usage_events", "from usage_events where created_at < ?", new Object[]{cutoff});
+        }
+        retained("usage_events", countRetained("from usage_events ue where ue.created_at < ? and " + unresolvedReservationOf("ue"), cutoff));
+        return apply("usage_events", "from usage_events ue where ue.created_at < ? and not " + unresolvedReservationOf("ue"),
+                new Object[]{cutoff});
+    }
+
+    /**
+     * R2 (7 Oct 2026; prompt 34 B1, review 35). A reservation that is still unresolved - any counter_reservation row NOT
+     * in ManifestRetention's terminal whitelist, which ManifestRetention itself never deletes - is kept "until a
+     * recovery that derives its balances from the charges includes it, or an operator resolves it with the evidence in
+     * hand" (BudgetAttestationService). The usage row and its provider_dispatches rows ARE that evidence (the observe API
+     * reaches dispatches only through the usage row), so the billing-window purge must not remove them while the
+     * reservation is unresolved. Narrow by construction: only requests with a non-terminal reservation are kept; every
+     * other row purges by age exactly as before; no new horizon. {@code not coalesce(..., false)}: a state not
+     * demonstrably terminal (including NULL apply_state) protects. The protection sits INSIDE the batch sub-select, so
+     * protected rows are never picked and the delete loop still ends on its first short batch.
+     */
+    private static String unresolvedReservationOf(String alias) {
+        return "exists (select 1 from counter_reservation cr where cr.request_id = " + alias + ".request_id and not coalesce("
+                + ManifestRetention.ELIGIBLE + ", false))";
+    }
+
+    /** counter_reservation is runtime DDL (ReservationManifest, manifest flag). Absent -> no reservation can be
+     *  unresolved, and the purge keeps its original predicate (a missing table must never stop the billing purge).
+     *  Not gated on the manifest FLAG: a deployment that turned the manifest off can still hold unresolved rows. */
+    private boolean reservationManifestPresent() {
+        Integer n = jdbc.queryForObject("select count(*) from information_schema.tables where lower(table_name) = "
+                + "'counter_reservation' and lower(table_schema) = lower(current_schema())", Integer.class);
+        return n != null && n > 0;
+    }
+
+    private long countRetained(String fromWhere, Timestamp cutoff) {
+        Long n = jdbc.queryForObject("select count(*) " + fromWhere, Long.class, cutoff);
+        return n == null ? 0 : n;
+    }
+
+    private final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.atomic.AtomicLong> retainedUnresolved =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** gateway.retention.retained_unresolved{table}: rows past the billing window kept ONLY because their request still
+     *  has an unresolved reservation - the growth an operator must see (set every run, report-only included). */
+    private void retained(String table, long n) {
+        retainedUnresolved.computeIfAbsent(table, t -> {
+            java.util.concurrent.atomic.AtomicLong v = new java.util.concurrent.atomic.AtomicLong();
+            Gauge.builder("gateway.retention.retained_unresolved", v, java.util.concurrent.atomic.AtomicLong::get)
+                    .description("Rows past the billing retention window kept because their request has an unresolved reservation")
+                    .tag("table", t).register(meters);
+            return v;
+        }).set(n);
+    }
+
+    /** Test seam: the last-run retained count per table. */
+    long retainedUnresolved(String table) {
+        java.util.concurrent.atomic.AtomicLong v = retainedUnresolved.get(table);
+        return v == null ? -1 : v.get();
     }
 
     /**
@@ -331,10 +390,16 @@ public class RetentionService {
      * Keeping it longer would be storage for evidence of rows already gone; keeping it shorter would
      * leave request rows whose sends can no longer be reconciled.
      */
-    private long purgeProviderDispatches(Instant now) {
+    private long purgeProviderDispatches(Instant now, boolean manifest) {
         Timestamp cutoff = ts(now, usageEventsDays);
-        return apply("provider_dispatches",
-                "from provider_dispatches where dispatched_at < ?", new Object[]{cutoff});
+        if (!manifest) {
+            retained("provider_dispatches", 0);
+            return apply("provider_dispatches", "from provider_dispatches where dispatched_at < ?", new Object[]{cutoff});
+        }
+        retained("provider_dispatches", countRetained("from provider_dispatches pd where pd.dispatched_at < ? and "
+                + unresolvedReservationOf("pd"), cutoff));
+        return apply("provider_dispatches", "from provider_dispatches pd where pd.dispatched_at < ? and not "
+                + unresolvedReservationOf("pd"), new Object[]{cutoff});
     }
 
     /** One org's retention row, read natively (no JPA session in a maintenance job; also keeps the

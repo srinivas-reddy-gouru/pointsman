@@ -56,8 +56,9 @@ public class ManifestRetention {
     private static final Logger log = LoggerFactory.getLogger(ManifestRetention.class);
 
     /** Terminal AND unreferenced: the only rows this class may delete. A whitelist, so a state nobody has heard of
-     *  is retained by construction. */
-    static final String ELIGIBLE = "(state = 'REFUSED'"
+     *  is retained by construction. Public because RetentionService keeps a request's billing evidence (usage_events,
+     *  provider_dispatches) while any of its reservations is NOT in this set: one owner of "terminal". */
+    public static final String ELIGIBLE = "(state = 'REFUSED'"
             // a RELEASED row whose store release is pending or unresolved still describes a hold on a counter
             + " or (state = 'RELEASED' and (apply_status is null or (apply_status <> 'release_pending'"
             + " and apply_status not like 'reserve_unresolved:%')))"

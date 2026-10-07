@@ -209,6 +209,13 @@ pipeline - and sealing refuses a window in which an alias served a different ide
 evaluated, or a different pipeline, rather than relabelling it. A window with any dropped selection is
 refused.
 
+**Seal within `pointsman.quality.audit.retention-days` of the window's START (known limitation, 7 October 2026).** The
+daily audit purge deletes finished jobs older than `retention-days` (default 30) and does not know which windows are still
+unsealed. A window sealed later than that adjudicates only the jobs that survived: a quietly smaller cohort, not an
+INCOMPLETE one, and the adjudication is final. Because an audit window never promotes, this cannot qualify a model, but
+the recorded counts and bounds would be wrong. Keep windows shorter than `retention-days` and seal promptly. A seal-time
+refusal is the intended fix; it is not in this release.
+
 An audit window is OBSERVATIONAL: routing chose which model answered which request, so candidate and
 baseline cells hold different task populations. Its verdicts keep every count and bound and can
 REJECT or be INCOMPLETE, but QUALIFIED becomes INSUFFICIENT and the epoch never promotes.

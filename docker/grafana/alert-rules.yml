@@ -159,3 +159,12 @@ groups:
           summary: "Journal quarantine has unresolved or unreadable evidence"
           description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
           runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalVolumeLowSpace
+        expr: gateway_usage_journal_volume_usable_bytes < 1073741824
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
+          description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
+          runbook: "docs/operations/journal-epochs.md"

@@ -104,6 +104,9 @@ final class JournalEpochStore implements AutoCloseable {
                 io.micrometer.core.instrument.Tags.of("state", state.name().toLowerCase(Locale.ROOT)), this,
                 s -> s.epochCount(state));
         meters.gauge("gateway.usage.journal.quarantine_records", this, s -> s.quarantineCount());
+        // Storage monitoring (prompt 34 / review 35, J8): the journal volume's free space, so a filling volume - quarantine
+        // included, which is never erased automatically - is seen BEFORE it shows up as admission refusals. -1 = unreadable.
+        meters.gauge("gateway.usage.journal.volume_usable_bytes", this, JournalEpochStore::volumeUsableBytes);
         meters.gauge("gateway.usage.journal.identities", this, JournalEpochStore::identityCount);
         maintenance.scheduleWithFixedDelay(this::maintainSafely, 200, 200, TimeUnit.MILLISECONDS);
     }
@@ -132,6 +135,10 @@ final class JournalEpochStore implements AutoCloseable {
     private int epochCount(State state) {
         index.lock(); try { return (int) epochs.values().stream().filter(e -> e.state == state).count(); }
         finally { index.unlock(); }
+    }
+    /** Usable bytes on the journal root's filesystem; -1 when the file store cannot be read (unavailable is not empty). */
+    long volumeUsableBytes() {
+        try { return Files.getFileStore(root).getUsableSpace(); } catch (IOException | RuntimeException e) { return -1; }
     }
     long quarantineCount() {
         long legacyCount;

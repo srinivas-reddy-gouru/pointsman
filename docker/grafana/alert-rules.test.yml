@@ -218,3 +218,57 @@ tests:
               description: "Existing accounting must continue to settle; inspect ring exhaustion, creation timeout or filesystem errors."
               runbook: "docs/operations/journal-epochs.md"
       - { eval_time: 10m, alertname: JournalIoSaturated, exp_alerts: [] }
+
+  # 10. Journal quarantine (7 Oct 2026, prompt 34 J8): one unreadable record fires the critical alert at once; an
+  #     UNREADABLE inventory (-1) fires too (unavailable is not empty); zero is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_journal_quarantine_records{instance="a",job="gateway"}'
+        values: '0 0 1 1 1'
+      - series: 'gateway_usage_journal_quarantine_records{instance="b",job="gateway"}'
+        values: '0 0 -1 -1 -1'
+      - series: 'gateway_usage_journal_quarantine_records{instance="c",job="gateway"}'
+        values: '0 0 0 0 0'
+    alert_rule_test:
+      - { eval_time: 1m, alertname: JournalQuarantineEvidence, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: JournalQuarantineEvidence
+        exp_alerts:
+          - exp_labels: { alertname: JournalQuarantineEvidence, instance: a, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "Journal quarantine has unresolved or unreadable evidence"
+              description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
+              runbook: "docs/operations/journal-epochs.md"
+          - exp_labels: { alertname: JournalQuarantineEvidence, instance: b, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "Journal quarantine has unresolved or unreadable evidence"
+              description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
+              runbook: "docs/operations/journal-epochs.md"
+
+  # 11. Journal volume free space (7 Oct 2026): below 1 GiB for 5 minutes fires; an unreadable file store (-1) fires;
+  #     a volume with room is quiet; a dip shorter than 5 minutes is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="a",job="gateway"}'
+        values: '5e9 5e9 5e8x10'
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="b",job="gateway"}'
+        values: '5e9 5e9 -1x10'
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="c",job="gateway"}'
+        values: '5e10x12'
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="d",job="gateway"}'
+        values: '5e9 5e9 5e8 5e8 5e9x8'
+    alert_rule_test:
+      - { eval_time: 4m, alertname: JournalVolumeLowSpace, exp_alerts: [] }
+      - eval_time: 9m
+        alertname: JournalVolumeLowSpace
+        exp_alerts:
+          - exp_labels: { alertname: JournalVolumeLowSpace, instance: a, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
+              description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
+              runbook: "docs/operations/journal-epochs.md"
+          - exp_labels: { alertname: JournalVolumeLowSpace, instance: b, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
+              description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
+              runbook: "docs/operations/journal-epochs.md"
