@@ -94,6 +94,10 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             elif u.path == "/admin/quality/status":
                 doc = {"enabled": e.get("quality", True), "cascade": {"enabled": e["cascade"]},
                        "policy_version": e.get("policy_version", 1), "policy_expired": e.get("policy_expired", False)}
+            elif u.path.startswith("/admin/quality/policy/versions/"):
+                doc = {"version": int(u.path.rsplit("/", 1)[1]), "document": e.get("policy_doc", {
+                    "profiles": [{"id": "p1", "group": "quality-group", "baseline": "model-b", "baseline_fallbacks": [],
+                                  "qualified": [{"model": "model-a"}]}]})}
             elif u.path == "/admin/quality/auxiliary":
                 doc = {"enabled": e["aux"]}
             elif u.path == "/admin/observe/requests":
@@ -143,7 +147,7 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             text = fake.answers.get(body["messages"][-1]["content"], "nothing")
             served = "model-z" if b == "wrong_model" else fake.served
             headers = {"X-Provider-Model": served, "X-Pointsman-Request-ID": f"req-{n}",
-                       "X-Decision-Id": f"dec-{n}", "X-Quality-Route": "qualified"}
+                       "X-Decision-Id": f"dec-{n}", "X-Quality-Route": "qualified; profile=p1; policy=1"}
             rows = {"500": [(1, served, "ERROR_RESPONSE")], "503": [(1, served, "ERROR_RESPONSE")],
                     "429": [(1, served, "ERROR_RESPONSE")],
                     # two deployments of ONE model: the header names it once, the gateway recorded two attempts
@@ -447,7 +451,7 @@ def test_a_complete_run_records_what_the_gateway_served_and_writes_no_text_or_ke
     assert (q["planned"], q["success"], q["quality_failure"], q["not_run"]) == (4, 3, 1, 0)
     assert q["success_rate_all_planned"]["method"] == "clopper-pearson-95"
     assert r["arms"]["baseline"]["served_models"] == {"model-a": 4}
-    assert r["arms"]["baseline"]["quality_routes"] == {"qualified": 4}
+    assert r["arms"]["baseline"]["quality_routes"] == {"qualified; profile=p1; policy=1": 4}
     # 10 prompt + 5 completion tokens at model-a's approved rates, per call: 0.0001 + 0.00015
     assert r["budget"]["settled_usd"] == "0.001" and r["budget"]["unknown_exposure_usd"] == "0"
     assert r["budget"]["outstanding_usd"] == "0" and r["budget"]["calls"] == 4
@@ -937,3 +941,12 @@ def test_a_calibration_stage_reads_only_calibration_cases_per_pinned_model(tmp_p
     assert r["status"] == "COMPLETE" and r["planned"] == 3, (r["status"], r["stop_reasons"])
     sent = {q["body"]["messages"][0]["content"] for q in fake.requests}
     assert sent == {"q-k0", "q-k1", "q-k2"}
+
+
+def test_an_unreadable_promoted_policy_refuses_before_any_request(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["policy_version"] = 99
+    fake.envelope["policy_doc"] = None
+    s = setup(tmp_path, fake)
+    with pytest.raises(LiveRefused, match="promoted quality policy"):
+        go(s)
+    assert fake.requests == []

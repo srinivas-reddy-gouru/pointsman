@@ -43,7 +43,10 @@ RULES per candidate arm vs the baseline, over the WHOLE population (no survivor 
   failures  non-ok rate <= failure_rate_max and <= baseline rate + failure_excess_max.
   exposure  the arm's unknown exposure == 0. The baseline's is reported; the cost rule already treats it adversely.
   receipts  a declared quality arm: every served result carries ``X-Quality-Route`` under the frozen policy version (else
-            INCOMPLETE); any ``outside`` state is a FAIL (a boundary breach); the qualified / baseline(+reason) mix is
+            INCOMPLETE), and the promoted policy document the runner saved (``quality-policy.json``, its sha256 in the
+            journal) must be present; a ``qualified`` answer must come from the profile's qualified set and a
+            ``baseline`` one from its baseline chain - otherwise, like any ``outside`` state, a FAIL (a boundary breach).
+            This validates the disclosure against the policy; it does NOT verify the signed X-Quality-Receipt; the qualified / baseline(+reason) mix is
             reported, so "served by the declared baseline because nothing qualified" is visible, never silently counted.
 The cheap-wins guard is structural: an arm that meets cost but not quality FAILS. A quality FAIL is labelled
 ``observed_degradation`` (point estimate below -M) or ``insufficient_evidence`` (the data cannot exclude it)."""
@@ -72,7 +75,8 @@ SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "
              "failure_rate_max", "failure_excess_max", "bootstrap_samples", "bootstrap_seed", "quality_arms",
              "quality_policy_version", "calibration"}
 DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
-JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed"}
+JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed",
+                 "quality_policy"}
 
 
 class VerdictSpecError(ValueError):
@@ -368,6 +372,7 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
     per_pair: dict[tuple[str, str], list[str]] = defaultdict(list)
     results: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     evidence: dict[str, Any] = {}
+    policy_records: list[dict[str, Any]] = []
     try:
         lines = (run / "journal.jsonl").read_text().splitlines()
     except OSError:
@@ -432,6 +437,8 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
                 problems.append(f"attempt_evidence for an unknown or repeated attempt: {att!r}")
             else:
                 evidence[att] = rec.get("rows")
+        elif t == "quality_policy":
+            policy_records.append(rec)
         elif t in ("stop", "envelope_changed"):
             problems.append(f"journal records {t}: {rec.get('reason', '')}")
         elif t == "feedback" and rec.get("rating") is not None:
@@ -493,6 +500,19 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
                 problems.append(f"{arm}/{case}: class and graded_pass contradict each other")
             if not (_finite(r.get("latency_ms")) and r["latency_ms"] >= 0):
                 problems.append(f"{arm}/{case}: latency_ms missing or not a finite non-negative number")
+    # E-1 (review 38): the promoted policy document the quality arms were served under, read by the runner before the
+    # first dispatch. Membership is checked against IT, not against the textual disclosure alone.
+    profiles: dict[str, dict[str, Any]] = {}
+    if spec.quality_arms:
+        try:
+            raw = (run / "quality-policy.json").read_bytes()
+            doc = json.loads(raw)
+            if len(policy_records) != 1 or policy_records[0].get("version") != spec.quality_policy_version \
+                    or policy_records[0].get("sha256") != hashlib.sha256(raw).hexdigest():
+                problems.append("quality-policy.json is not the journalled promoted policy at the frozen version")
+            profiles = {p["id"]: p for p in doc.get("profiles", []) if isinstance(p, dict) and "id" in p}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            problems.append("quality-policy.json missing or unreadable: membership cannot be checked")
     routes: dict[str, Counter[str]] = {}
     for arm in spec.quality_arms:
         c: Counter[str] = Counter()
@@ -507,6 +527,17 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
             if int(m.group(3)) != spec.quality_policy_version:
                 problems.append(f"{arm}/{case}: served under policy {m.group(3)}, not the frozen "
                                 f"{spec.quality_policy_version}")
+            prof = profiles.get(m.group(2))
+            if profiles and prof is None:
+                problems.append(f"{arm}/{case}: profile {m.group(2)!r} is not in the promoted policy")
+            elif prof is not None:
+                served = r.get("served_model")
+                qualified = {q.get("model") for q in prof.get("qualified") or [] if isinstance(q, dict)}
+                chain = {prof.get("baseline"), *(prof.get("baseline_fallbacks") or [])}
+                if (m.group(1) == "qualified" and served not in qualified) or \
+                        (m.group(1) == "baseline" and served not in chain):
+                    c["ineligible"] += 1        # disclosed one state, served a model outside it: a boundary breach
+                    continue
             c[m.group(1) + (":" + m.group(4) if m.group(4) else "")] += 1
         routes[arm] = c
     cost: dict[tuple[str, str], int] = defaultdict(int)
@@ -621,8 +652,9 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
         if arm in spec.quality_arms:
             rc = data["routes"][arm]
             checks["quality_routes"] = dict(rc)
-            if rc.get("outside"):
-                fails.append(f"quality boundary breached on {rc['outside']} case(s)")
+            if rc.get("outside") or rc.get("ineligible"):
+                fails.append(f"quality boundary breached: {rc.get('outside', 0)} outside, {rc.get('ineligible', 0)} "
+                             "served by a model the promoted policy does not allow for the disclosed state")
         ue = data["unknown"].get(arm, 0)
         checks["unknown_exposure_micros"] = ue
         if ue != 0:

@@ -71,11 +71,13 @@ class Bundle:
                                      "sent": True, "status": 200})
                 self.journal.append({"type": "case_result", "arm": arm, "case": c, "split": "held_out", "stratum": st,
                                      "grader": "exact", "measures_quality": True, "class": "ok", "graded_pass": ok(i),
-                                     "status": 200, "latency_ms": 100.0 + (i % 10), "attempts": 1})
+                                     "status": 200, "latency_ms": 100.0 + (i % 10), "attempts": 1,
+                                     "served_model": "model-a"})
         self.report: dict[str, Any] = {"status": "COMPLETE", "stop_reasons": [], "identity": dict(IDENT),
                                        "planned": 2 * len(self.cases), "finished": 2 * len(self.cases),
                                        "budget": {"overruns": 0}}
         self.reconcile_budget = True
+        self.policy: dict[str, Any] | None = None
 
     def write(self, d: Path, **spec_over: Any) -> tuple[Path, lv.VerdictSpec, Path]:
         d.mkdir(parents=True, exist_ok=True)
@@ -95,6 +97,12 @@ class Bundle:
                                                                              if isinstance(r.get("unknown"), int))) / 1_000_000),
                                      "outstanding_usd": "0"}
         (d / "results.json").write_text(json.dumps(self.report))
+        if self.policy is not None:
+            raw = json.dumps(self.policy, sort_keys=True, separators=(",", ":")).encode()
+            (d / "quality-policy.json").write_bytes(raw)
+            lines = (d / "journal.jsonl").read_text()
+            (d / "journal.jsonl").write_text(lines + json.dumps({"type": "quality_policy", "version": 4,
+                                                                 "sha256": hashlib.sha256(raw).hexdigest()}) + "\n")
         doc = spec_doc(self.n, self.strata, **spec_over)
         doc["identity"]["corpus_sha256"] = sha
         return d, lv.parse_spec(doc), corpus
@@ -410,8 +418,13 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
 
 # ── quality-guarded arm receipts (review 36: the new design is a primary candidate) ─────────────────────
 
+POLICY = {"profiles": [{"id": "p", "group": "g", "baseline": "model-b", "baseline_fallbacks": ["model-c"],
+                       "qualified": [{"model": "model-a"}]}]}
+
+
 def quality_bundle(route: Any) -> Bundle:
     b = Bundle(N)
+    b.policy = copy.deepcopy(POLICY)
     for r in b.journal:
         if r.get("type") == "case_result" and r["arm"] == "adaptive":
             r["quality_route"] = route(r) if callable(route) else route
@@ -421,6 +434,8 @@ def quality_bundle(route: Any) -> Bundle:
 def test_a_quality_arm_served_under_the_frozen_policy_passes_and_reports_its_route_mix(tmp_path: Path) -> None:
     b = quality_bundle(lambda r: "baseline; profile=p; policy=4; reason=no_qualified_model" if r["case"] == "math-0"
                        else "qualified; profile=p; policy=4")
+    b.edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-0",
+           served_model="model-c")                        # a declared baseline fallback
     v = verdict(tmp_path, b, quality_arms=["adaptive"], quality_policy_version=4)
     assert v["verdict"] == "PASS", v
     assert v["checks"]["quality_routes"] == {"qualified": N - 1, "baseline:no_qualified_model": 1}
@@ -602,3 +617,52 @@ def test_the_verdict_uses_the_exact_threshold_not_the_normal_one(tmp_path: Path)
     q = v["checks"]["quality"]["math"]
     assert (q["arm_only_pass"], q["baseline_only_pass"]) == (b, c)
     assert zn <= q["tango_z"] < ze and not q["pass"], q
+
+
+# ── E-1: served model against the promoted policy, not the disclosure text alone ─────────────────────────
+
+@pytest.mark.parametrize("route, served", [("qualified; profile=p; policy=4", "model-b"),       # baseline model, says qualified
+                                           ("baseline; profile=p; policy=4; reason=x", "model-a")])  # qualified model, says baseline
+def test_a_disclosure_the_policy_does_not_allow_for_the_served_model_fails(tmp_path: Path, route: str, served: str) -> None:
+    b = quality_bundle("qualified; profile=p; policy=4")
+    b.edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-5",
+           quality_route=route, served_model=served)
+    v = verdict(tmp_path, b, quality_arms=["adaptive"], quality_policy_version=4)
+    assert v["verdict"] == "FAIL" and v["checks"]["quality_routes"].get("ineligible") == 1
+
+
+@pytest.mark.parametrize("damage", ["unknown_profile", "no_file", "tampered", "other_version"])
+def test_policy_evidence_that_cannot_support_the_check_is_incomplete(tmp_path: Path, damage: str) -> None:
+    b = quality_bundle("qualified; profile=p; policy=4")
+    if damage == "unknown_profile":
+        b.edit(lambda r: r.get("type") == "case_result" and r["arm"] == "adaptive" and r["case"] == "math-2",
+               quality_route="qualified; profile=zz; policy=4")
+    run, spec, corpus = b.write(tmp_path, quality_arms=["adaptive"], quality_policy_version=4)
+    if damage == "no_file":
+        (run / "quality-policy.json").unlink()
+    elif damage == "tampered":
+        doc = json.loads((run / "quality-policy.json").read_text())
+        doc["profiles"][0]["qualified"].append({"model": "model-b"})
+        (run / "quality-policy.json").write_text(json.dumps(doc))
+    elif damage == "other_version":
+        text = (run / "journal.jsonl").read_text().replace('"version": 4', '"version": 3')
+        (run / "journal.jsonl").write_text(text)
+    out = lv.qualify(run, spec, corpus)
+    assert out["arms"]["adaptive"]["verdict"] == "INCOMPLETE" and out["evidence_problems"], damage
+
+
+def test_a_real_quality_arm_run_satisfies_the_contract_end_to_end(tmp_path: Path, gateway: Any) -> None:
+    corpus = [{"id": f"h{i}", "split": "held_out", "stratum": "plain", "messages": [{"role": "user", "content": f"q-h{i}"}],
+               "grader": {"kind": "exact", "value": "yes"}} for i in range(6)]
+    gateway.answers = {f"q-h{i}": "yes" for i in range(6)}
+    arms = [{"name": "best", "model": "model-a", "candidates": ["model-a"]},
+            {"name": "adaptive", "model": "quality-group", "candidates": ["model-a", "model-b"], "quality_mode": True}]
+    s = tlr.setup(tmp_path, gateway, corpus=corpus,
+                  spec=tlr.spec_doc(stage="held_out", splits=["held_out"], frozen=True, arms=arms))
+    report = tlr.go(s)
+    assert report["status"] == "COMPLETE", report
+    doc = spec_doc(6, ("plain",), quality_arms=["adaptive"], quality_policy_version=1)
+    doc["identity"] = dict(report["identity"])
+    out = lv.qualify(Path(s.out), lv.parse_spec(doc), tmp_path / "corpus.jsonl")
+    assert out["evidence_problems"] == [], out["evidence_problems"]
+    assert out["arms"]["adaptive"]["checks"]["quality_routes"] == {"qualified": 6}

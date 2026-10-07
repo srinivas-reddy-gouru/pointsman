@@ -67,6 +67,7 @@ from .live_contract import (
 JOURNAL = "journal.jsonl"
 ENVELOPE_RECHECK_EVERY = 20
 RESULTS = "results.json"
+QUALITY_POLICY = "quality-policy.json"
 EVALUATOR_SOURCES: tuple[str, ...] = ("live.py", "live_contract.py", "live_envelope.py", "live_runner.py")
 SERVICE_CLASSES: tuple[str, ...] = ("connect_failed", "connect_timeout", "resolver_busy", "run_deadline", "client_timeout", "http_error", "malformed_response",
                                     "oversized_response", "missing_route_headers", "unapproved_served_model",
@@ -594,6 +595,8 @@ class LiveRun:
                          "candidate_tree": self.permit.candidate_tree, "stage": self.spec.stage,
                          "envelope_sha256": self.envelope.digest}
         self.journal = Journal(self.out / JOURNAL, self.identity, started_at=clock())
+        if any(a.quality_mode for a in self.spec.arms):
+            self._record_quality_policy()
         # The wall-clock limit runs from the FIRST start recorded in the journal: a resume never restarts it.
         started = float(self.journal.records[0].get("started_at", clock()))
         self.ledger = Ledger(self.permit, started + self.permit.max_wall_minutes * 60.0, clock)
@@ -620,6 +623,23 @@ class LiveRun:
             return r.status, json.loads(r.body)
         except ValueError:
             return r.status, None
+
+    def _record_quality_policy(self) -> None:
+        """The promoted policy the quality arms are served under (review 38, E-1): read once through the operator GET,
+        kept beside the journal and its sha256 journalled, so the verdict can check every served model against the
+        profile's qualified set and baseline chain - not only the textual X-Quality-Route disclosure."""
+        version = self.envelope.values.get("quality.policy_version")
+        st, doc = self._operator_get(f"/admin/quality/policy/versions/{version}")
+        if st != 200 or not isinstance(doc, dict) or not isinstance(doc.get("document"), dict):
+            raise LiveRefused(f"promoted quality policy {version} unreadable (status {st})")
+        raw = json.dumps(doc["document"], sort_keys=True, separators=(",", ":")).encode()
+        sha = hashlib.sha256(raw).hexdigest()
+        prior = [r for r in self.journal.records if r.get("type") == "quality_policy"]
+        if prior and (prior[0].get("version"), prior[0].get("sha256")) != (version, sha):
+            raise LiveRefused("the promoted quality policy changed since this run started")
+        (self.out / QUALITY_POLICY).write_bytes(raw)
+        if not prior:
+            self.journal.append({"type": "quality_policy", "version": version, "sha256": sha})
 
     def _recheck_envelope(self) -> None:
         """The envelope must not change during the experiment: any difference invalidates further execution."""
