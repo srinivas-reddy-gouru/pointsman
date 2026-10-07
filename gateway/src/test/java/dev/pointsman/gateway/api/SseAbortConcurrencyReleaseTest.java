@@ -610,6 +610,83 @@ class SseAbortConcurrencyReleaseTest {
         assertThat(row.getRequestId()).as("written by the request path, carrying its identity").isNotNull();
     }
 
+    // ---- a throwing upstream cancel, through the real controller and settlement seam (review 36) ----------------
+
+    @org.springframework.boot.test.mock.mockito.SpyBean
+    dev.pointsman.gateway.routing.ModelRouter routerSpy;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    io.micrometer.core.instrument.MeterRegistry meterRegistry;
+
+    /**
+     * cqb2-g4drv (7 October 2026): the provider chain's cancel threw on a client abort, Reactor's doFinally (which cancels
+     * upstream BEFORE its callback) never ran, and the request stayed unsettled with its reservation held. Here the
+     * router's stream is wrapped so its cancel CALLS the real upstream cancel and then throws, and a real socket aborts
+     * mid-stream. Through the shipped controller: the concurrency slot is released by the primary path, exactly one
+     * ledger row is written for the request, the containment is counted once, and the upstream cancel did happen. It does
+     * NOT show that a real library releases what its own failed cleanup held - only what the gateway owns.
+     */
+    @Test
+    void aThrowingUpstreamCancelStillSettlesOnceAndReleasesTheSlot() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger upstreamCancels = new java.util.concurrent.atomic.AtomicInteger();
+        org.mockito.Mockito.doAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            reactor.core.publisher.Flux<dev.pointsman.gateway.api.dto.ChatChunk> real =
+                    (reactor.core.publisher.Flux<dev.pointsman.gateway.api.dto.ChatChunk>) inv.callRealMethod();
+            return real.transform(reactor.core.publisher.Operators.<dev.pointsman.gateway.api.dto.ChatChunk,
+                    dev.pointsman.gateway.api.dto.ChatChunk>lift((sc, actual) -> new reactor.core.CoreSubscriber<>() {
+                @Override public reactor.util.context.Context currentContext() { return actual.currentContext(); }
+                @Override public void onSubscribe(org.reactivestreams.Subscription sub) {
+                    actual.onSubscribe(new org.reactivestreams.Subscription() {
+                        @Override public void request(long n) { sub.request(n); }
+                        @Override public void cancel() {
+                            sub.cancel();
+                            upstreamCancels.incrementAndGet();
+                            throw new java.util.ConcurrentModificationException("overlapping buffer cleared during onNext");
+                        }
+                    });
+                }
+                @Override public void onNext(dev.pointsman.gateway.api.dto.ChatChunk v) { actual.onNext(v); }
+                @Override public void onError(Throwable t) { actual.onError(t); }
+                @Override public void onComplete() { actual.onComplete(); }
+            }));
+        }).when(routerSpy).stream(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+        try {
+            double containedBefore = meterRegistry.counter("gateway.stream.cancel.contained").count();
+            java.util.Set<Long> idsBefore = usageEventsRepo.findAll().stream()
+                    .map(dev.pointsman.gateway.tenancy.UsageEvent::getId)
+                    .collect(java.util.stream.Collectors.toSet());
+            String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"abort me\"}],"
+                    + "\"stream\":true}";
+            try (Socket socket = openStream(body)) {
+                readUntilFirstDataChunk(socket.getInputStream());
+                assertThat(zcard()).as("slot held mid-stream (negative control)").isEqualTo(1L);
+            }   // close mid-dribble: broken pipe, dispose, the throwing cancel
+
+            long elapsed = awaitZcardZero(6_000);
+            assertThat(zcard()).as("the slot is released by the primary path although the cancel threw").isZero();
+            assertThat(elapsed).isLessThan(6_000L);
+            java.util.List<dev.pointsman.gateway.tenancy.UsageEvent> rows = java.util.List.of();
+            long deadline = System.currentTimeMillis() + 8_000;
+            while (System.currentTimeMillis() < deadline) {
+                rows = usageEventsRepo.findAll().stream().filter(e -> !idsBefore.contains(e.getId())).toList();
+                if (!rows.isEmpty()) break;
+                Thread.sleep(100);
+            }
+            Thread.sleep(500);   // a second (duplicate) settlement would land inside this window
+            rows = usageEventsRepo.findAll().stream().filter(e -> !idsBefore.contains(e.getId())).toList();
+            assertThat(rows).as("exactly one ledger row for the aborted request").hasSize(1);
+            assertThat(rows.get(0).getPromptTokens()).as("the partial stream is charged, not refunded").isGreaterThan(0);
+            assertThat(upstreamCancels.get()).as("the real upstream cancel was invoked").isEqualTo(1);
+            assertThat(meterRegistry.counter("gateway.stream.cancel.contained").count() - containedBefore)
+                    .as("the containment is counted exactly once").isEqualTo(1.0);
+        } finally {
+            org.mockito.Mockito.reset(routerSpy);   // back to the real router for the other cases
+        }
+    }
+
     private long unsettledRows() {
         return usageEventsRepo.findAll().stream()
                 .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE

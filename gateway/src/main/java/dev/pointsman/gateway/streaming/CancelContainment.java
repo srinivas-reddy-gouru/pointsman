@@ -19,7 +19,9 @@ import java.util.function.Consumer;
  * <p>Applied directly beneath the settling {@code doFinally}, this operator passes every signal through unchanged and
  * catches a {@link RuntimeException} thrown by the upstream cancel, handing it to {@code onFailure} (count and log it)
  * so the cancel completes and the settlement runs. The upstream cancel has been invoked either way; what threw is that
- * chain's own cleanup, which nothing downstream can finish for it.
+ * chain's own cleanup, which nothing downstream can finish for it: containment does NOT prove that the upstream library
+ * released what its failed cleanup held. A {@link RuntimeException} from {@code onFailure} itself is contained too;
+ * an {@link Error} is never swallowed.
  */
 public final class CancelContainment {
 
@@ -52,7 +54,13 @@ public final class CancelContainment {
             try {
                 upstream.cancel();
             } catch (RuntimeException cancelFailure) {
-                onFailure.accept(cancelFailure);
+                try {
+                    onFailure.accept(cancelFailure);
+                } catch (RuntimeException reportFailure) {
+                    // The report (a counter, a log line) must not recreate the skipped settlement it reports; nothing is
+                    // left to tell, so the cancel completes. Errors (VirtualMachineError and the like) still propagate.
+                    cancelFailure.addSuppressed(reportFailure);
+                }
             }
         }
     }

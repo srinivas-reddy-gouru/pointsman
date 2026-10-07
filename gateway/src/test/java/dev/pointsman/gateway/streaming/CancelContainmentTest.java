@@ -63,6 +63,60 @@ class CancelContainmentTest {
     }
 
     @Test
+    void aFailingReportCannotSkipTheSettlementEither() {
+        // review 36: the report (metric, log) is itself code that can throw inside the cancel
+        AtomicReference<SignalType> settled = new AtomicReference<>();
+        Disposable d = CancelContainment.contain(throwingOnCancel(), e -> { throw new IllegalStateException("meter down"); })
+                .doFinally(settled::set).subscribe();
+        d.dispose();
+        assertThat(settled.get()).isEqualTo(SignalType.CANCEL);
+    }
+
+    @Test
+    void anErrorFromTheUpstreamCancelIsNeverSwallowed() {
+        Flux<String> fatal = Flux.from(s -> s.onSubscribe(new Subscription() {
+            @Override public void request(long n) { }
+            @Override public void cancel() { throw new StackOverflowError("fatal"); }
+        }));
+        List<RuntimeException> reported = new ArrayList<>();
+        Disposable d = CancelContainment.contain(fatal, reported::add).subscribe();
+        org.assertj.core.api.Assertions.assertThatThrownBy(d::dispose).isInstanceOf(StackOverflowError.class);
+        assertThat(reported).isEmpty();
+    }
+
+    @Test
+    void racingCompletionAndCancellationSettleExactlyOnceAndDeliverNothingAfterTheDispose() throws Exception {
+        for (int i = 0; i < 300; i++) {
+            java.util.concurrent.atomic.AtomicInteger finals = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicBoolean disposed = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.concurrent.atomic.AtomicInteger afterDispose = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            Flux<Integer> upstream = Flux.range(0, 50).publishOn(reactor.core.scheduler.Schedulers.parallel())
+                    .transform(f -> Flux.from(s -> f.subscribe(new reactor.core.CoreSubscriber<Integer>() {
+                        @Override public void onSubscribe(Subscription sub) {
+                            s.onSubscribe(new Subscription() {
+                                @Override public void request(long n) { sub.request(n); }
+                                @Override public void cancel() { sub.cancel(); throw new java.util.ConcurrentModificationException(); }
+                            });
+                        }
+                        @Override public void onNext(Integer v) { s.onNext(v); }
+                        @Override public void onError(Throwable t) { s.onError(t); }
+                        @Override public void onComplete() { s.onComplete(); }
+                    })));
+            Disposable d = CancelContainment.contain(upstream, e -> { })
+                    .doFinally(sig -> { finals.incrementAndGet(); done.countDown(); })
+                    .subscribe(v -> { if (disposed.get()) afterDispose.incrementAndGet(); });
+            Thread.onSpinWait();
+            d.dispose();
+            disposed.set(true);
+            assertThat(done.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(1);
+            assertThat(finals.get()).as("doFinally exactly once, iteration " + i).isEqualTo(1);
+            assertThat(afterDispose.get()).as("no consumer delivery after the dispose returned").isZero();
+        }
+    }
+
+    @Test
     void aHealthyStreamPassesThroughUnchanged() {
         List<RuntimeException> reported = new ArrayList<>();
         AtomicReference<SignalType> settled = new AtomicReference<>();
