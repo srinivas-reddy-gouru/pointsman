@@ -30,9 +30,12 @@ EVIDENCE CONTRACT - any breach makes EVERY arm INCOMPLETE, never PASS:
 RULES per candidate arm vs the baseline, over the WHOLE population (no survivor selection):
   quality   per stratum, paired binary outcomes (a case passes only with class ok and graded_pass true; a service
             failure is a quality failure). Non-inferiority H0: p_arm - p_base <= -M against H1: > -M by Tango's (1998)
-            score test for paired proportions, one-sided at alpha / family_size (Bonferroni over the DECLARED family).
-            Zero discordance gives Z = sqrt(n M / (1 - M)): a handful of identical pairs cannot qualify. The plan must
-            check the test's exact size at the frozen n (``exact_boundary_size``) before the run.
+            score test for paired proportions at the one-sided level alpha / family_size (Bonferroni over the DECLARED
+            family), rejecting at an EXACT critical value: the spec freezes one calibration receipt per stratum size
+            (``calibrate``: the smallest threshold whose worst-case size over H0's whole nuisance range, endpoints
+            included, stays <= the level), and the verdict recomputes it and refuses a receipt that does not reproduce
+            or whose grid misses the level between points. Zero discordance gives Z = sqrt(n M / (1 - M)): a handful of
+            identical pairs cannot qualify.
   cost      all-in micros per case = settled actual + unknown exposure at its full amount, every attempt (retries
             included). The ratio is CONSERVATIVE: arm all-in over the baseline's settled actual only; point <=
             cost_ratio_max and the paired-bootstrap 95th percentile <= cost_ratio_upper_max.
@@ -67,7 +70,7 @@ IDENTITY_KEYS = ("permit_sha256", "spec_sha256", "corpus_sha256", "evaluator_sha
 SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "comparator_arms", "regime", "population",
              "family_size", "alpha", "quality_margin", "cost_ratio_max", "cost_ratio_upper_max", "latency_p95_ratio_max",
              "failure_rate_max", "failure_excess_max", "bootstrap_samples", "bootstrap_seed", "quality_arms",
-             "quality_policy_version"}
+             "quality_policy_version", "calibration"}
 DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed"}
 
@@ -96,6 +99,7 @@ class VerdictSpec:
     bootstrap_seed: int
     quality_arms: tuple[str, ...] = ()
     quality_policy_version: int | None = None
+    calibration: tuple[dict[str, Any], ...] = ()
 
     @property
     def arms(self) -> tuple[str, ...]:
@@ -146,6 +150,16 @@ def parse_spec(doc: Any) -> VerdictSpec:
         raise VerdictSpecError("bootstrap_samples must be an integer in [2000, 100000]")
     if not _int(doc["bootstrap_seed"]):
         raise VerdictSpecError("bootstrap_seed must be an integer")
+    cal = doc["calibration"]
+    level = doc["alpha"] / doc["family_size"]
+    sizes = set(pop.values())
+    if not (isinstance(cal, list) and all(isinstance(r, dict) and set(r) == {"n", "margin", "level", "grid_points",
+                                                                              "z_critical"} for r in cal)):
+        raise VerdictSpecError("calibration must list receipts {n, margin, level, grid_points, z_critical}")
+    if sorted(r["n"] for r in cal) != sorted(sizes) or any(r["margin"] != doc["quality_margin"] or r["level"] != level
+                                                           for r in cal):
+        raise VerdictSpecError("calibration needs exactly one receipt per declared stratum size, at the spec's margin and "
+                               "family level (alpha / family_size), frozen before the run")
     qa, qv = doc["quality_arms"], doc["quality_policy_version"]
     if not (isinstance(qa, list) and len(set(qa)) == len(qa) and set(qa) <= set(cand) | set(comp)):
         raise VerdictSpecError("quality_arms must name distinct candidate or comparator arms")
@@ -156,7 +170,7 @@ def parse_spec(doc: Any) -> VerdictSpec:
                        doc["family_size"], float(doc["alpha"]), float(doc["quality_margin"]), float(doc["cost_ratio_max"]),
                        float(doc["cost_ratio_upper_max"]), float(doc["latency_p95_ratio_max"]),
                        float(doc["failure_rate_max"]), float(doc["failure_excess_max"]), doc["bootstrap_samples"],
-                       doc["bootstrap_seed"], tuple(qa), qv)
+                       doc["bootstrap_seed"], tuple(qa), qv, tuple(cal))
 
 
 # ── the statistics ──────────────────────────────────────────────────────────────────────────────────────
@@ -216,6 +230,87 @@ def required_pairs(p12: float, p21: float, margin: float, level: float, power: f
     while n > 2 and exact_rejection(n - 1, p12, p21, margin, level) >= power:
         n -= 1
     return n
+
+
+CALIBRATION_SCHEMA = "pointsman.tango-calibration/v1"
+CALIBRATION_N_MAX = 4000          # bounds memory: the support has (n+1)(n+2)/2 points (~8M at 4000, a few arrays of it)
+CALIBRATION_GRID = 401            # nuisance points on the composite null's boundary, both endpoints included
+
+
+def _support(n: int, margin: float) -> tuple[Any, Any, Any]:
+    import numpy as np
+    b, c = np.triu_indices(n + 1)                          # b <= c pairs ...
+    b, c = np.concatenate([b, c[b != c]]), np.concatenate([c, b[b != c]])   # ... and their mirrors
+    keep = b + c <= n
+    b, c = b[keep].astype(np.float64), c[keep].astype(np.float64)
+    d0 = -margin
+    a = 2.0 * n
+    bb = -b - c + (2.0 * n - b + c) * d0
+    cc = -c * d0 * (1.0 - d0)
+    p21 = (-bb + np.sqrt(np.maximum(bb * bb - 4.0 * a * cc, 0.0))) / (2.0 * a)
+    z = (b - c - n * d0) / np.sqrt(n * (2.0 * p21 + d0 * (1.0 - d0)))
+    order = np.argsort(-z, kind="stable")
+    return b[order], c[order], z[order]
+
+
+def _log_pmf(n: int, b: Any, c: Any, p12: float, p21: float) -> Any:
+    from math import lgamma
+
+    import numpy as np
+    lf = np.array([lgamma(k + 1.0) for k in range(n + 1)])
+    k = n - b - c
+    bi, ci, ki = b.astype(int), c.astype(int), k.astype(int)
+    q = 1.0 - p12 - p21
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = lf[n] - lf[bi] - lf[ci] - lf[ki]
+        t = t + np.where(b > 0, b * np.log(p12) if p12 > 0 else -np.inf, 0.0)
+        t = t + np.where(c > 0, c * np.log(p21) if p21 > 0 else -np.inf, 0.0)
+        t = t + np.where(k > 0, k * np.log(q) if q > 0 else -np.inf, 0.0)
+    return t
+
+
+def calibrate(n: int, margin: float, level: float, grid: int = CALIBRATION_GRID) -> dict[str, Any]:
+    """The EXACT critical value for the frozen design: the smallest threshold on the statistic's support whose rejection
+    probability stays <= level at every nuisance value on H0's boundary (p12 = p21 - margin, margin <= p21 <= (1 +
+    margin) / 2, both endpoints included, ``grid`` points), and the worst size reached. Midpoints between grid points are
+    evaluated separately and reported (a check on the grid, not part of the choice). Rejection is Z >= z_critical."""
+    import numpy as np
+    if not (1 <= n <= CALIBRATION_N_MAX and 0 < margin < 1 and 0 < level < 1 and grid >= 3):
+        raise ValueError(f"calibration needs 1 <= n <= {CALIBRATION_N_MAX}, 0 < margin < 1, 0 < level < 1, grid >= 3")
+    b, c, z = _support(n, margin)
+    hi = (1.0 + margin) / 2.0
+    points = np.linspace(margin, hi, grid)
+    worst_tail = np.zeros(len(z))
+    for p21 in points:
+        tail = np.cumsum(np.exp(_log_pmf(n, b, c, max(p21 - margin, 0.0), p21)))
+        np.maximum(worst_tail, tail, out=worst_tail)
+    # a threshold is a distinct support value: the tail up to the LAST point carrying that value
+    last = np.r_[np.nonzero(np.diff(z))[0], len(z) - 1]
+    ok = last[worst_tail[last] <= level]
+    if len(ok) == 0:
+        z_crit, size = math.inf, 0.0
+    else:
+        k = int(ok.max())
+        z_crit, size = float(z[k]), float(worst_tail[k])
+    mids = (points[:-1] + points[1:]) / 2.0
+    mid_size = 0.0
+    if math.isfinite(z_crit):
+        sel = z >= z_crit
+        for p21 in mids:
+            mid_size = max(mid_size, float(np.exp(_log_pmf(n, b[sel], c[sel], p21 - margin, p21)).sum()))
+    return {"schema": CALIBRATION_SCHEMA, "method": METHOD, "n": n, "margin": margin, "level": level,
+            "grid_points": grid, "nuisance_range": [margin, hi], "z_critical": z_crit, "max_size_on_grid": size,
+            "max_size_at_midpoints": mid_size, "normal_z": NormalDist().inv_cdf(1 - level)}
+
+
+def calibrated_power(n: int, p12: float, p21: float, margin: float, z_critical: float) -> float:
+    """P(Z >= z_critical) under the assumed truth (p12, p21): power for the CALIBRATED rule, exact."""
+    import numpy as np
+    if not 1 <= n <= CALIBRATION_N_MAX:
+        raise ValueError(f"n must be in [1, {CALIBRATION_N_MAX}]")
+    b, c, z = _support(n, margin)
+    sel = z >= z_critical
+    return float(np.exp(_log_pmf(n, b[sel], c[sel], p12, p21)).sum())
 
 
 def p95(values: list[float]) -> float:
@@ -438,11 +533,30 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
     out: dict[str, Any] = {"schema": "pointsman.live-qualification/v2", "method": METHOD, "regime": spec.regime,
                            "baseline_arm": spec.baseline_arm, "evidence_problems": data["problems"],
                            "family": {"size": spec.family_size, "alpha": spec.alpha, "one_sided_level": level,
-                                      "z_critical": round(zc, 6)},
+                                      "normal_z_reference_only": round(zc, 6)},
                            "baseline_unknown_exposure_micros": data["unknown"].get(spec.baseline_arm, 0), "arms": {}}
     if data["problems"]:
         for arm in spec.candidate_arms:
             out["arms"][arm] = {"verdict": "INCOMPLETE", "incomplete": ["evidence contract breached"], "failed": [],
+                                "checks": {}}
+        return out
+    zcal: dict[int, float] = {}
+    for r in spec.calibration:
+        fresh = calibrate(r["n"], r["margin"], r["level"], r["grid_points"])
+        same = math.isclose(fresh["z_critical"], r["z_critical"], rel_tol=1e-12) if math.isfinite(r["z_critical"]) \
+            else not math.isfinite(fresh["z_critical"])
+        out.setdefault("calibration", []).append(fresh)
+        if not same:
+            data["problems"].append(f"calibration receipt for n={r['n']} does not reproduce: frozen {r['z_critical']}, "
+                                    f"recomputed {fresh['z_critical']}")
+        elif fresh["max_size_at_midpoints"] > r["level"]:
+            data["problems"].append(f"calibration grid for n={r['n']} is too coarse: size {fresh['max_size_at_midpoints']} "
+                                    f"between grid points exceeds {r['level']}")
+        zcal[r["n"]] = fresh["z_critical"]
+    if data["problems"]:
+        out["evidence_problems"] = data["problems"]
+        for arm in spec.candidate_arms:
+            out["arms"][arm] = {"verdict": "INCOMPLETE", "incomplete": ["calibration not reproduced"], "failed": [],
                                 "checks": {}}
         return out
     base = res[spec.baseline_arm]
@@ -459,13 +573,15 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
             n = len(sc)
             z = tango_z(b, cnt, n, spec.quality_margin)
             d = (b - cnt) / n
-            ok = z >= zc
+            zc_n = zcal[n]
+            ok = z >= zc_n
             q[st] = {"n": n, "arm_rate": round(sum(_passes(a[c]) for c in sc) / n, 6),
                      "baseline_rate": round(sum(_passes(base[c]) for c in sc) / n, 6), "diff": round(d, 6),
-                     "arm_only_pass": b, "baseline_only_pass": cnt, "tango_z": round(z, 6), "pass": ok}
+                     "arm_only_pass": b, "baseline_only_pass": cnt, "tango_z": round(z, 6),
+                     "z_critical_exact": zc_n, "pass": ok}
             if not ok:
                 label = "observed_degradation" if d < -spec.quality_margin else "insufficient_evidence"
-                fails.append(f"quality {st}: Tango Z {z:.3f} < {zc:.3f} ({label})")
+                fails.append(f"quality {st}: Tango Z {z:.3f} < exact critical {zc_n:.3f} ({label})")
         checks["quality"] = q
         cb = sum(actual[(spec.baseline_arm, c)] for c in cases) / len(cases)
         ca = sum(cost[(arm, c)] for c in cases) / len(cases)
@@ -490,12 +606,12 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
         la = [float(a[c]["latency_ms"]) if a[c]["class"] == "ok" else math.inf for c in cases]
         lb = [float(base[c]["latency_ms"]) if base[c]["class"] == "ok" else math.inf for c in cases]
         pa, pb = p95(la), p95(lb)
-        r = pa / pb if 0 < pb < math.inf else math.inf
-        ok = r <= spec.latency_p95_ratio_max
-        checks["latency"] = {"arm_p95_ms": pa, "baseline_p95_ms": pb, "ratio": r if math.isfinite(r) else "inf",
-                             "pass": ok}
+        lat_ratio = pa / pb if 0 < pb < math.inf else math.inf
+        ok = lat_ratio <= spec.latency_p95_ratio_max
+        checks["latency"] = {"arm_p95_ms": pa, "baseline_p95_ms": pb,
+                             "ratio": lat_ratio if math.isfinite(lat_ratio) else "inf", "pass": ok}
         if not ok:
-            fails.append(f"latency p95 ratio {r}")
+            fails.append(f"latency p95 ratio {lat_ratio}")
         fa = sum(1 for c in cases if a[c]["class"] != "ok") / len(cases)
         fb = sum(1 for c in cases if base[c]["class"] != "ok") / len(cases)
         ok = fa <= spec.failure_rate_max and fa <= fb + spec.failure_excess_max

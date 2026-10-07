@@ -4,6 +4,7 @@ record format, plus real runner artifacts from the fake gateway (test_live_runne
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -31,7 +32,20 @@ def spec_doc(n: int, strata: tuple[str, ...] = ("math",), **over: Any) -> dict[s
            "failure_rate_max": 0.01, "failure_excess_max": 0.005, "bootstrap_samples": 2000, "bootstrap_seed": 7,
            "quality_arms": [], "quality_policy_version": None}
     doc.update(over)
+    if "calibration" not in over and 0 < doc["quality_margin"] < 1:
+        level = doc["alpha"] / doc["family_size"]
+        doc["calibration"] = [receipt(n_, doc["quality_margin"], level) for n_ in sorted(set(doc["population"].values()))]
+    doc.setdefault("calibration", [])
     return doc
+
+
+@functools.cache
+def _cal(n: int, margin: float, level: float) -> float:
+    return lv.calibrate(n, margin, level, 101)["z_critical"]
+
+
+def receipt(n: int, margin: float, level: float) -> dict[str, Any]:
+    return {"n": n, "margin": margin, "level": level, "grid_points": 101, "z_critical": _cal(n, margin, level)}
 
 
 class Bundle:
@@ -512,3 +526,79 @@ def test_terminal_budget_totals_must_reconcile_with_the_journal(tmp_path: Path, 
     (run / "results.json").write_text(json.dumps(report))
     out = lv.qualify(run, spec, corpus)
     assert out["arms"]["adaptive"]["verdict"] == "INCOMPLETE" and any("budget totals" in p for p in out["evidence_problems"])
+
+
+# ── exact calibration of the critical value (review 38) ──────────────────────────────────────────────────
+
+def _python_size(n: int, p21: float, margin: float, z_crit: float) -> float:
+    """Independent of the vectorised code: scalar statistic, scalar trinomial, plain loops."""
+    p12, total = p21 - margin, 0.0
+    for b in range(n + 1):
+        for c in range(n + 1 - b):
+            k = n - b - c
+            if lv.tango_z(b, c, n, margin) < z_crit:
+                continue
+            if (b and p12 <= 0) or (k and p12 + p21 >= 1):
+                continue
+            lp = math.lgamma(n + 1) - math.lgamma(b + 1) - math.lgamma(c + 1) - math.lgamma(k + 1) \
+                + (b * math.log(p12) if b else 0.0) + (c * math.log(p21) if c else 0.0) \
+                + (k * math.log(1 - p12 - p21) if k else 0.0)
+            total += math.exp(lp)
+    return total
+
+
+@pytest.mark.parametrize("n,margin,level", [(40, 0.03, 0.05), (120, 0.05, 0.05 / 9), (200, 0.03, 0.05 / 21)])
+def test_the_calibrated_threshold_controls_size_across_the_whole_null_boundary(n: int, margin: float, level: float) -> None:
+    cal = lv.calibrate(n, margin, level, 101)
+    zc = cal["z_critical"]
+    lo, hi = cal["nuisance_range"]
+    for p21 in (lo, lo + 1e-4, 0.07, 0.15, 0.3, (lo + hi) / 2, hi - 1e-4, hi):
+        assert _python_size(n, p21, margin, zc) <= level * (1 + 1e-9), p21
+    assert cal["max_size_on_grid"] <= level and cal["max_size_at_midpoints"] <= level
+
+
+def test_vectorised_statistic_equals_the_scalar_one() -> None:
+    b, c, z = lv._support(60, 0.03)
+    for i in range(0, len(z), 97):
+        assert z[i] == pytest.approx(lv.tango_z(int(b[i]), int(c[i]), 60, 0.03), rel=1e-12)
+
+
+def test_a_tampered_calibration_receipt_is_incomplete(tmp_path: Path) -> None:
+    b = Bundle(N)
+    run, spec, corpus = b.write(tmp_path)
+    doc = spec_doc(N)
+    doc["identity"] = spec.identity
+    doc["calibration"] = [dict(doc["calibration"][0], z_critical=1.0)]
+    out = lv.qualify(run, lv.parse_spec(doc), corpus)
+    assert out["arms"]["adaptive"]["verdict"] == "INCOMPLETE" and any("does not reproduce" in p for p in out["evidence_problems"])
+
+
+@pytest.mark.parametrize("bad", ["missing", "margin", "level", "extra_key"])
+def test_calibration_receipts_must_match_the_design(bad: str) -> None:
+    doc = spec_doc(10, ("math", "knowledge"))
+    r = doc["calibration"][0]
+    if bad == "missing":
+        doc["calibration"] = []
+    elif bad == "margin":
+        r["margin"] = 0.05
+    elif bad == "level":
+        r["level"] = 0.05
+    else:
+        r["note"] = "x"
+    with pytest.raises(lv.VerdictSpecError):
+        lv.parse_spec(doc)
+
+
+def test_the_verdict_uses_the_exact_threshold_not_the_normal_one(tmp_path: Path) -> None:
+    from statistics import NormalDist
+    n, level = 300, 0.05 / 9
+    zn, ze = NormalDist().inv_cdf(1 - level), _cal(n, 0.03, level)
+    assert ze > zn
+    hit = next(((b, c) for b in range(0, 40) for c in range(0, 40) if zn <= lv.tango_z(b, c, n, 0.03) < ze), None)
+    assert hit is not None, "no outcome between the two thresholds at this n"
+    b, c = hit
+    bundle = Bundle(n, arm_pass=lambda i: not (b <= i < b + c), base_pass=lambda i: i >= b)
+    v = verdict(tmp_path, bundle, family_size=9)
+    q = v["checks"]["quality"]["math"]
+    assert (q["arm_only_pass"], q["baseline_only_pass"]) == (b, c)
+    assert zn <= q["tango_z"] < ze and not q["pass"], q
