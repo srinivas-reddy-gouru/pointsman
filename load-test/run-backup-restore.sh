@@ -687,10 +687,27 @@ record window.held_cost_micros "$HELD_COST_MICROS"
 # under it) leaves the counter at the RESERVED amount; the owed difference (actual - reserved) lives only in the held
 # journal record. With an inline adjustment (APPLIED and the legacy outcomes) the counter holds the actual cost. The
 # original oracle assumed the actual cost on every counter and passed only when the estimate equalled it.
-held_counter_micros() {   # held_counter_micros <counter key>: the micros the held request left on that counter, or "missing"
-  jq -r --arg k "$1" --argjson cost "$HELD_COST_MICROS" \
-    '[.settlement.counters[]? | select(.counterKey == $k) | if .legacyAdjustment == "DEFERRED" then .reservedMicros else $cost end]
-     | if length == 1 then (.[0] | tostring) else "missing" end' "$EVIDENCE_DIR/held-journal-entry.json"
+held_counter_micros() {   # held_counter_micros <counter key>: micros the held request left there, or a reason it is unknown
+  # Review 42: ONE state policy, shared with restore-diag.py. DEFERRED - the reservation, only when the source database's
+  # counter_reservation row (failure-held-reservations.psv: same id and key, same amount, ADMITTED, unsettled) agrees;
+  # APPLIED - the actual cost; any other state (UNKNOWN, FENCED, NOT_APPLIED, NONE, absent) or a duplicate entry does
+  # not establish what the counter holds.
+  local entry n state rid reserved row
+  n="$(jq -r --arg k "$1" '[.settlement.counters[]? | select(.counterKey == $k)] | length' "$EVIDENCE_DIR/held-journal-entry.json")"
+  [ "$n" = 1 ] || { echo "entries:$n"; return; }
+  entry="$(jq -r --arg k "$1" '.settlement.counters[] | select(.counterKey == $k)
+                             | [(.legacyAdjustment // "absent"), .counterReservationId, (.reservedMicros | tostring)] | join("|")' \
+           "$EVIDENCE_DIR/held-journal-entry.json")"
+  IFS='|' read -r state rid reserved <<<"$entry"
+  case "$state" in
+    APPLIED) echo "$HELD_COST_MICROS" ;;
+    DEFERRED)
+      row="$(awk -F '|' -v id="$rid" '$1 == id' "$EVIDENCE_DIR/failure-held-reservations.psv" 2>/dev/null)"
+      if [ -z "$row" ]; then echo "no-source-row"
+      elif [ "$row" = "$rid|$1|$reserved|ADMITTED|" ]; then echo "$reserved"
+      else echo "contradicted"; fi ;;
+    *) echo "unsupported:$state" ;;
+  esac
 }
 HELD_EVENT_ID="$(jq -er '.eventId' "$held_file")"
 check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_file")"
@@ -727,6 +744,9 @@ diag failure-point
 compose up --detach --no-deps postgres >"$EVIDENCE_DIR/failure-source-postgres-read.log" 2>&1
 wait_for_postgres
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/source-event-ids.txt"
+# review 42: the held request's reservations as the SOURCE database holds them, read before it is torn down
+psql_q "select counter_reservation_id, counter_key, reserved_micros, state, coalesce(settled_micros::text, '')
+        from counter_reservation where request_id = '$HELD_EVENT_ID' order by 1" >"$EVIDENCE_DIR/failure-held-reservations.psv"
 diag failure-source-db
 if [ -s "$EVIDENCE_DIR/backup-owed.tsv" ]; then
   # The arithmetic's premise, checked rather than assumed: every correction owed at backup was applied by the failure.
@@ -778,9 +798,9 @@ ORG_A_CAP_KEY="$(cost_counters restore-a-redis-counters.tsv \
 check restore-a.recovery.org_a_counters_found 1 "$(sed '/^$/d' "$EVIDENCE_DIR/restore-a-org-a-counter.txt" | wc -l | tr -d ' ')"
 HELD_ON_ORG_CAP="$(held_counter_micros "$ORG_A_CAP_KEY")"
 record restore-a.recovery.held_request_on_org_cap_micros "$HELD_ON_ORG_CAP"
-check restore-a.recovery.held_request_named_on_org_cap yes "$([ "$HELD_ON_ORG_CAP" != missing ] && echo yes || echo no)"
+check restore-a.recovery.held_request_state_established yes "$([[ "$HELD_ON_ORG_CAP" =~ ^[0-9]+$ ]] && echo yes || echo no)"
 # the ledger holds the held request's ACTUAL cost (delivered from the journal); the counter holds what it left there
-if [ "$HELD_ON_ORG_CAP" != missing ]; then
+if [[ "$HELD_ON_ORG_CAP" =~ ^[0-9]+$ ]]; then
   check restore-a.recovery.org_counter_leads_restored_ledger_by_lost_window_micros \
     "$((WINDOW_LOST_MICROS + HELD_ON_ORG_CAP - HELD_COST_MICROS))" \
     "$(( $(head -1 "$EVIDENCE_DIR/restore-a-org-a-counter.txt") - RESTORE_A_LEDGER_MICROS ))"
@@ -835,10 +855,15 @@ while IFS=$'\t' read -r key snapshot_micros; do
   if [ "${key#"{$ORG_A_TAG}:"}" != "$key" ]; then
     if [ "${key#*:credential=}" = "$key" ] || [ "${key#*:credential=$ACTIVE_KEY_ID:}" != "$key" ]; then
       held_here="$(held_counter_micros "$key")"
-      check "restore-b.recovery.held_request_named.$(counter_label "$key")" yes "$([ "$held_here" != missing ] && echo yes || echo no)"
-      [ "$held_here" = missing ] && held_here=0
-      record "restore-b.recovery.held_deferred_adjustment_micros.$(counter_label "$key")" "$((HELD_COST_MICROS - held_here))"
-      expected=$((WINDOW_LOST_MICROS + held_here))
+      label="$(counter_label "$key")"
+      check "restore-b.recovery.held_request_state_established.$label" yes "$([[ "$held_here" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+      if [[ "$held_here" =~ ^[0-9]+$ ]]; then
+        # review 42: kept apart - a counter that matches its expectation is not recovered spend
+        record "restore-b.recovery.accounting.$label" "acknowledged=$WINDOW_LOST_MICROS held_reservation_on_counter=$held_here held_actual=$HELD_COST_MICROS post_backup_actual=$((WINDOW_LOST_MICROS + HELD_COST_MICROS)) deferred_adjustment_not_applied=$((HELD_COST_MICROS - held_here))"
+        expected=$((WINDOW_LOST_MICROS + held_here))
+      else
+        expected="unknown:$held_here"
+      fi
     fi
   fi
   check "restore-b.recovery.unrecovered_spend_micros.$(counter_label "$key")" "$expected" "$lost"
@@ -874,7 +899,7 @@ fi
 if [ "$unrecovered_total" = 0 ]; then
   record acceptance.complete_spend_recovery "established: no spend outside the attested balances"
 else
-  record acceptance.complete_spend_recovery "not established: $unrecovered_total micros on $unrecovered_counters counters spent after the backup are not in the attested balances"
+  record acceptance.complete_spend_recovery "not established: $unrecovered_total micros of counter increase on $unrecovered_counters counters after the backup are not in the attested balances; actual post-backup usage per scoped counter is acknowledged $WINDOW_LOST_MICROS + held $HELD_COST_MICROS, and any deferred adjustment of the held request is preserved in its journal record, not applied (see restore-b.recovery.accounting.*)"
 fi
 record restore-b.rto_seconds "$(elapsed "$RESTORE_B_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-b.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"

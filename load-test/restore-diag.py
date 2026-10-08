@@ -174,22 +174,63 @@ def analyse(ev):
                         'charges_on_organisation_counters': {c['counter_key']: int(c['micros']) for c in charges
                                                              if c['event_id'] == rid and c['counter_key'] in expected_keys}})
     phases = [p for p in COUNTER_AT]
-    # D-2 (diagnosed 8 Oct 2026): what the held request left ON EACH COUNTER, from its journal record. Under
-    # transaction-first settlement (legacyAdjustment DEFERRED) the counter keeps the RESERVED amount and the owed
-    # difference stays in the record; with an inline adjustment the counter holds the actual cost.
+    # D-2 (diagnosed 8 Oct 2026; review 42): what the held request left ON EACH COUNTER, by ONE state policy shared with
+    # run-backup-restore.sh's held_counter_micros. DEFERRED (transaction-first): the reservation - accepted only when the
+    # source counter_reservation row (same id, key and amount, still ADMITTED, unsettled) and the counter store's
+    # reservation marker agree. APPLIED: the actual cost. Any other state (UNKNOWN, FENCED, NOT_APPLIED, NONE, absent)
+    # does not establish what the counter holds. Missing evidence is INCOMPLETE; contradictory evidence is a MISMATCH.
+    held_counters = ((held_record or {}).get('settlement') or {}).get('counters') or []
+    src_rows = {r.get('counter_reservation_id'): r for r in src.get('counter_reservation', [])}
+    marker = {}
+    raw = (fp['counters'].get('{%s}:rsv:%s' % (tag, held)) or (None, None))[1] if fp else None
+    if raw:
+        parts = raw.rstrip('|').split('|')
+        fields = dict(zip(parts[0::2], parts[1::2]))
+        for i in range(1, 1 + int(fields.get('n', '0') or 0)):
+            marker[fields.get('k%d' % i)] = fields.get('a%d' % i)
+    counters, facts, info, missing = {}, [], [], []
     held_on = {}
-    for cnt in ((held_record or {}).get('settlement') or {}).get('counters') or []:
-        held_on[cnt.get('counterKey')] = (int(cnt.get('reservedMicros')) if cnt.get('legacyAdjustment') == 'DEFERRED'
-                                          else held_cost, cnt.get('legacyAdjustment'))
-    counters, facts, info = {}, [], []
     for k, role in sorted(expected_keys.items()):
-        if role == 'scoped' and k not in held_on:
-            return {'status': 'INCOMPLETE', 'missing': ['held record names no settlement for scoped counter %s' % k],
-                    'scope': scope}
+        if role != 'scoped':
+            continue
+        entries = [cnt for cnt in held_counters if cnt.get('counterKey') == k]
+        if len(entries) != 1:
+            missing.append('held record has %d settlement entries for scoped counter %s' % (len(entries), k))
+            continue
+        e = entries[0]
+        state = e.get('legacyAdjustment')
+        if state == 'DEFERRED':
+            reserved = int(e.get('reservedMicros'))
+            row = src_rows.get(e.get('counterReservationId'))
+            if row is None:
+                missing.append('%s: no source counter_reservation row %s for the deferred held settlement'
+                               % (k, e.get('counterReservationId')))
+                continue
+            contradictions = []
+            if row.get('request_id') != held or row.get('counter_key') != k:
+                contradictions.append('source reservation %s names request %s / counter %s'
+                                      % (row.get('counter_reservation_id'), row.get('request_id'), row.get('counter_key')))
+            if str(row.get('reserved_micros')) != str(reserved):
+                contradictions.append('journal reserved %s but the source reservation says %s' % (reserved, row.get('reserved_micros')))
+            if row.get('state') != 'ADMITTED' or (row.get('settled_micros') or '') != '':
+                contradictions.append('the source reservation is %s (settled %r), not an unsettled ADMITTED one'
+                                      % (row.get('state'), row.get('settled_micros')))
+            if k in marker and str(marker[k]) != str(reserved):
+                contradictions.append('the counter store reservation marker holds %s, the journal %s' % (marker[k], reserved))
+            for c_ in contradictions:
+                facts.append('%s: held settlement evidence contradicts itself: %s' % (k, c_))
+            held_on[k] = (reserved, state)
+            if reserved != held_cost:
+                info.append('%s: held request left %d (DEFERRED, source reservation unsettled); its owed adjustment of '
+                            '%+d micros is preserved in the journal record, NOT applied' % (k, reserved, held_cost - reserved))
+        elif state == 'APPLIED':
+            held_on[k] = (held_cost, state)
+        else:
+            missing.append('%s: held adjustment state %r does not establish what the counter holds' % (k, state))
+    if missing:
+        return {'status': 'INCOMPLETE', 'missing': missing, 'scope': scope}
+    for k, role in sorted(expected_keys.items()):
         held_here = held_on[k][0] if role == 'scoped' else 0
-        if role == 'scoped' and held_here != held_cost:
-            info.append('%s: held request left %d (%s); its owed adjustment of %+d micros is deferred in the journal record'
-                        % (k, held_here, held_on[k][1], held_cost - held_here))
         expected_phase = {'window-drained': window_cost, 'held-journaled': held_here, 'failure-point': 0}
         series = {p: cost_counters(found[p]['counters'], tag).get(k) for p in phases}
         observed = series['failure-point'] - series['backup-snapshot']
@@ -203,8 +244,13 @@ def analyse(ev):
             if obs != exp:
                 facts.append('%s: %s moved %s, expected %s' % (k, steps[-1]['interval'], obs, exp))
         counters[k] = {'role': role, 'series': series, 'observed_delta': observed, 'expected_delta': expected,
-                       'intervals': steps, 'held_left_on_counter': held_here if role == 'scoped' else None,
-                       'held_adjustment': held_on.get(k, (None, None))[1]}
+                       'intervals': steps, 'held_adjustment': held_on.get(k, (None, None))[1],
+                       # review 42: kept apart - a counter that matches its expectation is not recovered spend
+                       'accounting': None if role != 'scoped' else {
+                           'post_backup_acknowledged_usage': window_cost, 'held_reservation_on_counter': held_here,
+                           'held_actual_usage': held_cost, 'observed_counter_increase': observed,
+                           'post_backup_actual_usage': window_cost + held_cost,
+                           'deferred_adjustment_not_applied': held_cost - held_here}}
         if observed != expected:
             facts.append('%s: backup -> failure moved %d, expected %d (difference %+d)' % (k, observed, expected,
                                                                                          observed - expected))

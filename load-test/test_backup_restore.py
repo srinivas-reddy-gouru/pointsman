@@ -122,20 +122,37 @@ class RestoreLifecycleTest(unittest.TestCase):
           assert 'table\tusage_charges\tread_failed' in meta and 'absent' not in meta,meta
           assert 'journal\tcaptured' in meta,meta
 
-    def test_d2_the_held_request_leaves_its_reservation_on_a_deferred_counter(self):
-        # D-2 (8 Oct 2026): under transaction-first settlement the held request's counter keeps the RESERVED amount; the
-        # owed difference stays in the journal record. Inline adjustment leaves the actual cost.
+    def test_d2_one_state_policy_for_what_the_held_request_left_on_a_counter(self):
+        # D-2 (8 Oct 2026) and review 42: DEFERRED gives the reservation only when the source reservation agrees;
+        # APPLIED gives the actual cost; every other state, a duplicate or a contradiction establishes nothing.
         text = SCRIPT.read_text()
-        fn = text[text.index("held_counter_micros() {"):text.index("}", text.index("held_counter_micros() {")) + 1]
-        with tempfile.TemporaryDirectory(prefix='restore-held-') as td:
-          root=pathlib.Path(td)
-          (root/'held-journal-entry.json').write_text(json.dumps({'costUsd': 3.5e-05, 'settlement': {'counters': [
-              {'counterKey': 'K-deferred', 'reservedMicros': 34, 'legacyAdjustment': 'DEFERRED'},
-              {'counterKey': 'K-inline', 'reservedMicros': 36, 'legacyAdjustment': 'APPLIED'}]}}))
-          for key, want in (('K-deferred', '34'), ('K-inline', '35'), ('K-absent', 'missing')):
+        start = text.index("held_counter_micros() {")
+        fn = text[start:text.index("\n}\n", start) + 3]
+        cases = [  # (journal entries, source rows, key, expected)
+            ([('K', 'r1', 34, 'DEFERRED')], ['r1|K|34|ADMITTED|'], 'K', '34'),
+            ([('K', 'r1', 34, 'DEFERRED')], ['r1|K|36|ADMITTED|'], 'K', 'contradicted'),
+            ([('K', 'r1', 34, 'DEFERRED')], ['r1|K|34|SETTLED|35'], 'K', 'contradicted'),
+            ([('K', 'r1', 34, 'DEFERRED')], ['r1|OTHER|34|ADMITTED|'], 'K', 'contradicted'),
+            ([('K', 'r1', 34, 'DEFERRED')], [], 'K', 'no-source-row'),
+            ([('K', 'r1', 36, 'APPLIED')], [], 'K', '35'),
+            ([('K', 'r1', 34, 'UNKNOWN')], [], 'K', 'unsupported:UNKNOWN'),
+            ([('K', 'r1', 34, 'FENCED')], [], 'K', 'unsupported:FENCED'),
+            ([('K', 'r1', 34, 'NOT_APPLIED')], [], 'K', 'unsupported:NOT_APPLIED'),
+            ([('K', 'r1', 34, 'NONE')], [], 'K', 'unsupported:NONE'),
+            ([('K', 'r1', 34, None)], [], 'K', 'unsupported:absent'),
+            ([('K', 'r1', 34, 'DEFERRED'), ('K', 'r2', 34, 'DEFERRED')], [], 'K', 'entries:2'),
+            ([('K', 'r1', 34, 'DEFERRED')], [], 'ABSENT', 'entries:0'),
+        ]
+        for entries, rows, key, want in cases:
+          with tempfile.TemporaryDirectory(prefix='restore-held-') as td:
+            root=pathlib.Path(td)
+            counters=[dict({'counterKey': k, 'counterReservationId': rid, 'reservedMicros': rv},
+                           **({'legacyAdjustment': st} if st is not None else {})) for k, rid, rv, st in entries]
+            (root/'held-journal-entry.json').write_text(json.dumps({'costUsd': 3.5e-05, 'settlement': {'counters': counters}}))
+            (root/'failure-held-reservations.psv').write_text(''.join(r + '\n' for r in rows))
             r=subprocess.run(['bash','-c','set -euo pipefail\nEVIDENCE_DIR="$1"; HELD_COST_MICROS=35\n'+fn+'\nheld_counter_micros "$2"','x',str(root),key],
                              capture_output=True,text=True,timeout=10)
-            assert r.stdout.strip()==want,(key,r.stdout,r.stderr)
+            assert r.stdout.strip()==want,(entries,rows,key,r.stdout,r.stderr)
 
     def test_a_large_log_never_reads_as_absent_under_pipefail(self):
         # The quarantine-log check said "no" although the line was in the log: `producer | grep -q` exits early, the

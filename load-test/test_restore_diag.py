@@ -51,9 +51,11 @@ class Run:
         self.reservations = [{'counter_reservation_id': '%s-%d' % (e, j), 'request_id': e, 'counter_key': k,
                               'reserved_micros': 36, 'settled_micros': rd.micros(cost), 'state': 'SETTLED',
                               'apply_state': 'APPLIED', 'apply_status': ''} for e in self.window for j, k in enumerate((ORG, CRED))]
-        self.reservations += [{'counter_reservation_id': 'h-%d' % j, 'request_id': HELD, 'counter_key': k, 'reserved_micros': 36,
-                               'settled_micros': '', 'state': 'ADMITTED', 'apply_state': '', 'apply_status': ''}
-                              for j, k in enumerate((ORG, CRED))]
+        self.reservations += [{'counter_reservation_id': 'h-%d' % j, 'request_id': HELD, 'counter_key': k,
+                               'reserved_micros': self.held_reserved, 'settled_micros': '', 'state': 'ADMITTED',
+                               'apply_state': '', 'apply_status': ''} for j, k in enumerate((ORG, CRED))]
+        self.held_entries = None          # override the held record's settlement counters
+        self.marker = None                # optional counter-store reservation marker (amount per counter)
         self.table_rc = {}
         self.counter_rc = {}
         self.held_record = True
@@ -75,7 +77,12 @@ class Run:
                 rc = self.counter_rc.get(label, '0')
                 meta.append('counter_store\tcaptured\t2\t%s' % rc if rc != 'down' else 'counter_store\tdown\t2')
                 if rc != 'down':
-                    (d / 'counter-store.tsv').write_text(''.join('%s\tstring\t-1\t%d\n' % kv for kv in self.counters[label].items()))
+                    extra = ''
+                    if self.marker is not None and label in ('held-journaled', 'failure-point'):
+                        extra = '{%s}:rsv:%s\thash\t-1\tk1|%s|a1|%s|k2|%s|a2|%s|n|2|state|held|\n' % (
+                            TAG, HELD, ORG, self.marker[0], CRED, self.marker[1])
+                    (d / 'counter-store.tsv').write_text(''.join('%s\tstring\t-1\t%d\n' % kv for kv in self.counters[label].items())
+                                                         + extra)
             if label in ('backup-snapshot', 'window-drained', 'failure-source-db'):
                 meta.append('postgres\tcaptured\t3')
                 (d / 'db').mkdir()
@@ -90,8 +97,9 @@ class Run:
             if label in ('held-journaled', 'failure-point') and self.held_record:
                 (d / 'journal' / 's01').mkdir(parents=True)
                 (d / 'journal' / 's01' / ('%s.json' % HELD)).write_text(json.dumps({'eventId': HELD, 'costUsd': 0.000035,
-                    'settlement': {'counters': [{'counterKey': k, 'reservedMicros': self.held_reserved,
-                                                 'legacyAdjustment': self.adjustment} for k in (ORG, CRED)]}}))
+                    'settlement': {'counters': self.held_entries if self.held_entries is not None else [
+                        {'counterReservationId': 'h-%d' % j, 'counterKey': k, 'reservedMicros': self.held_reserved,
+                         'legacyAdjustment': self.adjustment} for j, k in enumerate((ORG, CRED))]}}))
             (d / 'meta.tsv').write_text('\n'.join(meta) + '\n')
 
 
@@ -193,7 +201,7 @@ class RestoreDiagTest(unittest.TestCase):
         rc, r = run(Run(held_left=34, adjustment='DEFERRED'))
         self.assertEqual((rc, r['status']), (0, 'MATCH'), r.get('facts'))
         self.assertEqual(r['counters'][ORG]['observed_delta'], 139)
-        self.assertTrue(any('+1 micros is deferred' in x for x in r['info']), r['info'])
+        self.assertTrue(any('+1 micros is preserved in the journal record, NOT applied' in x for x in r['info']), r['info'])
 
     def test_d2_a_deferred_counter_that_moved_by_the_actual_cost_is_a_mismatch(self):
         x = Run(held_left=34, adjustment='DEFERRED')
@@ -220,6 +228,60 @@ class RestoreDiagTest(unittest.TestCase):
                 f.write_text(json.dumps({'eventId': HELD, 'costUsd': 0.000035, 'settlement': {'counters': []}}))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(rd.main(['x', str(ev)]), 2)
+
+
+    # ── review 42: one state policy; journal, database and counter-store evidence must agree ─────────────
+
+    def _held(self, **kw):
+        x = Run(held_left=34, adjustment='DEFERRED')
+        for k_, v in kw.items():
+            setattr(x, k_, v)
+        return x
+
+    def test_a_deferred_match_needs_agreeing_source_reservation_and_marker(self):
+        x = self._held(marker=(34, 34))
+        rc, r = run(x)
+        self.assertEqual((rc, r['status']), (0, 'MATCH'), r.get('facts') or r.get('missing'))
+        acc = r['counters'][ORG]['accounting']
+        self.assertEqual((acc['post_backup_acknowledged_usage'], acc['held_reservation_on_counter'], acc['held_actual_usage'],
+                          acc['observed_counter_increase'], acc['deferred_adjustment_not_applied']), (105, 34, 35, 139, 1))
+
+    def test_contradicting_source_reservation_amount_is_a_mismatch(self):
+        x = self._held()
+        for row in x.reservations:
+            if row['request_id'] == HELD:
+                row['reserved_micros'] = 36
+        rc, r = run(x)
+        self.assertEqual(r['status'], 'MISMATCH')
+        self.assertTrue(any('source reservation says 36' in f for f in r['facts']), r['facts'])
+
+    def test_a_settled_source_reservation_contradicts_a_deferred_interval(self):
+        x = self._held()
+        for row in x.reservations:
+            if row['request_id'] == HELD:
+                row.update(state='SETTLED', settled_micros=35, apply_state='APPLIED')
+        self.assertEqual(run(x)[1]['status'], 'MISMATCH')
+
+    def test_a_contradicting_counter_store_marker_is_a_mismatch(self):
+        self.assertEqual(run(self._held(marker=(35, 34)))[1]['status'], 'MISMATCH')
+
+    def test_a_wrong_reservation_id_is_incomplete(self):
+        x = self._held()
+        x.held_entries = [{'counterReservationId': 'nope-%d' % j, 'counterKey': k, 'reservedMicros': 34,
+                           'legacyAdjustment': 'DEFERRED'} for j, k in enumerate((ORG, CRED))]
+        self.assertEqual(run(x)[1]['status'], 'INCOMPLETE')
+
+    def test_unproven_adjustment_states_never_match(self):
+        for state in ('UNKNOWN', 'FENCED', 'NOT_APPLIED', 'NONE', None):
+            x = Run(held_left=34, adjustment=state)       # the counter shows the actual cost (35): still not a MATCH
+            self.assertEqual(run(x)[1]['status'], 'INCOMPLETE', state)
+
+    def test_duplicate_held_entries_are_incomplete(self):
+        x = self._held()
+        x.held_entries = [{'counterReservationId': 'h-0', 'counterKey': ORG, 'reservedMicros': 34, 'legacyAdjustment': 'DEFERRED'},
+                          {'counterReservationId': 'h-0', 'counterKey': ORG, 'reservedMicros': 34, 'legacyAdjustment': 'DEFERRED'},
+                          {'counterReservationId': 'h-1', 'counterKey': CRED, 'reservedMicros': 34, 'legacyAdjustment': 'DEFERRED'}]
+        self.assertEqual(run(x)[1]['status'], 'INCOMPLETE')
 
 
 if __name__ == '__main__':
