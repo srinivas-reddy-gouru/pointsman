@@ -578,6 +578,12 @@ def test_the_proven_bound_dominates_the_exact_size_everywhere_checked(n: int, ma
                             + (b * math.log(p12) if b else 0) + c * math.log(p21) + (n - b - c) * math.log(1 - p12 - p21))
                    for b in range(n + 1) for c in range(1, n + 1 - b) if lv.tango_z(b, c, n, margin) >= zc)
         assert size <= bound * (1 + 1e-9)
+    for p21 in (hi + 1e-6, (hi + 1) / 2, 0.99):          # the zero-tie edge beyond the corner: p12 = 1 - p21
+        p12 = 1 - p21
+        edge = sum(math.exp(math.lgamma(n + 1) - math.lgamma(b + 1) - math.lgamma(n - b + 1)
+                            + (b * math.log(p12) if b else 0) + (n - b) * math.log(p21))
+                   for b in range(n + 1) if lv.tango_z(b, n - b, n, margin) >= zc)
+        assert edge <= bound * (1 + 1e-9), p21
     assert cal["b_monotone"] and bound <= level
 
 
