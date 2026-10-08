@@ -86,6 +86,22 @@ def collect(get: Getter) -> Envelope:
     return Envelope(values, hashlib.sha256(canon.encode()).hexdigest())
 
 
+def registry_identity(rows: Any, models: set[str]) -> tuple[str | None, str | None]:
+    """(canonical JSON, sha256) of the registry rows (``GET /admin/registry/models``) of exactly ``models``, or (None,
+    None) when a model is missing or the rows are unreadable. The operator freezes this digest just BEFORE registering a
+    calibration epoch; the runner compares its own first read against it, and every later read against the first.
+    It covers every field the admin API returns for those rows (``updated_at`` included); it cannot see provider-side
+    model changes, credentials or configuration outside these rows."""
+    if not isinstance(rows, list):
+        return None, None
+    mine = sorted((r for r in rows if isinstance(r, dict) and r.get("model_id") in models),
+                  key=lambda r: (str(r.get("model_id")), str(r.get("id"))))
+    if {r.get("model_id") for r in mine} != models or len(mine) != len(models):
+        return None, None
+    canon = json.dumps(mine, sort_keys=True, separators=(",", ":"))
+    return canon, hashlib.sha256(canon.encode()).hexdigest()
+
+
 def check(env: Envelope, profile: str, max_upstream_attempts: int, *, quality_arms: bool = False) -> list[str]:
     """Problems that refuse the run under this profile (empty = the envelope supports it). ``quality_arms``: the spec
     runs a quality-guarded arm, which is only evaluable against an enabled feature with an active, unexpired policy."""

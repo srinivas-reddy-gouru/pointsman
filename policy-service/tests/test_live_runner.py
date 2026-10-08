@@ -20,6 +20,7 @@ import pytest
 from policy_service.sparse_eval import __main__ as cli
 from policy_service.sparse_eval.live import LiveRefused, validate_permit
 from policy_service.sparse_eval.live_contract import Arm, Case, Grader, parse_spec
+from policy_service.sparse_eval.live_envelope import registry_identity
 from policy_service.sparse_eval.live_runner import (
     JOURNAL,
     Hooks,
@@ -105,9 +106,7 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
                 with fake.lock:
                     fake.registry_reads += 1
                     changed = fake.registry_reads > e.get("registry_change_after", 10**9)
-                doc = [{"id": "r-a", "model_id": "model-a", "provider_name": "openai",
-                        "updated_at": "2026-10-07T00:00:01Z" if changed else "2026-10-07T00:00:00Z"},
-                       {"id": "r-b", "model_id": "model-b", "provider_name": "openai", "updated_at": "2026-10-07T00:00:00Z"}]
+                doc = fake_registry_rows(changed or e.get("registry_changed_now", False))
             elif u.path == "/admin/bandit/state":
                 assert parse_qs(u.query)["org"] == [ORG]
                 with fake.lock:
@@ -930,14 +929,25 @@ def test_a_non_quality_arm_runs_without_a_policy(tmp_path: Path, fake: Fake) -> 
     assert go(s)["status"] == "COMPLETE"
 
 
-CAL_EPOCH = {"id": "ep-1", "spec_sha256": "s" * 64}
+def fake_registry_rows(changed: bool = False) -> list[dict[str, Any]]:
+    return [{"id": "r-a", "model_id": "model-a", "provider_name": "openai",
+             "updated_at": "2026-10-07T00:00:01Z" if changed else "2026-10-07T00:00:00Z"},
+            {"id": "r-b", "model_id": "model-b", "provider_name": "openai", "updated_at": "2026-10-07T00:00:00Z"}]
 
 
-def default_epoch(tasks: Any = None, models: tuple[str, ...] = ("model-a",), status: str = "REGISTERED") -> dict[str, Any]:
+# the permit's approved versions (live_section): an epoch must evaluate exactly these model@version identities
+VERSIONS = {"model-a": "a-2026-10", "model-b": "b-2026-10"}
+CAL_EPOCH = {"id": "ep-1", "spec_sha256": "s" * 64,
+             "registry_sha256": registry_identity(fake_registry_rows(), {"model-a"})[1]}
+
+
+def default_epoch(tasks: Any = None, models: tuple[str, ...] = ("model-a",), status: str = "REGISTERED",
+                  versions: dict[str, str] | None = None) -> dict[str, Any]:
     tasks = tasks if tasks is not None else [{"task_id": f"k{i}", "group": "plain"} for i in range(3)]
+    v = versions or VERSIONS
     return {"id": "ep-1", "status": status, "spec_sha256": "s" * 64, "adjudicated_at": None,
-            "spec": {"baseline": {"model": models[0], "model_version": "v"},
-                     "candidates": [{"model": m, "model_version": "v"} for m in models[1:]],
+            "spec": {"baseline": {"model": models[0], "model_version": v.get(models[0])},
+                     "candidates": [{"model": m, "model_version": v.get(m)} for m in models[1:]],
                      "manifest": {"tasks": tasks}}}
 
 
@@ -1039,3 +1049,63 @@ def test_a_clean_calibration_run_records_its_epoch_and_registry_snapshot(tmp_pat
     assert [x["id"] for x in recs if x.get("type") == "calibration_epoch"] == ["ep-1"]
     assert [x["phase"] for x in recs if x.get("type") == "registry_snapshot"] == ["start"]
     assert (Path(s.out) / "calibration-epoch.json").exists()
+
+
+
+# ── review 40: model@version identity, and one registry identity across resumes ──────────────────────
+
+@pytest.mark.parametrize("versions, match", [({"model-a": "v"}, "permit approves model-a@a-2026-10"),
+                                             ({"model-a": ""}, "model and version must both match")])
+def test_an_epoch_version_the_permit_does_not_approve_refuses_with_zero_requests(tmp_path: Path, fake: Fake,
+                                                                                versions: dict[str, str], match: str) -> None:
+    fake.envelope["epoch"] = default_epoch(versions=versions)
+    with pytest.raises(LiveRefused, match=match):
+        go(_cal_setup(tmp_path, fake))
+    assert fake.requests == []
+
+
+def test_a_registry_that_moved_between_freeze_and_dispatch_refuses(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["registry_changed_now"] = True     # differs from the digest frozen before registration
+    with pytest.raises(LiveRefused, match="frozen just before registration"):
+        go(_cal_setup(tmp_path, fake))
+    assert fake.requests == []
+
+
+def _crash_after_first(tmp_path: Path, fake: Fake) -> Setup:
+    s = _cal_setup(tmp_path, fake)
+    seen = {"n": 0}
+
+    def after_reserve(_: str) -> None:
+        seen["n"] += 1
+        if seen["n"] == 2:
+            raise SimulatedCrash()
+    with pytest.raises(SimulatedCrash):
+        go(s, hooks=Hooks(after_reserve=after_reserve))
+    return s
+
+
+def test_an_unchanged_resume_completes_with_one_identity(tmp_path: Path, fake: Fake) -> None:
+    s = _crash_after_first(tmp_path, fake)
+    r = go(s)
+    assert r["status"] == "COMPLETE"
+    recs = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
+    assert len([x for x in recs if x.get("type") == "registry_snapshot"]) == 1
+    assert len([x for x in recs if x.get("type") == "resume_check"]) == 1
+
+
+def test_a_resume_after_a_registry_change_refuses_before_any_new_request(tmp_path: Path, fake: Fake) -> None:
+    s = _crash_after_first(tmp_path, fake)
+    sent = len(fake.requests)
+    fake.envelope["registry_changed_now"] = True
+    with pytest.raises(LiveRefused, match="registry rows differ from the run's first snapshot"):
+        go(s)
+    assert len(fake.requests) == sent
+
+
+def test_a_resume_with_a_changed_epoch_cannot_overwrite_the_original_view(tmp_path: Path, fake: Fake) -> None:
+    s = _crash_after_first(tmp_path, fake)
+    kept = (Path(s.out) / "calibration-epoch.json").read_bytes()
+    fake.envelope["epoch"] = {**default_epoch(), "registered_by": "someone-else"}
+    with pytest.raises(LiveRefused, match="epoch view differs"):
+        go(s)
+    assert (Path(s.out) / "calibration-epoch.json").read_bytes() == kept

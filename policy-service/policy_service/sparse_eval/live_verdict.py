@@ -31,7 +31,8 @@ RULES per candidate arm vs the baseline, over the WHOLE population (no survivor 
   quality   per stratum, paired binary outcomes (a case passes only with class ok and graded_pass true; a service
             failure is a quality failure). Non-inferiority H0: p_arm - p_base <= -M against H1: > -M by Tango's (1998)
             score test for paired proportions at the one-sided level alpha / family_size (Bonferroni over the DECLARED
-            family), rejecting at a critical value with a PROVEN size bound: the spec freezes one calibration receipt per
+            family), rejecting at a critical value with a worst-case size BOUND (conservative in real arithmetic, computed in
+            floating point under the documented FP_ALLOWANCE; not machine-certified): the spec freezes one calibration receipt per
             stratum size (``calibrate``: boundary reduction, valid when Z is monotone in b - checked; then an interval
             upper bound covering the whole boundary, not sampled points). The verdict recomputes the receipt and refuses
             one that does not reproduce, or whose monotonicity check fails. Zero discordance gives Z = sqrt(n M / (1 - M)): a handful of
@@ -238,6 +239,14 @@ def required_pairs(p12: float, p21: float, margin: float, level: float, power: f
 
 CALIBRATION_SCHEMA = "pointsman.tango-calibration/v2"
 CALIBRATION_N_MAX = 4000          # bounds memory: the support has (n+1)(n+2)/2 points (~8M at 4000, a few arrays of it)
+# Floating-point allowance on the bound (review 40). The construction is conservative in REAL arithmetic; the computed sum
+# carries rounding: each term exp(log C + b log p12 + c log p21 + k log q) has relative error about |log term| x few u
+# (u = 1.1e-16; |log term| <= ~1e5 for n <= CALIBRATION_N_MAX, so <= ~5e-11), and a cumulative sum of N <= 8.0e6
+# non-negative terms adds at most (N - 1) u ~ 9e-10 relative; terms below ~1e-308 underflow to 0 (an absolute error under
+# N x 1e-308). The total stays under ~1e-9 relative on the supported domain; the threshold requires bound x (1 + 1e-6) <=
+# level, a thousand-fold margin over that estimate. This is a documented numerical allowance, NOT a machine-certified
+# (interval-arithmetic) bound.
+FP_ALLOWANCE = 1e-6
 CALIBRATION_INTERVALS = 2000      # equal intervals covering the composite null's boundary (a bound, not samples)
 
 
@@ -247,12 +256,7 @@ def _support(n: int, margin: float) -> tuple[Any, Any, Any]:
     b, c = np.concatenate([b, c[b != c]]), np.concatenate([c, b[b != c]])   # ... and their mirrors
     keep = b + c <= n
     b, c = b[keep].astype(np.float64), c[keep].astype(np.float64)
-    d0 = -margin
-    a = 2.0 * n
-    bb = -b - c + (2.0 * n - b + c) * d0
-    cc = -c * d0 * (1.0 - d0)
-    p21 = (-bb + np.sqrt(np.maximum(bb * bb - 4.0 * a * cc, 0.0))) / (2.0 * a)
-    z = (b - c - n * d0) / np.sqrt(n * (2.0 * p21 + d0 * (1.0 - d0)))
+    z = _z_of(b, c, n, margin)              # the ONE statistic computation: calibration and verdict membership share it
     order = np.argsort(-z, kind="stable")
     return b[order], c[order], z[order]
 
@@ -303,7 +307,7 @@ def _support_logc(n: int, b: Any, c: Any) -> tuple[Any, Any]:
 
 
 def interval_size_bounds(n: int, margin: float, z_critical: float, intervals: int) -> list[tuple[float, float, float]]:
-    """(lo, hi, bound) per interval: the proven upper bound on P(Z >= z_critical) for every p21 in [lo, hi] on the
+    """(lo, hi, bound) per interval: the upper bound (real-arithmetic construction) on P(Z >= z_critical) for every p21 in [lo, hi] on the
     boundary. A test seam for the bound itself (the same term function calibrate() uses)."""
     import numpy as np
     b, c, z = _support(n, margin)
@@ -315,18 +319,31 @@ def interval_size_bounds(n: int, margin: float, z_critical: float, intervals: in
             for lo, hi in zip(edges[:-1], edges[1:], strict=True)]
 
 
+def _region_monotone(b: Any, c: Any, z: Any, z_crit: float, n: int, margin: float, zf: Any) -> bool:
+    """R = {computed Z >= z_crit} is an upper set in b and a lower set in c, decided by MEMBERSHIP (no tolerance):
+    (b, c) in R implies (b + 1, c) in R, and (b, c + 1) in R implies (b, c) in R, wherever b + c + 1 <= n."""
+    import numpy as np
+    room = b + 1 + c <= n
+    inr = z >= z_crit
+    up_b = zf(b[room] + 1, c[room], n, margin) >= z_crit
+    up_c = zf(b[room], c[room] + 1, n, margin) >= z_crit
+    return bool(np.all(~inr[room] | up_b) and np.all(~up_c | inr[room]))
+
+
 def calibrate(n: int, margin: float, level: float, intervals: int | None = None) -> dict[str, Any]:
-    """A critical value with a PROVEN worst-case size bound (review 39), for rejection ``Z >= z_critical``.
+    """A critical value with a worst-case size bound (review 39), for rejection ``Z >= z_critical``. The bound is a
+    conservative construction in REAL arithmetic; it is computed in IEEE double under ``FP_ALLOWANCE`` (derivation at
+    its definition) and is not machine-certified (review 40).
 
     1. Boundary reduction. The null is {p12 - p21 <= -margin}. Moving probability from ties to arm-only passes (raising
        p12 at fixed p21) can only raise P(R) when R is an upper set in b - every support point (b, c) in R has (b+1, c)
-       in R. That holds when Z is nondecreasing in b on the support, which is CHECKED here (``b_monotone``); if it
+       in R. This is CHECKED on the chosen region's actual membership (computed Z >= z_critical, no tolerance); if it
        fails, nothing is claimed (z_critical = inf). Coupling: each tie turns into an arm-only pass independently, so b
        only grows and c is unchanged. So for each p21 the worst null point is on the boundary p12 = p21 - margin,
        margin <= p21 <= (1 + margin) / 2. For p21 > (1 + margin) / 2 the null's edge is the zero-tie line
        p12 = 1 - p21 (only b + c = n occurs, b ~ Binomial(n, 1 - p21)). Z also nonincreasing in c (CHECKED) makes R on
        that line an upper set in b, so P(R) falls as p21 rises there: the edge's supremum is its corner p21 =
-       (1 + margin) / 2, which the interval bound below covers. ``b_monotone`` reports both checks.
+       (1 + margin) / 2, which the interval bound below covers. ``b_monotone`` reports both checks (b up, c down).
     2. Interval bound. On the boundary each trinomial factor is monotone in p21 (p12 and p21 rise, the tie
        probability 1 - p12 - p21 falls). On [lo, hi] every term is therefore at most
        C(n; b, c, k) (hi - margin)^b hi^c (1 - 2 lo + margin)^k. Summing those bounds over R bounds sup P(R) on the
@@ -334,8 +351,8 @@ def calibrate(n: int, margin: float, level: float, intervals: int | None = None)
     ``intervals`` defaults to max(2000, ceil(20 n (hi_end - margin))): the bound's slack per interval grows like n x width.
     Only support points with Z >= normal_z - 1 are summed: tails at thresholds at or above that floor are exact sums, and
     a threshold below the floor is never chosen (which can only make the result more conservative, never liberal).
-    The chosen threshold is the lowest whose bound, multiplied by (1 + 1e-9) for floating-point rounding, stays <=
-    level. ``size_bound`` is that bound: a supremum bound over the WHOLE null, not a maximum over sampled points. It is
+    The chosen threshold is the lowest whose bound, multiplied by (1 + FP_ALLOWANCE) for floating-point rounding, stays <=
+    level. ``size_bound`` is that bound: (in real arithmetic) a supremum bound over the WHOLE null, not a maximum over sampled points. It is
     conservative (the bound exceeds the true size), never liberal."""
     import numpy as np
     hi_end = (1.0 + margin) / 2.0
@@ -344,9 +361,7 @@ def calibrate(n: int, margin: float, level: float, intervals: int | None = None)
     if not (1 <= n <= CALIBRATION_N_MAX and 0 < margin < 1 and 0 < level < 1 and intervals >= 1):
         raise ValueError(f"calibration needs 1 <= n <= {CALIBRATION_N_MAX}, 0 < margin < 1, 0 < level < 1, intervals >= 1")
     b, c, z = _support(n, margin)
-    room = b + 1 + c <= n
-    monotone = bool(np.all(_z_of(b[room] + 1, c[room], n, margin) >= z[room] - 1e-12)
-                    and np.all(_z_of(b[room], c[room] + 1, n, margin) <= z[room] + 1e-12))
+    full_b, full_c, full_z = b, c, z
     floor = NormalDist().inv_cdf(1 - level) - 1.0
     keep = z >= floor
     b, c, z = b[keep], c[keep], z[keep]
@@ -356,17 +371,25 @@ def calibrate(n: int, margin: float, level: float, intervals: int | None = None)
     for lo, hi in zip(edges[:-1], edges[1:], strict=True):
         np.maximum(worst, np.cumsum(np.exp(_interval_log_terms(logc, b, c, k, lo, hi, margin))), out=worst)
     last = np.r_[np.nonzero(np.diff(z))[0], len(z) - 1]
-    ok = last[worst[last] * (1 + 1e-9) <= level] if monotone else last[:0]
+    ok = last[worst[last] * (1 + FP_ALLOWANCE) <= level]
     if len(ok) == 0:
         z_crit, bound = math.inf, 0.0
     else:
         kk = int(ok.max())
         z_crit, bound = float(z[kk]), float(worst[kk])
+    # The reduction needs the CHOSEN region R = {computed Z >= z_crit} to be an upper set in b and a lower set in c, as
+    # membership is actually decided (the same computed Z the verdict uses) - checked exactly, with no tolerance.
+    monotone = True
+    if math.isfinite(z_crit):
+        monotone = _region_monotone(full_b, full_c, full_z, z_crit, n, margin, _z_of)
+        if not monotone:
+            z_crit, bound = math.inf, 0.0
     return {"schema": CALIBRATION_SCHEMA, "method": METHOD, "n": n, "margin": margin, "level": level,
             "intervals": intervals, "threshold_floor": floor, "nuisance_range": [margin, hi_end], "b_monotone": monotone,
             "z_critical": z_crit, "size_bound": bound, "normal_z": NormalDist().inv_cdf(1 - level),
             "guarantee": "sup over the composite null of P(Z >= z_critical) <= size_bound <= level (floating point "
-                         "within a 1e-9 relative factor); reduction to the boundary requires b_monotone"}
+                         "within the FP_ALLOWANCE relative factor, not machine-certified); reduction to the boundary "
+                         "requires b_monotone", "fp_allowance": FP_ALLOWANCE}
 
 
 def calibrated_power(n: int, p12: float, p21: float, margin: float, z_critical: float) -> float:
@@ -664,7 +687,8 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
             b = sum(1 for c in sc if _passes(a[c]) and not _passes(base[c]))
             cnt = sum(1 for c in sc if not _passes(a[c]) and _passes(base[c]))
             n = len(sc)
-            z = tango_z(b, cnt, n, spec.quality_margin)
+            import numpy as np
+            z = float(_z_of(np.array([float(b)]), np.array([float(cnt)]), n, spec.quality_margin)[0])
             d = (b - cnt) / n
             zc_n = zcal[n]
             ok = z >= zc_n

@@ -48,7 +48,7 @@ def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path,
     if hashlib.sha256(corpus.read_bytes()).hexdigest() != ident.get("corpus_sha256"):
         raise BatchRefused("the corpus is not the run's corpus")
     permit = json.loads(Path(permit_path).read_text())
-    approved = {m["model"] for m in permit["live_evaluation"]["approved_models_and_versions"]}
+    approved = {m["model"]: m["version"] for m in permit["live_evaluation"]["approved_models_and_versions"]}
     # review 39: the cohort is the REGISTERED epoch's, verified by the runner before dispatch and kept beside the journal
     recs = [r for r in lines if r.get("type") == "calibration_epoch"]
     try:
@@ -63,6 +63,18 @@ def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path,
     spec = epoch.get("spec") or {}
     refs = [spec.get("baseline") or {}, *(spec.get("candidates") or [])]
     versions = {m.get("model"): m.get("model_version") for m in refs}
+    for model, version in versions.items():                  # F1 (review 40): model AND version, never the name alone
+        if not version or approved.get(model) != version:
+            raise BatchRefused(f"the epoch evaluates {model}@{version}; the permit approves {model}@{approved.get(model)}")
+    # F2 (review 40): one registry identity for the whole run, resumes included
+    start = [r for r in lines if r.get("type") == "registry_snapshot" and r.get("phase") == "start"]
+    if len(start) != 1 or start[0].get("sha256") != recs[0].get("registry_sha256"):
+        raise BatchRefused("the run has no single initial registry snapshot equal to the one frozen before registration")
+    if any(r.get("type") == "registry_changed" for r in lines):
+        raise BatchRefused("the evaluated registry rows changed during the run")
+    if any(r.get("type") == "resume_check" and (r.get("registry_sha256") != start[0].get("sha256")
+                                                or r.get("view_sha256") != recs[0].get("view_sha256")) for r in lines):
+        raise BatchRefused("a resume observed a different epoch view or registry identity")
     tasks = [{"task_id": t["task_id"], "group": t["group"], "models": t.get("models")}
              for t in (spec.get("manifest") or {}).get("tasks") or []]
     if not tasks:
@@ -83,8 +95,8 @@ def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path,
             results[key] = r
     rows = []
     for arm, model in sorted(arms.items()):
-        if model not in approved:
-            raise BatchRefused(f"arm {arm} model {model} is not in the permit's approved list")
+        if approved.get(model) != versions.get(model):
+            raise BatchRefused(f"arm {arm} model {model} is not approved at the epoch's version")
         for t in tasks:
             if t["models"] and model not in t["models"]:
                 continue                                       # the manifest assigns this task to other models only

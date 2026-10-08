@@ -647,10 +647,13 @@ class LiveRun:
             self.journal.append({"type": "quality_policy", "version": version, "sha256": sha})
 
     def _verify_calibration_epoch(self) -> None:
-        """Review 39: the epoch is registered BEFORE its answers. Refuse to dispatch unless the named epoch exists, is
-        still REGISTERED (not adjudicated), has the frozen spec digest, lists exactly this corpus's calibration cases
-        (task id and group = stratum) and evaluates exactly the pinned arms' models. The epoch view is kept beside the
-        journal; the evaluated models' registry rows are snapshotted for drift checks during the run."""
+        """Review 39/40: the epoch is registered BEFORE its answers, and ONE identity holds for the whole run, resumes
+        included. Refuse to dispatch unless the named epoch exists, is still REGISTERED, has the frozen spec digest,
+        lists exactly this corpus's calibration cases, and evaluates exactly the pinned arms' models AT the permit's
+        approved versions (model@version, never the name alone). On a first start, the evaluated models' registry rows
+        must hash to the registry_sha256 frozen just before registration. On a resume, the epoch view and the registry
+        must equal what the first start journalled - checked before anything is written or sent; the original evidence
+        is never overwritten."""
         ref = self.spec.calibration_epoch or {}
         st, ep = self._operator_get(f"/admin/quality/epochs/{ref.get('id')}")
         if st != 200 or not isinstance(ep, dict) or not isinstance(ep.get("spec"), dict):
@@ -665,35 +668,50 @@ class LiveRun:
         if tasks != cases:
             raise LiveRefused(f"the epoch manifest ({len(tasks)} tasks) is not this corpus's calibration split "
                               f"({len(cases)} cases)")
-        models = {m.get("model") for m in [spec.get("baseline") or {}, *(spec.get("candidates") or [])]}
+        refs = [spec.get("baseline") or {}, *(spec.get("candidates") or [])]
+        models = {m.get("model") for m in refs}
         pinned = {a.model for a in self.spec.arms}
         if models != pinned:
             raise LiveRefused(f"the epoch evaluates {sorted(models)} but the arms pin {sorted(pinned)}")
+        for m in refs:
+            pm = self.permit.models.get(m.get("model"))
+            approved = pm.version if pm is not None else None
+            if not m.get("model_version") or approved is None or m.get("model_version") != approved:
+                raise LiveRefused(f"the epoch evaluates {m.get('model')}@{m.get('model_version')} but the permit approves "
+                                  f"{m.get('model')}@{approved}: model and version must both match")
         raw = json.dumps(ep, sort_keys=True, separators=(",", ":")).encode()
-        (self.out / CALIBRATION_EPOCH).write_bytes(raw)
-        prior = [r for r in self.journal.records if r.get("type") == "calibration_epoch"]
-        sha = hashlib.sha256(raw).hexdigest()
-        if prior and prior[0].get("id") != ref.get("id"):
-            raise LiveRefused("this run was started for another calibration epoch")
-        if not prior:
-            self.journal.append({"type": "calibration_epoch", "id": ref.get("id"), "spec_sha256": ep.get("spec_sha256"),
-                                 "view_sha256": sha, "models": sorted(models)})
+        view_sha = hashlib.sha256(raw).hexdigest()
         self._registry_models = models
         self._registry_snapshot = self._read_registry()
         if self._registry_snapshot is None:
             raise LiveRefused("the evaluated models' registry rows are unreadable")
-        self.journal.append({"type": "registry_snapshot", "phase": "start",
-                             "sha256": hashlib.sha256(self._registry_snapshot.encode()).hexdigest()})
+        reg_sha = hashlib.sha256(self._registry_snapshot.encode()).hexdigest()
+        prior = [r for r in self.journal.records if r.get("type") == "calibration_epoch"]
+        if prior:
+            first = prior[0]
+            start = [r for r in self.journal.records if r.get("type") == "registry_snapshot" and r.get("phase") == "start"]
+            kept = self.out / CALIBRATION_EPOCH
+            if first.get("id") != ref.get("id") or first.get("view_sha256") != view_sha:
+                raise LiveRefused("on resume the epoch view differs from the one this run started with")
+            if not kept.exists() or hashlib.sha256(kept.read_bytes()).hexdigest() != first.get("view_sha256"):
+                raise LiveRefused("the kept calibration-epoch.json is not the view this run started with")
+            if len(start) != 1 or start[0].get("sha256") != reg_sha:
+                raise LiveRefused("on resume the evaluated models' registry rows differ from the run's first snapshot")
+            self.journal.append({"type": "resume_check", "view_sha256": view_sha, "registry_sha256": reg_sha})
+            return
+        if reg_sha != ref.get("registry_sha256"):
+            raise LiveRefused("the evaluated models' registry rows are not those frozen just before registration")
+        (self.out / CALIBRATION_EPOCH).write_bytes(raw)
+        self.journal.append({"type": "calibration_epoch", "id": ref.get("id"), "spec_sha256": ep.get("spec_sha256"),
+                             "view_sha256": view_sha, "registry_sha256": ref.get("registry_sha256"),
+                             "models": sorted(f"{m.get('model')}@{m.get('model_version')}" for m in refs)})
+        self.journal.append({"type": "registry_snapshot", "phase": "start", "sha256": reg_sha})
 
     def _read_registry(self) -> str | None:
         st, rows = self._operator_get("/admin/registry/models")
-        if st != 200 or not isinstance(rows, list):
+        if st != 200:
             return None
-        mine = sorted((r for r in rows if isinstance(r, dict) and r.get("model_id") in self._registry_models),
-                      key=lambda r: (str(r.get("model_id")), str(r.get("id"))))
-        if {r.get("model_id") for r in mine} != self._registry_models:
-            return None
-        return json.dumps(mine, sort_keys=True, separators=(",", ":"))
+        return envelope.registry_identity(rows, self._registry_models)[0]
 
     def _recheck_registry(self, phase: str) -> None:
         """Any change to an evaluated model's registry row - updated_at included, so a change that was reverted is still

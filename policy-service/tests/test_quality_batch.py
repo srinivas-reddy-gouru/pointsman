@@ -47,14 +47,15 @@ def test_a_complete_calibration_run_is_exactly_the_cohort(tmp_path: Path, gatewa
     assert out["epoch_id"] == "ep-1" and out["epoch_spec_sha256"] == "s" * 64
     rows = out["batch"]["rows"]
     assert [(r["task_id"], r["outcome"]) for r in rows] == [("k0", "success"), ("k1", "failure"), ("k2", "success")]
-    assert {r["model"] for r in rows} == {"model-a"} and {r["model_version"] for r in rows} == {"v"}   # the epoch's
+    assert {r["model"] for r in rows} == {"model-a"} and {r["model_version"] for r in rows} == {"a-2026-10"}   # the epoch's, equal to the permit's
     java = set(re.findall(r'@JsonProperty\("([a-z_]+)"\)', JAVA_ROW.read_text().split("public record Row(")[1]))
     assert set(rows[0]) <= java, (set(rows[0]), java)
     assert out["batch"]["schema"] == "pointsman.quality-eval-batch/v2"
 
 
 @pytest.mark.parametrize("damage", ["drop_settle", "drop_result", "other_model", "incomplete", "other_stage",
-                                    "duplicate_result", "tampered_epoch", "no_epoch_view", "no_epoch_record"])
+                                    "duplicate_result", "tampered_epoch", "no_epoch_view", "no_epoch_record",
+                                    "second_start_snapshot", "registry_changed", "resume_mismatch", "permit_version"])
 def test_damaged_calibration_artifacts_refuse(tmp_path: Path, gateway: Any, damage: str) -> None:
     s = calibration_run(tmp_path, gateway, {f"q-k{i}": "yes" for i in range(3)})
     run = Path(s.out)
@@ -81,6 +82,16 @@ def test_damaged_calibration_artifacts_refuse(tmp_path: Path, gateway: Any, dama
         (run / "calibration-epoch.json").unlink()
     elif damage == "no_epoch_record":
         lines = [r for r in lines if r.get("type") != "calibration_epoch"]
+    elif damage == "second_start_snapshot":
+        lines.append({"type": "registry_snapshot", "phase": "start", "sha256": "f" * 64})
+    elif damage == "registry_changed":
+        lines.append({"type": "registry_changed", "phase": "during", "sha256": "f" * 64})
+    elif damage == "resume_mismatch":
+        lines.append({"type": "resume_check", "view_sha256": "e" * 64, "registry_sha256": "f" * 64})
+    elif damage == "permit_version":
+        doc = json.loads(Path(s.permit).read_text())
+        doc["live_evaluation"]["approved_models_and_versions"][0]["version"] = "a-2026-11"
+        Path(s.permit).write_text(json.dumps(doc))
     (run / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
     (run / "results.json").write_text(json.dumps(report))
     with pytest.raises(qb.BatchRefused):

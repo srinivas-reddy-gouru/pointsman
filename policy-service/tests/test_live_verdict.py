@@ -605,9 +605,24 @@ def test_more_intervals_never_loosen_and_the_bound_is_not_liberal() -> None:
 
 def test_without_b_monotonicity_no_threshold_is_claimed(monkeypatch: pytest.MonkeyPatch) -> None:
     real = lv._z_of
-    monkeypatch.setattr(lv, "_z_of", lambda b, c, n, m: real(b, c, n, m) - 1.0)   # Z would fall as b rises
+    monkeypatch.setattr(lv, "_z_of", lambda b, c, n, m: real(b, c, n, m) - 2.0 * b)   # Z now FALLS as b rises
     cal = lv.calibrate(40, 0.03, 0.05, 50)
-    assert cal["b_monotone"] is False and cal["z_critical"] == math.inf
+    assert cal["z_critical"] == math.inf             # nothing is claimed
+
+
+def test_the_membership_check_rejects_a_non_monotone_region_and_accepts_the_real_one() -> None:
+    import numpy as np
+    b, c, z = lv._support(30, 0.03)
+    zc = lv.calibrate(30, 0.03, 0.05, 200)["z_critical"]
+    assert lv._region_monotone(b, c, z, zc, 30, 0.03, lv._z_of)
+    # a statistic that drops one point's successor below the threshold: membership is no longer an upper set in b
+    target = next(i for i in range(len(z)) if z[i] >= zc and b[i] + 1 + c[i] <= 30)
+    tb, tc = b[target] + 1, c[target]
+
+    def broken(bb: Any, cc: Any, n: int, m: float) -> Any:
+        out = lv._z_of(bb, cc, n, m)
+        return np.where((bb == tb) & (cc == tc), zc - 1e-15, out)
+    assert not lv._region_monotone(b, c, z, zc, 30, 0.03, broken)
 
 
 def test_vectorised_statistic_equals_the_scalar_one() -> None:
@@ -704,3 +719,12 @@ def test_a_real_quality_arm_run_satisfies_the_contract_end_to_end(tmp_path: Path
     out = lv.qualify(Path(s.out), lv.parse_spec(doc), tmp_path / "corpus.jsonl")
     assert out["evidence_problems"] == [], out["evidence_problems"]
     assert out["arms"]["adaptive"]["checks"]["quality_routes"] == {"qualified": 6}
+
+
+
+def test_verdict_membership_uses_the_calibration_statistic_bit_for_bit() -> None:
+    import numpy as np
+    b, c, z = lv._support(80, 0.03)
+    for i in range(0, len(z), 211):
+        one = lv._z_of(np.array([b[i]]), np.array([c[i]]), 80, 0.03)[0]
+        assert one == z[i]                                   # identical, not approximately equal

@@ -173,9 +173,10 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     # epoch it produces evidence for; the runner verifies it against the gateway before the first dispatch.
     cal_epoch = d.get("calibration_epoch")
     if stage == "calibration":
-        cal_epoch = _exact_keys(cal_epoch, "calibration_epoch", {"id", "spec_sha256"})
-        if not all(isinstance(cal_epoch[k], str) and cal_epoch[k] for k in ("id", "spec_sha256")):
-            raise LiveRefused("calibration_epoch needs the registered epoch's id and spec_sha256")
+        cal_epoch = _exact_keys(cal_epoch, "calibration_epoch", {"id", "spec_sha256", "registry_sha256"})
+        if not all(isinstance(cal_epoch[k], str) and cal_epoch[k] for k in ("id", "spec_sha256", "registry_sha256")):
+            raise LiveRefused("calibration_epoch needs the registered epoch's id and spec_sha256, and the registry_sha256 "
+                              "frozen just before registration")
         if case_limit is not None:
             raise LiveRefused("a calibration stage runs the whole registered cohort: case_limit is refused")
     elif cal_epoch is not None:
