@@ -41,11 +41,11 @@ def spec_doc(n: int, strata: tuple[str, ...] = ("math",), **over: Any) -> dict[s
 
 @functools.cache
 def _cal(n: int, margin: float, level: float) -> float:
-    return lv.calibrate(n, margin, level, 101)["z_critical"]
+    return lv.calibrate(n, margin, level, 400)["z_critical"]
 
 
 def receipt(n: int, margin: float, level: float) -> dict[str, Any]:
-    return {"n": n, "margin": margin, "level": level, "grid_points": 101, "z_critical": _cal(n, margin, level)}
+    return {"n": n, "margin": margin, "level": level, "intervals": 400, "z_critical": _cal(n, margin, level)}
 
 
 class Bundle:
@@ -563,13 +563,45 @@ def _python_size(n: int, p21: float, margin: float, z_crit: float) -> float:
 
 
 @pytest.mark.parametrize("n,margin,level", [(40, 0.03, 0.05), (120, 0.05, 0.05 / 9), (200, 0.03, 0.05 / 21)])
-def test_the_calibrated_threshold_controls_size_across_the_whole_null_boundary(n: int, margin: float, level: float) -> None:
-    cal = lv.calibrate(n, margin, level, 101)
-    zc = cal["z_critical"]
+def test_the_proven_bound_dominates_the_exact_size_everywhere_checked(n: int, margin: float, level: float) -> None:
+    import random
+    cal = lv.calibrate(n, margin, level, 400)
+    zc, bound = cal["z_critical"], cal["size_bound"]
     lo, hi = cal["nuisance_range"]
-    for p21 in (lo, lo + 1e-4, 0.07, 0.15, 0.3, (lo + hi) / 2, hi - 1e-4, hi):
-        assert _python_size(n, p21, margin, zc) <= level * (1 + 1e-9), p21
-    assert cal["max_size_on_grid"] <= level and cal["max_size_at_midpoints"] <= level
+    rng = random.Random(7)
+    points = [lo, lo + 1e-6, (lo + hi) / 2, hi - 1e-6, hi] + [rng.uniform(lo, hi) for _ in range(12)]
+    for p21 in points:                                   # boundary points: independent pure-python enumeration
+        assert _python_size(n, p21, margin, zc) <= bound * (1 + 1e-9) <= level * (1 + 1e-9), p21
+    for p21 in (0.1, 0.25, 0.4):                         # interior null points (p12 below the boundary) are lower still
+        p12 = (p21 - margin) / 3
+        size = sum(math.exp(math.lgamma(n + 1) - math.lgamma(b + 1) - math.lgamma(c + 1) - math.lgamma(n - b - c + 1)
+                            + (b * math.log(p12) if b else 0) + c * math.log(p21) + (n - b - c) * math.log(1 - p12 - p21))
+                   for b in range(n + 1) for c in range(1, n + 1 - b) if lv.tango_z(b, c, n, margin) >= zc)
+        assert size <= bound * (1 + 1e-9)
+    assert cal["b_monotone"] and bound <= level
+
+
+@pytest.mark.parametrize("n,margin,z_crit,intervals", [(40, 0.03, 1.7, 60), (90, 0.05, 2.2, 80)])
+def test_each_interval_bound_covers_the_exact_size_across_its_interval(n: int, margin: float, z_crit: float,
+                                                                      intervals: int) -> None:
+    # the bound PROPERTY itself, independent of which threshold a calibration then picks
+    for lo, hi, bound in lv.interval_size_bounds(n, margin, z_crit, intervals)[::7]:
+        for p21 in (lo, (2 * lo + hi) / 3, (lo + hi) / 2, hi):
+            assert _python_size(n, p21, margin, z_crit) <= bound * (1 + 1e-9), (lo, hi, p21)
+
+
+def test_more_intervals_never_loosen_and_the_bound_is_not_liberal() -> None:
+    a, b = lv.calibrate(120, 0.03, 0.01, 200), lv.calibrate(120, 0.03, 0.01, 1600)
+    assert b["z_critical"] <= a["z_critical"]
+    # a finer bound may admit a lower threshold, but its own bound still holds at the level
+    assert b["size_bound"] <= 0.01
+
+
+def test_without_b_monotonicity_no_threshold_is_claimed(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = lv._z_of
+    monkeypatch.setattr(lv, "_z_of", lambda b, c, n, m: real(b, c, n, m) - 1.0)   # Z would fall as b rises
+    cal = lv.calibrate(40, 0.03, 0.05, 50)
+    assert cal["b_monotone"] is False and cal["z_critical"] == math.inf
 
 
 def test_vectorised_statistic_equals_the_scalar_one() -> None:
