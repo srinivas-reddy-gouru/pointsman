@@ -38,21 +38,31 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
     private final MeterRegistry meters;
     private final Clock clock;
     private final org.springframework.beans.factory.ObjectProvider<BudgetStoreChecks> storeChecks;
+    private final BudgetRecoveryBoundary boundary;
     private final ConcurrentHashMap<String, Trust> trusted = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> untrustedUntil = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public JdbcBudgetTrustStore(JdbcTemplate jdbc, MeterRegistry meters,
-                                org.springframework.beans.factory.ObjectProvider<BudgetStoreChecks> storeChecks) {
-        this(jdbc, meters, Clock.systemUTC(), storeChecks);
+                                org.springframework.beans.factory.ObjectProvider<BudgetStoreChecks> storeChecks,
+                                BudgetRecoveryBoundary boundary) {
+        this(jdbc, meters, Clock.systemUTC(), storeChecks, boundary);
+    }
+
+    /** Without a recovery boundary: a first-sight tag always starts TRUSTED (the pre-batch-45 behaviour). Tests only. */
+    JdbcBudgetTrustStore(JdbcTemplate jdbc, MeterRegistry meters, Clock clock,
+                         org.springframework.beans.factory.ObjectProvider<BudgetStoreChecks> storeChecks) {
+        this(jdbc, meters, clock, storeChecks, null);
     }
 
     JdbcBudgetTrustStore(JdbcTemplate jdbc, MeterRegistry meters, Clock clock,
-                         org.springframework.beans.factory.ObjectProvider<BudgetStoreChecks> storeChecks) {
+                         org.springframework.beans.factory.ObjectProvider<BudgetStoreChecks> storeChecks,
+                         BudgetRecoveryBoundary boundary) {
         this.jdbc = jdbc;
         this.meters = meters;
         this.clock = clock;
         this.storeChecks = storeChecks;
+        this.boundary = boundary;
     }
 
     @Override
@@ -155,11 +165,23 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
     /** Record generation 1 as trusted, activation NONE, for a tag with no row; a racing replica's insert wins and this
      *  one is a no-op. A plain insert and the duplicate-key outcome rather than ON CONFLICT, for every engine in use. */
     static void insertGenerationOne(JdbcTemplate jdbc, String tag) {
+        insertGenerationOne(jdbc, tag, BudgetRecoveryBoundary.Initial.TRUSTED);
+    }
+
+    /** Generation 1 in the state the recovery boundary decided: TRUSTED (trusted now) or RECOVERING (attest to open,
+     *  linked to its boundary through recovery_id). A racing replica decides from the same durable inputs. */
+    static void insertGenerationOne(JdbcTemplate jdbc, String tag, BudgetRecoveryBoundary.Initial initial) {
         try {
-            jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, trusted_at, activation_state, "
-                    + "activation_seq, updated_at) values (?, 1, 'TRUSTED', 0, current_timestamp, 'NONE', 0, "
-                    + "current_timestamp)", tag);
-        } catch (org.springframework.dao.DuplicateKeyException alreadyTrusted) {
+            if (initial.held()) {
+                jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, recovery_id, trusted_at, "
+                        + "activation_state, activation_seq, updated_at) values (?, 1, 'RECOVERING', 0, ?, null, 'NONE', "
+                        + "0, current_timestamp)", tag, initial.boundaryId());
+            } else {
+                jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, trusted_at, "
+                        + "activation_state, activation_seq, updated_at) values (?, 1, 'TRUSTED', 0, current_timestamp, "
+                        + "'NONE', 0, current_timestamp)", tag);
+            }
+        } catch (org.springframework.dao.DuplicateKeyException alreadyRecorded) {
             // another instance recorded it first: the same generation, nothing to do
         }
     }
@@ -167,8 +189,11 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
     private Map<String, Object> row(String tag) {
         List<Map<String, Object>> rows = select(tag);
         if (rows.isEmpty()) {
-            // Never trusted: a tag created after the fence was installed has no cost counter anywhere.
-            insertGenerationOne(jdbc, tag);
+            // First sight of this tag. On an intact database it has no cost counter anywhere and starts TRUSTED; after
+            // a recorded restore or counter-store loss, a tag that predates the boundary may hide lost spend and starts
+            // RECOVERING instead (BudgetRecoveryBoundary is the one place that decides).
+            insertGenerationOne(jdbc, tag, boundary == null ? BudgetRecoveryBoundary.Initial.TRUSTED
+                    : boundary.initialState(tag));
             rows = select(tag);
         }
         return rows.get(0);

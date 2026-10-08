@@ -12,7 +12,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * The V54 budget fence tables as mappings, for two readers only: {@code ddl-auto: validate}, which proves at every
+ * The V54 (and V61) budget fence tables as mappings, for two readers only: {@code ddl-auto: validate}, which proves at every
  * boot that the migration and the code agree, and the H2 suite's create-drop schema. Reads and writes go through
  * {@link JdbcBudgetTrustStore}, {@link BudgetFenceInstallation} and the attestation service in plain SQL; nothing
  * loads these entities.
@@ -142,6 +142,39 @@ final class BudgetTrustTables {
         private Integer countersAdopted;
 
         protected Install() {
+        }
+    }
+
+    /** V61: a durable restore / counter-loss boundary ({@link BudgetRecoveryBoundary}). */
+    @Entity
+    @Table(name = "budget_recovery_boundary")
+    static class RecoveryBoundary {
+        @Id
+        @Column(nullable = false)
+        private UUID id;
+
+        @Column(nullable = false)
+        private String source;
+
+        @Column(name = "source_ref", nullable = false)
+        private String sourceRef;
+
+        @Column(name = "boundary_at", nullable = false)
+        private Instant boundaryAt;
+
+        @Column(name = "recorded_at", nullable = false)
+        private Instant recordedAt;
+
+        @Column(name = "closed_at")
+        private Instant closedAt;
+
+        @Column(name = "closed_by")
+        private String closedBy;
+
+        @Column(name = "closed_reason")
+        private String closedReason;
+
+        protected RecoveryBoundary() {
         }
     }
 }

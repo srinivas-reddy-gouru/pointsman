@@ -1,0 +1,389 @@
+package dev.pointsman.gateway.ratelimit;
+
+import dev.pointsman.gateway.core.limit.CalendarAnchor;
+import dev.pointsman.gateway.core.limit.CalendarBucket;
+import dev.pointsman.gateway.core.limit.LimitAction;
+import dev.pointsman.gateway.core.limit.LimitAmount;
+import dev.pointsman.gateway.core.limit.LimitAttribute;
+import dev.pointsman.gateway.core.limit.LimitRule;
+import dev.pointsman.gateway.core.limit.LimitWindow;
+import dev.pointsman.gateway.core.scope.ScopePath;
+import dev.pointsman.gateway.core.shadow.ScopePathShadow;
+import dev.pointsman.gateway.core.store.CoreProjector;
+import dev.pointsman.gateway.core.store.Derivation;
+import dev.pointsman.gateway.core.store.LimitRuleSnapshot;
+import dev.pointsman.gateway.identity.IdentityBundle;
+import dev.pointsman.gateway.identity.IdentityBundle.Limits;
+import dev.pointsman.gateway.identity.TestBundles;
+import dev.pointsman.gateway.tenancy.AdminAuditor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * P1 (batch 45): a tenant that existed at backup time, first budgeted AFTER the backup, PostgreSQL restored and the
+ * counter Redis lost. Before the repair the restored gateway started the tag at generation 1 TRUSTED with its counters
+ * at zero and admitted the post-backup spend again (reproduced: 1.6 USD admitted against a 1.0 USD cap,
+ * {@code evidence/batch45/p1-reproduction}). Real engine, trust store, activator and attestation over real PostgreSQL
+ * (Flyway) and real Redis; each "replica" is its own engine and trust store, like a restarted gateway.
+ *
+ * <p>A "restore" here is what a restore does to these two stores: the tag's trust and init rows vanish (the backup
+ * predates them) and, for a Redis loss, its counter, epoch and counter set vanish. Spend is never seeded from anywhere.
+ */
+class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
+
+    @Container
+    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16");
+
+    static JdbcTemplate jdbc;
+    static TransactionTemplate tx;
+
+    @BeforeAll
+    static void migrate() {
+        DriverManagerDataSource ds = new DriverManagerDataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate();
+        jdbc = new JdbcTemplate(ds);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+    }
+
+    private final LimitWindow monthly = new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH,
+            new CalendarAnchor(ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, 1));
+    private LimitRuleSnapshot snapshot;
+
+    /** One tenant: its own scope, a 1 USD monthly org cap, a bundle. */
+    final class Tenant {
+        final UUID orgId = UUID.randomUUID();
+        final ScopePath path = ScopePathShadow.derive(null, orgId).path();
+        final String tag = Derivation.orgScopeId(orgId).toString();
+        final IdentityBundle bundle = TestBundles.bundle(UUID.randomUUID(), true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+
+        Tenant(Instant createdAt) {
+            if (createdAt != null) {
+                new CoreProjector(jdbc).projectOrganization(orgId, "org-" + orgId, "ACTIVE", createdAt);
+            }
+            when(snapshot.rulesAt(Derivation.orgScopeId(orgId))).thenReturn(List.of(new LimitRule(
+                    Derivation.limitRuleId("org", "budget", orgId), Derivation.orgScopeId(orgId), Map.of(), List.of(),
+                    LimitAmount.COST, new BigDecimal("1"), monthly, LimitAction.BLOCK, LimitAttribute.SCOPE, null)));
+        }
+
+        String costKey() {
+            return CounterSlot.tagged(tag, LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "budget", orgId)
+                    + ":" + CalendarBucket.of(monthly, Instant.now()).id());
+        }
+
+        /** PostgreSQL restored from a backup older than this tag's first budgeted reservation. */
+        void restoreDatabaseFromBeforeFirstSpend() {
+            jdbc.update("delete from budget_counter_init where tag = ?", tag);
+            jdbc.update("delete from budget_trust where tag = ?", tag);
+        }
+
+        void loseRedis() {
+            raw.delete(List.of(costKey(), LimitRuleEngine.epochKey(tag), LimitRuleEngine.countersKey(tag)));
+        }
+
+        Map<String, Object> row() {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "select generation, state, activation_state, recovery_id from budget_trust where tag = ?", tag);
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+    }
+
+    /** One gateway process: its own engine, trust store and boundary (a restart is a new Replica). */
+    record Replica(LimitRuleEngine engine, JdbcBudgetTrustStore store, BudgetRecoveryBoundary boundary) {
+        LimitRuleEngine.Count spend(Tenant t, String usd) {
+            return engine.attempt(t.bundle, t.path, 0, new BigDecimal(usd));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Replica replica(String declaredRestoreId) {
+        RateLimitProperties props = new RateLimitProperties();
+        props.setRpmWindowMillis(86_400_000);
+        props.setTpmWindowMillis(86_400_000);
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        ObjectProvider<RateLimitStrategyRegistry> registry = mock(ObjectProvider.class);
+        when(registry.getIfAvailable()).thenReturn(new RateLimitStrategyRegistry(
+                List.of(new TokenBucketStrategy(executor, Clock.systemUTC())), "token-bucket"));
+        ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redis = mock(ObjectProvider.class);
+        when(redis.getIfAvailable()).thenReturn(executor);
+        BudgetRecoveryBoundary boundary = new BudgetRecoveryBoundary(jdbc, redis, meters, Clock.systemUTC(),
+                declaredRestoreId);
+        boundary.afterSingletonsInstantiated();   // what the container does before the server accepts requests
+        JdbcBudgetTrustStore store = new JdbcBudgetTrustStore(jdbc, meters, Clock.systemUTC(), null, boundary);
+        LimitRuleEngine engine = new LimitRuleEngine(snapshot, props, registry, redis, meters, Clock.systemUTC(),
+                new PlatformCeilingRules(props), new DefaultKeyCeilingRules(
+                        new dev.pointsman.gateway.tenancy.AuthProperties(null, null), new RateLimitProperties()),
+                store);
+        return new Replica(engine, store, boundary);
+    }
+
+    @SuppressWarnings("unchecked")
+    private BudgetAttestationService attestation(Replica r) {
+        ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redis = mock(ObjectProvider.class);
+        when(redis.getIfAvailable()).thenReturn(executor);
+        ObjectProvider<BudgetTrustStore> stores = mock(ObjectProvider.class);
+        when(stores.getIfAvailable()).thenReturn(r.store());
+        return new BudgetAttestationService(jdbc, tx, mock(AdminAuditor.class), redis, stores, new SimpleMeterRegistry());
+    }
+
+    private static Instant daysAgo(int days) {
+        return Instant.now().minus(Duration.ofDays(days));
+    }
+
+    private static long boundaries() {
+        return jdbc.queryForObject("select count(*) from budget_recovery_boundary", Long.class);
+    }
+
+    @BeforeEach
+    void cleanStores() {
+        snapshot = mock(LimitRuleSnapshot.class);
+        raw.getConnectionFactory().getConnection().serverCommands().flushAll();
+        jdbc.update("delete from budget_recovery_boundary");
+        jdbc.update("delete from budget_counter_init");
+        jdbc.update("delete from budget_trust");
+        jdbc.update("delete from budget_fence_install");
+        jdbc.update("insert into budget_fence_install (id, installed_at, redis_run_id, tags_adopted, counters_adopted) "
+                + "values (1, current_timestamp, 'test', 0, 0)");
+    }
+
+    @Test
+    @DisplayName("P1, DECLARED restore: the never-trusted tag is held before dispatch; a cap-level attestation exhausts it")
+    void aDeclaredRestoreHoldsTheNeverTrustedTagUntilAttested() {
+        Tenant p1 = new Tenant(daysAgo(2));
+        Replica before = replica("");
+        assertThat(before.spend(p1, "0.4").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);   // post-backup spend
+        assertThat(before.spend(p1, "0.4").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        p1.restoreDatabaseFromBeforeFirstSpend();
+        p1.loseRedis();
+
+        Replica restored = replica("restore-2026-10-08-a");
+        LimitRuleEngine.Count held = restored.spend(p1, "0.4");
+
+        assertThat(held.costVerdict()).as("refused, never admitted against zero").isNotEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(held.fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(raw.hasKey(p1.costKey())).as("the refusal created no counter").isFalse();
+        assertThat(p1.row().get("state")).isEqualTo("RECOVERING");
+        assertThat(p1.row().get("recovery_id")).as("linked to its boundary").isNotNull();
+
+        // the supported reopen: a CONSERVATIVE cap-level balance (the post-backup spend is not known)
+        BudgetAttestationService.Attested reopened = attestation(restored).attest(p1.tag, 1L,
+                "restore-2026-10-08-a: no evidence of post-backup spend; attested at the cap",
+                Map.of(p1.costKey(), 1_000_000L));
+        assertThat(reopened.generation()).isEqualTo(2);
+        assertThat(restored.spend(p1, "0.01").costVerdict()).as("the period's allowance is exhausted, not regranted")
+                .isEqualTo(RuleCostVerdict.REFUSE);
+    }
+
+    @Test
+    @DisplayName("P1, exact attestation from evidence reopens at the evidenced balance, not at zero")
+    void anExactAttestationReopensAtTheEvidencedBalance() {
+        Tenant p1 = new Tenant(daysAgo(2));
+        Replica before = replica("");
+        before.spend(p1, "0.4");
+        before.spend(p1, "0.4");
+        p1.restoreDatabaseFromBeforeFirstSpend();
+        p1.loseRedis();
+        Replica restored = replica("restore-exact");
+        assertThat(restored.spend(p1, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+
+        attestation(restored).attest(p1.tag, 1L, "provider invoice lines 2026-10", Map.of(p1.costKey(), 800_000L));
+
+        assertThat(restored.spend(p1, "0.4").costVerdict()).as("0.8 + 0.4 > 1.0").isEqualTo(RuleCostVerdict.REFUSE);
+        assertThat(restored.spend(p1, "0.1").costVerdict()).as("0.8 + 0.1 <= 1.0").isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(raw.opsForValue().get(p1.costKey())).isEqualTo("900000");
+    }
+
+    @Test
+    @DisplayName("P1, NOT declared: a lost epoch of a previously active tag is detected before the first trusted insert")
+    void anUndeclaredRestoreIsCaughtByTheCounterStoreLossOfAnotherActiveTag() {
+        Tenant active = new Tenant(daysAgo(30));
+        Tenant p1 = new Tenant(daysAgo(2));
+        Replica before = replica("");
+        before.spend(active, "0.1");                          // active before the backup: its row is in the backup
+        before.spend(p1, "0.4");                              // first budgeted AFTER the backup
+        before.spend(p1, "0.4");
+        p1.restoreDatabaseFromBeforeFirstSpend();
+        p1.loseRedis();
+        active.loseRedis();                                   // the whole counter store was lost
+
+        Replica restored = replica("");                       // the operator forgot the declaration
+        LimitRuleEngine.Count held = restored.spend(p1, "0.4");
+
+        assertThat(held.fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(p1.row().get("state")).isEqualTo("RECOVERING");
+        assertThat(jdbc.queryForObject("select source from budget_recovery_boundary", String.class))
+                .isEqualTo("COUNTER_STORE_LOSS");
+        assertThat(restored.spend(active, "0.1").fenceReason()).as("the previously active tag fences as before")
+                .isNotNull();
+    }
+
+    @Test
+    @DisplayName("a tenant created AFTER the boundary starts trusted at zero: new tenants are not held")
+    void aTenantCreatedAfterTheBoundaryIsNotHeld() throws Exception {
+        Replica restored = replica("restore-b");
+        Thread.sleep(5);
+        Tenant fresh = new Tenant(Instant.now());
+        assertThat(restored.spend(fresh, "0.4").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(fresh.row().get("state")).isEqualTo("TRUSTED");
+    }
+
+    @Test
+    @DisplayName("no boundary (fresh install, intact database): a never-budgeted tag starts trusted, unchanged")
+    void withoutABoundaryANeverBudgetedTagStartsTrusted() {
+        Tenant t = new Tenant(daysAgo(10));
+        Replica r = replica("");
+        assertThat(r.spend(t, "0.4").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(t.row().get("state")).isEqualTo("TRUSTED");
+        assertThat(boundaries()).isZero();
+    }
+
+    @Test
+    @DisplayName("a tag active before the backup, Redis lost: it still fences on its missing epoch (unchanged)")
+    void aPreviouslyActiveTagStillFencesOnItsMissingEpoch() {
+        Tenant t = new Tenant(daysAgo(10));
+        replica("").spend(t, "0.4");
+        t.loseRedis();
+        Replica restored = replica("restore-c");
+        LimitRuleEngine.Count fenced = restored.spend(t, "0.1");
+        assertThat(fenced.costVerdict()).isNotEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(fenced.fenceReason()).isNotNull();
+        assertThat(t.row().get("state")).isEqualTo("FENCED");
+    }
+
+    @Test
+    @DisplayName("restore with Redis RETAINED, declared: the never-trusted tag is held; a retained active tag serves")
+    void aDeclaredRestoreWithRedisRetained() {
+        Tenant p1 = new Tenant(daysAgo(2));
+        Tenant active = new Tenant(daysAgo(30));
+        Replica before = replica("");
+        before.spend(active, "0.1");
+        before.spend(p1, "0.4");
+        p1.restoreDatabaseFromBeforeFirstSpend();             // Redis keeps p1's counter (400000) and its epoch
+
+        Replica restored = replica("restore-retained");
+        assertThat(restored.spend(p1, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(p1.row().get("state")).isEqualTo("RECOVERING");
+        assertThat(raw.opsForValue().get(p1.costKey())).as("the retained counter is the operator's evidence")
+                .isEqualTo("400000");
+        assertThat(restored.spend(active, "0.1").costVerdict())
+                .as("a tag whose row and epoch both survived serves on its retained counters (documented M1)")
+                .isEqualTo(RuleCostVerdict.ADMIT);
+    }
+
+    @Test
+    @DisplayName("restart before and after: the boundary and the hold persist; the same restore id records once")
+    void theBoundaryAndTheHoldSurviveRestarts() {
+        Tenant p1 = new Tenant(daysAgo(2));
+        replica("").spend(p1, "0.4");
+        p1.restoreDatabaseFromBeforeFirstSpend();
+        p1.loseRedis();
+        replica("restore-d").spend(p1, "0.1");
+        Replica restartedSameId = replica("restore-d");
+        Replica restartedWithout = replica("");
+        assertThat(boundaries()).as("one boundary per restore id").isEqualTo(1);
+        assertThat(restartedSameId.spend(p1, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(restartedWithout.spend(p1, "0.1").fenceReason()).as("removing the variable reopens nothing")
+                .isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+    }
+
+    @Test
+    @DisplayName("two replicas see the never-trusted tag first, concurrently: one RECOVERING row, both refuse")
+    void concurrentFirstSightHoldsOnceAndRefusesBoth() throws Exception {
+        Tenant p1 = new Tenant(daysAgo(2));
+        replica("restore-e");   // the boundary is recorded before traffic
+        Replica a = replica("restore-e");
+        Replica b = replica("restore-e");
+        int admitted = countAdmitted(16, i -> (i % 2 == 0 ? a : b).spend(p1, "0.1").costVerdict()
+                == RuleCostVerdict.ADMIT);
+        assertThat(admitted).isZero();
+        assertThat(p1.row().get("state")).isEqualTo("RECOVERING");
+        assertThat(raw.hasKey(p1.costKey())).isFalse();
+    }
+
+    @Test
+    @DisplayName("premature reopen: a stale generation is refused, closing the boundary reopens nothing")
+    void aPrematureReopenIsRefused() {
+        Tenant p1 = new Tenant(daysAgo(2));
+        Replica restored = replica("restore-f");
+        restored.spend(p1, "0.1");
+        assertThatThrownBy(() -> attestation(restored).attest(p1.tag, 2L, "stale review", Map.of(p1.costKey(), 0L)))
+                .isInstanceOf(IllegalStateException.class);
+        UUID id = restored.boundary().list().get(0).id();
+        restored.boundary().close(id, "op", "the database was not restored");
+        assertThat(restored.spend(p1, "0.1").fenceReason()).as("held tags stay held after a close")
+                .isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThatThrownBy(() -> restored.boundary().close(id, "op", "again")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> restored.boundary().close(id, "op", " ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("closing a boundary (database intact): tags first seen later start trusted again")
+    void aClosedBoundaryNoLongerHoldsNewSights() {
+        Replica r = replica("restore-g");
+        r.boundary().close(r.boundary().list().get(0).id(), "op", "counter-store loss only; database intact");
+        Tenant later = new Tenant(daysAgo(5));
+        assertThat(r.spend(later, "0.1").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(later.row().get("state")).isEqualTo("TRUSTED");
+    }
+
+    @Test
+    @DisplayName("unknown creation (no scope row) under an open boundary: held, never trusted at zero")
+    void anUnknownCreationIsHeld() {
+        Tenant noScope = new Tenant(null);
+        Replica restored = replica("restore-h");
+        assertThat(restored.spend(noScope, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(noScope.row().get("state")).isEqualTo("RECOVERING");
+        assertThat(restored.boundary().initialState(CounterSlot.PLATFORM_TAG).state())
+                .as("the platform tag has no creation time").isEqualTo("RECOVERING");
+    }
+
+    @Test
+    @DisplayName("a declared restore whose boundary cannot be recorded refuses to start")
+    @SuppressWarnings("unchecked")
+    void aDeclaredRestoreThatCannotRecordItsBoundaryFailsStartup() {
+        JdbcTemplate broken = new JdbcTemplate(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/none", "x", "y"));
+        BudgetRecoveryBoundary b = new BudgetRecoveryBoundary(broken, mock(ObjectProvider.class), new SimpleMeterRegistry(),
+                Clock.systemUTC(), "restore-i");
+        assertThatThrownBy(b::afterSingletonsInstantiated).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("refusing to start");
+    }
+
+    @Test
+    @DisplayName("LIMIT (documented): undeclared restore, Redis lost, and no previously active epoch anywhere - not detectable")
+    void theDocumentedLimitWithoutADeclarationOrAnyActiveEpoch() {
+        Tenant p1 = new Tenant(daysAgo(2));
+        replica("").spend(p1, "0.4");
+        p1.restoreDatabaseFromBeforeFirstSpend();
+        p1.loseRedis();
+        Replica restored = replica("");
+        assertThat(restored.spend(p1, "0.4").costVerdict())
+                .as("no surviving signal: this is why the declared restore id is a mandatory procedure step")
+                .isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(boundaries()).isZero();
+    }
+}

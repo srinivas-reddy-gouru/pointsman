@@ -303,8 +303,27 @@ before using it in an incident.
    file before treating the restore as complete. Verify the
    enforcing counter/cache store checks and retained generation/fence state before
    reopening traffic. Do not delete trust rows or disable the fence to suppress 503s.
+
+   **After a PostgreSQL restore, declare it before any traffic.** Start every gateway
+   instance with `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID=<restore or backup id>` and confirm
+   the boundary in `GET /admin/budget/recovery`. The restored database has no trust row for
+   a tenant whose first budgeted request came after the backup, and it cannot tell that
+   tenant from one that never spent; without the declaration such a tenant would start
+   again at zero and its post-backup spend would be granted twice. With it, a tenant first
+   seen without a trust row whose scope predates the boundary (or whose creation time cannot
+   be read, such as the shared `platform` tag) starts `RECOVERING`: refused 503
+   `budget_recovering` before any provider call until you attest it in step 4. Tenants
+   created after the boundary start normally. If the boundary cannot be recorded the gateway
+   refuses to start; the same id at a later restart is a no-op. The gateway also records a
+   `COUNTER_STORE_LOSS` boundary on its own when a previously active tag's epoch is missing
+   from the counter store, but that safety net sees nothing in a deployment with no active
+   epoch, so the declaration is the supported step. A boundary recorded for a counter-store
+   loss on a database that was NOT restored can be closed with
+   `POST /admin/budget/recovery/{id}/close {"reason": ...}`; closing stops it holding tags
+   first seen later and never reopens a tag it already holds.
 3. Read the trust inventory with a root-admin identity. `FENCED` or `RECOVERING` tags
-   require investigation. A database ledger total alone cannot supply their balances:
+   require investigation (`RECOVERING` tags held by a recovery boundary appear here on their
+   first request after the restore, not before). A database ledger total alone cannot supply their balances:
    identify every applicable counter, bucket/window and rule dimension, post-backup
    acknowledged spend, outstanding reservations, unresolved provider outcomes, and
    pending journal/reconcile work. A counter-minus-ledger difference does not identify

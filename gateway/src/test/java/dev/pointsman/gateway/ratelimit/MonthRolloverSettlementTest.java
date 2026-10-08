@@ -112,7 +112,7 @@ class MonthRolloverSettlementTest extends AbstractRedisStrategyTest {
         manifest = new ReservationManifest(true, provider(jdbc), provider(txm), meters,
                 "/var/lib/pointsman/journal", 35, true, 3_600_000L);
         ObjectProvider<BudgetStoreChecks> noStoreChecks = provider(null);
-        trust = new JdbcBudgetTrustStore(jdbc, meters, noStoreChecks);
+        trust = new JdbcBudgetTrustStore(jdbc, meters, java.time.Clock.systemUTC(), noStoreChecks);
         props = new RateLimitProperties();
         props.setRpmWindowMillis(86_400_000);
         props.setTpmWindowMillis(86_400_000);

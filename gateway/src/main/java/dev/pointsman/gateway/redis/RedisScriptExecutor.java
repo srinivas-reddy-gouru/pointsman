@@ -144,6 +144,11 @@ public class RedisScriptExecutor {
         });
     }
 
+    /** Whether {@code key} exists: the recovery boundary's counter-store loss check reads epoch hashes this way. */
+    public boolean hasKey(String key) {
+        return Boolean.TRUE.equals(redis.hasKey(key));
+    }
+
     /** A plain GET, for the installation's evidence rows. */
     public String get(String key) {
         return redis.opsForValue().get(key);

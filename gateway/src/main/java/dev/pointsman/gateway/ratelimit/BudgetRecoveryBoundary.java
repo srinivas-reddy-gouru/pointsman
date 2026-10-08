@@ -1,0 +1,238 @@
+package dev.pointsman.gateway.ratelimit;
+
+import dev.pointsman.gateway.redis.RedisScriptExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * THE RESTORE BOUNDARY (batch 45, P1 / D-R4; design {@code P1-DESIGN.md}): what a tag with NO budget trust row starts
+ * as. The one consumer is {@link JdbcBudgetTrustStore}'s first-sight insert; this class is the only place that decides.
+ *
+ * <h2>Why a boundary is needed</h2>
+ * A missing trust row means "no budgeted spend ever" on an intact database: the row is written at the tag's first
+ * budgeted reservation. After PostgreSQL is restored from a backup older than that first reservation, and the counter
+ * Redis is lost too, the same absence hides the spend between the backup and the failure, and generation 1 starting at
+ * zero grants it again. The two states are indistinguishable from the stores themselves.
+ *
+ * <h2>The rule</h2>
+ * While a boundary is OPEN, a tag first seen without a row starts RECOVERING (refused 503 budget_recovering before any
+ * dispatch, reopened only by attestation) when its scope was created before the latest open boundary, or when its
+ * creation cannot be established (the platform tag, a non-scope tag, no scope row). Otherwise it starts TRUSTED as
+ * before, so tenants created after the boundary are not held. {@code scopes.created_at} is the surviving signal: it is
+ * written once at tenant creation and lives in the restored database itself.
+ *
+ * <h2>How a boundary is recorded, before traffic can use the affected tags</h2>
+ * <ul>
+ *   <li>DECLARED_RESTORE - the restore procedure starts the gateway with {@code pointsman.budget.recovery.restore-id};
+ *       recorded at startup before the server accepts requests, idempotent per id. Startup FAILS if it cannot be
+ *       recorded: a declared restore never serves without its boundary.</li>
+ *   <li>COUNTER_STORE_LOSS - before the first TRUSTED first-sight insert under a Redis run id, the counter store is
+ *       checked once: a recently ACTIVE tag whose epoch hash is missing is a loss. Run at boot and again lazily, so no
+ *       generation-1 TRUSTED row is created against an unchecked counter store. A deployment with no ACTIVE epoch at all
+ *       gives this check nothing to see: the declared restore id is the supported step, not this.</li>
+ * </ul>
+ * Closing a boundary stops it affecting tags first seen later; it never reopens a held tag.
+ */
+@Component
+public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
+
+    private static final Logger log = LoggerFactory.getLogger(BudgetRecoveryBoundary.class);
+
+    /** How many recently activated tags the loss check samples. Any missing epoch after a durable ACTIVE is a loss. */
+    static final int LOSS_SAMPLE = 256;
+
+    public enum Source { DECLARED_RESTORE, COUNTER_STORE_LOSS }
+
+    /** What a tag first seen without a trust row starts as, and the boundary that decided it (null = none). */
+    public record Initial(String state, UUID boundaryId) {
+        static final Initial TRUSTED = new Initial("TRUSTED", null);
+
+        public boolean held() {
+            return "RECOVERING".equals(state);
+        }
+    }
+
+    @com.fasterxml.jackson.databind.annotation.JsonNaming(com.fasterxml.jackson.databind.PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record Boundary(UUID id, String source, String sourceRef, Instant boundaryAt, Instant recordedAt,
+                           Instant closedAt, String closedBy, String closedReason) { }
+
+    private final JdbcTemplate jdbc;
+    private final ObjectProvider<RedisScriptExecutor> redis;
+    private final MeterRegistry meters;
+    private final Clock clock;
+    private final String declaredRestoreId;
+    private final AtomicReference<String> checkedRunId = new AtomicReference<>();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public BudgetRecoveryBoundary(JdbcTemplate jdbc, ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
+                                  @Value("${pointsman.budget.recovery.restore-id:}") String declaredRestoreId) {
+        this(jdbc, redis, meters, Clock.systemUTC(), declaredRestoreId);
+    }
+
+    BudgetRecoveryBoundary(JdbcTemplate jdbc, ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters, Clock clock,
+                           String declaredRestoreId) {
+        this.jdbc = jdbc;
+        this.redis = redis;
+        this.meters = meters;
+        this.clock = clock;
+        this.declaredRestoreId = declaredRestoreId == null ? "" : declaredRestoreId.trim();
+    }
+
+    /** Before the server accepts requests: record a declared restore (or fail startup), then check the counter store. */
+    @Override
+    public void afterSingletonsInstantiated() {
+        if (!declaredRestoreId.isEmpty()) {
+            try {
+                record(Source.DECLARED_RESTORE, declaredRestoreId);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("pointsman.budget.recovery.restore-id=" + declaredRestoreId
+                        + " is set but its recovery boundary could not be recorded; refusing to start, because a "
+                        + "declared restore must never serve without it", e);
+            }
+        }
+        try {
+            checkCounterStore();
+        } catch (RuntimeException e) {
+            log.warn("budget recovery: counter-store loss check not run at startup ({}); it runs before the first "
+                    + "first-sight trust row instead", e.toString());
+        }
+    }
+
+    /**
+     * THE ONE DECISION: the initial state of a tag that has no trust row. Runs the counter-store check first (a failure
+     * propagates, so the caller's reservation fails closed rather than trusting an unchecked store).
+     */
+    public Initial initialState(String tag) {
+        checkCounterStore();
+        List<Map<String, Object>> open = jdbc.queryForList("select id, boundary_at from budget_recovery_boundary "
+                + "where closed_at is null order by boundary_at desc");
+        if (open.isEmpty()) {
+            return Initial.TRUSTED;
+        }
+        UUID boundaryId = uuid(open.get(0).get("id"));
+        Instant boundaryAt = instant(open.get(0).get("boundary_at"));
+        Instant created = scopeCreatedAt(tag);
+        if (created != null && boundaryAt != null && !created.isBefore(boundaryAt)) {
+            return Initial.TRUSTED;   // created after the boundary: genuinely new, nothing before it to lose
+        }
+        String source = String.valueOf(jdbc.queryForObject("select source from budget_recovery_boundary where id = ?",
+                String.class, boundaryId));
+        meters.counter("pointsman.budget.recovery.held", "source", source.toLowerCase(java.util.Locale.ROOT)).increment();
+        log.error("budget recovery: tag {} has no trust row and {} the open recovery boundary {} ({}); it starts "
+                + "RECOVERING and refuses 503 budget_recovering until its balance is attested", tag,
+                created == null ? "no establishable creation time before" : "was created before", boundaryId, source);
+        return new Initial("RECOVERING", boundaryId);
+    }
+
+    /**
+     * Once per counter-store run id: is a recently ACTIVE tag's epoch missing? Then record a COUNTER_STORE_LOSS
+     * boundary. No counter store configured: nothing is fenced, nothing to check. Not yet installed: the one-time
+     * installation adopts what exists, and nothing has been activated to lose.
+     */
+    void checkCounterStore() {
+        RedisScriptExecutor executor = redis == null ? null : redis.getIfAvailable();
+        if (executor == null) {
+            return;
+        }
+        String runId = String.valueOf(executor.serverRunId());
+        if (runId.equals(checkedRunId.get())) {
+            return;
+        }
+        Integer installed = jdbc.queryForObject("select count(*) from budget_fence_install", Integer.class);
+        if (installed != null && installed > 0) {
+            List<String> active = jdbc.queryForList("select tag from budget_trust where state = 'TRUSTED' and "
+                    + "activation_state = 'ACTIVE' order by updated_at desc limit " + LOSS_SAMPLE, String.class);
+            for (String tag : active) {
+                if (!executor.hasKey(LimitRuleEngine.epochKey(tag))) {
+                    log.error("budget recovery: tag {} is durably ACTIVE but its epoch is missing from the counter "
+                            + "store (run id {}): the counter store lost data", tag, runId);
+                    record(Source.COUNTER_STORE_LOSS, runId);
+                    break;
+                }
+            }
+        }
+        checkedRunId.set(runId);
+    }
+
+    /** Record a boundary once per (source, ref); a repeat is a no-op. Returns the boundary's id. */
+    public UUID record(Source source, String sourceRef) {
+        List<UUID> existing = jdbc.queryForList("select id from budget_recovery_boundary where source = ? and "
+                + "source_ref = ?", UUID.class, source.name(), sourceRef);
+        if (!existing.isEmpty()) {
+            return existing.get(0);
+        }
+        UUID id = UUID.randomUUID();
+        Timestamp now = Timestamp.from(clock.instant());
+        try {
+            jdbc.update("insert into budget_recovery_boundary (id, source, source_ref, boundary_at, recorded_at) "
+                    + "values (?, ?, ?, ?, ?)", id, source.name(), sourceRef, now, now);
+        } catch (org.springframework.dao.DuplicateKeyException racedByAnotherInstance) {
+            return jdbc.queryForObject("select id from budget_recovery_boundary where source = ? and source_ref = ?",
+                    UUID.class, source.name(), sourceRef);
+        }
+        meters.counter("pointsman.budget.recovery.boundary", "source", source.name().toLowerCase(java.util.Locale.ROOT))
+                .increment();
+        log.error("budget recovery boundary {} recorded ({} {}): tags first seen without a trust row whose scope "
+                + "predates it start RECOVERING until attested", id, source, sourceRef);
+        return id;
+    }
+
+    public List<Boundary> list() {
+        return jdbc.query("select id, source, source_ref, boundary_at, recorded_at, closed_at, closed_by, closed_reason "
+                        + "from budget_recovery_boundary order by recorded_at desc",
+                (rs, i) -> new Boundary(uuid(rs.getObject(1)), rs.getString(2), rs.getString(3),
+                        instant(rs.getTimestamp(4)), instant(rs.getTimestamp(5)), instant(rs.getTimestamp(6)),
+                        rs.getString(7), rs.getString(8)));
+    }
+
+    /** Close an open boundary. It stops affecting tags first seen later; tags it already held stay held. */
+    public Optional<Boundary> close(UUID id, String by, String reason) {
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("reason is required: closing a boundary asserts something about the "
+                    + "database (for example that it was not restored)");
+        }
+        int closed = jdbc.update("update budget_recovery_boundary set closed_at = ?, closed_by = ?, closed_reason = ? "
+                + "where id = ? and closed_at is null", Timestamp.from(clock.instant()), by, reason, id);
+        Optional<Boundary> now = list().stream().filter(b -> b.id().equals(id)).findFirst();
+        if (closed == 0 && now.isPresent()) {
+            throw new IllegalStateException("boundary " + id + " is already closed");
+        }
+        return now;   // empty: no such boundary
+    }
+
+    private Instant scopeCreatedAt(String tag) {
+        UUID scope;
+        try {
+            scope = UUID.fromString(tag);
+        } catch (IllegalArgumentException notAScope) {
+            return null;   // the platform tag, or anything that is not a scope id: no creation time to compare
+        }
+        List<Timestamp> created = jdbc.queryForList("select created_at from scopes where id = ?", Timestamp.class, scope);
+        return created.isEmpty() || created.get(0) == null ? null : created.get(0).toInstant();
+    }
+
+    private static UUID uuid(Object value) {
+        return value == null ? null : value instanceof UUID u ? u : UUID.fromString(value.toString());
+    }
+
+    private static Instant instant(Object value) {
+        return value instanceof Timestamp ts ? ts.toInstant()
+                : value instanceof java.time.OffsetDateTime odt ? odt.toInstant()
+                : value instanceof Instant i ? i : null;
+    }
+}

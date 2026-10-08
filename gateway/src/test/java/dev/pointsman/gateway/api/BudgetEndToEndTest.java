@@ -454,6 +454,81 @@ class BudgetEndToEndTest {
         }
     }
 
+    @Autowired
+    dev.pointsman.gateway.ratelimit.BudgetRecoveryBoundary recoveryBoundary;
+
+    /**
+     * P1 (batch 45), through the real request path: after a DECLARED restore, a tenant first seen without a trust row
+     * and with no establishable creation after the boundary is refused 503 budget_recovering before any provider call,
+     * is listed for the operator as RECOVERING, and the boundary is visible and closable through the admin API (closing
+     * reopens nothing). The real-PostgreSQL/Redis cases are in BudgetRestoreRecoveryTest.
+     */
+    @Test
+    void aTenantFirstSeenAfterADeclaredRestoreIsRefusedBeforeAnyProviderCall() {
+        UUID orgId = UUID.randomUUID();
+        UUID keyId = UUID.randomUUID();
+        String tag = dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId).toString();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(dev.pointsman.gateway.identity.TestBundles
+                .bundle(keyId, true, orgId, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                        IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of())));
+        ruleRepo.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(new dev.pointsman.gateway.core.limit.LimitRule(
+                UUID.randomUUID(), dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId),
+                java.util.Map.of(), java.util.List.of(),
+                dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal("0.25"),
+                new dev.pointsman.gateway.core.limit.LimitWindow(
+                        dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                        dev.pointsman.gateway.core.limit.LimitWindow.Unit.DAY,
+                        new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null)),
+                dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
+                dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+        stubModel("gpt-e2e-a");
+        if (adminAccounts.findAll().stream().noneMatch(a -> "fence-admin".equals(a.getUsername()))) {
+            adminAccounts.save(new dev.pointsman.gateway.tenancy.AdminAccount("fence-admin",
+                    passwordEncoder.encode("fence-pw"), dev.pointsman.gateway.tenancy.Role.ADMIN));
+        }
+        TestRestTemplate admin = rest.withBasicAuth("fence-admin", "fence-pw");
+        UUID boundary = recoveryBoundary.record(dev.pointsman.gateway.ratelimit.BudgetRecoveryBoundary.Source.DECLARED_RESTORE,
+                "e2e-restore-" + orgId);
+        String closeUrl = "http://localhost:" + port + "/admin/budget/recovery/" + boundary + "/close";
+        boolean closed = false;
+        try {
+            var sends = com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(urlEqualTo("/v1/chat/completions"));
+            int providerCallsBefore = openAiMock.findAll(sends).size();
+
+            ResponseEntity<String> held = chat("gpt-e2e-a", "restore-held-" + orgId, 50);
+
+            assertThat(held.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(held.getBody()).contains("budget_recovering");
+            assertThat(openAiMock.findAll(sends)).as("refused before any provider dispatch").hasSize(providerCallsBefore);
+            assertThat(admin.getForEntity("http://localhost:" + port + "/admin/budget/trust", String.class).getBody())
+                    .contains(tag).contains("RECOVERING");
+            ResponseEntity<String> listed = admin.getForEntity("http://localhost:" + port + "/admin/budget/recovery",
+                    String.class);
+            assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(listed.getBody()).contains(boundary.toString()).contains("\"source_ref\"")
+                    .contains("DECLARED_RESTORE");
+            assertThat(rest.getForEntity("http://localhost:" + port + "/admin/budget/recovery", String.class)
+                    .getStatusCode()).as("operator-only").isIn(HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN);
+
+            assertThat(admin.postForEntity(closeUrl, java.util.Map.of("reason", " "), String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST);
+            ResponseEntity<String> close = admin.postForEntity(closeUrl,
+                    java.util.Map.of("reason", "test: the database was not restored"), String.class);
+            assertThat(close.getStatusCode()).isEqualTo(HttpStatus.OK);
+            closed = true;
+            assertThat(admin.postForEntity(closeUrl, java.util.Map.of("reason", "again"), String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.CONFLICT);
+            assertThat(chat("gpt-e2e-a", "restore-still-held-" + orgId, 50).getStatusCode())
+                    .as("closing the boundary reopens nothing it already held").isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        } finally {
+            if (!closed) {
+                recoveryBoundary.close(boundary, "test", "test cleanup: the database was not restored");
+            }
+        }
+    }
+
     @Test
     void aStreamingBudgetRefusalBeforeContentHasAnErrorHttpStatus() {
         UUID key = UUID.randomUUID();

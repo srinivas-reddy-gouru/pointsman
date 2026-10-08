@@ -23,6 +23,8 @@ services:
       POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
       POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "100"
       POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS: "250"
+      # batch 45 (P1): the restore procedure's declaration; empty before the backup, set by the drill for each restore
+      POINTSMAN_BUDGET_RECOVERY_RESTORE_ID: "${POINTSMAN_BUDGET_RECOVERY_RESTORE_ID:-}"
   wiremock:
     image: wiremock/wiremock:3.9.1
     ports:

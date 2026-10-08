@@ -87,6 +87,7 @@ compose() {
   POINTSMAN_GATEWAY_HOST_PORTS="127.0.0.1:$GATEWAY_PORT" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+  POINTSMAN_BUDGET_RECOVERY_RESTORE_ID="${DECLARED_RESTORE_ID:-}" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
     -f "$ROOT/load-test/backup-restore.compose.yml" "${V1_OVERLAY[@]}" "${SUBNET_OVERLAY[@]}" "$@"
 }
@@ -434,9 +435,15 @@ verify_restored() {
     TRUNCATED_SHA="$(sha256sum <"$JOURNAL_DIR/$TRUNCATED_NAME" | cut -d' ' -f1)"
     record "$label.q0508.planted_truncated_record" "$TRUNCATED_NAME"
   fi
+  # The supported restore procedure (docs/operating-notes.md, batch 45): every gateway started after a database restore
+  # declares it, so a tenant first budgeted after the backup can never start again at zero. The boundary must exist
+  # before traffic; tags it holds are recorded (both drill tenants spent before the backup, so none is expected).
+  DECLARED_RESTORE_ID="drill-$MARKER-$label"
   compose up --detach --no-deps gateway >"$EVIDENCE_DIR/$label-gateway-up.log" 2>&1
   wait_for_ready
   GATEWAY_READY_AT="$(now)"
+  check "$label.recovery_boundary_declared_before_traffic" 1 "$(psql_q "select count(*) from budget_recovery_boundary \
+    where source = 'DECLARED_RESTORE' and source_ref = '$DECLARED_RESTORE_ID' and closed_at is null")"
   if [ "${2:-}" = fenced ]; then
     # The re-grant check (run 7 failed it 51/52): with Redis lost, no budgeted key may be admitted against a counter
     # that reads as zero.
@@ -464,6 +471,7 @@ verify_restored() {
   after="$(provider_count)"
   check "$label.provider_calls_for_two_admitted_requests" 2 "$((after - before))"
   check "$label.budget_key_still_exhausted" "$SNAPSHOT_BUDGET_STATUS" "$(chat "$BUDGET_KEY" gpt-restore "$label-budget")"
+  record "$label.tags_held_by_recovery_boundary" "$(psql_q "select count(*) from budget_trust where state = 'RECOVERING'")"
   if [ "${2:-}" = fenced ]; then
     REOPEN_FAILURES=$((failures - REOPEN_F0))
   fi
