@@ -323,7 +323,10 @@ def calibrate(n: int, margin: float, level: float, intervals: int | None = None)
        in R. That holds when Z is nondecreasing in b on the support, which is CHECKED here (``b_monotone``); if it
        fails, nothing is claimed (z_critical = inf). Coupling: each tie turns into an arm-only pass independently, so b
        only grows and c is unchanged. So for each p21 the worst null point is on the boundary p12 = p21 - margin,
-       margin <= p21 <= (1 + margin) / 2.
+       margin <= p21 <= (1 + margin) / 2. For p21 > (1 + margin) / 2 the null's edge is the zero-tie line
+       p12 = 1 - p21 (only b + c = n occurs, b ~ Binomial(n, 1 - p21)). Z also nonincreasing in c (CHECKED) makes R on
+       that line an upper set in b, so P(R) falls as p21 rises there: the edge's supremum is its corner p21 =
+       (1 + margin) / 2, which the interval bound below covers. ``b_monotone`` reports both checks.
     2. Interval bound. On the boundary each trinomial factor is monotone in p21 (p12 and p21 rise, the tie
        probability 1 - p12 - p21 falls). On [lo, hi] every term is therefore at most
        C(n; b, c, k) (hi - margin)^b hi^c (1 - 2 lo + margin)^k. Summing those bounds over R bounds sup P(R) on the
@@ -342,7 +345,8 @@ def calibrate(n: int, margin: float, level: float, intervals: int | None = None)
         raise ValueError(f"calibration needs 1 <= n <= {CALIBRATION_N_MAX}, 0 < margin < 1, 0 < level < 1, intervals >= 1")
     b, c, z = _support(n, margin)
     room = b + 1 + c <= n
-    monotone = bool(np.all(_z_of(b[room] + 1, c[room], n, margin) >= z[room] - 1e-12))
+    monotone = bool(np.all(_z_of(b[room] + 1, c[room], n, margin) >= z[room] - 1e-12)
+                    and np.all(_z_of(b[room], c[room] + 1, n, margin) <= z[room] + 1e-12))
     floor = NormalDist().inv_cdf(1 - level) - 1.0
     keep = z >= floor
     b, c, z = b[keep], c[keep], z[keep]
