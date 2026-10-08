@@ -67,6 +67,7 @@ from .live_contract import (
 JOURNAL = "journal.jsonl"
 ENVELOPE_RECHECK_EVERY = 20
 RESULTS = "results.json"
+CALIBRATION_EPOCH = "calibration-epoch.json"
 QUALITY_POLICY = "quality-policy.json"
 EVALUATOR_SOURCES: tuple[str, ...] = ("live.py", "live_contract.py", "live_envelope.py", "live_runner.py")
 SERVICE_CLASSES: tuple[str, ...] = ("connect_failed", "connect_timeout", "resolver_busy", "run_deadline", "client_timeout", "http_error", "malformed_response",
@@ -597,6 +598,9 @@ class LiveRun:
         self.journal = Journal(self.out / JOURNAL, self.identity, started_at=clock())
         if any(a.quality_mode for a in self.spec.arms):
             self._record_quality_policy()
+        self._registry_snapshot: str | None = None
+        if self.spec.stage == "calibration":
+            self._verify_calibration_epoch()
         self._record_learner_state("before")
         # The wall-clock limit runs from the FIRST start recorded in the journal: a resume never restarts it.
         started = float(self.journal.records[0].get("started_at", clock()))
@@ -642,6 +646,66 @@ class LiveRun:
         if not prior:
             self.journal.append({"type": "quality_policy", "version": version, "sha256": sha})
 
+    def _verify_calibration_epoch(self) -> None:
+        """Review 39: the epoch is registered BEFORE its answers. Refuse to dispatch unless the named epoch exists, is
+        still REGISTERED (not adjudicated), has the frozen spec digest, lists exactly this corpus's calibration cases
+        (task id and group = stratum) and evaluates exactly the pinned arms' models. The epoch view is kept beside the
+        journal; the evaluated models' registry rows are snapshotted for drift checks during the run."""
+        ref = self.spec.calibration_epoch or {}
+        st, ep = self._operator_get(f"/admin/quality/epochs/{ref.get('id')}")
+        if st != 200 or not isinstance(ep, dict) or not isinstance(ep.get("spec"), dict):
+            raise LiveRefused(f"calibration epoch {ref.get('id')} unreadable (status {st}): register it before dispatch")
+        if ep.get("spec_sha256") != ref.get("spec_sha256"):
+            raise LiveRefused("the registered epoch's spec digest is not the frozen one")
+        if ep.get("status") != "REGISTERED" or ep.get("adjudicated_at") is not None:
+            raise LiveRefused(f"calibration epoch is {ep.get('status')}: evidence can only be produced for a REGISTERED one")
+        spec = ep["spec"]
+        tasks = {(t.get("task_id"), t.get("group")) for t in (spec.get("manifest") or {}).get("tasks") or []}
+        cases = {(c.id, c.stratum) for c in self.cases}
+        if tasks != cases:
+            raise LiveRefused(f"the epoch manifest ({len(tasks)} tasks) is not this corpus's calibration split "
+                              f"({len(cases)} cases)")
+        models = {m.get("model") for m in [spec.get("baseline") or {}, *(spec.get("candidates") or [])]}
+        pinned = {a.model for a in self.spec.arms}
+        if models != pinned:
+            raise LiveRefused(f"the epoch evaluates {sorted(models)} but the arms pin {sorted(pinned)}")
+        raw = json.dumps(ep, sort_keys=True, separators=(",", ":")).encode()
+        (self.out / CALIBRATION_EPOCH).write_bytes(raw)
+        prior = [r for r in self.journal.records if r.get("type") == "calibration_epoch"]
+        sha = hashlib.sha256(raw).hexdigest()
+        if prior and prior[0].get("id") != ref.get("id"):
+            raise LiveRefused("this run was started for another calibration epoch")
+        if not prior:
+            self.journal.append({"type": "calibration_epoch", "id": ref.get("id"), "spec_sha256": ep.get("spec_sha256"),
+                                 "view_sha256": sha, "models": sorted(models)})
+        self._registry_models = models
+        self._registry_snapshot = self._read_registry()
+        if self._registry_snapshot is None:
+            raise LiveRefused("the evaluated models' registry rows are unreadable")
+        self.journal.append({"type": "registry_snapshot", "phase": "start",
+                             "sha256": hashlib.sha256(self._registry_snapshot.encode()).hexdigest()})
+
+    def _read_registry(self) -> str | None:
+        st, rows = self._operator_get("/admin/registry/models")
+        if st != 200 or not isinstance(rows, list):
+            return None
+        mine = sorted((r for r in rows if isinstance(r, dict) and r.get("model_id") in self._registry_models),
+                      key=lambda r: (str(r.get("model_id")), str(r.get("id"))))
+        if {r.get("model_id") for r in mine} != self._registry_models:
+            return None
+        return json.dumps(mine, sort_keys=True, separators=(",", ":"))
+
+    def _recheck_registry(self, phase: str) -> None:
+        """Any change to an evaluated model's registry row - updated_at included, so a change that was reverted is still
+        seen - stops the run: its answers would not all come from the identity the epoch evaluates."""
+        if self._registry_snapshot is None:
+            return
+        now = self._read_registry()
+        if now != self._registry_snapshot:
+            self.ledger.stop("registry_changed" if now is not None else "registry_unverifiable")
+            self.journal.append({"type": "registry_changed", "phase": phase,
+                                 "sha256": None if now is None else hashlib.sha256(now.encode()).hexdigest()})
+
     def _record_learner_state(self, phase: str) -> None:
         """E-3 (review 36): the legacy bandit routing belief for the evaluation org, read through the operator GET before and
         after the run. Sampling keys are ``org:taskType``, so this org's workloads are exactly what the run could have
@@ -664,6 +728,7 @@ class LiveRun:
         if now.digest != self.envelope.digest:
             self.ledger.stop("envelope_changed")
             self.journal.append({"type": "envelope_changed", "before": self.envelope.values, "after": now.values})
+        self._recheck_registry("during")
 
     def _settle_from_attempts(self, outcome: Outcome, res: Reservation, arm: Arm, t_send: float,
                               attempt_id: str) -> tuple[int | None, int, str | None]:
@@ -827,6 +892,7 @@ class LiveRun:
             raise
         pool.shutdown(wait=True)
         self._recheck_envelope()           # the envelope held for the WHOLE experiment, or the run is INCOMPLETE
+        self._recheck_registry("end")
         self._record_learner_state("after")
         self._sync_stops()
         report = self.report()

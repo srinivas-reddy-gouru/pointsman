@@ -58,6 +58,7 @@ class Fake:
     pending: dict[str, int] = field(default_factory=dict)     # request id -> reads that still show an unfinished row
     admin_gets: int = 0
     bandit_reads: int = 0
+    registry_reads: int = 0
 
     def next_behaviour(self) -> str:
         with self.lock:
@@ -95,6 +96,18 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             elif u.path == "/admin/quality/status":
                 doc = {"enabled": e.get("quality", True), "cascade": {"enabled": e["cascade"]},
                        "policy_version": e.get("policy_version", 1), "policy_expired": e.get("policy_expired", False)}
+            elif u.path.startswith("/admin/quality/epochs/"):
+                doc = e.get("epoch", default_epoch())
+                if doc is None:
+                    self._send(404, {}, b"{}")
+                    return
+            elif u.path == "/admin/registry/models":
+                with fake.lock:
+                    fake.registry_reads += 1
+                    changed = fake.registry_reads > e.get("registry_change_after", 10**9)
+                doc = [{"id": "r-a", "model_id": "model-a", "provider_name": "openai",
+                        "updated_at": "2026-10-07T00:00:01Z" if changed else "2026-10-07T00:00:00Z"},
+                       {"id": "r-b", "model_id": "model-b", "provider_name": "openai", "updated_at": "2026-10-07T00:00:00Z"}]
             elif u.path == "/admin/bandit/state":
                 assert parse_qs(u.query)["org"] == [ORG]
                 with fake.lock:
@@ -917,6 +930,17 @@ def test_a_non_quality_arm_runs_without_a_policy(tmp_path: Path, fake: Fake) -> 
     assert go(s)["status"] == "COMPLETE"
 
 
+CAL_EPOCH = {"id": "ep-1", "spec_sha256": "s" * 64}
+
+
+def default_epoch(tasks: Any = None, models: tuple[str, ...] = ("model-a",), status: str = "REGISTERED") -> dict[str, Any]:
+    tasks = tasks if tasks is not None else [{"task_id": f"k{i}", "group": "plain"} for i in range(3)]
+    return {"id": "ep-1", "status": status, "spec_sha256": "s" * 64, "adjudicated_at": None,
+            "spec": {"baseline": {"model": models[0], "model_version": "v"},
+                     "candidates": [{"model": m, "model_version": "v"} for m in models[1:]],
+                     "manifest": {"tasks": tasks}}}
+
+
 def calibration_corpus() -> list[dict[str, Any]]:
     return corpus_lines() + [{"id": f"k{i}", "split": "calibration", "stratum": "plain",
                               "messages": [{"role": "user", "content": f"q-k{i}"}],
@@ -927,9 +951,12 @@ def calibration_corpus() -> list[dict[str, Any]]:
     ({"stage": "calibration", "splits": ["calibration"], "frozen": False}, "frozen"),
     ({"stage": "calibration", "splits": ["calibration", "dev"], "frozen": True}, "exactly the calibration"),
     ({"stage": "pilot", "splits": ["dev", "calibration"]}, "may not read the calibration"),
-    ({"stage": "calibration", "splits": ["calibration"], "frozen": True}, "pin exactly one model"),
+    ({"stage": "calibration", "splits": ["calibration"], "frozen": True, "calibration_epoch": CAL_EPOCH}, "pin exactly one model"),
     ({"stage": "calibration", "splits": ["calibration"], "frozen": True, "feedback": {"mode": "sparse_random", "rate": 0.5},
-      "arms": [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]}, "no feedback"),
+      "arms": [{"name": "a", "model": "model-a", "candidates": ["model-a"]}], "calibration_epoch": CAL_EPOCH}, "no feedback"),
+    ({"stage": "calibration", "splits": ["calibration"], "frozen": True,
+      "arms": [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]}, "calibration_epoch"),
+    ({"stage": "pilot", "splits": ["dev"], "calibration_epoch": CAL_EPOCH}, "only a calibration stage"),
 ])
 def test_calibration_stage_rules(tmp_path: Path, fake: Fake, spec_over: dict[str, Any], match: str) -> None:
     s = setup(tmp_path, fake, spec=spec_doc(**spec_over), corpus=calibration_corpus())
@@ -943,8 +970,8 @@ def test_a_calibration_stage_reads_only_calibration_cases_per_pinned_model(tmp_p
     # an unexpected-model attempt)
     arms = [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]
     fake.answers = {f"q-k{i}": "yes" for i in range(3)}
-    s = setup(tmp_path, fake, spec=spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms),
-              corpus=calibration_corpus())
+    s = setup(tmp_path, fake, spec=spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms,
+                                            calibration_epoch=CAL_EPOCH), corpus=calibration_corpus())
     r = go(s)
     assert r["status"] == "COMPLETE" and r["planned"] == 3, (r["status"], r["stop_reasons"])
     sent = {q["body"]["messages"][0]["content"] for q in fake.requests}
@@ -969,3 +996,46 @@ def test_the_learner_state_of_the_evaluation_org_is_recorded_before_and_after(tm
     states = [r for r in recs if r.get("type") == "learner_state"]
     assert [r["phase"] for r in states] == ["before", "after"]
     assert [r["version"] for r in states] == [1, 2] and states[0]["workloads"][0]["samplingKey"] == f"{ORG}:chat"
+
+
+
+# ── review 39: the calibration design is registered BEFORE its answers ───────────────────────────────
+
+def _cal_setup(tmp_path: Path, fake: Fake) -> Setup:
+    arms = [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]
+    fake.answers = {f"q-k{i}": "yes" for i in range(3)}
+    return setup(tmp_path, fake, spec=spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms,
+                                               calibration_epoch=CAL_EPOCH), corpus=calibration_corpus())
+
+
+@pytest.mark.parametrize("epoch, match", [
+    (None, "register it before dispatch"),
+    ({**default_epoch(), "spec_sha256": "t" * 64}, "spec digest"),
+    (default_epoch(status="ADJUDICATED"), "REGISTERED"),
+    (default_epoch(tasks=[{"task_id": "k0", "group": "plain"}]), "manifest"),
+    (default_epoch(tasks=[{"task_id": f"k{i}", "group": "other"} for i in range(3)]), "manifest"),
+    (default_epoch(models=("model-a", "model-b")), "evaluates"),
+])
+def test_calibration_refuses_without_the_matching_registered_epoch(tmp_path: Path, fake: Fake, epoch: Any,
+                                                                   match: str) -> None:
+    fake.envelope["epoch"] = epoch
+    with pytest.raises(LiveRefused, match=match):
+        go(_cal_setup(tmp_path, fake))
+    assert fake.requests == []
+
+
+def test_a_registry_change_during_calibration_stops_the_run_even_if_reverted_later(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["registry_change_after"] = 1        # the first read (the snapshot) is clean; later reads differ
+    r = go(_cal_setup(tmp_path, fake))
+    assert r["status"] == "INCOMPLETE" and "registry_changed" in r["stop_reasons"]
+    recs = [json.loads(x) for x in (tmp_path / "out" / JOURNAL).read_text().splitlines()]
+    assert any(x.get("type") == "registry_changed" for x in recs)
+
+
+def test_a_clean_calibration_run_records_its_epoch_and_registry_snapshot(tmp_path: Path, fake: Fake) -> None:
+    s = _cal_setup(tmp_path, fake)
+    assert go(s)["status"] == "COMPLETE"
+    recs = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
+    assert [x["id"] for x in recs if x.get("type") == "calibration_epoch"] == ["ep-1"]
+    assert [x["phase"] for x in recs if x.get("type") == "registry_snapshot"] == ["start"]
+    assert (Path(s.out) / "calibration-epoch.json").exists()

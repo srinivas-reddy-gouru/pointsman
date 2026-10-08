@@ -35,25 +35,26 @@ def calibration_run(tmp: Path, fake: Any, answers: dict[str, str]) -> tlr.Setup:
     fake.answers = answers
     arms = [{"name": "a", "model": "model-a", "candidates": ["model-a"]}]
     s = tlr.setup(tmp, fake, corpus=tlr.calibration_corpus(),
-                  spec=tlr.spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms))
+                  spec=tlr.spec_doc(stage="calibration", splits=["calibration"], frozen=True, arms=arms,
+                                    calibration_epoch=tlr.CAL_EPOCH))
     assert tlr.go(s)["status"] == "COMPLETE"
     return s
 
 
 def test_a_complete_calibration_run_is_exactly_the_cohort(tmp_path: Path, gateway: Any) -> None:
     s = calibration_run(tmp_path, gateway, {"q-k0": "yes", "q-k1": "no", "q-k2": "yes"})
-    out = qb.build(s.out, tmp_path / "corpus.jsonl", s.permit)
-    assert out["manifest"]["tasks"] == [{"task_id": f"k{i}", "group": "plain"} for i in range(3)]
+    out = qb.build(s.out, tmp_path / "corpus.jsonl", s.permit, "ep-1")
+    assert out["epoch_id"] == "ep-1" and out["epoch_spec_sha256"] == "s" * 64
     rows = out["batch"]["rows"]
     assert [(r["task_id"], r["outcome"]) for r in rows] == [("k0", "success"), ("k1", "failure"), ("k2", "success")]
-    assert {r["model"] for r in rows} == {"model-a"} and {r["model_version"] for r in rows} == {"a-2026-10"}
+    assert {r["model"] for r in rows} == {"model-a"} and {r["model_version"] for r in rows} == {"v"}   # the epoch's
     java = set(re.findall(r'@JsonProperty\("([a-z_]+)"\)', JAVA_ROW.read_text().split("public record Row(")[1]))
     assert set(rows[0]) <= java, (set(rows[0]), java)
     assert out["batch"]["schema"] == "pointsman.quality-eval-batch/v2"
 
 
 @pytest.mark.parametrize("damage", ["drop_settle", "drop_result", "other_model", "incomplete", "other_stage",
-                                    "duplicate_result"])
+                                    "duplicate_result", "tampered_epoch", "no_epoch_view", "no_epoch_record"])
 def test_damaged_calibration_artifacts_refuse(tmp_path: Path, gateway: Any, damage: str) -> None:
     s = calibration_run(tmp_path, gateway, {f"q-k{i}": "yes" for i in range(3)})
     run = Path(s.out)
@@ -72,10 +73,18 @@ def test_damaged_calibration_artifacts_refuse(tmp_path: Path, gateway: Any, dama
         lines[0]["stage"] = "held_out"
     elif damage == "duplicate_result":
         lines.append(next(r for r in lines if r.get("type") == "case_result"))
+    elif damage == "tampered_epoch":
+        doc = json.loads((run / "calibration-epoch.json").read_text())
+        doc["spec"]["manifest"]["tasks"].pop()
+        (run / "calibration-epoch.json").write_text(json.dumps(doc))
+    elif damage == "no_epoch_view":
+        (run / "calibration-epoch.json").unlink()
+    elif damage == "no_epoch_record":
+        lines = [r for r in lines if r.get("type") != "calibration_epoch"]
     (run / "journal.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
     (run / "results.json").write_text(json.dumps(report))
     with pytest.raises(qb.BatchRefused):
-        qb.build(run, tmp_path / "corpus.jsonl", s.permit)
+        qb.build(run, tmp_path / "corpus.jsonl", s.permit, "ep-1")
 
 
 def test_a_service_failure_is_a_missing_row_not_an_omission(tmp_path: Path, gateway: Any) -> None:
@@ -85,5 +94,12 @@ def test_a_service_failure_is_a_missing_row_not_an_omission(tmp_path: Path, gate
     r = next(x for x in lines if x.get("type") == "case_result" and x["case"] == "k1")
     r.update({"class": "timeout", "graded_pass": None, "served_model": None})
     (run / "journal.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
-    rows = qb.build(run, tmp_path / "corpus.jsonl", s.permit)["batch"]["rows"]
+    rows = qb.build(run, tmp_path / "corpus.jsonl", s.permit, "ep-1")["batch"]["rows"]
     assert [(x["task_id"], x["outcome"]) for x in rows] == [("k0", "success"), ("k1", "missing"), ("k2", "success")]
+
+
+
+def test_conversion_against_another_epoch_refuses(tmp_path: Path, gateway: Any) -> None:
+    s = calibration_run(tmp_path, gateway, {f"q-k{i}": "yes" for i in range(3)})
+    with pytest.raises(qb.BatchRefused, match="not ep-2"):
+        qb.build(s.out, tmp_path / "corpus.jsonl", s.permit, "ep-2")

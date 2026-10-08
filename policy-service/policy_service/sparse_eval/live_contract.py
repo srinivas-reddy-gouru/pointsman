@@ -91,6 +91,7 @@ class LiveSpec:
     request: RequestSpec
     per_message: int
     per_request: int
+    calibration_epoch: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -148,7 +149,7 @@ def load_spec(path: Path, permit: LivePermit) -> tuple[LiveSpec, str]:
 
 def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     d = _exact_keys(doc, "spec", {"schema", "stage", "frozen", "splits", "arms", "feedback", "request"},
-                    frozenset({"case_limit", "framing", "note"}))
+                    frozenset({"case_limit", "framing", "note", "calibration_epoch"}))
     if d["schema"] != SPEC_SCHEMA:
         raise LiveRefused(f"spec schema must be {SPEC_SCHEMA}")
     stage = d["stage"]
@@ -168,6 +169,17 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     elif "calibration" in splits:
         raise LiveRefused(f"a {stage} stage may not read the calibration split: it qualifies the policy")
     case_limit = None if d.get("case_limit") is None else _int(d["case_limit"], "case_limit", 1, 1_000_000)
+    # review 39: the calibration design is REGISTERED before any of its answers exist. A calibration stage names the
+    # epoch it produces evidence for; the runner verifies it against the gateway before the first dispatch.
+    cal_epoch = d.get("calibration_epoch")
+    if stage == "calibration":
+        cal_epoch = _exact_keys(cal_epoch, "calibration_epoch", {"id", "spec_sha256"})
+        if not all(isinstance(cal_epoch[k], str) and cal_epoch[k] for k in ("id", "spec_sha256")):
+            raise LiveRefused("calibration_epoch needs the registered epoch's id and spec_sha256")
+        if case_limit is not None:
+            raise LiveRefused("a calibration stage runs the whole registered cohort: case_limit is refused")
+    elif cal_epoch is not None:
+        raise LiveRefused("only a calibration stage names a calibration_epoch")
 
     arms_raw = d["arms"]
     if not isinstance(arms_raw, list) or not arms_raw:
@@ -251,7 +263,8 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     return LiveSpec(stage=stage, frozen=d["frozen"], splits=tuple(splits), case_limit=case_limit,
                     arms=tuple(arms), feedback=feedback, request=request,
                     per_message=_int(framing["per_message"], "framing.per_message", 16, 4096),
-                    per_request=_int(framing["per_request"], "framing.per_request", 32, 4096))
+                    per_request=_int(framing["per_request"], "framing.per_request", 32, 4096),
+                    calibration_epoch=dict(cal_epoch) if cal_epoch else None)
 
 
 def load_corpus(permit: LivePermit) -> tuple[list[Case], str]:

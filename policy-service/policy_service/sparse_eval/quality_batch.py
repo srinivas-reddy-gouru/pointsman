@@ -6,15 +6,16 @@ once). This module builds both pieces from the live runner's calibration-stage a
 model come from fully accounted gateway calls on the CALIBRATION split - never from dev data and never from the final
 held-out split:
 
-  manifest   ``{"tasks": [{"task_id", "group"}]}`` - every calibration case of the frozen corpus, group = stratum;
+  cohort     the REGISTERED epoch's manifest and model versions (review 39: the epoch is registered before the
+             calibration run, which the runner verifies; this module re-derives nothing from the corpus);
   batch      ``{"schema": "pointsman.quality-eval-batch/v2", "rows": [...]}`` - per case per pinned arm: ``success``
              (class ok, graded pass), ``failure`` (class ok, graded fail) or ``missing`` (any service failure or timeout:
              the doc's rule; a failure is a row, never an omission).
 
 It REFUSES a run that is not COMPLETE, whose stage is not calibration, whose identity differs between the journal header
 and results.json or names another corpus, that left any reservation unsettled, that lacks a result for any (arm, case),
-or whose served model differs from the arm's single pinned model. ``model_version`` comes from the permit's approved
-list. Nothing here calls the gateway: the operator registers the epoch and submits the batch, and the server binds the
+or whose served model differs from the arm's single pinned model; or whose epoch is not the expected registered one.
+``model_version`` comes from the registered epoch; every arm model must also be in the permit's approved list. Nothing here calls the gateway: the operator registers the epoch and submits the batch, and the server binds the
 evaluated registry identity itself."""
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ class BatchRefused(Exception):
     pass
 
 
-def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path) -> dict[str, Any]:
+def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path, expected_epoch_id: str) -> dict[str, Any]:
     run, corpus = Path(run_dir), Path(corpus_path)
     report = json.loads((run / "results.json").read_text())
     lines = [json.loads(x) for x in (run / "journal.jsonl").read_text().splitlines() if x.strip()]
@@ -47,20 +48,32 @@ def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path)
     if hashlib.sha256(corpus.read_bytes()).hexdigest() != ident.get("corpus_sha256"):
         raise BatchRefused("the corpus is not the run's corpus")
     permit = json.loads(Path(permit_path).read_text())
-    versions = {m["model"]: m["version"] for m in permit["live_evaluation"]["approved_models_and_versions"]}
-    tasks = []
-    for line in corpus.read_text().splitlines():
-        if line.strip():
-            c = json.loads(line)
-            if c["split"] == "calibration":
-                tasks.append({"task_id": c["id"], "group": c["stratum"]})
+    approved = {m["model"] for m in permit["live_evaluation"]["approved_models_and_versions"]}
+    # review 39: the cohort is the REGISTERED epoch's, verified by the runner before dispatch and kept beside the journal
+    recs = [r for r in lines if r.get("type") == "calibration_epoch"]
+    try:
+        raw = (run / "calibration-epoch.json").read_bytes()
+        epoch = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise BatchRefused(f"calibration-epoch.json missing or unreadable: {e}") from e
+    if len(recs) != 1 or recs[0].get("view_sha256") != hashlib.sha256(raw).hexdigest():
+        raise BatchRefused("calibration-epoch.json is not the epoch view the runner verified")
+    if epoch.get("id") != expected_epoch_id or recs[0].get("id") != expected_epoch_id:
+        raise BatchRefused(f"this run produced evidence for epoch {epoch.get('id')}, not {expected_epoch_id}")
+    spec = epoch.get("spec") or {}
+    refs = [spec.get("baseline") or {}, *(spec.get("candidates") or [])]
+    versions = {m.get("model"): m.get("model_version") for m in refs}
+    tasks = [{"task_id": t["task_id"], "group": t["group"], "models": t.get("models")}
+             for t in (spec.get("manifest") or {}).get("tasks") or []]
     if not tasks:
-        raise BatchRefused("the corpus has no calibration split")
+        raise BatchRefused("the registered epoch has no manifest")
     reserves = {r["attempt"] for r in lines if r.get("type") == "reserve"}
     settles = [r["attempt"] for r in lines if r.get("type") == "settle"]
     if len(settles) != len(set(settles)) or set(settles) != reserves:
         raise BatchRefused("reservations and settlements do not reconcile one to one")
     arms = {name: a["model_requested"] for name, a in (report.get("arms") or {}).items()}
+    if set(arms.values()) != set(versions):
+        raise BatchRefused(f"the run's arms {sorted(set(arms.values()))} are not the epoch's models {sorted(versions)}")
     results: dict[tuple[str, str], dict[str, Any]] = {}
     for r in lines:
         if r.get("type") == "case_result":
@@ -70,9 +83,11 @@ def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path)
             results[key] = r
     rows = []
     for arm, model in sorted(arms.items()):
-        if model not in versions:
+        if model not in approved:
             raise BatchRefused(f"arm {arm} model {model} is not in the permit's approved list")
         for t in tasks:
+            if t["models"] and model not in t["models"]:
+                continue                                       # the manifest assigns this task to other models only
             r = results.get((arm, t["task_id"]))
             if r is None:
                 raise BatchRefused(f"no result for {arm}/{t['task_id']}")
@@ -84,21 +99,21 @@ def build(run_dir: str | Path, corpus_path: str | Path, permit_path: str | Path)
                 outcome = "missing"
             rows.append({"task_id": t["task_id"], "group": t["group"], "model": model, "model_version": versions[model],
                          "outcome": outcome})
-    return {"manifest": {"tasks": tasks}, "batch": {"schema": BATCH_SCHEMA, "rows": rows},
-            "source": {"identity": ident, "rows": len(rows)}}
+    return {"epoch_id": expected_epoch_id, "epoch_spec_sha256": epoch.get("spec_sha256"),
+            "batch": {"schema": BATCH_SCHEMA, "rows": rows}, "source": {"identity": ident, "rows": len(rows)}}
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 4:
-        print("usage: quality_batch RUN_DIR CORPUS PERMIT OUT_JSON", file=sys.stderr)
+    if len(args) != 5:
+        print("usage: quality_batch RUN_DIR CORPUS PERMIT EXPECTED_EPOCH_ID OUT_JSON", file=sys.stderr)
         return 2
     try:
-        out = build(*args[:3])
+        out = build(*args[:4])
     except (BatchRefused, OSError, ValueError, KeyError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    target = Path(args[3])
+    target = Path(args[4])
     if target.exists():
         print(f"refused: {target} exists", file=sys.stderr)
         return 2
