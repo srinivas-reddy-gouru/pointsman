@@ -1,0 +1,7 @@
+{
+ "schema": "pointsman.e2-expected/v1",
+ "source": "gateway E2FixtureAdjudicationTest (the real Adjudicator on fixture.json), pinned before any execution",
+ "Q": {"fake-cheap@fc-1": "QUALIFIED", "fake-strong@fs-1": "QUALIFIED"},
+ "N": {"fake-cheap@fc-1": "INSUFFICIENT", "fake-strong@fs-1": "INSUFFICIENT"},
+ "M_refusal": "1 expected (task, model) pair(s) are missing from the batch (first: m-s2-005/fake-cheap@fc-1)"
+}

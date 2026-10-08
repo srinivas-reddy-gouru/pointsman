@@ -85,6 +85,19 @@ class E2FixtureAdjudicationTest {
         assertThat(a.refusal()).contains("1 expected (task, model) pair(s) are missing from the batch (first: m-s2-005/fake-cheap@fc-1)");
     }
 
+    /** The driver judges the run against E2-EXPECTED.json; this pins that file to the real Adjudicator's output. */
+    @Test
+    void theDriversExpectationFileIsTheAdjudicatorsOutput() throws Exception {
+        JsonNode want = JSON.readTree(Files.readString(Path.of("../load-test/e2/E2-EXPECTED.json")));
+        assertThat(JSON.convertValue(want.path("Q"), Map.class)).isEqualTo(verdicts(adjudicate("Q", null)));
+        assertThat(JSON.convertValue(want.path("N"), Map.class)).isEqualTo(verdicts(adjudicate("N", null)));
+        assertThat(adjudicate("M", "m-s2-005").refusal()).contains(want.path("M_refusal").asText());
+        // R is the resume / in-flight control: it must register (it is never adjudicated)
+        JsonNode fx = fixture();
+        EvaluationSpec r = JSON.treeToValue(fx.path("specs").path("R"), EvaluationSpec.class);
+        assertThat(Adjudicator.validateSpec(r)).isEmpty();
+    }
+
     @Test
     void printTheFrozenExpectations() throws Exception {
         for (String name : List.of("Q", "N")) {

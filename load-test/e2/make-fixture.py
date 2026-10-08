@@ -8,6 +8,8 @@ Writes fixture.json beside this file:
     3 of every 60; fake-base wrong on 6 of every 60);
   * epoch specs Q (should qualify fake-cheap), M (missing-row control, its own profile) and N (q_min 0.99: no candidate
     qualifies), in the gateway's pointsman.quality-eval-spec/v2 format;
+  * epoch R (4 tasks/group, its own profile): the resume and in-flight registry-change controls run against it. It is
+    registered but NEVER adjudicated, so those controls cannot touch the evidence of Q, M or N;
   * the per-case request budget (<= 1,500 in total).
 The EXPECTED adjudication of each spec is NOT written here by hand: E2FixtureAdjudicationTest (gateway) computes it
 with the real Adjudicator and pins it; the packet records that test's result before any execution."""
@@ -44,19 +46,22 @@ def spec(profile, manifest, q_min):
             "illustrative": False, "manifest": {"tasks": manifest}}
 
 
-q, m, n, held = tasks("q", 60), tasks("m", 20), tasks("n", 20), tasks("h", 60)
-ids = [t["task_id"] for t in q + m + n + held]
+q, m, n, held, r = tasks("q", 60), tasks("m", 20), tasks("n", 20), tasks("h", 60), tasks("r", 4)
+ids = [t["task_id"] for t in q + m + n + held + r]
 assert len(ids) == len(set(ids))
 answers = {mod: {t: correct(mod, t) for t in ids} for mod in MODELS}
 budget = {"calibration_Q": 3 * len(q), "calibration_M": 3 * len(m), "calibration_N": 3 * len(n),
-          "held_out_QG_and_baseline": 2 * len(held), "negative_and_resume_steps_max": 200}
+          "held_out_QG_and_baseline": 2 * len(held),
+          # R controls (crash after 1 + in-flight stop <= 3 x 12), qg-base 2 x 10, rollback stop <= 2 x 30
+          "negative_and_resume_steps_max": 200}
 budget["total_max"] = sum(budget.values())
 assert budget["total_max"] <= 1500, budget
 doc = {"schema": "pointsman.e2-fixture/v1", "strata": STRATA, "models": MODELS, "prices_per_1k": PRICES,
        "usage": {"prompt_tokens": 25, "completion_tokens": 5},
-       "tasks": {"calibration_Q": q, "calibration_M": m, "calibration_N": n, "held_out": held},
+       "tasks": {"calibration_Q": q, "calibration_M": m, "calibration_N": n, "calibration_R": r, "held_out": held},
        "answers": answers,
-       "specs": {"Q": spec("e2-q", q, 0.80), "M": spec("e2-m", m, 0.80), "N": spec("e2-n", n, 0.99)},
+       "specs": {"Q": spec("e2-q", q, 0.80), "M": spec("e2-m", m, 0.80), "N": spec("e2-n", n, 0.99),
+                 "R": spec("e2-r", r, 0.80)},
        "request_budget": budget}
 out = pathlib.Path(__file__).with_name("fixture.json")
 raw = json.dumps(doc, indent=1, sort_keys=True).encode()

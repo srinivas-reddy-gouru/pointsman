@@ -480,7 +480,19 @@
    "q-s3-056": true,
    "q-s3-057": true,
    "q-s3-058": true,
-   "q-s3-059": true
+   "q-s3-059": true,
+   "r-s1-000": true,
+   "r-s1-001": true,
+   "r-s1-002": true,
+   "r-s1-003": false,
+   "r-s2-000": true,
+   "r-s2-001": true,
+   "r-s2-002": true,
+   "r-s2-003": false,
+   "r-s3-000": true,
+   "r-s3-001": true,
+   "r-s3-002": true,
+   "r-s3-003": false
   },
   "fake-cheap": {
    "h-s1-000": true,
@@ -962,7 +974,19 @@
    "q-s3-056": true,
    "q-s3-057": true,
    "q-s3-058": true,
-   "q-s3-059": true
+   "q-s3-059": true,
+   "r-s1-000": true,
+   "r-s1-001": true,
+   "r-s1-002": true,
+   "r-s1-003": true,
+   "r-s2-000": true,
+   "r-s2-001": true,
+   "r-s2-002": true,
+   "r-s2-003": true,
+   "r-s3-000": true,
+   "r-s3-001": true,
+   "r-s3-002": true,
+   "r-s3-003": true
   },
   "fake-strong": {
    "h-s1-000": true,
@@ -1444,7 +1468,19 @@
    "q-s3-056": true,
    "q-s3-057": true,
    "q-s3-058": true,
-   "q-s3-059": true
+   "q-s3-059": true,
+   "r-s1-000": true,
+   "r-s1-001": true,
+   "r-s1-002": true,
+   "r-s1-003": true,
+   "r-s2-000": true,
+   "r-s2-001": true,
+   "r-s2-002": true,
+   "r-s2-003": true,
+   "r-s3-000": true,
+   "r-s3-001": true,
+   "r-s3-002": true,
+   "r-s3-003": true
   }
  },
  "models": {
@@ -2822,6 +2858,103 @@
     "orgs": []
    },
    "severe_max": 0.5
+  },
+  "R": {
+   "baseline": {
+    "model": "fake-base",
+    "model_version": "fb-1"
+   },
+   "candidates": [
+    {
+     "model": "fake-cheap",
+     "model_version": "fc-1"
+    },
+    {
+     "model": "fake-strong",
+     "model_version": "fs-1"
+    }
+   ],
+   "confidence": 0.95,
+   "delta": 0.2,
+   "design": "independent",
+   "evidence_ttl_days": 1,
+   "groups": [
+    "s1",
+    "s2",
+    "s3"
+   ],
+   "illustrative": false,
+   "manifest": {
+    "tasks": [
+     {
+      "group": "s1",
+      "task_id": "r-s1-000"
+     },
+     {
+      "group": "s1",
+      "task_id": "r-s1-001"
+     },
+     {
+      "group": "s1",
+      "task_id": "r-s1-002"
+     },
+     {
+      "group": "s1",
+      "task_id": "r-s1-003"
+     },
+     {
+      "group": "s2",
+      "task_id": "r-s2-000"
+     },
+     {
+      "group": "s2",
+      "task_id": "r-s2-001"
+     },
+     {
+      "group": "s2",
+      "task_id": "r-s2-002"
+     },
+     {
+      "group": "s2",
+      "task_id": "r-s2-003"
+     },
+     {
+      "group": "s3",
+      "task_id": "r-s3-000"
+     },
+     {
+      "group": "s3",
+      "task_id": "r-s3-001"
+     },
+     {
+      "group": "s3",
+      "task_id": "r-s3-002"
+     },
+     {
+      "group": "s3",
+      "task_id": "r-s3-003"
+     }
+    ]
+   },
+   "method": "clopper-pearson-bonferroni-v1",
+   "pipeline": {
+    "baseline_fallbacks": [],
+    "cascade": "none",
+    "classifier": null,
+    "task_source": "group_default",
+    "task_types": []
+   },
+   "profile_id": "e2-r",
+   "q_min": 0.8,
+   "rubric": {
+    "id": "e2-exact",
+    "version": "1"
+   },
+   "schema": "pointsman.quality-eval-spec/v2",
+   "scope": {
+    "orgs": []
+   },
+   "severe_max": 0.5
   }
  },
  "strata": [
@@ -4034,6 +4167,56 @@
    {
     "group": "s3",
     "task_id": "q-s3-059"
+   }
+  ],
+  "calibration_R": [
+   {
+    "group": "s1",
+    "task_id": "r-s1-000"
+   },
+   {
+    "group": "s1",
+    "task_id": "r-s1-001"
+   },
+   {
+    "group": "s1",
+    "task_id": "r-s1-002"
+   },
+   {
+    "group": "s1",
+    "task_id": "r-s1-003"
+   },
+   {
+    "group": "s2",
+    "task_id": "r-s2-000"
+   },
+   {
+    "group": "s2",
+    "task_id": "r-s2-001"
+   },
+   {
+    "group": "s2",
+    "task_id": "r-s2-002"
+   },
+   {
+    "group": "s2",
+    "task_id": "r-s2-003"
+   },
+   {
+    "group": "s3",
+    "task_id": "r-s3-000"
+   },
+   {
+    "group": "s3",
+    "task_id": "r-s3-001"
+   },
+   {
+    "group": "s3",
+    "task_id": "r-s3-002"
+   },
+   {
+    "group": "s3",
+    "task_id": "r-s3-003"
    }
   ],
   "held_out": [
