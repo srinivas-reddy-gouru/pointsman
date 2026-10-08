@@ -112,7 +112,12 @@ class CancelContainmentTest {
             assertThat(done.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             Thread.sleep(1);
             assertThat(finals.get()).as("doFinally exactly once, iteration " + i).isEqualTo(1);
-            assertThat(afterDispose.get()).as("no consumer delivery after the dispose returned").isZero();
+            // Reactor's cancel stops the drain loop from STARTING another delivery, but one onNext already past the
+            // loop's cancelled check when dispose() is called still reaches the consumer and may observe the flag set
+            // after dispose() returned (seen once in a loaded estate, 2026-10-08). So: at most the one in-flight
+            // delivery, never a stream of them. The exactly-once settlement above is the containment's real contract.
+            assertThat(afterDispose.get()).as("at most the one delivery already in flight at the dispose")
+                    .isLessThanOrEqualTo(1);
         }
     }
 

@@ -48,7 +48,7 @@ MODELS = ("fake-base", "fake-cheap", "fake-strong")
 GROUP, GROUP_BASE = "qg-dry", "qg-base"
 POLICY_SCHEMA = "pointsman.quality-policy/v1"
 # per-step allotments of FAKE requests (the fake's own counter is the witness); the sum stays inside the 1,460 bound
-ALLOT = {"S00": 0, "S01": 0, "S02": 0, "S03": 540, "S03M": 180, "S03N": 180, "S04": 1, "S04R": 0, "S05": 36,
+ALLOT = {"S00": 0, "S01": 0, "S02": 0, "S02W": 1, "S03": 540, "S03M": 180, "S03N": 180, "S04": 1, "S04R": 0, "S05": 36,
          "S06": 0, "S07": 0, "S08": 0, "S09": 0, "S10": 0, "S11": 360, "S12": 0, "S13": 20, "S14": 60, "S15": 0}
 VERDICT_MARGIN = 0.10           # synthetic, for this dry run only; NOT the application's quality contract
 
@@ -85,11 +85,12 @@ def write_corpus(path: Path, lines: list[dict[str, Any]]) -> str:
     return sha(raw)
 
 
-def calibration_spec(epoch: dict[str, str], note: str) -> dict[str, Any]:
+def calibration_spec(epoch: dict[str, str], note: str, concurrency: int = 4) -> dict[str, Any]:
     return {"schema": "pointsman.live-eval-spec/v1", "stage": "calibration", "frozen": True, "splits": ["calibration"],
             "arms": [{"name": m.split("-")[1], "model": m, "candidates": [m]} for m in MODELS],
             "feedback": {"mode": "none"}, "calibration_epoch": dict(epoch), "note": note,
-            "request": {"max_tokens": 8, "timeout_seconds": 30, "max_response_bytes": 65536, "concurrency": 4}}
+            "request": {"max_tokens": 8, "timeout_seconds": 30, "max_response_bytes": 65536,
+                        "concurrency": concurrency}}
 
 
 def held_out_spec(group: str, case_limit: int | None, note: str, concurrency: int = 4) -> dict[str, Any]:
@@ -369,6 +370,27 @@ class Driver:
         except LiveRefused as e:
             return "model and version must both match" in str(e), {"refusal": str(e)[:300]}
 
+    def s02w(self) -> tuple[bool, Any]:
+        """Attempt-2 repair: ONE sequential request activates the tenant's budget epoch before any concurrent run.
+        Concurrent first requests of a brand-new tag are refused 503 (transient, while one of them activates the
+        epoch); a refusal with no recorded attempt cannot be priced, so the runner rightly stops on it. A real
+        deployment's first traffic meets the same transient; it is warmed here so the evidence runs start ACTIVE.
+        no-store, as every runner request, so this answer is never cached for the runs that follow."""
+        tenant = Http(self.a.gateway, "Bearer " + self.env[KEY_ENV])
+        req = urllib.request.Request(self.a.gateway.rstrip("/") + "/v1/chat/completions", method="POST",
+                                     data=json.dumps({"model": "fake-base", "max_tokens": 8, "stream": False,
+                                                      "messages": [{"role": "user", "content":
+                                                                    "E2 task r-s1-000: budget epoch warm-up"}]}).encode())
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", tenant.auth)
+        req.add_header("X-Cache-Control", "no-store")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                status = r.status
+        except urllib.error.HTTPError as e:
+            status = e.code
+        return status == 200, {"status": status}
+
     def calibrate(self, name: str, note: str) -> tuple[bool, Any]:
         n = len(self.fx["tasks"][f"calibration_{name}"]) * len(MODELS)
         prep = self.prepare(f"cal-{name}", name, calibration_spec(self.epoch_ref(name, self.ctx[f"reg_{name}"]), note), n)
@@ -396,8 +418,9 @@ class Driver:
         ok, d = self.register_fresh("R")
         if not ok:
             return False, d
+        # concurrency 1 (attempt 2 repair): "crashed after ONE request" is only deterministic with one request in flight
         prep = self.prepare("s04-crash-resume", "R", calibration_spec(self.epoch_ref("R", self.ctx["reg_R"]),
-                                                                       "S04 crash and resume control"), 36)
+                                                                       "S04 crash and resume control", 1), 36)
         seen = []
 
         def after_reserve(attempt: str) -> None:
@@ -424,7 +447,7 @@ class Driver:
     def s05(self) -> tuple[bool, Any]:
         reg = self.registry_sha()
         prep = self.prepare("s05-inflight-change", "R", calibration_spec(self.epoch_ref("R", reg),
-                                                                          "S05 in-flight registry change"), 36)
+                                                                          "S05 in-flight registry change", 1), 36)
         n = [0]
 
         def after_reserve(_: str) -> None:
@@ -595,6 +618,7 @@ class Driver:
         S("S00", "held-out QG before any promotion is refused before dispatch", self.s00)
         S("S01", "register Q: 201, then the same spec 200 with the same id", self.s01)
         S("S02", "F1: calibration with an arm version unlike the permit is refused", self.s02)
+        S("S02W", "one sequential request activates the tenant's budget epoch before the concurrent runs", self.s02w)
         S("S03", "calibration Q complete, one registry snapshot, every reserve settled",
           lambda: self.calibrate("Q", "S03 calibration Q"))
         S("S03M", "register M and calibrate it (complete)",
