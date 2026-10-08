@@ -29,16 +29,19 @@ COLS = {'usage_events': ['event_id', 'cost_usd', 'created_at', 'api_key_id'],
 class Run:
     """A consistent drill: 3 window requests of 35 micros on the active key, then a held request of 35."""
 
-    def __init__(self, window=3, cost='0.000035', held_cost=35):
+    def __init__(self, window=3, cost='0.000035', held_cost=35, held_left=None, adjustment='APPLIED'):
         self.window = ['w%d' % i for i in range(window)]
         self.cost = cost
         self.held_cost = held_cost
         w = sum(rd.micros(cost) for _ in self.window)
+        self.adjustment = adjustment
+        self.held_reserved = held_left if held_left is not None else held_cost
+        on_counter = self.held_reserved if adjustment == 'DEFERRED' else held_cost
         self.counters = {
             'backup-snapshot': {ORG: 245, CRED: 175, OTHER: 70},
             'window-drained': {ORG: 245 + w, CRED: 175 + w, OTHER: 70},
-            'held-journaled': {ORG: 245 + w + held_cost, CRED: 175 + w + held_cost, OTHER: 70},
-            'failure-point': {ORG: 245 + w + held_cost, CRED: 175 + w + held_cost, OTHER: 70}}
+            'held-journaled': {ORG: 245 + w + on_counter, CRED: 175 + w + on_counter, OTHER: 70},
+            'failure-point': {ORG: 245 + w + on_counter, CRED: 175 + w + on_counter, OTHER: 70}}
         self.events = [{'event_id': e, 'cost_usd': cost, 'created_at': '2026-10-07 07:44:0%d.25+00' % i, 'api_key_id': KEY}
                        for i, e in enumerate(self.window)]
         self.events.append({'event_id': 'old', 'cost_usd': '0.000035', 'created_at': '2026-10-07 07:40:00+00',
@@ -86,7 +89,9 @@ class Run:
                 meta.append('postgres\tdown\t3')
             if label in ('held-journaled', 'failure-point') and self.held_record:
                 (d / 'journal' / 's01').mkdir(parents=True)
-                (d / 'journal' / 's01' / ('%s.json' % HELD)).write_text(json.dumps({'eventId': HELD, 'costUsd': 0.000035}))
+                (d / 'journal' / 's01' / ('%s.json' % HELD)).write_text(json.dumps({'eventId': HELD, 'costUsd': 0.000035,
+                    'settlement': {'counters': [{'counterKey': k, 'reservedMicros': self.held_reserved,
+                                                 'legacyAdjustment': self.adjustment} for k in (ORG, CRED)]}}))
             (d / 'meta.tsv').write_text('\n'.join(meta) + '\n')
 
 
@@ -182,6 +187,39 @@ class RestoreDiagTest(unittest.TestCase):
         rc, r = run(x)
         self.assertEqual(r['status'], 'MISMATCH')
         self.assertTrue(any('stranger' in f for f in r['facts']))
+
+
+    def test_d2_a_deferred_held_settlement_leaves_its_reservation_and_reports_the_owed_difference(self):
+        rc, r = run(Run(held_left=34, adjustment='DEFERRED'))
+        self.assertEqual((rc, r['status']), (0, 'MATCH'), r.get('facts'))
+        self.assertEqual(r['counters'][ORG]['observed_delta'], 139)
+        self.assertTrue(any('+1 micros is deferred' in x for x in r['info']), r['info'])
+
+    def test_d2_a_deferred_counter_that_moved_by_the_actual_cost_is_a_mismatch(self):
+        x = Run(held_left=34, adjustment='DEFERRED')
+        for k in (ORG, CRED):
+            for label in ('held-journaled', 'failure-point'):
+                x.counters[label][k] += 1           # the counter shows 35 though the adjustment was never applied
+        rc, r = run(x)
+        self.assertEqual(r['status'], 'MISMATCH')
+
+    def test_d2_an_inline_adjustment_expects_the_actual_cost(self):
+        rc, r = run(Run(held_left=36, adjustment='APPLIED'))
+        self.assertEqual((rc, r['status']), (0, 'MATCH'))
+        self.assertEqual(r['counters'][ORG]['observed_delta'], 140)
+
+    def test_a_held_record_without_a_settlement_for_a_scoped_counter_is_incomplete(self):
+        x = Run()
+        x.adjustment = 'DEFERRED'
+        rc, r = run(x)
+        self.assertEqual(r['status'], 'MATCH')     # control: a complete record
+        with tempfile.TemporaryDirectory() as td:
+            ev = pathlib.Path(td)
+            x.write(ev)
+            for f in ev.rglob('%s.json' % HELD):
+                f.write_text(json.dumps({'eventId': HELD, 'costUsd': 0.000035, 'settlement': {'counters': []}}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rd.main(['x', str(ev)]), 2)
 
 
 if __name__ == '__main__':

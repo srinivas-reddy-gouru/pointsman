@@ -10,8 +10,9 @@ never inferred from the charges or counters found, so a missing charge or a miss
 
 Expected per counter of the organisation (from the backup capture):
   * the organisation cap ("{tag}:limitrule:<rule>:<bucket>", no credential) and the active key's cap
-    ("...:credential=<active key>:...") rise by exactly sum(HALF_UP micros of each window request's cost_usd) + the
-    held request's journalled cost: the post-backup traffic ran on that key only;
+    ("...:credential=<active key>:...") rise by exactly sum(HALF_UP micros of each window request's cost_usd) + what the
+    held request left on THAT counter per its journal record: its reservation when the adjustment was DEFERRED
+    (transaction-first; the owed difference is reported as info), its actual cost otherwise (D-2, 8 Oct 2026);
   * every other cost counter of the organisation is unchanged.
 Production rounding: LimitRuleEngine.toMicros / SettlementReservation.micros, HALF_UP to the micro, per request.
 
@@ -173,12 +174,26 @@ def analyse(ev):
                         'charges_on_organisation_counters': {c['counter_key']: int(c['micros']) for c in charges
                                                              if c['event_id'] == rid and c['counter_key'] in expected_keys}})
     phases = [p for p in COUNTER_AT]
-    expected_phase = {'window-drained': window_cost, 'held-journaled': held_cost, 'failure-point': 0}
-    counters, facts = {}, []
+    # D-2 (diagnosed 8 Oct 2026): what the held request left ON EACH COUNTER, from its journal record. Under
+    # transaction-first settlement (legacyAdjustment DEFERRED) the counter keeps the RESERVED amount and the owed
+    # difference stays in the record; with an inline adjustment the counter holds the actual cost.
+    held_on = {}
+    for cnt in ((held_record or {}).get('settlement') or {}).get('counters') or []:
+        held_on[cnt.get('counterKey')] = (int(cnt.get('reservedMicros')) if cnt.get('legacyAdjustment') == 'DEFERRED'
+                                          else held_cost, cnt.get('legacyAdjustment'))
+    counters, facts, info = {}, [], []
     for k, role in sorted(expected_keys.items()):
+        if role == 'scoped' and k not in held_on:
+            return {'status': 'INCOMPLETE', 'missing': ['held record names no settlement for scoped counter %s' % k],
+                    'scope': scope}
+        held_here = held_on[k][0] if role == 'scoped' else 0
+        if role == 'scoped' and held_here != held_cost:
+            info.append('%s: held request left %d (%s); its owed adjustment of %+d micros is deferred in the journal record'
+                        % (k, held_here, held_on[k][1], held_cost - held_here))
+        expected_phase = {'window-drained': window_cost, 'held-journaled': held_here, 'failure-point': 0}
         series = {p: cost_counters(found[p]['counters'], tag).get(k) for p in phases}
         observed = series['failure-point'] - series['backup-snapshot']
-        expected = window_cost + held_cost if role == 'scoped' else 0
+        expected = window_cost + held_here if role == 'scoped' else 0
         steps = []
         for i in range(1, len(phases)):
             a, b = series[phases[i - 1]], series[phases[i]]
@@ -188,7 +203,8 @@ def analyse(ev):
             if obs != exp:
                 facts.append('%s: %s moved %s, expected %s' % (k, steps[-1]['interval'], obs, exp))
         counters[k] = {'role': role, 'series': series, 'observed_delta': observed, 'expected_delta': expected,
-                       'intervals': steps}
+                       'intervals': steps, 'held_left_on_counter': held_here if role == 'scoped' else None,
+                       'held_adjustment': held_on.get(k, (None, None))[1]}
         if observed != expected:
             facts.append('%s: backup -> failure moved %d, expected %d (difference %+d)' % (k, observed, expected,
                                                                                          observed - expected))
@@ -201,7 +217,8 @@ def analyse(ev):
         if o['charges_on_organisation_counters']:
             facts.append('request %s outside the drill scope charged %s' % (o['request_id'],
                                                                            o['charges_on_organisation_counters']))
-    return {'status': 'MISMATCH' if facts else 'MATCH', 'facts': facts, 'scope': scope, 'window_cost_micros': window_cost,
+    return {'status': 'MISMATCH' if facts else 'MATCH', 'facts': facts, 'info': info, 'scope': scope,
+            'window_cost_micros': window_cost,
             'held_cost_micros': held_cost, 'counters': counters, 'requests': requests, 'outside_scope': outside,
             'note': 'captures are sequential, one store after another; each boundary records its own capture times'}
 
@@ -214,7 +231,7 @@ def main(argv):
     report = analyse(ev)
     (ev / 'restore-diag.json').write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(report['status'])
-    for line in report.get('missing', []) + report.get('facts', []):
+    for line in report.get('missing', []) + report.get('facts', []) + ['INFO ' + x for x in report.get('info', [])]:
         print('  ' + line)
     return {'MATCH': 0, 'MISMATCH': 1}.get(report['status'], 2)
 

@@ -122,5 +122,36 @@ class RestoreLifecycleTest(unittest.TestCase):
           assert 'table\tusage_charges\tread_failed' in meta and 'absent' not in meta,meta
           assert 'journal\tcaptured' in meta,meta
 
+    def test_d2_the_held_request_leaves_its_reservation_on_a_deferred_counter(self):
+        # D-2 (8 Oct 2026): under transaction-first settlement the held request's counter keeps the RESERVED amount; the
+        # owed difference stays in the journal record. Inline adjustment leaves the actual cost.
+        text = SCRIPT.read_text()
+        fn = text[text.index("held_counter_micros() {"):text.index("}", text.index("held_counter_micros() {")) + 1]
+        with tempfile.TemporaryDirectory(prefix='restore-held-') as td:
+          root=pathlib.Path(td)
+          (root/'held-journal-entry.json').write_text(json.dumps({'costUsd': 3.5e-05, 'settlement': {'counters': [
+              {'counterKey': 'K-deferred', 'reservedMicros': 34, 'legacyAdjustment': 'DEFERRED'},
+              {'counterKey': 'K-inline', 'reservedMicros': 36, 'legacyAdjustment': 'APPLIED'}]}}))
+          for key, want in (('K-deferred', '34'), ('K-inline', '35'), ('K-absent', 'missing')):
+            r=subprocess.run(['bash','-c','set -euo pipefail\nEVIDENCE_DIR="$1"; HELD_COST_MICROS=35\n'+fn+'\nheld_counter_micros "$2"','x',str(root),key],
+                             capture_output=True,text=True,timeout=10)
+            assert r.stdout.strip()==want,(key,r.stdout,r.stderr)
+
+    def test_a_large_log_never_reads_as_absent_under_pipefail(self):
+        # The quarantine-log check said "no" although the line was in the log: `producer | grep -q` exits early, the
+        # producer dies of SIGPIPE and pipefail reports failure. The repaired check greps a captured file.
+        script = '''set -o pipefail
+        produce() { seq 1 200000; echo "needle line"; seq 1 200000; }
+        old="$(produce | grep -q "needle line" && echo yes || echo no)"
+        produce > "$T/log"; new="$(grep -qF "needle line" "$T/log" && echo yes || echo no)"
+        echo "$old $new"'''
+        with tempfile.TemporaryDirectory() as td:
+          r=subprocess.run(['bash','-c',script],env=os.environ|{'T':td},capture_output=True,text=True,timeout=30)
+          old,new=r.stdout.split()
+          assert new=='yes',r.stdout
+          assert old=='no',('the control must show the original false negative', r.stdout)
+        text = SCRIPT.read_text()
+        assert 'compose logs --no-color gateway 2>/dev/null | grep -q' not in text
+
 if __name__ == "__main__":
     unittest.main()

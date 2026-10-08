@@ -265,7 +265,7 @@ ledger_micros() {
 # running, so a cross-store set is never presented as one simultaneous snapshot. Off by default.
 DIAG_SEQ=0
 DIAG_TABLES="counter_reservation usage_charges usage_events provider_dispatches budget_trust budget_counter_init budget_fence_install budget_rollup recovery_inclusions"
-diag_running() { compose ps --status running --services 2>/dev/null | grep -qx "$1"; }
+diag_running() { local up; up="$(compose ps --status running --services 2>/dev/null)"; grep -qx "$1" <<<"$up"; }   # no pipe: grep -q + pipefail can SIGPIPE the producer
 diag() {
   [ "${RESTORE_DIAG:-false}" = true ] || return 0
   # A capture never changes the drill: a failed read is RECORDED (its exit status in meta.tsv), not fatal.
@@ -681,6 +681,17 @@ cp "$held_file" "$EVIDENCE_DIR/held-journal-entry.json"
 # any backup-time counter.
 HELD_COST_MICROS="$(jq -er '(.costUsd | tonumber) * 1000000 + 0.5 | floor' "$EVIDENCE_DIR/held-journal-entry.json")"
 record window.held_cost_micros "$HELD_COST_MICROS"
+# D-2 (diagnosed 8 Oct 2026, cqd2-restore-20261008T183543Z): what the held request left ON EACH COUNTER. Under
+# transaction-first settlement (legacyAdjustment DEFERRED) the Redis adjustment is not run inline - the settlement
+# transaction records it OWED and the applier runs it later - so a settlement that never committed (PostgreSQL stopped
+# under it) leaves the counter at the RESERVED amount; the owed difference (actual - reserved) lives only in the held
+# journal record. With an inline adjustment (APPLIED and the legacy outcomes) the counter holds the actual cost. The
+# original oracle assumed the actual cost on every counter and passed only when the estimate equalled it.
+held_counter_micros() {   # held_counter_micros <counter key>: the micros the held request left on that counter, or "missing"
+  jq -r --arg k "$1" --argjson cost "$HELD_COST_MICROS" \
+    '[.settlement.counters[]? | select(.counterKey == $k) | if .legacyAdjustment == "DEFERRED" then .reservedMicros else $cost end]
+     | if length == 1 then (.[0] | tostring) else "missing" end' "$EVIDENCE_DIR/held-journal-entry.json"
+}
 HELD_EVENT_ID="$(jq -er '.eventId' "$held_file")"
 check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_file")"
 # V52: the held request names its serving send; that send's settled dispatch entry is held beside it.
@@ -737,7 +748,9 @@ if [ "${RESTORE_V1:-false}" = true ]; then
   check restore-a.q0508.truncated_record_set_aside_intact "$TRUNCATED_SHA" \
     "$(journal_scan "$JOURNAL_DIR" paths --selector quarantine --name "$TRUNCATED_NAME*.unreadable" | xargs -r sha256sum | cut -d' ' -f1)"
   check restore-a.q0508.truncated_record_named_in_log yes \
-    "$(compose logs --no-color gateway 2>/dev/null | grep -q "$TRUNCATED_NAME could not be parsed and was preserved in quarantine" && echo yes || echo no)"
+    "$(compose logs --no-color gateway >"$EVIDENCE_DIR/restore-a-gateway-log-for-quarantine-check.txt" 2>/dev/null; \
+       grep -qF "$TRUNCATED_NAME could not be parsed and was preserved in quarantine" \
+         "$EVIDENCE_DIR/restore-a-gateway-log-for-quarantine-check.txt" && echo yes || echo no)"
   check restore-a.journal_holds_only_the_held_record "$HELD_EVENT_ID.json" \
     "$(journal_scan "$JOURNAL_DIR" names | sort | paste -sd' ' -)"
 else
@@ -760,9 +773,18 @@ record restore-a.ledger_micros_for_org_a_keys "$RESTORE_A_LEDGER_MICROS"
 cost_counters restore-a-redis-counters.tsv \
   | awk -F '\t' -v tag="{$ORG_A_TAG}:limitrule:" 'index($1, tag) == 1 && index($1, ":credential=") == 0 { print $2 }' \
   >"$EVIDENCE_DIR/restore-a-org-a-counter.txt"
+ORG_A_CAP_KEY="$(cost_counters restore-a-redis-counters.tsv \
+  | awk -F '\t' -v tag="{$ORG_A_TAG}:limitrule:" 'index($1, tag) == 1 && index($1, ":credential=") == 0 { print $1 }' | head -1)"
 check restore-a.recovery.org_a_counters_found 1 "$(sed '/^$/d' "$EVIDENCE_DIR/restore-a-org-a-counter.txt" | wc -l | tr -d ' ')"
-check restore-a.recovery.org_counter_leads_restored_ledger_by_lost_window_micros "$WINDOW_LOST_MICROS" \
-  "$(( $(head -1 "$EVIDENCE_DIR/restore-a-org-a-counter.txt") - RESTORE_A_LEDGER_MICROS ))"
+HELD_ON_ORG_CAP="$(held_counter_micros "$ORG_A_CAP_KEY")"
+record restore-a.recovery.held_request_on_org_cap_micros "$HELD_ON_ORG_CAP"
+check restore-a.recovery.held_request_named_on_org_cap yes "$([ "$HELD_ON_ORG_CAP" != missing ] && echo yes || echo no)"
+# the ledger holds the held request's ACTUAL cost (delivered from the journal); the counter holds what it left there
+if [ "$HELD_ON_ORG_CAP" != missing ]; then
+  check restore-a.recovery.org_counter_leads_restored_ledger_by_lost_window_micros \
+    "$((WINDOW_LOST_MICROS + HELD_ON_ORG_CAP - HELD_COST_MICROS))" \
+    "$(( $(head -1 "$EVIDENCE_DIR/restore-a-org-a-counter.txt") - RESTORE_A_LEDGER_MICROS ))"
+fi
 diag restore-a-end
 record restore-a.rto_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-a.postgres_ready_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$RESTORE_PG_READY_AT")"
@@ -812,7 +834,11 @@ while IFS=$'\t' read -r key snapshot_micros; do
   expected=0
   if [ "${key#"{$ORG_A_TAG}:"}" != "$key" ]; then
     if [ "${key#*:credential=}" = "$key" ] || [ "${key#*:credential=$ACTIVE_KEY_ID:}" != "$key" ]; then
-      expected=$((WINDOW_LOST_MICROS + HELD_COST_MICROS))
+      held_here="$(held_counter_micros "$key")"
+      check "restore-b.recovery.held_request_named.$(counter_label "$key")" yes "$([ "$held_here" != missing ] && echo yes || echo no)"
+      [ "$held_here" = missing ] && held_here=0
+      record "restore-b.recovery.held_deferred_adjustment_micros.$(counter_label "$key")" "$((HELD_COST_MICROS - held_here))"
+      expected=$((WINDOW_LOST_MICROS + held_here))
     fi
   fi
   check "restore-b.recovery.unrecovered_spend_micros.$(counter_label "$key")" "$expected" "$lost"
