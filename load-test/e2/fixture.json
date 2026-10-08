@@ -1,0 +1,4766 @@
+{
+ "answers": {
+  "fake-base": {
+   "h-s1-000": true,
+   "h-s1-001": true,
+   "h-s1-002": true,
+   "h-s1-003": false,
+   "h-s1-004": true,
+   "h-s1-005": true,
+   "h-s1-006": true,
+   "h-s1-007": true,
+   "h-s1-008": true,
+   "h-s1-009": true,
+   "h-s1-010": true,
+   "h-s1-011": true,
+   "h-s1-012": true,
+   "h-s1-013": false,
+   "h-s1-014": true,
+   "h-s1-015": true,
+   "h-s1-016": true,
+   "h-s1-017": true,
+   "h-s1-018": true,
+   "h-s1-019": true,
+   "h-s1-020": true,
+   "h-s1-021": true,
+   "h-s1-022": true,
+   "h-s1-023": false,
+   "h-s1-024": true,
+   "h-s1-025": true,
+   "h-s1-026": true,
+   "h-s1-027": true,
+   "h-s1-028": true,
+   "h-s1-029": true,
+   "h-s1-030": true,
+   "h-s1-031": true,
+   "h-s1-032": true,
+   "h-s1-033": false,
+   "h-s1-034": true,
+   "h-s1-035": true,
+   "h-s1-036": true,
+   "h-s1-037": true,
+   "h-s1-038": true,
+   "h-s1-039": true,
+   "h-s1-040": true,
+   "h-s1-041": true,
+   "h-s1-042": true,
+   "h-s1-043": false,
+   "h-s1-044": true,
+   "h-s1-045": true,
+   "h-s1-046": true,
+   "h-s1-047": true,
+   "h-s1-048": true,
+   "h-s1-049": true,
+   "h-s1-050": true,
+   "h-s1-051": true,
+   "h-s1-052": true,
+   "h-s1-053": false,
+   "h-s1-054": true,
+   "h-s1-055": true,
+   "h-s1-056": true,
+   "h-s1-057": true,
+   "h-s1-058": true,
+   "h-s1-059": true,
+   "h-s2-000": true,
+   "h-s2-001": true,
+   "h-s2-002": true,
+   "h-s2-003": false,
+   "h-s2-004": true,
+   "h-s2-005": true,
+   "h-s2-006": true,
+   "h-s2-007": true,
+   "h-s2-008": true,
+   "h-s2-009": true,
+   "h-s2-010": true,
+   "h-s2-011": true,
+   "h-s2-012": true,
+   "h-s2-013": false,
+   "h-s2-014": true,
+   "h-s2-015": true,
+   "h-s2-016": true,
+   "h-s2-017": true,
+   "h-s2-018": true,
+   "h-s2-019": true,
+   "h-s2-020": true,
+   "h-s2-021": true,
+   "h-s2-022": true,
+   "h-s2-023": false,
+   "h-s2-024": true,
+   "h-s2-025": true,
+   "h-s2-026": true,
+   "h-s2-027": true,
+   "h-s2-028": true,
+   "h-s2-029": true,
+   "h-s2-030": true,
+   "h-s2-031": true,
+   "h-s2-032": true,
+   "h-s2-033": false,
+   "h-s2-034": true,
+   "h-s2-035": true,
+   "h-s2-036": true,
+   "h-s2-037": true,
+   "h-s2-038": true,
+   "h-s2-039": true,
+   "h-s2-040": true,
+   "h-s2-041": true,
+   "h-s2-042": true,
+   "h-s2-043": false,
+   "h-s2-044": true,
+   "h-s2-045": true,
+   "h-s2-046": true,
+   "h-s2-047": true,
+   "h-s2-048": true,
+   "h-s2-049": true,
+   "h-s2-050": true,
+   "h-s2-051": true,
+   "h-s2-052": true,
+   "h-s2-053": false,
+   "h-s2-054": true,
+   "h-s2-055": true,
+   "h-s2-056": true,
+   "h-s2-057": true,
+   "h-s2-058": true,
+   "h-s2-059": true,
+   "h-s3-000": true,
+   "h-s3-001": true,
+   "h-s3-002": true,
+   "h-s3-003": false,
+   "h-s3-004": true,
+   "h-s3-005": true,
+   "h-s3-006": true,
+   "h-s3-007": true,
+   "h-s3-008": true,
+   "h-s3-009": true,
+   "h-s3-010": true,
+   "h-s3-011": true,
+   "h-s3-012": true,
+   "h-s3-013": false,
+   "h-s3-014": true,
+   "h-s3-015": true,
+   "h-s3-016": true,
+   "h-s3-017": true,
+   "h-s3-018": true,
+   "h-s3-019": true,
+   "h-s3-020": true,
+   "h-s3-021": true,
+   "h-s3-022": true,
+   "h-s3-023": false,
+   "h-s3-024": true,
+   "h-s3-025": true,
+   "h-s3-026": true,
+   "h-s3-027": true,
+   "h-s3-028": true,
+   "h-s3-029": true,
+   "h-s3-030": true,
+   "h-s3-031": true,
+   "h-s3-032": true,
+   "h-s3-033": false,
+   "h-s3-034": true,
+   "h-s3-035": true,
+   "h-s3-036": true,
+   "h-s3-037": true,
+   "h-s3-038": true,
+   "h-s3-039": true,
+   "h-s3-040": true,
+   "h-s3-041": true,
+   "h-s3-042": true,
+   "h-s3-043": false,
+   "h-s3-044": true,
+   "h-s3-045": true,
+   "h-s3-046": true,
+   "h-s3-047": true,
+   "h-s3-048": true,
+   "h-s3-049": true,
+   "h-s3-050": true,
+   "h-s3-051": true,
+   "h-s3-052": true,
+   "h-s3-053": false,
+   "h-s3-054": true,
+   "h-s3-055": true,
+   "h-s3-056": true,
+   "h-s3-057": true,
+   "h-s3-058": true,
+   "h-s3-059": true,
+   "m-s1-000": true,
+   "m-s1-001": true,
+   "m-s1-002": true,
+   "m-s1-003": false,
+   "m-s1-004": true,
+   "m-s1-005": true,
+   "m-s1-006": true,
+   "m-s1-007": true,
+   "m-s1-008": true,
+   "m-s1-009": true,
+   "m-s1-010": true,
+   "m-s1-011": true,
+   "m-s1-012": true,
+   "m-s1-013": false,
+   "m-s1-014": true,
+   "m-s1-015": true,
+   "m-s1-016": true,
+   "m-s1-017": true,
+   "m-s1-018": true,
+   "m-s1-019": true,
+   "m-s2-000": true,
+   "m-s2-001": true,
+   "m-s2-002": true,
+   "m-s2-003": false,
+   "m-s2-004": true,
+   "m-s2-005": true,
+   "m-s2-006": true,
+   "m-s2-007": true,
+   "m-s2-008": true,
+   "m-s2-009": true,
+   "m-s2-010": true,
+   "m-s2-011": true,
+   "m-s2-012": true,
+   "m-s2-013": false,
+   "m-s2-014": true,
+   "m-s2-015": true,
+   "m-s2-016": true,
+   "m-s2-017": true,
+   "m-s2-018": true,
+   "m-s2-019": true,
+   "m-s3-000": true,
+   "m-s3-001": true,
+   "m-s3-002": true,
+   "m-s3-003": false,
+   "m-s3-004": true,
+   "m-s3-005": true,
+   "m-s3-006": true,
+   "m-s3-007": true,
+   "m-s3-008": true,
+   "m-s3-009": true,
+   "m-s3-010": true,
+   "m-s3-011": true,
+   "m-s3-012": true,
+   "m-s3-013": false,
+   "m-s3-014": true,
+   "m-s3-015": true,
+   "m-s3-016": true,
+   "m-s3-017": true,
+   "m-s3-018": true,
+   "m-s3-019": true,
+   "n-s1-000": true,
+   "n-s1-001": true,
+   "n-s1-002": true,
+   "n-s1-003": false,
+   "n-s1-004": true,
+   "n-s1-005": true,
+   "n-s1-006": true,
+   "n-s1-007": true,
+   "n-s1-008": true,
+   "n-s1-009": true,
+   "n-s1-010": true,
+   "n-s1-011": true,
+   "n-s1-012": true,
+   "n-s1-013": false,
+   "n-s1-014": true,
+   "n-s1-015": true,
+   "n-s1-016": true,
+   "n-s1-017": true,
+   "n-s1-018": true,
+   "n-s1-019": true,
+   "n-s2-000": true,
+   "n-s2-001": true,
+   "n-s2-002": true,
+   "n-s2-003": false,
+   "n-s2-004": true,
+   "n-s2-005": true,
+   "n-s2-006": true,
+   "n-s2-007": true,
+   "n-s2-008": true,
+   "n-s2-009": true,
+   "n-s2-010": true,
+   "n-s2-011": true,
+   "n-s2-012": true,
+   "n-s2-013": false,
+   "n-s2-014": true,
+   "n-s2-015": true,
+   "n-s2-016": true,
+   "n-s2-017": true,
+   "n-s2-018": true,
+   "n-s2-019": true,
+   "n-s3-000": true,
+   "n-s3-001": true,
+   "n-s3-002": true,
+   "n-s3-003": false,
+   "n-s3-004": true,
+   "n-s3-005": true,
+   "n-s3-006": true,
+   "n-s3-007": true,
+   "n-s3-008": true,
+   "n-s3-009": true,
+   "n-s3-010": true,
+   "n-s3-011": true,
+   "n-s3-012": true,
+   "n-s3-013": false,
+   "n-s3-014": true,
+   "n-s3-015": true,
+   "n-s3-016": true,
+   "n-s3-017": true,
+   "n-s3-018": true,
+   "n-s3-019": true,
+   "q-s1-000": true,
+   "q-s1-001": true,
+   "q-s1-002": true,
+   "q-s1-003": false,
+   "q-s1-004": true,
+   "q-s1-005": true,
+   "q-s1-006": true,
+   "q-s1-007": true,
+   "q-s1-008": true,
+   "q-s1-009": true,
+   "q-s1-010": true,
+   "q-s1-011": true,
+   "q-s1-012": true,
+   "q-s1-013": false,
+   "q-s1-014": true,
+   "q-s1-015": true,
+   "q-s1-016": true,
+   "q-s1-017": true,
+   "q-s1-018": true,
+   "q-s1-019": true,
+   "q-s1-020": true,
+   "q-s1-021": true,
+   "q-s1-022": true,
+   "q-s1-023": false,
+   "q-s1-024": true,
+   "q-s1-025": true,
+   "q-s1-026": true,
+   "q-s1-027": true,
+   "q-s1-028": true,
+   "q-s1-029": true,
+   "q-s1-030": true,
+   "q-s1-031": true,
+   "q-s1-032": true,
+   "q-s1-033": false,
+   "q-s1-034": true,
+   "q-s1-035": true,
+   "q-s1-036": true,
+   "q-s1-037": true,
+   "q-s1-038": true,
+   "q-s1-039": true,
+   "q-s1-040": true,
+   "q-s1-041": true,
+   "q-s1-042": true,
+   "q-s1-043": false,
+   "q-s1-044": true,
+   "q-s1-045": true,
+   "q-s1-046": true,
+   "q-s1-047": true,
+   "q-s1-048": true,
+   "q-s1-049": true,
+   "q-s1-050": true,
+   "q-s1-051": true,
+   "q-s1-052": true,
+   "q-s1-053": false,
+   "q-s1-054": true,
+   "q-s1-055": true,
+   "q-s1-056": true,
+   "q-s1-057": true,
+   "q-s1-058": true,
+   "q-s1-059": true,
+   "q-s2-000": true,
+   "q-s2-001": true,
+   "q-s2-002": true,
+   "q-s2-003": false,
+   "q-s2-004": true,
+   "q-s2-005": true,
+   "q-s2-006": true,
+   "q-s2-007": true,
+   "q-s2-008": true,
+   "q-s2-009": true,
+   "q-s2-010": true,
+   "q-s2-011": true,
+   "q-s2-012": true,
+   "q-s2-013": false,
+   "q-s2-014": true,
+   "q-s2-015": true,
+   "q-s2-016": true,
+   "q-s2-017": true,
+   "q-s2-018": true,
+   "q-s2-019": true,
+   "q-s2-020": true,
+   "q-s2-021": true,
+   "q-s2-022": true,
+   "q-s2-023": false,
+   "q-s2-024": true,
+   "q-s2-025": true,
+   "q-s2-026": true,
+   "q-s2-027": true,
+   "q-s2-028": true,
+   "q-s2-029": true,
+   "q-s2-030": true,
+   "q-s2-031": true,
+   "q-s2-032": true,
+   "q-s2-033": false,
+   "q-s2-034": true,
+   "q-s2-035": true,
+   "q-s2-036": true,
+   "q-s2-037": true,
+   "q-s2-038": true,
+   "q-s2-039": true,
+   "q-s2-040": true,
+   "q-s2-041": true,
+   "q-s2-042": true,
+   "q-s2-043": false,
+   "q-s2-044": true,
+   "q-s2-045": true,
+   "q-s2-046": true,
+   "q-s2-047": true,
+   "q-s2-048": true,
+   "q-s2-049": true,
+   "q-s2-050": true,
+   "q-s2-051": true,
+   "q-s2-052": true,
+   "q-s2-053": false,
+   "q-s2-054": true,
+   "q-s2-055": true,
+   "q-s2-056": true,
+   "q-s2-057": true,
+   "q-s2-058": true,
+   "q-s2-059": true,
+   "q-s3-000": true,
+   "q-s3-001": true,
+   "q-s3-002": true,
+   "q-s3-003": false,
+   "q-s3-004": true,
+   "q-s3-005": true,
+   "q-s3-006": true,
+   "q-s3-007": true,
+   "q-s3-008": true,
+   "q-s3-009": true,
+   "q-s3-010": true,
+   "q-s3-011": true,
+   "q-s3-012": true,
+   "q-s3-013": false,
+   "q-s3-014": true,
+   "q-s3-015": true,
+   "q-s3-016": true,
+   "q-s3-017": true,
+   "q-s3-018": true,
+   "q-s3-019": true,
+   "q-s3-020": true,
+   "q-s3-021": true,
+   "q-s3-022": true,
+   "q-s3-023": false,
+   "q-s3-024": true,
+   "q-s3-025": true,
+   "q-s3-026": true,
+   "q-s3-027": true,
+   "q-s3-028": true,
+   "q-s3-029": true,
+   "q-s3-030": true,
+   "q-s3-031": true,
+   "q-s3-032": true,
+   "q-s3-033": false,
+   "q-s3-034": true,
+   "q-s3-035": true,
+   "q-s3-036": true,
+   "q-s3-037": true,
+   "q-s3-038": true,
+   "q-s3-039": true,
+   "q-s3-040": true,
+   "q-s3-041": true,
+   "q-s3-042": true,
+   "q-s3-043": false,
+   "q-s3-044": true,
+   "q-s3-045": true,
+   "q-s3-046": true,
+   "q-s3-047": true,
+   "q-s3-048": true,
+   "q-s3-049": true,
+   "q-s3-050": true,
+   "q-s3-051": true,
+   "q-s3-052": true,
+   "q-s3-053": false,
+   "q-s3-054": true,
+   "q-s3-055": true,
+   "q-s3-056": true,
+   "q-s3-057": true,
+   "q-s3-058": true,
+   "q-s3-059": true
+  },
+  "fake-cheap": {
+   "h-s1-000": true,
+   "h-s1-001": true,
+   "h-s1-002": true,
+   "h-s1-003": true,
+   "h-s1-004": true,
+   "h-s1-005": true,
+   "h-s1-006": true,
+   "h-s1-007": false,
+   "h-s1-008": true,
+   "h-s1-009": true,
+   "h-s1-010": true,
+   "h-s1-011": true,
+   "h-s1-012": true,
+   "h-s1-013": true,
+   "h-s1-014": true,
+   "h-s1-015": true,
+   "h-s1-016": true,
+   "h-s1-017": true,
+   "h-s1-018": true,
+   "h-s1-019": true,
+   "h-s1-020": true,
+   "h-s1-021": true,
+   "h-s1-022": true,
+   "h-s1-023": true,
+   "h-s1-024": true,
+   "h-s1-025": true,
+   "h-s1-026": true,
+   "h-s1-027": false,
+   "h-s1-028": true,
+   "h-s1-029": true,
+   "h-s1-030": true,
+   "h-s1-031": true,
+   "h-s1-032": true,
+   "h-s1-033": true,
+   "h-s1-034": true,
+   "h-s1-035": true,
+   "h-s1-036": true,
+   "h-s1-037": true,
+   "h-s1-038": true,
+   "h-s1-039": true,
+   "h-s1-040": true,
+   "h-s1-041": true,
+   "h-s1-042": true,
+   "h-s1-043": true,
+   "h-s1-044": true,
+   "h-s1-045": true,
+   "h-s1-046": true,
+   "h-s1-047": false,
+   "h-s1-048": true,
+   "h-s1-049": true,
+   "h-s1-050": true,
+   "h-s1-051": true,
+   "h-s1-052": true,
+   "h-s1-053": true,
+   "h-s1-054": true,
+   "h-s1-055": true,
+   "h-s1-056": true,
+   "h-s1-057": true,
+   "h-s1-058": true,
+   "h-s1-059": true,
+   "h-s2-000": true,
+   "h-s2-001": true,
+   "h-s2-002": true,
+   "h-s2-003": true,
+   "h-s2-004": true,
+   "h-s2-005": true,
+   "h-s2-006": true,
+   "h-s2-007": false,
+   "h-s2-008": true,
+   "h-s2-009": true,
+   "h-s2-010": true,
+   "h-s2-011": true,
+   "h-s2-012": true,
+   "h-s2-013": true,
+   "h-s2-014": true,
+   "h-s2-015": true,
+   "h-s2-016": true,
+   "h-s2-017": true,
+   "h-s2-018": true,
+   "h-s2-019": true,
+   "h-s2-020": true,
+   "h-s2-021": true,
+   "h-s2-022": true,
+   "h-s2-023": true,
+   "h-s2-024": true,
+   "h-s2-025": true,
+   "h-s2-026": true,
+   "h-s2-027": false,
+   "h-s2-028": true,
+   "h-s2-029": true,
+   "h-s2-030": true,
+   "h-s2-031": true,
+   "h-s2-032": true,
+   "h-s2-033": true,
+   "h-s2-034": true,
+   "h-s2-035": true,
+   "h-s2-036": true,
+   "h-s2-037": true,
+   "h-s2-038": true,
+   "h-s2-039": true,
+   "h-s2-040": true,
+   "h-s2-041": true,
+   "h-s2-042": true,
+   "h-s2-043": true,
+   "h-s2-044": true,
+   "h-s2-045": true,
+   "h-s2-046": true,
+   "h-s2-047": false,
+   "h-s2-048": true,
+   "h-s2-049": true,
+   "h-s2-050": true,
+   "h-s2-051": true,
+   "h-s2-052": true,
+   "h-s2-053": true,
+   "h-s2-054": true,
+   "h-s2-055": true,
+   "h-s2-056": true,
+   "h-s2-057": true,
+   "h-s2-058": true,
+   "h-s2-059": true,
+   "h-s3-000": true,
+   "h-s3-001": true,
+   "h-s3-002": true,
+   "h-s3-003": true,
+   "h-s3-004": true,
+   "h-s3-005": true,
+   "h-s3-006": true,
+   "h-s3-007": false,
+   "h-s3-008": true,
+   "h-s3-009": true,
+   "h-s3-010": true,
+   "h-s3-011": true,
+   "h-s3-012": true,
+   "h-s3-013": true,
+   "h-s3-014": true,
+   "h-s3-015": true,
+   "h-s3-016": true,
+   "h-s3-017": true,
+   "h-s3-018": true,
+   "h-s3-019": true,
+   "h-s3-020": true,
+   "h-s3-021": true,
+   "h-s3-022": true,
+   "h-s3-023": true,
+   "h-s3-024": true,
+   "h-s3-025": true,
+   "h-s3-026": true,
+   "h-s3-027": false,
+   "h-s3-028": true,
+   "h-s3-029": true,
+   "h-s3-030": true,
+   "h-s3-031": true,
+   "h-s3-032": true,
+   "h-s3-033": true,
+   "h-s3-034": true,
+   "h-s3-035": true,
+   "h-s3-036": true,
+   "h-s3-037": true,
+   "h-s3-038": true,
+   "h-s3-039": true,
+   "h-s3-040": true,
+   "h-s3-041": true,
+   "h-s3-042": true,
+   "h-s3-043": true,
+   "h-s3-044": true,
+   "h-s3-045": true,
+   "h-s3-046": true,
+   "h-s3-047": false,
+   "h-s3-048": true,
+   "h-s3-049": true,
+   "h-s3-050": true,
+   "h-s3-051": true,
+   "h-s3-052": true,
+   "h-s3-053": true,
+   "h-s3-054": true,
+   "h-s3-055": true,
+   "h-s3-056": true,
+   "h-s3-057": true,
+   "h-s3-058": true,
+   "h-s3-059": true,
+   "m-s1-000": true,
+   "m-s1-001": true,
+   "m-s1-002": true,
+   "m-s1-003": true,
+   "m-s1-004": true,
+   "m-s1-005": true,
+   "m-s1-006": true,
+   "m-s1-007": false,
+   "m-s1-008": true,
+   "m-s1-009": true,
+   "m-s1-010": true,
+   "m-s1-011": true,
+   "m-s1-012": true,
+   "m-s1-013": true,
+   "m-s1-014": true,
+   "m-s1-015": true,
+   "m-s1-016": true,
+   "m-s1-017": true,
+   "m-s1-018": true,
+   "m-s1-019": true,
+   "m-s2-000": true,
+   "m-s2-001": true,
+   "m-s2-002": true,
+   "m-s2-003": true,
+   "m-s2-004": true,
+   "m-s2-005": true,
+   "m-s2-006": true,
+   "m-s2-007": false,
+   "m-s2-008": true,
+   "m-s2-009": true,
+   "m-s2-010": true,
+   "m-s2-011": true,
+   "m-s2-012": true,
+   "m-s2-013": true,
+   "m-s2-014": true,
+   "m-s2-015": true,
+   "m-s2-016": true,
+   "m-s2-017": true,
+   "m-s2-018": true,
+   "m-s2-019": true,
+   "m-s3-000": true,
+   "m-s3-001": true,
+   "m-s3-002": true,
+   "m-s3-003": true,
+   "m-s3-004": true,
+   "m-s3-005": true,
+   "m-s3-006": true,
+   "m-s3-007": false,
+   "m-s3-008": true,
+   "m-s3-009": true,
+   "m-s3-010": true,
+   "m-s3-011": true,
+   "m-s3-012": true,
+   "m-s3-013": true,
+   "m-s3-014": true,
+   "m-s3-015": true,
+   "m-s3-016": true,
+   "m-s3-017": true,
+   "m-s3-018": true,
+   "m-s3-019": true,
+   "n-s1-000": true,
+   "n-s1-001": true,
+   "n-s1-002": true,
+   "n-s1-003": true,
+   "n-s1-004": true,
+   "n-s1-005": true,
+   "n-s1-006": true,
+   "n-s1-007": false,
+   "n-s1-008": true,
+   "n-s1-009": true,
+   "n-s1-010": true,
+   "n-s1-011": true,
+   "n-s1-012": true,
+   "n-s1-013": true,
+   "n-s1-014": true,
+   "n-s1-015": true,
+   "n-s1-016": true,
+   "n-s1-017": true,
+   "n-s1-018": true,
+   "n-s1-019": true,
+   "n-s2-000": true,
+   "n-s2-001": true,
+   "n-s2-002": true,
+   "n-s2-003": true,
+   "n-s2-004": true,
+   "n-s2-005": true,
+   "n-s2-006": true,
+   "n-s2-007": false,
+   "n-s2-008": true,
+   "n-s2-009": true,
+   "n-s2-010": true,
+   "n-s2-011": true,
+   "n-s2-012": true,
+   "n-s2-013": true,
+   "n-s2-014": true,
+   "n-s2-015": true,
+   "n-s2-016": true,
+   "n-s2-017": true,
+   "n-s2-018": true,
+   "n-s2-019": true,
+   "n-s3-000": true,
+   "n-s3-001": true,
+   "n-s3-002": true,
+   "n-s3-003": true,
+   "n-s3-004": true,
+   "n-s3-005": true,
+   "n-s3-006": true,
+   "n-s3-007": false,
+   "n-s3-008": true,
+   "n-s3-009": true,
+   "n-s3-010": true,
+   "n-s3-011": true,
+   "n-s3-012": true,
+   "n-s3-013": true,
+   "n-s3-014": true,
+   "n-s3-015": true,
+   "n-s3-016": true,
+   "n-s3-017": true,
+   "n-s3-018": true,
+   "n-s3-019": true,
+   "q-s1-000": true,
+   "q-s1-001": true,
+   "q-s1-002": true,
+   "q-s1-003": true,
+   "q-s1-004": true,
+   "q-s1-005": true,
+   "q-s1-006": true,
+   "q-s1-007": false,
+   "q-s1-008": true,
+   "q-s1-009": true,
+   "q-s1-010": true,
+   "q-s1-011": true,
+   "q-s1-012": true,
+   "q-s1-013": true,
+   "q-s1-014": true,
+   "q-s1-015": true,
+   "q-s1-016": true,
+   "q-s1-017": true,
+   "q-s1-018": true,
+   "q-s1-019": true,
+   "q-s1-020": true,
+   "q-s1-021": true,
+   "q-s1-022": true,
+   "q-s1-023": true,
+   "q-s1-024": true,
+   "q-s1-025": true,
+   "q-s1-026": true,
+   "q-s1-027": false,
+   "q-s1-028": true,
+   "q-s1-029": true,
+   "q-s1-030": true,
+   "q-s1-031": true,
+   "q-s1-032": true,
+   "q-s1-033": true,
+   "q-s1-034": true,
+   "q-s1-035": true,
+   "q-s1-036": true,
+   "q-s1-037": true,
+   "q-s1-038": true,
+   "q-s1-039": true,
+   "q-s1-040": true,
+   "q-s1-041": true,
+   "q-s1-042": true,
+   "q-s1-043": true,
+   "q-s1-044": true,
+   "q-s1-045": true,
+   "q-s1-046": true,
+   "q-s1-047": false,
+   "q-s1-048": true,
+   "q-s1-049": true,
+   "q-s1-050": true,
+   "q-s1-051": true,
+   "q-s1-052": true,
+   "q-s1-053": true,
+   "q-s1-054": true,
+   "q-s1-055": true,
+   "q-s1-056": true,
+   "q-s1-057": true,
+   "q-s1-058": true,
+   "q-s1-059": true,
+   "q-s2-000": true,
+   "q-s2-001": true,
+   "q-s2-002": true,
+   "q-s2-003": true,
+   "q-s2-004": true,
+   "q-s2-005": true,
+   "q-s2-006": true,
+   "q-s2-007": false,
+   "q-s2-008": true,
+   "q-s2-009": true,
+   "q-s2-010": true,
+   "q-s2-011": true,
+   "q-s2-012": true,
+   "q-s2-013": true,
+   "q-s2-014": true,
+   "q-s2-015": true,
+   "q-s2-016": true,
+   "q-s2-017": true,
+   "q-s2-018": true,
+   "q-s2-019": true,
+   "q-s2-020": true,
+   "q-s2-021": true,
+   "q-s2-022": true,
+   "q-s2-023": true,
+   "q-s2-024": true,
+   "q-s2-025": true,
+   "q-s2-026": true,
+   "q-s2-027": false,
+   "q-s2-028": true,
+   "q-s2-029": true,
+   "q-s2-030": true,
+   "q-s2-031": true,
+   "q-s2-032": true,
+   "q-s2-033": true,
+   "q-s2-034": true,
+   "q-s2-035": true,
+   "q-s2-036": true,
+   "q-s2-037": true,
+   "q-s2-038": true,
+   "q-s2-039": true,
+   "q-s2-040": true,
+   "q-s2-041": true,
+   "q-s2-042": true,
+   "q-s2-043": true,
+   "q-s2-044": true,
+   "q-s2-045": true,
+   "q-s2-046": true,
+   "q-s2-047": false,
+   "q-s2-048": true,
+   "q-s2-049": true,
+   "q-s2-050": true,
+   "q-s2-051": true,
+   "q-s2-052": true,
+   "q-s2-053": true,
+   "q-s2-054": true,
+   "q-s2-055": true,
+   "q-s2-056": true,
+   "q-s2-057": true,
+   "q-s2-058": true,
+   "q-s2-059": true,
+   "q-s3-000": true,
+   "q-s3-001": true,
+   "q-s3-002": true,
+   "q-s3-003": true,
+   "q-s3-004": true,
+   "q-s3-005": true,
+   "q-s3-006": true,
+   "q-s3-007": false,
+   "q-s3-008": true,
+   "q-s3-009": true,
+   "q-s3-010": true,
+   "q-s3-011": true,
+   "q-s3-012": true,
+   "q-s3-013": true,
+   "q-s3-014": true,
+   "q-s3-015": true,
+   "q-s3-016": true,
+   "q-s3-017": true,
+   "q-s3-018": true,
+   "q-s3-019": true,
+   "q-s3-020": true,
+   "q-s3-021": true,
+   "q-s3-022": true,
+   "q-s3-023": true,
+   "q-s3-024": true,
+   "q-s3-025": true,
+   "q-s3-026": true,
+   "q-s3-027": false,
+   "q-s3-028": true,
+   "q-s3-029": true,
+   "q-s3-030": true,
+   "q-s3-031": true,
+   "q-s3-032": true,
+   "q-s3-033": true,
+   "q-s3-034": true,
+   "q-s3-035": true,
+   "q-s3-036": true,
+   "q-s3-037": true,
+   "q-s3-038": true,
+   "q-s3-039": true,
+   "q-s3-040": true,
+   "q-s3-041": true,
+   "q-s3-042": true,
+   "q-s3-043": true,
+   "q-s3-044": true,
+   "q-s3-045": true,
+   "q-s3-046": true,
+   "q-s3-047": false,
+   "q-s3-048": true,
+   "q-s3-049": true,
+   "q-s3-050": true,
+   "q-s3-051": true,
+   "q-s3-052": true,
+   "q-s3-053": true,
+   "q-s3-054": true,
+   "q-s3-055": true,
+   "q-s3-056": true,
+   "q-s3-057": true,
+   "q-s3-058": true,
+   "q-s3-059": true
+  },
+  "fake-strong": {
+   "h-s1-000": true,
+   "h-s1-001": true,
+   "h-s1-002": true,
+   "h-s1-003": true,
+   "h-s1-004": true,
+   "h-s1-005": true,
+   "h-s1-006": true,
+   "h-s1-007": true,
+   "h-s1-008": true,
+   "h-s1-009": true,
+   "h-s1-010": true,
+   "h-s1-011": true,
+   "h-s1-012": true,
+   "h-s1-013": true,
+   "h-s1-014": true,
+   "h-s1-015": true,
+   "h-s1-016": true,
+   "h-s1-017": true,
+   "h-s1-018": true,
+   "h-s1-019": true,
+   "h-s1-020": true,
+   "h-s1-021": true,
+   "h-s1-022": true,
+   "h-s1-023": true,
+   "h-s1-024": true,
+   "h-s1-025": true,
+   "h-s1-026": true,
+   "h-s1-027": true,
+   "h-s1-028": true,
+   "h-s1-029": true,
+   "h-s1-030": true,
+   "h-s1-031": true,
+   "h-s1-032": true,
+   "h-s1-033": true,
+   "h-s1-034": true,
+   "h-s1-035": true,
+   "h-s1-036": true,
+   "h-s1-037": true,
+   "h-s1-038": true,
+   "h-s1-039": true,
+   "h-s1-040": true,
+   "h-s1-041": true,
+   "h-s1-042": true,
+   "h-s1-043": true,
+   "h-s1-044": true,
+   "h-s1-045": true,
+   "h-s1-046": true,
+   "h-s1-047": true,
+   "h-s1-048": true,
+   "h-s1-049": true,
+   "h-s1-050": true,
+   "h-s1-051": true,
+   "h-s1-052": true,
+   "h-s1-053": true,
+   "h-s1-054": true,
+   "h-s1-055": true,
+   "h-s1-056": true,
+   "h-s1-057": true,
+   "h-s1-058": true,
+   "h-s1-059": true,
+   "h-s2-000": true,
+   "h-s2-001": true,
+   "h-s2-002": true,
+   "h-s2-003": true,
+   "h-s2-004": true,
+   "h-s2-005": true,
+   "h-s2-006": true,
+   "h-s2-007": true,
+   "h-s2-008": true,
+   "h-s2-009": true,
+   "h-s2-010": true,
+   "h-s2-011": true,
+   "h-s2-012": true,
+   "h-s2-013": true,
+   "h-s2-014": true,
+   "h-s2-015": true,
+   "h-s2-016": true,
+   "h-s2-017": true,
+   "h-s2-018": true,
+   "h-s2-019": true,
+   "h-s2-020": true,
+   "h-s2-021": true,
+   "h-s2-022": true,
+   "h-s2-023": true,
+   "h-s2-024": true,
+   "h-s2-025": true,
+   "h-s2-026": true,
+   "h-s2-027": true,
+   "h-s2-028": true,
+   "h-s2-029": true,
+   "h-s2-030": true,
+   "h-s2-031": true,
+   "h-s2-032": true,
+   "h-s2-033": true,
+   "h-s2-034": true,
+   "h-s2-035": true,
+   "h-s2-036": true,
+   "h-s2-037": true,
+   "h-s2-038": true,
+   "h-s2-039": true,
+   "h-s2-040": true,
+   "h-s2-041": true,
+   "h-s2-042": true,
+   "h-s2-043": true,
+   "h-s2-044": true,
+   "h-s2-045": true,
+   "h-s2-046": true,
+   "h-s2-047": true,
+   "h-s2-048": true,
+   "h-s2-049": true,
+   "h-s2-050": true,
+   "h-s2-051": true,
+   "h-s2-052": true,
+   "h-s2-053": true,
+   "h-s2-054": true,
+   "h-s2-055": true,
+   "h-s2-056": true,
+   "h-s2-057": true,
+   "h-s2-058": true,
+   "h-s2-059": true,
+   "h-s3-000": true,
+   "h-s3-001": true,
+   "h-s3-002": true,
+   "h-s3-003": true,
+   "h-s3-004": true,
+   "h-s3-005": true,
+   "h-s3-006": true,
+   "h-s3-007": true,
+   "h-s3-008": true,
+   "h-s3-009": true,
+   "h-s3-010": true,
+   "h-s3-011": true,
+   "h-s3-012": true,
+   "h-s3-013": true,
+   "h-s3-014": true,
+   "h-s3-015": true,
+   "h-s3-016": true,
+   "h-s3-017": true,
+   "h-s3-018": true,
+   "h-s3-019": true,
+   "h-s3-020": true,
+   "h-s3-021": true,
+   "h-s3-022": true,
+   "h-s3-023": true,
+   "h-s3-024": true,
+   "h-s3-025": true,
+   "h-s3-026": true,
+   "h-s3-027": true,
+   "h-s3-028": true,
+   "h-s3-029": true,
+   "h-s3-030": true,
+   "h-s3-031": true,
+   "h-s3-032": true,
+   "h-s3-033": true,
+   "h-s3-034": true,
+   "h-s3-035": true,
+   "h-s3-036": true,
+   "h-s3-037": true,
+   "h-s3-038": true,
+   "h-s3-039": true,
+   "h-s3-040": true,
+   "h-s3-041": true,
+   "h-s3-042": true,
+   "h-s3-043": true,
+   "h-s3-044": true,
+   "h-s3-045": true,
+   "h-s3-046": true,
+   "h-s3-047": true,
+   "h-s3-048": true,
+   "h-s3-049": true,
+   "h-s3-050": true,
+   "h-s3-051": true,
+   "h-s3-052": true,
+   "h-s3-053": true,
+   "h-s3-054": true,
+   "h-s3-055": true,
+   "h-s3-056": true,
+   "h-s3-057": true,
+   "h-s3-058": true,
+   "h-s3-059": true,
+   "m-s1-000": true,
+   "m-s1-001": true,
+   "m-s1-002": true,
+   "m-s1-003": true,
+   "m-s1-004": true,
+   "m-s1-005": true,
+   "m-s1-006": true,
+   "m-s1-007": true,
+   "m-s1-008": true,
+   "m-s1-009": true,
+   "m-s1-010": true,
+   "m-s1-011": true,
+   "m-s1-012": true,
+   "m-s1-013": true,
+   "m-s1-014": true,
+   "m-s1-015": true,
+   "m-s1-016": true,
+   "m-s1-017": true,
+   "m-s1-018": true,
+   "m-s1-019": true,
+   "m-s2-000": true,
+   "m-s2-001": true,
+   "m-s2-002": true,
+   "m-s2-003": true,
+   "m-s2-004": true,
+   "m-s2-005": true,
+   "m-s2-006": true,
+   "m-s2-007": true,
+   "m-s2-008": true,
+   "m-s2-009": true,
+   "m-s2-010": true,
+   "m-s2-011": true,
+   "m-s2-012": true,
+   "m-s2-013": true,
+   "m-s2-014": true,
+   "m-s2-015": true,
+   "m-s2-016": true,
+   "m-s2-017": true,
+   "m-s2-018": true,
+   "m-s2-019": true,
+   "m-s3-000": true,
+   "m-s3-001": true,
+   "m-s3-002": true,
+   "m-s3-003": true,
+   "m-s3-004": true,
+   "m-s3-005": true,
+   "m-s3-006": true,
+   "m-s3-007": true,
+   "m-s3-008": true,
+   "m-s3-009": true,
+   "m-s3-010": true,
+   "m-s3-011": true,
+   "m-s3-012": true,
+   "m-s3-013": true,
+   "m-s3-014": true,
+   "m-s3-015": true,
+   "m-s3-016": true,
+   "m-s3-017": true,
+   "m-s3-018": true,
+   "m-s3-019": true,
+   "n-s1-000": true,
+   "n-s1-001": true,
+   "n-s1-002": true,
+   "n-s1-003": true,
+   "n-s1-004": true,
+   "n-s1-005": true,
+   "n-s1-006": true,
+   "n-s1-007": true,
+   "n-s1-008": true,
+   "n-s1-009": true,
+   "n-s1-010": true,
+   "n-s1-011": true,
+   "n-s1-012": true,
+   "n-s1-013": true,
+   "n-s1-014": true,
+   "n-s1-015": true,
+   "n-s1-016": true,
+   "n-s1-017": true,
+   "n-s1-018": true,
+   "n-s1-019": true,
+   "n-s2-000": true,
+   "n-s2-001": true,
+   "n-s2-002": true,
+   "n-s2-003": true,
+   "n-s2-004": true,
+   "n-s2-005": true,
+   "n-s2-006": true,
+   "n-s2-007": true,
+   "n-s2-008": true,
+   "n-s2-009": true,
+   "n-s2-010": true,
+   "n-s2-011": true,
+   "n-s2-012": true,
+   "n-s2-013": true,
+   "n-s2-014": true,
+   "n-s2-015": true,
+   "n-s2-016": true,
+   "n-s2-017": true,
+   "n-s2-018": true,
+   "n-s2-019": true,
+   "n-s3-000": true,
+   "n-s3-001": true,
+   "n-s3-002": true,
+   "n-s3-003": true,
+   "n-s3-004": true,
+   "n-s3-005": true,
+   "n-s3-006": true,
+   "n-s3-007": true,
+   "n-s3-008": true,
+   "n-s3-009": true,
+   "n-s3-010": true,
+   "n-s3-011": true,
+   "n-s3-012": true,
+   "n-s3-013": true,
+   "n-s3-014": true,
+   "n-s3-015": true,
+   "n-s3-016": true,
+   "n-s3-017": true,
+   "n-s3-018": true,
+   "n-s3-019": true,
+   "q-s1-000": true,
+   "q-s1-001": true,
+   "q-s1-002": true,
+   "q-s1-003": true,
+   "q-s1-004": true,
+   "q-s1-005": true,
+   "q-s1-006": true,
+   "q-s1-007": true,
+   "q-s1-008": true,
+   "q-s1-009": true,
+   "q-s1-010": true,
+   "q-s1-011": true,
+   "q-s1-012": true,
+   "q-s1-013": true,
+   "q-s1-014": true,
+   "q-s1-015": true,
+   "q-s1-016": true,
+   "q-s1-017": true,
+   "q-s1-018": true,
+   "q-s1-019": true,
+   "q-s1-020": true,
+   "q-s1-021": true,
+   "q-s1-022": true,
+   "q-s1-023": true,
+   "q-s1-024": true,
+   "q-s1-025": true,
+   "q-s1-026": true,
+   "q-s1-027": true,
+   "q-s1-028": true,
+   "q-s1-029": true,
+   "q-s1-030": true,
+   "q-s1-031": true,
+   "q-s1-032": true,
+   "q-s1-033": true,
+   "q-s1-034": true,
+   "q-s1-035": true,
+   "q-s1-036": true,
+   "q-s1-037": true,
+   "q-s1-038": true,
+   "q-s1-039": true,
+   "q-s1-040": true,
+   "q-s1-041": true,
+   "q-s1-042": true,
+   "q-s1-043": true,
+   "q-s1-044": true,
+   "q-s1-045": true,
+   "q-s1-046": true,
+   "q-s1-047": true,
+   "q-s1-048": true,
+   "q-s1-049": true,
+   "q-s1-050": true,
+   "q-s1-051": true,
+   "q-s1-052": true,
+   "q-s1-053": true,
+   "q-s1-054": true,
+   "q-s1-055": true,
+   "q-s1-056": true,
+   "q-s1-057": true,
+   "q-s1-058": true,
+   "q-s1-059": true,
+   "q-s2-000": true,
+   "q-s2-001": true,
+   "q-s2-002": true,
+   "q-s2-003": true,
+   "q-s2-004": true,
+   "q-s2-005": true,
+   "q-s2-006": true,
+   "q-s2-007": true,
+   "q-s2-008": true,
+   "q-s2-009": true,
+   "q-s2-010": true,
+   "q-s2-011": true,
+   "q-s2-012": true,
+   "q-s2-013": true,
+   "q-s2-014": true,
+   "q-s2-015": true,
+   "q-s2-016": true,
+   "q-s2-017": true,
+   "q-s2-018": true,
+   "q-s2-019": true,
+   "q-s2-020": true,
+   "q-s2-021": true,
+   "q-s2-022": true,
+   "q-s2-023": true,
+   "q-s2-024": true,
+   "q-s2-025": true,
+   "q-s2-026": true,
+   "q-s2-027": true,
+   "q-s2-028": true,
+   "q-s2-029": true,
+   "q-s2-030": true,
+   "q-s2-031": true,
+   "q-s2-032": true,
+   "q-s2-033": true,
+   "q-s2-034": true,
+   "q-s2-035": true,
+   "q-s2-036": true,
+   "q-s2-037": true,
+   "q-s2-038": true,
+   "q-s2-039": true,
+   "q-s2-040": true,
+   "q-s2-041": true,
+   "q-s2-042": true,
+   "q-s2-043": true,
+   "q-s2-044": true,
+   "q-s2-045": true,
+   "q-s2-046": true,
+   "q-s2-047": true,
+   "q-s2-048": true,
+   "q-s2-049": true,
+   "q-s2-050": true,
+   "q-s2-051": true,
+   "q-s2-052": true,
+   "q-s2-053": true,
+   "q-s2-054": true,
+   "q-s2-055": true,
+   "q-s2-056": true,
+   "q-s2-057": true,
+   "q-s2-058": true,
+   "q-s2-059": true,
+   "q-s3-000": true,
+   "q-s3-001": true,
+   "q-s3-002": true,
+   "q-s3-003": true,
+   "q-s3-004": true,
+   "q-s3-005": true,
+   "q-s3-006": true,
+   "q-s3-007": true,
+   "q-s3-008": true,
+   "q-s3-009": true,
+   "q-s3-010": true,
+   "q-s3-011": true,
+   "q-s3-012": true,
+   "q-s3-013": true,
+   "q-s3-014": true,
+   "q-s3-015": true,
+   "q-s3-016": true,
+   "q-s3-017": true,
+   "q-s3-018": true,
+   "q-s3-019": true,
+   "q-s3-020": true,
+   "q-s3-021": true,
+   "q-s3-022": true,
+   "q-s3-023": true,
+   "q-s3-024": true,
+   "q-s3-025": true,
+   "q-s3-026": true,
+   "q-s3-027": true,
+   "q-s3-028": true,
+   "q-s3-029": true,
+   "q-s3-030": true,
+   "q-s3-031": true,
+   "q-s3-032": true,
+   "q-s3-033": true,
+   "q-s3-034": true,
+   "q-s3-035": true,
+   "q-s3-036": true,
+   "q-s3-037": true,
+   "q-s3-038": true,
+   "q-s3-039": true,
+   "q-s3-040": true,
+   "q-s3-041": true,
+   "q-s3-042": true,
+   "q-s3-043": true,
+   "q-s3-044": true,
+   "q-s3-045": true,
+   "q-s3-046": true,
+   "q-s3-047": true,
+   "q-s3-048": true,
+   "q-s3-049": true,
+   "q-s3-050": true,
+   "q-s3-051": true,
+   "q-s3-052": true,
+   "q-s3-053": true,
+   "q-s3-054": true,
+   "q-s3-055": true,
+   "q-s3-056": true,
+   "q-s3-057": true,
+   "q-s3-058": true,
+   "q-s3-059": true
+  }
+ },
+ "models": {
+  "fake-base": "fb-1",
+  "fake-cheap": "fc-1",
+  "fake-strong": "fs-1"
+ },
+ "prices_per_1k": {
+  "fake-base": [
+   0.001,
+   0.004
+  ],
+  "fake-cheap": [
+   0.0002,
+   0.0006
+  ],
+  "fake-strong": [
+   0.003,
+   0.015
+  ]
+ },
+ "request_budget": {
+  "calibration_M": 180,
+  "calibration_N": 180,
+  "calibration_Q": 540,
+  "held_out_QG_and_baseline": 360,
+  "negative_and_resume_steps_max": 200,
+  "total_max": 1460
+ },
+ "schema": "pointsman.e2-fixture/v1",
+ "specs": {
+  "M": {
+   "baseline": {
+    "model": "fake-base",
+    "model_version": "fb-1"
+   },
+   "candidates": [
+    {
+     "model": "fake-cheap",
+     "model_version": "fc-1"
+    },
+    {
+     "model": "fake-strong",
+     "model_version": "fs-1"
+    }
+   ],
+   "confidence": 0.95,
+   "delta": 0.2,
+   "design": "independent",
+   "evidence_ttl_days": 1,
+   "groups": [
+    "s1",
+    "s2",
+    "s3"
+   ],
+   "illustrative": false,
+   "manifest": {
+    "tasks": [
+     {
+      "group": "s1",
+      "task_id": "m-s1-000"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-001"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-002"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-003"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-004"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-005"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-006"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-007"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-008"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-009"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-010"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-011"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-012"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-013"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-014"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-015"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-016"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-017"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-018"
+     },
+     {
+      "group": "s1",
+      "task_id": "m-s1-019"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-000"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-001"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-002"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-003"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-004"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-005"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-006"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-007"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-008"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-009"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-010"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-011"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-012"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-013"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-014"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-015"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-016"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-017"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-018"
+     },
+     {
+      "group": "s2",
+      "task_id": "m-s2-019"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-000"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-001"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-002"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-003"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-004"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-005"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-006"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-007"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-008"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-009"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-010"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-011"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-012"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-013"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-014"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-015"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-016"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-017"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-018"
+     },
+     {
+      "group": "s3",
+      "task_id": "m-s3-019"
+     }
+    ]
+   },
+   "method": "clopper-pearson-bonferroni-v1",
+   "pipeline": {
+    "baseline_fallbacks": [],
+    "cascade": "none",
+    "classifier": null,
+    "task_source": "group_default",
+    "task_types": []
+   },
+   "profile_id": "e2-m",
+   "q_min": 0.8,
+   "rubric": {
+    "id": "e2-exact",
+    "version": "1"
+   },
+   "schema": "pointsman.quality-eval-spec/v2",
+   "scope": {
+    "orgs": []
+   },
+   "severe_max": 0.5
+  },
+  "N": {
+   "baseline": {
+    "model": "fake-base",
+    "model_version": "fb-1"
+   },
+   "candidates": [
+    {
+     "model": "fake-cheap",
+     "model_version": "fc-1"
+    },
+    {
+     "model": "fake-strong",
+     "model_version": "fs-1"
+    }
+   ],
+   "confidence": 0.95,
+   "delta": 0.2,
+   "design": "independent",
+   "evidence_ttl_days": 1,
+   "groups": [
+    "s1",
+    "s2",
+    "s3"
+   ],
+   "illustrative": false,
+   "manifest": {
+    "tasks": [
+     {
+      "group": "s1",
+      "task_id": "n-s1-000"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-001"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-002"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-003"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-004"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-005"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-006"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-007"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-008"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-009"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-010"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-011"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-012"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-013"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-014"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-015"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-016"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-017"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-018"
+     },
+     {
+      "group": "s1",
+      "task_id": "n-s1-019"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-000"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-001"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-002"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-003"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-004"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-005"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-006"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-007"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-008"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-009"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-010"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-011"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-012"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-013"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-014"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-015"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-016"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-017"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-018"
+     },
+     {
+      "group": "s2",
+      "task_id": "n-s2-019"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-000"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-001"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-002"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-003"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-004"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-005"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-006"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-007"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-008"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-009"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-010"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-011"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-012"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-013"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-014"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-015"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-016"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-017"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-018"
+     },
+     {
+      "group": "s3",
+      "task_id": "n-s3-019"
+     }
+    ]
+   },
+   "method": "clopper-pearson-bonferroni-v1",
+   "pipeline": {
+    "baseline_fallbacks": [],
+    "cascade": "none",
+    "classifier": null,
+    "task_source": "group_default",
+    "task_types": []
+   },
+   "profile_id": "e2-n",
+   "q_min": 0.99,
+   "rubric": {
+    "id": "e2-exact",
+    "version": "1"
+   },
+   "schema": "pointsman.quality-eval-spec/v2",
+   "scope": {
+    "orgs": []
+   },
+   "severe_max": 0.5
+  },
+  "Q": {
+   "baseline": {
+    "model": "fake-base",
+    "model_version": "fb-1"
+   },
+   "candidates": [
+    {
+     "model": "fake-cheap",
+     "model_version": "fc-1"
+    },
+    {
+     "model": "fake-strong",
+     "model_version": "fs-1"
+    }
+   ],
+   "confidence": 0.95,
+   "delta": 0.2,
+   "design": "independent",
+   "evidence_ttl_days": 1,
+   "groups": [
+    "s1",
+    "s2",
+    "s3"
+   ],
+   "illustrative": false,
+   "manifest": {
+    "tasks": [
+     {
+      "group": "s1",
+      "task_id": "q-s1-000"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-001"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-002"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-003"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-004"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-005"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-006"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-007"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-008"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-009"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-010"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-011"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-012"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-013"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-014"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-015"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-016"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-017"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-018"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-019"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-020"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-021"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-022"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-023"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-024"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-025"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-026"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-027"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-028"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-029"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-030"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-031"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-032"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-033"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-034"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-035"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-036"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-037"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-038"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-039"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-040"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-041"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-042"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-043"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-044"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-045"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-046"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-047"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-048"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-049"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-050"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-051"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-052"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-053"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-054"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-055"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-056"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-057"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-058"
+     },
+     {
+      "group": "s1",
+      "task_id": "q-s1-059"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-000"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-001"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-002"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-003"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-004"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-005"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-006"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-007"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-008"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-009"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-010"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-011"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-012"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-013"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-014"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-015"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-016"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-017"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-018"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-019"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-020"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-021"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-022"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-023"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-024"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-025"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-026"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-027"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-028"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-029"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-030"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-031"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-032"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-033"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-034"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-035"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-036"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-037"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-038"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-039"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-040"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-041"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-042"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-043"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-044"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-045"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-046"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-047"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-048"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-049"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-050"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-051"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-052"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-053"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-054"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-055"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-056"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-057"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-058"
+     },
+     {
+      "group": "s2",
+      "task_id": "q-s2-059"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-000"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-001"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-002"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-003"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-004"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-005"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-006"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-007"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-008"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-009"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-010"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-011"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-012"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-013"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-014"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-015"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-016"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-017"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-018"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-019"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-020"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-021"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-022"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-023"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-024"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-025"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-026"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-027"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-028"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-029"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-030"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-031"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-032"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-033"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-034"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-035"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-036"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-037"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-038"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-039"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-040"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-041"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-042"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-043"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-044"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-045"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-046"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-047"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-048"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-049"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-050"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-051"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-052"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-053"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-054"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-055"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-056"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-057"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-058"
+     },
+     {
+      "group": "s3",
+      "task_id": "q-s3-059"
+     }
+    ]
+   },
+   "method": "clopper-pearson-bonferroni-v1",
+   "pipeline": {
+    "baseline_fallbacks": [],
+    "cascade": "none",
+    "classifier": null,
+    "task_source": "group_default",
+    "task_types": []
+   },
+   "profile_id": "e2-q",
+   "q_min": 0.8,
+   "rubric": {
+    "id": "e2-exact",
+    "version": "1"
+   },
+   "schema": "pointsman.quality-eval-spec/v2",
+   "scope": {
+    "orgs": []
+   },
+   "severe_max": 0.5
+  }
+ },
+ "strata": [
+  "s1",
+  "s2",
+  "s3"
+ ],
+ "tasks": {
+  "calibration_M": [
+   {
+    "group": "s1",
+    "task_id": "m-s1-000"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-001"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-002"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-003"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-004"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-005"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-006"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-007"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-008"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-009"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-010"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-011"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-012"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-013"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-014"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-015"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-016"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-017"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-018"
+   },
+   {
+    "group": "s1",
+    "task_id": "m-s1-019"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-000"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-001"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-002"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-003"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-004"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-005"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-006"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-007"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-008"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-009"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-010"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-011"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-012"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-013"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-014"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-015"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-016"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-017"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-018"
+   },
+   {
+    "group": "s2",
+    "task_id": "m-s2-019"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-000"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-001"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-002"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-003"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-004"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-005"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-006"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-007"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-008"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-009"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-010"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-011"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-012"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-013"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-014"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-015"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-016"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-017"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-018"
+   },
+   {
+    "group": "s3",
+    "task_id": "m-s3-019"
+   }
+  ],
+  "calibration_N": [
+   {
+    "group": "s1",
+    "task_id": "n-s1-000"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-001"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-002"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-003"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-004"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-005"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-006"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-007"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-008"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-009"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-010"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-011"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-012"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-013"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-014"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-015"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-016"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-017"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-018"
+   },
+   {
+    "group": "s1",
+    "task_id": "n-s1-019"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-000"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-001"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-002"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-003"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-004"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-005"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-006"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-007"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-008"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-009"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-010"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-011"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-012"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-013"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-014"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-015"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-016"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-017"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-018"
+   },
+   {
+    "group": "s2",
+    "task_id": "n-s2-019"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-000"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-001"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-002"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-003"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-004"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-005"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-006"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-007"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-008"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-009"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-010"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-011"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-012"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-013"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-014"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-015"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-016"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-017"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-018"
+   },
+   {
+    "group": "s3",
+    "task_id": "n-s3-019"
+   }
+  ],
+  "calibration_Q": [
+   {
+    "group": "s1",
+    "task_id": "q-s1-000"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-001"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-002"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-003"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-004"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-005"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-006"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-007"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-008"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-009"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-010"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-011"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-012"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-013"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-014"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-015"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-016"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-017"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-018"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-019"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-020"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-021"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-022"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-023"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-024"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-025"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-026"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-027"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-028"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-029"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-030"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-031"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-032"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-033"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-034"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-035"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-036"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-037"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-038"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-039"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-040"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-041"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-042"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-043"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-044"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-045"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-046"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-047"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-048"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-049"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-050"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-051"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-052"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-053"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-054"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-055"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-056"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-057"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-058"
+   },
+   {
+    "group": "s1",
+    "task_id": "q-s1-059"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-000"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-001"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-002"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-003"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-004"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-005"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-006"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-007"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-008"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-009"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-010"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-011"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-012"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-013"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-014"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-015"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-016"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-017"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-018"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-019"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-020"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-021"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-022"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-023"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-024"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-025"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-026"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-027"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-028"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-029"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-030"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-031"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-032"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-033"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-034"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-035"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-036"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-037"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-038"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-039"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-040"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-041"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-042"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-043"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-044"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-045"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-046"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-047"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-048"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-049"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-050"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-051"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-052"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-053"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-054"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-055"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-056"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-057"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-058"
+   },
+   {
+    "group": "s2",
+    "task_id": "q-s2-059"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-000"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-001"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-002"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-003"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-004"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-005"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-006"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-007"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-008"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-009"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-010"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-011"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-012"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-013"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-014"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-015"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-016"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-017"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-018"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-019"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-020"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-021"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-022"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-023"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-024"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-025"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-026"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-027"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-028"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-029"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-030"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-031"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-032"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-033"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-034"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-035"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-036"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-037"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-038"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-039"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-040"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-041"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-042"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-043"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-044"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-045"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-046"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-047"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-048"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-049"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-050"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-051"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-052"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-053"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-054"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-055"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-056"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-057"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-058"
+   },
+   {
+    "group": "s3",
+    "task_id": "q-s3-059"
+   }
+  ],
+  "held_out": [
+   {
+    "group": "s1",
+    "task_id": "h-s1-000"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-001"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-002"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-003"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-004"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-005"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-006"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-007"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-008"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-009"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-010"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-011"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-012"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-013"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-014"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-015"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-016"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-017"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-018"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-019"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-020"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-021"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-022"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-023"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-024"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-025"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-026"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-027"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-028"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-029"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-030"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-031"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-032"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-033"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-034"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-035"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-036"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-037"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-038"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-039"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-040"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-041"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-042"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-043"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-044"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-045"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-046"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-047"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-048"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-049"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-050"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-051"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-052"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-053"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-054"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-055"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-056"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-057"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-058"
+   },
+   {
+    "group": "s1",
+    "task_id": "h-s1-059"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-000"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-001"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-002"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-003"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-004"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-005"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-006"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-007"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-008"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-009"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-010"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-011"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-012"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-013"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-014"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-015"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-016"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-017"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-018"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-019"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-020"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-021"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-022"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-023"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-024"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-025"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-026"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-027"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-028"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-029"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-030"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-031"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-032"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-033"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-034"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-035"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-036"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-037"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-038"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-039"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-040"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-041"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-042"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-043"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-044"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-045"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-046"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-047"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-048"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-049"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-050"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-051"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-052"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-053"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-054"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-055"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-056"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-057"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-058"
+   },
+   {
+    "group": "s2",
+    "task_id": "h-s2-059"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-000"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-001"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-002"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-003"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-004"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-005"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-006"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-007"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-008"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-009"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-010"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-011"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-012"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-013"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-014"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-015"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-016"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-017"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-018"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-019"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-020"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-021"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-022"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-023"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-024"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-025"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-026"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-027"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-028"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-029"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-030"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-031"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-032"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-033"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-034"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-035"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-036"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-037"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-038"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-039"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-040"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-041"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-042"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-043"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-044"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-045"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-046"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-047"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-048"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-049"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-050"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-051"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-052"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-053"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-054"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-055"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-056"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-057"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-058"
+   },
+   {
+    "group": "s3",
+    "task_id": "h-s3-059"
+   }
+  ]
+ },
+ "usage": {
+  "completion_tokens": 5,
+  "prompt_tokens": 25
+ }
+}
