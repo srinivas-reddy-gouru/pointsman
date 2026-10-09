@@ -96,7 +96,9 @@ GATEWAY_ID="$(compose ps -q gateway)"
 JOURNAL="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$GATEWAY_ID")"
 docker inspect -f '{{.Name}} {{.Image}} {{.Config.Image}}' $(compose ps -q) > "$EVIDENCE/container-images.txt"
 docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$GATEWAY_ID" | grep -E '^POINTSMAN_USAGE_JOURNAL' | sort > "$EVIDENCE/journal-env.txt"
-check config.ring_and_rotation_shipped "" "$(grep -E 'MAX_RETAINED_EPOCHS|EPOCH_MAX_AGE_MS|EPOCH_IDENTITIES' "$EVIDENCE/journal-env.txt" | tr '\n' ' ')"
+# the base compose file forwards these explicitly; judged against the shipped defaults (docs/operations/journal-epochs.md):
+# EPOCH_IDENTITIES 1024, EPOCH_MAX_AGE_MS 60000, MAX_RETAINED_EPOCHS 32 (run c4-epoch expected them unset - wrong)
+check config.ring_and_rotation_shipped "1024 60000 32" "$(for k in EPOCH_IDENTITIES EPOCH_MAX_AGE_MS MAX_RETAINED_EPOCHS; do awk -F= -v k="POINTSMAN_USAGE_JOURNAL_$k" '$1 == k {printf "%s ", $2}' "$EVIDENCE/journal-env.txt"; done | sed 's/ $//')"
 org="$(post_admin /admin/organizations '{"name":"epoch-pressure","max_budget":10000}' | jq -er .id)"
 key="$(post_admin "/admin/organizations/$org/keys" '{"label":"epoch","kind":"service","budget_usd":5000,"rate_limit_rpm":1000000,"rate_limit_tpm":1000000000}')"
 API_KEY="$(jq -er .key <<<"$key")"; KEY_ID="$(jq -er .id <<<"$key")"
