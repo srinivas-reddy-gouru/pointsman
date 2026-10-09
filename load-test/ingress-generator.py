@@ -259,14 +259,19 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
         await writer.drain()
 
         if cohort == "syc":
-            # The client goes away before the provider could have answered: the abort IS the test.
-            await asyncio.sleep(cfg.sync_abort_ms / 1000.0)
-            writer.close()
-            out.update(status=-1, error="client_abort", cancelled=True,
-                       latency_ms=int((time.time() - started) * 1000))
-            return Outcome(**out), "abort"
-
-        status, headers = await asyncio.wait_for(read_headers(reader), timeout=cfg.timeout)
+            # The client goes away before the provider could have answered: the abort IS the test. But when the
+            # GATEWAY answers inside that window (an intake shed is ~1 ms), that answer is recorded as what it is
+            # rather than overwritten by the abort (batch 53, run b6-ingress: 119 shed requests were logged as
+            # client aborts and could only be reconciled in aggregate against gateway_intake_shed_total).
+            try:
+                status, headers = await asyncio.wait_for(read_headers(reader), timeout=cfg.sync_abort_ms / 1000.0)
+            except asyncio.TimeoutError:
+                writer.close()
+                out.update(status=-1, error="client_abort", cancelled=True,
+                           latency_ms=int((time.time() - started) * 1000))
+                return Outcome(**out), "abort"
+        else:
+            status, headers = await asyncio.wait_for(read_headers(reader), timeout=cfg.timeout)
         out["status"] = status
         out["id_echoed"] = "yes" if headers.get("x-request-id") == cid else "no"
         out["cache"] = headers.get("x-cache", "(absent)")

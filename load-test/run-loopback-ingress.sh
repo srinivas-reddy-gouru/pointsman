@@ -54,7 +54,7 @@ fi
 # journal overlay's POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES=100 (most requests refused 503 accounting_unavailable at 80 in
 # flight) and WireMock's default thread pool (requests queued at the fixture, UNKNOWN dispatches, the breaker open).
 # This overlay restores the shipped default (10000, docker-compose.yml) and sizes the fixture as the shutdown drill does.
-printf 'services:\n  gateway:\n    environment:\n      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "10000"\n  wiremock:\n    command: ["--container-threads", "600", "--async-response-enabled", "true", "--async-response-threads", "400"]\n' > "$EVIDENCE/probe.compose.yml"
+printf 'services:\n  gateway:\n    environment:\n      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "10000"\n      POINTSMAN_BANDIT_ENABLED: "true"\n  wiremock:\n    command: ["--container-threads", "600", "--async-response-enabled", "true", "--async-response-threads", "400"]\n' > "$EVIDENCE/probe.compose.yml"
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
   JOURNAL_WIREMOCK_PORT="$WIREMOCK_PORT" JOURNAL_WIREMOCK_DIR="$HERE/wiremock" DRILL_MANIFEST=true \
