@@ -22,8 +22,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; HERE="$ROOT/load-test"
 PROJECT="${PROBE_PROJECT:-pointsman-loopback-ingress}"
 GATEWAY_PORT="${PROBE_GATEWAY_PORT:-28088}"; POSTGRES_PORT="${PROBE_POSTGRES_PORT:-25441}"
 REDIS_PORT="${PROBE_REDIS_PORT:-26387}"; WIREMOCK_PORT="${PROBE_WIREMOCK_PORT:-28095}"; TLS_PORT="${PROBE_TLS_PORT:-28443}"
-RATE="${PROBE_RATE:-20}"; WARMUP="${PROBE_WARMUP_S:-30}"; MEASURED="${PROBE_MEASURED_S:-120}"; OVERLOAD="${PROBE_OVERLOAD_S:-60}"
-OVERLOAD_MULTIPLE="${PROBE_OVERLOAD_MULTIPLE:-3}"; RECOVERY="${PROBE_RECOVERY_S:-60}"; PROVIDER_MS="${PROBE_PROVIDER_MS:-4000}"
+# rate x latency stays under max-in-flight (256) in the measured step and crosses it in the overload step:
+# 8/s x 5 s = 40 in flight; x7 = 56/s x 5 s = 280. About 2,090 requests in all.
+RATE="${PROBE_RATE:-8}"; WARMUP="${PROBE_WARMUP_S:-20}"; MEASURED="${PROBE_MEASURED_S:-60}"; OVERLOAD="${PROBE_OVERLOAD_S:-20}"
+OVERLOAD_MULTIPLE="${PROBE_OVERLOAD_MULTIPLE:-7}"; RECOVERY="${PROBE_RECOVERY_S:-40}"; PROVIDER_MS="${PROBE_PROVIDER_MS:-5000}"
+# latency bounds RELATIVE TO THE FIXTURE (provider latency + 3 s; the slow reader + 10 s), not a release objective
+P99_MS="${PROBE_P99_MS:-$(( PROVIDER_MS + 3000 ))}"; SLOW_P99_MS="${PROBE_SLOW_P99_MS:-$(( PROVIDER_MS + 10000 ))}"
 IDLE_S="${PROBE_IDLE_S:-90}"
 CALL_COST="0.000035"
 EVIDENCE="${EVIDENCE:?set EVIDENCE to an empty evidence directory}"
@@ -43,13 +47,18 @@ if [ -n "${PROBE_SUBNET:-}" ]; then
   printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$PROBE_SUBNET" > "$EVIDENCE/subnet.compose.yml"
   SUBNET_OVERLAY=(-f "$EVIDENCE/subnet.compose.yml")
 fi
+# Run ingress-1 (9 Oct) inherited two journal-drill fixture settings that are not the v1 profile and distorted it: the
+# journal overlay's POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES=100 (most requests refused 503 accounting_unavailable at 80 in
+# flight) and WireMock's default thread pool (requests queued at the fixture, UNKNOWN dispatches, the breaker open).
+# This overlay restores the shipped default (10000, docker-compose.yml) and sizes the fixture as the shutdown drill does.
+printf 'services:\n  gateway:\n    environment:\n      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "10000"\n  wiremock:\n    command: ["--container-threads", "600", "--async-response-enabled", "true", "--async-response-threads", "400"]\n' > "$EVIDENCE/probe.compose.yml"
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
   JOURNAL_WIREMOCK_PORT="$WIREMOCK_PORT" JOURNAL_WIREMOCK_DIR="$HERE/wiremock" DRILL_MANIFEST=true \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test POSTGRES_PASSWORD=postgres \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" \
-    -f "$ROOT/docker/docker-compose.v1.yml" "${SUBNET_OVERLAY[@]}" "$@"
+    -f "$ROOT/docker/docker-compose.v1.yml" -f "$EVIDENCE/probe.compose.yml" "${SUBNET_OVERLAY[@]}" "$@"
 }
 # shellcheck disable=SC1091
 . "$HERE/journal-records.sh"
@@ -98,6 +107,7 @@ reconcile_stage() {
 # ---------------------------------------------------------------------------------------------------------- setup
 step SETUP
 { echo "started=$(stamp)"; echo "source=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+  echo "latency bounds p99 ${P99_MS}ms slow ${SLOW_P99_MS}ms (fixture-relative); journal max entries 10000 (shipped default)"
   echo "rate $RATE/s; warmup ${WARMUP}s measured ${MEASURED}s overload ${OVERLOAD}s x$OVERLOAD_MULTIPLE recovery ${RECOVERY}s; provider ${PROVIDER_MS}ms; idle ${IDLE_S}s; TLS 127.0.0.1:$TLS_PORT; subnet ${PROBE_SUBNET:-docker-assigned}"
   echo "label: same-host loopback TLS; NOT independent-machine or public-network ingress"; } > "$EVIDENCE/facts.txt"
 compose up --detach --build gateway wiremock > "$EVIDENCE/compose-up.log" 2>&1 || fail "stack did not start"
@@ -155,7 +165,7 @@ step TRAFFIC
 GEN_RC=0
 python3 "$HERE/ingress-generator.py" --evidence "$EVIDENCE/gen" --env-file "$T/ingress.env" --rate "$RATE" \
   --warmup "$WARMUP" --measured "$MEASURED" --overload "$OVERLOAD" --overload-multiple "$OVERLOAD_MULTIPLE" \
-  --recovery "$RECOVERY" > "$EVIDENCE/generator.out" 2>&1 || GEN_RC=$?
+  --recovery "$RECOVERY" --p99-ms "$P99_MS" --slow-p99-ms "$SLOW_P99_MS" > "$EVIDENCE/generator.out" 2>&1 || GEN_RC=$?
 rm -f "$T/ingress.env" "$T/key.pem"
 check traffic.ingress_verdict_exit 0 "$GEN_RC"
 python3 - "$EVIDENCE/gen" > "$EVIDENCE/traffic-facts.txt" <<'PY'
@@ -170,8 +180,8 @@ print("handshakes", s["tls_handshakes"], "requests", len(rows))
 print("status_by_phase", ";".join("%s/%s/%s=%d" % (k + (v,)) for k, v in sorted(by.items())))
 ok = [r for r in out if r["http_status"] == "200"]
 print("id_echoed_on_200", sum(1 for r in ok if r["id_echoed"].lower() in ("1", "true", "yes")), "of", len(ok))
-print("overload_503_overloaded", sum(1 for r in rows if r["phase"] == "overload" and r["http_status"] == "503"))
-rec = [r for r in rows if r["phase"] == "recovery"]
+print("overload_503_overloaded", sum(1 for r in rows if r["phase"] == "overload" and r["http_status"] == "503" and r["error_code"] == "overloaded"))
+rec = [r for r in rows if r["phase"] == "recovery" and r["error_code"] != "client_abort"]   # the syc cohort aborts by design
 print("recovery_non200", sum(1 for r in rec if r["http_status"] != "200"), "of", len(rec))
 PY
 cat "$EVIDENCE/traffic-facts.txt" | tee -a "$EVIDENCE/facts.txt"
