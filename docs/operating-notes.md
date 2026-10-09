@@ -443,6 +443,22 @@ See the [budget recovery design](project/design/budget-recovery.md) and
 [restore evidence](project/record/backup-restore-validation-2026-09-14.md).
 
 
+## Quality evidence storage (retention off by default)
+
+Quality-guarded routing is opt-in and off by default. When it is enabled, its evidence tables (`quality_events`,
+`quality_aux_attempts`, `quality_audit_drops`) **grow without bound**, because their retention job is disabled by
+default (owner decision D3-2: no automatic deletion lifetime is chosen for you). Disabled retention is not a disk cap.
+
+- **Visibility.** `pointsman_quality_retention_rows{table}` reports each table's row count hourly (-1 = unreadable).
+  Size the database volume for your evaluation traffic and alert on growth against your own threshold.
+- **Operator action.** To bound growth, enable `POINTSMAN_QUALITY_RETENTION_ENABLED` with lifetimes you have chosen
+  (`docs/reference/configuration.md`). Retention never deletes the events of a decision an audit job selected, nor an
+  unresolved (RESERVED or UNKNOWN) auxiliary attempt; epochs, policy versions, validators and audit jobs are never
+  touched. Test any lifetime on a restored copy first.
+- **Budget recovery evidence is separate.** The journal's archive of held settlement evidence (`a/`) is kept on the
+  journal volume while any restorable backup predates the attestation that included it (see "Recovering budget trust"
+  above); size the journal volume for it.
+
 ## Local embedding CPU
 
 `pointsman.cache.minilm.allow-spinning` (environment variable

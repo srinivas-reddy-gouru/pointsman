@@ -254,6 +254,7 @@ field. For example, an unsupported control can identify both the field and the
 | 402 | Spending restrictions. Inspect the error and effective limits; retries alone do not create budget. |
 | 404 on model lookup | Unknown or unavailable model. Recheck discovery with the same key. |
 | 429 | Rate/capacity refusal. Honor `Retry-After` when present and reduce concurrency or request rate. |
+| 503 `budget_recovering` | The budget this request is charged to is held until its balance is established: the counter store is starting or activating a new budget generation (transient: retry with backoff, usually clears in seconds), or the operator must attest it after a counter-store loss or a declared database restore (retries will NOT clear it; only the operator's recovery does). The refusal happens before any provider call. Bound your retries; do not retry indefinitely. |
 | 5xx | Inspect the error code, request ID and dependency state. Budget recovery and upstream outages require different responses. |
 | Error after SSE begins | Preserve partial output and error details; initial HTTP 200 is not a successful completion. |
 
