@@ -66,7 +66,7 @@ wait_sink() {   # wait_sink <alertname> <firing|resolved> <after epoch> <timeout
   local i; for i in $(seq 1 "$4"); do
     sink | jq -e -s --arg a "$1" --arg s "$2" --argjson t "$3" 'map(select(.alertname == $a and .status == $s and .received_at >= $t)) | length > 0' >/dev/null 2>&1 && { echo yes; return; }
     sleep 1; done; echo no; }
-gauge() { curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" 2>/dev/null | awk -v m="$1" '$1 == m {print $2; exit}'; }
+gauge() { curl -fsS -o "$EVIDENCE/.scrape" "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" 2>/dev/null || return 0; awk -v m="$1" '$1 == m {print $2; exit}' "$EVIDENCE/.scrape"; }
 chat() {   # chat <id> <content> [extra curl args] -> status
   echo x >> "$SENT"
   curl -sS -o "$EVIDENCE/clients/$1.body" -w '%{http_code}' -m 120 "${@:3}" -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \

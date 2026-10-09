@@ -101,7 +101,10 @@ chat() {   # chat <phase> <n> -> status; one client row per attempt (reconciler 
   echo "$id,syn,WARMUP,A,$s,$(( $(date +%s)000 - s )),$st,$code,yes,,0,no,no,20" >> "$OUT"
   echo "$st/$code"
 }
-usable() { curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" 2>/dev/null | awk '/^gateway_usage_journal_volume_usable_bytes/ {print $2; exit}'; }
+usable() {   # scrape to a file first: an awk that exits early would SIGPIPE curl, and under pipefail that killed run c3 (rc 23)
+  curl -fsS -o "$EVIDENCE/.scrape" "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" 2>/dev/null || { echo ""; return 0; }
+  awk '/^gateway_usage_journal_volume_usable_bytes/ {print $2; exit}' "$EVIDENCE/.scrape"
+}
 sink() { compose exec -T alert-sink cat /records/alerts.jsonl 2>/dev/null || true; }
 wait_sink() {   # wait_sink <alertname> <firing|resolved> <after epoch> <timeout s> -> yes|no
   local i; for i in $(seq 1 "$4"); do
