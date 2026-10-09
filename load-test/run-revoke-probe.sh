@@ -97,8 +97,8 @@ echo "revoke call $rs-$re status $rcode; policy call $ps-$pe status $pcode" | te
 wait
 step JUDGE
 cat "$EVIDENCE"/clients/a-*.csv | sort -n > "$EVIDENCE/a.csv"; cat "$EVIDENCE"/clients/b-*.csv | sort -n > "$EVIDENCE/b.csv"
-check revoke.call_status 2xx "$(case "$rcode" in 2??) echo 2xx;; *) echo "$rcode";; esac)"
-check policy.call_status 2xx "$(case "$pcode" in 2??) echo 2xx;; *) echo "$pcode";; esac)"
+check revoke.call_status 2xx "$(case "$rcode" in (2??) echo 2xx;; (*) echo "$rcode";; esac)"
+check policy.call_status 2xx "$(case "$pcode" in (2??) echo 2xx;; (*) echo "$pcode";; esac)"
 check revoke.key_a_served_before 1 "$(awk -F, -v t="$rs" '$2 < t && $3 == 200 {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/a.csv")"
 check revoke.key_a_requests_after_revoke_seen 1 "$(awk -F, -v t="$re" '$1 > t {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/a.csv")"
 check revoke.no_200_started_after_revoke_returned 0 "$(awk -F, -v t="$re" '$1 > t && $3 == 200' "$EVIDENCE/a.csv" | wc -l | tr -d ' ')"
