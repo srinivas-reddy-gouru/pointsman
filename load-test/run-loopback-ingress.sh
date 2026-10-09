@@ -22,11 +22,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; HERE="$ROOT/load-test"
 PROJECT="${PROBE_PROJECT:-pointsman-loopback-ingress}"
 GATEWAY_PORT="${PROBE_GATEWAY_PORT:-28088}"; POSTGRES_PORT="${PROBE_POSTGRES_PORT:-25441}"
 REDIS_PORT="${PROBE_REDIS_PORT:-26387}"; WIREMOCK_PORT="${PROBE_WIREMOCK_PORT:-28095}"; TLS_PORT="${PROBE_TLS_PORT:-28443}"
-# rate x latency x the share that really holds a provider call (about 0.8: 15 % cache hits answer at once, 5 % abort at
-# 100 ms) stays under max-in-flight (256) in the measured step and crosses it in the overload step: 8/s x 5 s x 0.8 = 32;
-# x9 = 72/s x 5 s x 0.8 = 288. Run ingress-2 used x7 and peaked near 226, so nothing was shed. About 2,400 requests.
-RATE="${PROBE_RATE:-8}"; WARMUP="${PROBE_WARMUP_S:-20}"; MEASURED="${PROBE_MEASURED_S:-60}"; OVERLOAD="${PROBE_OVERLOAD_S:-20}"
-OVERLOAD_MULTIPLE="${PROBE_OVERLOAD_MULTIPLE:-9}"; RECOVERY="${PROBE_RECOVERY_S:-40}"; PROVIDER_MS="${PROBE_PROVIDER_MS:-5000}"
+# Planning only (the verdict MEASURES occupancy from gateway_intake_in_flight and shedding from gateway_intake_shed_total,
+# batch 53): rate x latency x the share holding a provider call (~0.8) is 8/s x 5 s x 0.8 = 32 in flight when measured and
+# 96/s x 5 s x 0.8 = 384 in the overload step, well above max-in-flight 256 (ingress-2 planned 288 and peaked near 226).
+# Offered: 8 x (30 + 120 + 90) + 96 x 60 = 7,680 client attempts; upstream dispatches at most that plus 300 fixture-control.
+RATE="${PROBE_RATE:-8}"; WARMUP="${PROBE_WARMUP_S:-30}"; MEASURED="${PROBE_MEASURED_S:-120}"; OVERLOAD="${PROBE_OVERLOAD_S:-60}"
+OVERLOAD_MULTIPLE="${PROBE_OVERLOAD_MULTIPLE:-12}"; RECOVERY="${PROBE_RECOVERY_S:-90}"; PROVIDER_MS="${PROBE_PROVIDER_MS:-5000}"
+MAX_IN_FLIGHT="${PROBE_EXPECTED_MAX_IN_FLIGHT:-256}"   # the shipped pointsman.intake.max-in-flight; verified below, not assumed
 # latency bounds RELATIVE TO THE FIXTURE (provider latency + 3 s; the slow reader + 10 s), not a release objective
 P99_MS="${PROBE_P99_MS:-$(( PROVIDER_MS + 3000 ))}"; SLOW_P99_MS="${PROBE_SLOW_P99_MS:-$(( PROVIDER_MS + 10000 ))}"
 IDLE_S="${PROBE_IDLE_S:-90}"
@@ -128,6 +130,42 @@ for m in chat-completions chat-completions-stream; do
   curl -fsS -H 'Content-Type: application/json' --data "@$EVIDENCE/stub-$m.json" "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" > /dev/null
 done
 
+step EFFECTIVE_CONFIG
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$GATEWAY_ID" | grep -E '^(POINTSMAN_|REDIS_COUNTER_HOST)' \
+  | grep -vE 'PEPPER|PASSWORD|SECRET|KEY=' | sort > "$EVIDENCE/gateway-env-effective.txt"
+envv() { awk -F= -v k="$1" '$1 == k {print substr($0, length(k) + 2)}' "$EVIDENCE/gateway-env-effective.txt"; }
+check config.journal_max_entries 10000 "$(envv POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES)"
+check config.learner_enabled true "$(envv POINTSMAN_BANDIT_ENABLED)"
+check config.tokenizer_mode tokenizer "$(envv POINTSMAN_TOKENS_MODE)"
+check config.io_admission_waiting 32 "$(envv POINTSMAN_USAGE_JOURNAL_IO_ADMISSION_WAITING)"
+# no override in the profile -> the shipped default in application.yml at this commit is the ceiling under test
+check config.max_in_flight_not_overridden "" "$(envv POINTSMAN_INTAKE_MAX_IN_FLIGHT)"
+check config.max_in_flight_shipped_default "$MAX_IN_FLIGHT" "$(awk '/^  intake:/{i=1;next} i && /max-in-flight:/{print $2; exit}' "$ROOT/gateway/src/main/resources/application.yml")"
+# the fake provider must hold 300 concurrent calls for PROVIDER_MS without queueing (ingress-1 queued at the fixture)
+step FIXTURE_CONTROL
+python3 - "$WIREMOCK_PORT" "$PROVIDER_MS" > "$EVIDENCE/fixture-control.json" <<'PYF' || true
+import concurrent.futures, json, sys, time, urllib.request
+port, delay = int(sys.argv[1]), int(sys.argv[2])
+body = json.dumps({"model": "gpt-load", "messages": [{"role": "user", "content": "fixture capacity control"}]}).encode()
+def one(i):
+    t = time.time()
+    try:
+        r = urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, data=body,
+                                   headers={"Content-Type": "application/json"}), timeout=60); r.read(); st = r.status
+    except Exception as e:
+        st = str(type(e).__name__)
+    return st, int((time.time() - t) * 1000)
+t0 = time.time()
+with concurrent.futures.ThreadPoolExecutor(300) as ex:
+    res = list(ex.map(one, range(300)))
+print(json.dumps({"sent": 300, "ok": sum(1 for s, _ in res if s == 200), "max_ms": max(m for _, m in res),
+                  "elapsed_ms": int((time.time() - t0) * 1000), "delay_ms": delay}))
+PYF
+echo 300 > "$EVIDENCE/fixture-control-dispatches"
+check fixture.capacity_all_served 300 "$(jq -r .ok "$EVIDENCE/fixture-control.json" 2>/dev/null || echo none)"
+check fixture.capacity_no_queueing yes "$(jq -r 'if .elapsed_ms < (.delay_ms * 2) then "yes" else "no" end' "$EVIDENCE/fixture-control.json" 2>/dev/null || echo none)"
+curl -fsS -X DELETE "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests" > /dev/null   # later provider counts start at zero
+
 step TLS
 T="$EVIDENCE/tls"; mkdir -p "$T"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$T/key.pem" -out "$T/cert.pem" -subj "/CN=127.0.0.1" \
@@ -163,10 +201,18 @@ chmod 600 "$T/ingress.env"
 
 # ---------------------------------------------------------------------------------------------------------- traffic
 step TRAFFIC
+# intake occupancy and shedding, sampled from the gateway itself every 0.5 s (bounded: stops with the generator)
+( while [ ! -e "$EVIDENCE/sampler.stop" ]; do
+    m="$(curl -fsS -m 2 "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" 2>/dev/null \
+         | awk '/^gateway_intake_in_flight /{f=$2} /^gateway_intake_shed_total /{s=$2} /^jvm_threads_live_threads /{t=$2} END {print f+0, s+0, t+0}')"
+    echo "$(date +%s%3N) ${m:-NA NA NA}" >> "$EVIDENCE/intake-samples.txt"; sleep 0.5
+  done ) &
+SAMPLER=$!
 GEN_RC=0
 python3 "$HERE/ingress-generator.py" --evidence "$EVIDENCE/gen" --env-file "$T/ingress.env" --rate "$RATE" \
   --warmup "$WARMUP" --measured "$MEASURED" --overload "$OVERLOAD" --overload-multiple "$OVERLOAD_MULTIPLE" \
   --recovery "$RECOVERY" --p99-ms "$P99_MS" --slow-p99-ms "$SLOW_P99_MS" > "$EVIDENCE/generator.out" 2>&1 || GEN_RC=$?
+touch "$EVIDENCE/sampler.stop"; wait "$SAMPLER" 2>/dev/null || true
 rm -f "$T/ingress.env" "$T/key.pem"
 check traffic.ingress_verdict_exit 0 "$GEN_RC"
 python3 - "$EVIDENCE/gen" > "$EVIDENCE/traffic-facts.txt" <<'PY'
@@ -191,6 +237,31 @@ check q08_01.connections_reused_handshakes_below_requests yes "$([ "${hs:-0}" -g
 read -r _ echoed _ served < <(grep '^id_echoed_on_200' "$EVIDENCE/traffic-facts.txt")
 check q08_01.request_id_echoed_on_every_200 "$served" "$echoed"
 observed q08_02.status_by_phase "$(grep '^status_by_phase' "$EVIDENCE/traffic-facts.txt" | cut -d' ' -f2-)"
+python3 - "$EVIDENCE" "$MAX_IN_FLIGHT" > "$EVIDENCE/occupancy.json" <<'PYO' || true
+import csv, json, os, sys
+e, cap = sys.argv[1], int(sys.argv[2])
+ph = list(csv.DictReader(open(os.path.join(e, "gen", "ingress-phases.csv"))))
+win = {}
+for r in ph:
+    t = int(r["started_at_ms"]); a, b = win.get(r["phase"], (t, t)); win[r["phase"]] = (min(a, t), max(b, t))
+samples = []
+for line in open(os.path.join(e, "intake-samples.txt")):
+    p = line.split()
+    if len(p) == 4 and p[1] != "NA": samples.append((int(p[0]), float(p[1]), float(p[2]), float(p[3])))
+def in_(ph):
+    a, b = win.get(ph, (0, -1)); return [s for s in samples if a <= s[0] <= b + 1000]
+res = {"samples": len(samples), "cap": cap}
+for name in ("measured", "overload", "recovery"):
+    w = in_(name)
+    res[name] = {"n": len(w), "max_in_flight": max((s[1] for s in w), default=None),
+                 "shed_delta": (w[-1][2] - w[0][2]) if len(w) > 1 else None, "max_threads": max((s[3] for s in w), default=None)}
+print(json.dumps(res))
+PYO
+check q08_02.occupancy_sampled_in_every_phase yes "$(jq -r 'if (.measured.n > 10 and .overload.n > 10 and .recovery.n > 10) then "yes" else "no" end' "$EVIDENCE/occupancy.json" 2>/dev/null || echo none)"
+check q08_02.measured_below_ceiling_and_not_shed yes "$(jq -r 'if (.measured.max_in_flight < .cap and .measured.shed_delta == 0) then "yes" else "no" end' "$EVIDENCE/occupancy.json" 2>/dev/null || echo none)"
+check q08_02.overload_reached_the_ceiling yes "$(jq -r 'if (.overload.max_in_flight >= .cap) then "yes" else "no" end' "$EVIDENCE/occupancy.json" 2>/dev/null || echo none)"
+check q08_02.gateway_shed_counter_rose_in_overload yes "$(jq -r 'if (.overload.shed_delta > 0) then "yes" else "no" end' "$EVIDENCE/occupancy.json" 2>/dev/null || echo none)"
+observed q08_02.occupancy "$(cat "$EVIDENCE/occupancy.json" 2>/dev/null)"
 check q08_02.overload_step_shed_some_load yes "$(awk '/^overload_503_overloaded/ {print ($2 > 0) ? "yes" : "no"}' "$EVIDENCE/traffic-facts.txt")"
 check q08_02.recovery_all_served 0 "$(awk '/^recovery_non200/ {print $2}' "$EVIDENCE/traffic-facts.txt")"
 
@@ -235,7 +306,7 @@ def send(conn, n):
     return st
 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 c = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=60)
-body = json.dumps({"model": "gpt-load", "max_tokens": 16, "messages": [{"role": "user", "content": "idle probe"}]})
+body = json.dumps({"model": "gpt-load", "max_tokens": 16, "messages": [{"role": "user", "content": "idle probe %s" % pid}]})
 h = {"Authorization": "Bearer " + key, "Content-Type": "application/json", "X-Cache-Control": "no-cache"}
 print("first", send(c, 1))
 time.sleep(idle)
@@ -254,15 +325,19 @@ step ACCOUNTING
 sleep 10
 compose stop -t 60 gateway > "$EVIDENCE/gateway-stop.log" 2>&1 || fail "gateway stop failed"
 S="$EVIDENCE/accounting"; mkdir -p "$S"
-# probe requests that never reached admission have, correctly, no ledger row: the 413 body refusal and a transport
-# failure (status 0). They are judged here, not handed to the reconciler as requests it must settle (run ingress-2)
-awk -F, '$7 != 413 && $7 != 0' "$PROBE_OUT" > "$EVIDENCE/probe-outcomes.admitted.csv"
-cat "$EVIDENCE/gen/client-outcomes.csv" "$EVIDENCE/probe-outcomes.admitted.csv" > "$S/client-outcomes.csv"
+# THE FULL POPULATION (review 52, P1): every generator row and every probe row; nothing is filtered by status. A request
+# without a ledger row is classified afterwards by ingress-adjudicate.py from request-specific evidence.
+cat "$EVIDENCE/gen/client-outcomes.csv" "$PROBE_OUT" > "$S/client-outcomes.csv"
 PROBE_REQUESTS=$(wc -l < "$PROBE_OUT" | tr -d ' ')
 capture_problem=""
 drill_capture_quiescent "$S" "gateway stopped after traffic; postgres running with no client" || fail "capture incomplete"
 reconcile_stage "$S"
-check accounting.reconcile_rc 0 "$RECON_RC"
+observed accounting.reconcile_rc_original "$RECON_RC"
+check accounting.reconciler_violations_zero 0 "$(awk '/^VIOLATIONS/{v=1;next} /^[A-Z]/{v=0} v && $2 ~ /^[0-9]+$/ {s+=$2} END {print s+0}' "$S/reconciliation.txt")"
+docker logs "$NGINX_NAME" > "$EVIDENCE/nginx-access-at-adjudication.log" 2>&1 || true
+ADJ_RC=0; python3 "$HERE/ingress-adjudicate.py" "$S" "$EVIDENCE/nginx-access-at-adjudication.log" > "$EVIDENCE/adjudication.out" 2>&1 || ADJ_RC=$?
+check accounting.every_request_settled_or_typed_no_dispatch 0 "$ADJ_RC"
+observed accounting.adjudication "$(cat "$EVIDENCE/adjudication.out" | head -c 600)"
 observed accounting.verdict "$(grep -m1 '^VERDICT' "$S/reconciliation.txt" 2>/dev/null || echo none)"
 check accounting.journal_drained 0 "$(journal_scan "$JOURNAL" count --selector pending 2>/dev/null || echo unknown)"
 compose start gateway > /dev/null 2>&1; wait_ready || fail "gateway did not restart for the counter read"
