@@ -204,7 +204,11 @@ replica cannot dilute another replica's total failure and one replica's decision
 hide missing telemetry elsewhere. `JevAdmissionRefusing` divides refusals by the invocations
 that reached admission (every outcome but `skipped`), so an image-heavy workload cannot hide an
 exhausted lifetime cap; `JevTargetDown` speaks only for instances that had Jev enabled within
-the last hour - a gateway that never enabled Jev has its own target alerting to answer for. The four rules keep four situations apart: `JevDependencyFailing`
+the last hour - every gateway target, Jev or not, is covered by `GatewayTargetDown` and
+`GatewayTargetAbsent` in the `gateway-availability` group, so on a Jev instance both
+`GatewayTargetDown` (critical) and `JevTargetDown` (warning) fire; see
+[Gateway target alerts](../operating-notes.md#gateway-target-alerts) for the relationship and an
+Alertmanager inhibit rule. The four rules keep four situations apart: `JevDependencyFailing`
 (this instance's admitted attempts mostly failing), `JevAdmissionRefusing` (this instance's own
 bounds refusing most of what asked), `JevTargetDown` (the gateway target is not being scraped, so
 every series from it is unobservable - not quiet), and `JevInstrumentationInconsistent` (decisions

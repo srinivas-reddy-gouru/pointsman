@@ -156,6 +156,73 @@ as its entry count. Its whole-response objects and the in-memory vector index co
 heap outside L1's weight budget. The Redis L2 backend moves those shared stores off the JVM.
 TTL bounds age; it does not replace capacity planning for either tier or the process as a whole.
 
+## Gateway target alerts
+
+The `gateway-availability` group in `docker/grafana/alert-rules.yml` says whether Prometheus can
+see the gateway at all. It does not depend on Jev or any other optional feature: before it
+existed, the only target-down rule was `JevTargetDown`, which by design speaks only for instances
+that had Jev enabled, and a live probe on 9 October 2026 stopped a Jev-off gateway (the v1
+default) and nothing fired.
+
+| Alert | Expression | Severity | Means |
+|---|---|---|---|
+| `GatewayTargetDown` | `up{job="gateway"} == 0` | critical | An expected gateway target is known to Prometheus and its scrape has failed, per instance. |
+| `GatewayTargetAbsent` | `absent(up{job="gateway"})` | critical | The `gateway` job has no target at all: every expected target was removed from service discovery or the scrape configuration, or Prometheus lost them. |
+
+Both wait `GATEWAY_TARGET_DOWN_FOR` before firing; the shipped default is **5 minutes**, so a
+restart or a short network blip does not page. Both are critical because every other gateway
+alert (journal, budget, invariant, Jev) reads series from this scrape: while either holds, those
+alerts are blind, not quiet.
+
+**Changing the duration.** Prometheus rules cannot read configuration, so the value is rendered
+into the rule file at deployment time, the same way the Jev values are. Edit
+`GATEWAY_TARGET_DOWN_FOR` in `docker/grafana/alert-policy.env` (a Prometheus duration such as
+`2m` or `10m`), run `scripts/render-alert-rules.sh` (it rewrites only the block between the
+`gateway-availability-rules` markers), optionally `scripts/alert-rules-test.sh` (promtool checks
+and unit tests; those tests assume the shipped 5m), then make Prometheus reload its rules: in the
+shipped compose stack, `docker compose -f docker/docker-compose.yml restart prometheus` (or send it
+`SIGHUP`). `JevAlertRulesRenderedTest` refuses a commit whose rendered block disagrees with the
+policy file, and `scripts/render-alert-rules.sh --check` exits 1 in the same case.
+
+**What is and is not paged.** Three situations are kept apart:
+
+- *A failed expected target* (`up == 0`): `GatewayTargetDown`, one alert per instance.
+- *A disappearing expected target*: when a target leaves discovery or Prometheus loses it, its
+  `up` series goes stale rather than reading 0, so `up == 0` can never say so. `GatewayTargetAbsent`
+  covers it, for the **whole job**: it fires when no gateway target is left. With several gateway
+  targets, one of them vanishing is indistinguishable from an intentional scale-down or a replaced
+  pod, so it is not paged; a deployment with a fixed fleet size should add its own rule on
+  `count(up{job="gateway"})`.
+- *Optional components that are not deployed*: the group reads `job="gateway"` and nothing else.
+  The learner (`policy-service`), tracing (the OTel collector and Tempo) and Jev never raise an
+  alert from this group, whether they are down, absent or never configured.
+
+**Deployment assumption.** This rule file is for a Prometheus whose `gateway` job is expected,
+as in `docker/grafana/prometheus.yml`. On a Prometheus that is not configured to scrape a gateway,
+or that names the job differently, `GatewayTargetAbsent` fires permanently and `GatewayTargetDown`
+can never fire; rename the job in the rules (the templates under `docker/grafana/`) or do not load
+this file there.
+
+**Beside `JevTargetDown`.** On an instance that had Jev enabled in the last hour, a scrape failure
+fires both `GatewayTargetDown` (critical, the page: the gateway is unreachable) and `JevTargetDown`
+(warning, the context: the Jev panels for that instance are unobservable). This is deliberate - the
+Jev rules are kept byte-identical and the availability rule must not depend on a feature flag. If
+your Alertmanager should send only one notification, inhibit the warning by the critical one:
+
+```yaml
+inhibit_rules:
+  - source_matchers: [alertname="GatewayTargetDown"]
+    target_matchers: [alertname="JevTargetDown"]
+    equal: [instance, job]
+```
+
+**What these alerts cannot see.** Rules evaluated by a Prometheus cannot report the loss of that
+Prometheus, of its host, or of the path from it to whoever receives the notification: if the
+monitoring host goes down, nothing in this file fires. Detecting that needs something outside it,
+such as an always-firing watchdog alert routed to an external dead-man's-switch service, or a
+second Prometheus that scrapes the first. The shipped compose stack also has no Alertmanager:
+alerts are visible on Prometheus's own alerts page until a deployment routes them somewhere.
+
 ## What to alert on when the counter store fails open
 
 Rate limits may fail open when Redis is unreachable. With the default
