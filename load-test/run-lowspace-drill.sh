@@ -233,7 +233,7 @@ for line in sec.splitlines():
         if not c or (c["http_status"], c["error_code"]) != ("503", "accounting_unavailable"): bad.append("unproven " + k)
 print("UNPROVEN %d %s" % (len(bad), "; ".join(bad[:20])))
 PYU
-check accounting.every_unexplained_key_is_a_proven_typed_refusal "UNPROVEN 0" "$(head -c 11 "$EVIDENCE/unexplained-proof.txt")"
+check accounting.every_unexplained_key_is_a_proven_typed_refusal "UNPROVEN 0" "$(awk 'NR == 1 {print $1, $2}' "$EVIDENCE/unexplained-proof.txt")"
 compose start gateway > /dev/null 2>&1; wait_ready || true
 ledger="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where api_key_id = '$KEY_ID'")"
 rule="$(psql_db -c "select id from limit_rules where amount = 'COST' and action = 'BLOCK' and applies_when::jsonb ->> 'credential' = '$KEY_ID' and count_by::jsonb = '[\"credential\"]'::jsonb and window_kind = 'CALENDAR' and window_unit = 'MONTH'" | head -1)"
