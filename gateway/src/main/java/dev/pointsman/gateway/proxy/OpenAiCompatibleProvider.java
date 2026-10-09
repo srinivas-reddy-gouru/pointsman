@@ -127,10 +127,13 @@ public class OpenAiCompatibleProvider implements LlmProvider {
     private DynamicChatModelCache.Entry resolveEntry() {
         RegistrySnapshot snap = registry.snapshot();
         RegistrySnapshot.ProviderEntry entry = snap == null ? null : snap.providers().get(providerName);
+        // Every refusal below happens BEFORE a client exists, so nothing can have left the gateway: each carries a
+        // NotDispatchedException, which records the attempt's dispatch NOT_SENT rather than an answered send.
         if (entry == null || !entry.enabled()) {
             throw new ProviderUnavailableException(providerName, null,
-                    new IllegalStateException("provider row " + (entry == null ? "missing" : "disabled")
-                            + " in the registry snapshot"));
+                    new dev.pointsman.gateway.routing.SingleAttemptDispatch.NotDispatchedException("adapter_unbuildable",
+                            new IllegalStateException("provider row " + (entry == null ? "missing" : "disabled")
+                                    + " in the registry snapshot")));
         }
         try {
             // Arc G: the outbound key the router selected for THIS attempt, riding MDC because the
@@ -156,7 +159,9 @@ public class OpenAiCompatibleProvider implements LlmProvider {
         } catch (IllegalStateException buildFailure) {
             // Unresolvable credential / unknown quirk / cache bound — provider-unhealthy,
             // feeds the commit-4 probe.
-            throw new ProviderUnavailableException(providerName, null, buildFailure);
+            throw new ProviderUnavailableException(providerName, null,
+                    new dev.pointsman.gateway.routing.SingleAttemptDispatch.NotDispatchedException(
+                            "adapter_unbuildable", buildFailure));
         }
     }
 

@@ -134,7 +134,10 @@ public class ModelRouter {
         return connectOnlyRetries.computeIfAbsent(providerName, name -> Retry.of(name,
                 io.github.resilience4j.retry.RetryConfig.from(retryRegistry.retry(name).getRetryConfig())
                         .retryExceptions()
-                        .retryOnException(dev.pointsman.gateway.exception.ConnectionFailure::nothingWasSent)
+                        // A gateway-side refusal (NotDispatchedException: no live key, an adapter that cannot be
+                        // built) is also unsent, but it is decided here and would refuse identically on a repeat.
+                        .retryOnException(t -> dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(t)
+                                && !SingleAttemptDispatch.refusedBeforeSending(t))
                         .build()));
     }
 
@@ -1350,6 +1353,14 @@ public class ModelRouter {
      */
     private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group,
                                    List<RouteCandidate> candidates, RoutingOutcome.Capture outcome) {
+        if (candidates.isEmpty()) {
+            // THE one entry to strategy selection. Every strategy reads candidates.get(0) or sizes a random draw
+            // by the list, so an empty set reaching one was an index error mapped to a 502. Filters refuse an
+            // emptied set themselves; this keeps any set that still arrives empty (a group with no candidates) a
+            // typed refusal, which a tier may escalate past like any other capability gap.
+            throw new dev.pointsman.gateway.exception.ModelCapabilityException("eligibility for this request",
+                    group.name());
+        }
         // Looked up early only when it resolves WITHOUT side effects (a registered name, or the default): a
         // flag-gated name whose bean is absent keeps its WARN on the strategy path below, exactly as before.
         String configuredName = group.strategyName();

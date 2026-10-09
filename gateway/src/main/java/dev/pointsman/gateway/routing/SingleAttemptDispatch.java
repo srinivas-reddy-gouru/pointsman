@@ -41,6 +41,14 @@ public class SingleAttemptDispatch {
             this.reason = reason;
         }
 
+        /** An adapter that could not be built for this attempt (an unresolvable credential, a missing row): the
+         *  operator-facing detail stays on the cause, and the type says nothing left the gateway. */
+        public NotDispatchedException(String reason, Throwable cause) {
+            super("not dispatched (" + reason + ")" + (cause != null && cause.getMessage() != null
+                    ? ": " + cause.getMessage() : ""), cause);
+            this.reason = reason;
+        }
+
         public String reason() {
             return reason;
         }
