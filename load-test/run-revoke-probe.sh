@@ -79,19 +79,37 @@ wait_ready || { echo "gateway never ready" >&2; exit 3; }
 docker inspect -f '{{.Name}} {{.Image}} {{.Config.Image}}' $(compose ps -q) > "$EVIDENCE/container-images.txt"
 admin POST /admin/organizations "$EVIDENCE/org.json" '{"name":"revoke-probe","max_budget":10000}' > /dev/null
 org="$(jq -er .id "$EVIDENCE/org.json")"
-admin POST "/admin/organizations/$org/keys" "$EVIDENCE/key-a.json" '{"label":"revoke-a","kind":"service","budget_usd":5000}' > /dev/null
-admin POST "/admin/organizations/$org/keys" "$EVIDENCE/key-b.json" '{"label":"policy-b","kind":"service","budget_usd":5000}' > /dev/null
+for k in a:revoke-a b:policy-b c:control-c; do
+  admin POST "/admin/organizations/$org/keys" "$EVIDENCE/key-${k%%:*}.json" "{\"label\":\"${k#*:}\",\"kind\":\"service\",\"budget_usd\":5000}" > /dev/null
+done
 KA="$(jq -er .key "$EVIDENCE/key-a.json")"; KA_ID="$(jq -er .id "$EVIDENCE/key-a.json")"
 KB="$(jq -er .key "$EVIDENCE/key-b.json")"; KB_ID="$(jq -er .id "$EVIDENCE/key-b.json")"
-jq 'del(.key)' "$EVIDENCE/key-a.json" > "$EVIDENCE/key-a.redacted.json"; jq 'del(.key)' "$EVIDENCE/key-b.json" > "$EVIDENCE/key-b.redacted.json"
-rm -f "$EVIDENCE/key-a.json" "$EVIDENCE/key-b.json"
+KC="$(jq -er .key "$EVIDENCE/key-c.json")"; KC_ID="$(jq -er .id "$EVIDENCE/key-c.json")"
+for k in a b c; do jq 'del(.key)' "$EVIDENCE/key-$k.json" > "$EVIDENCE/key-$k.redacted.json"; rm -f "$EVIDENCE/key-$k.json"; done
 admin POST /admin/registry/models "$EVIDENCE/model.json" '{"provider_name":"openai","model_id":"gpt-load","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{"token_encoding":"cl100k_base"},"enabled":true}' > /dev/null
-curl -fsS -X DELETE "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests" > /dev/null   # WireMock 3: DELETE resets the request journal
-{ echo "key A $KA_ID"; echo "key B $KB_ID"; } >> "$EVIDENCE/facts.txt"
+{ echo "key A $KA_ID (revoked)"; echo "key B $KB_ID (limits tightened)"; echo "key C $KC_ID (control, untouched)"; } >> "$EVIDENCE/facts.txt"
+
+# STARTUP (review 52, P2): the ONLY phase in which the documented transient 503 budget_recovering of a new budget tag is
+# tolerated. Each key must be served once (bounded, 30 tries) before any measurement; every startup response is kept.
+step STARTUP
+for k in a b c; do
+  case $k in a) key=$KA;; b) key=$KB;; c) key=$KC;; esac; ok=no
+  for i in $(seq 1 30); do
+    st="$(curl -sS -o "$EVIDENCE/clients/startup-$k.body" -w '%{http_code}' -m 20 -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+      -H 'X-Cache-Control: no-cache' -H "X-Request-Id: rv-startup-$k-$i" \
+      --data "$(jq -nc --arg c "revoke probe startup $k $i" '{model:"gpt-load",messages:[{role:"user",content:$c}],max_tokens:16}')" \
+      "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" 2>/dev/null || echo 000)"
+    echo "$(now_ms),$(now_ms),$st,rv-startup-$k-$i,$(jq -r '.error.code // "none"' "$EVIDENCE/clients/startup-$k.body" 2>/dev/null || echo none)" >> "$EVIDENCE/clients/startup.csv"
+    [ "$st" = 200 ] && { ok=yes; break; }; sleep 1
+  done
+  check "startup.key_${k}_served" yes "$ok"
+done
+cp "$EVIDENCE/clients/startup.csv" "$EVIDENCE/startup.csv"
+curl -fsS -X DELETE "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests" > /dev/null   # provider counts below cover steady state only
 
 step TRAFFIC
 t0=$(date +%s)
-worker a "$KA" 1 & worker a "$KA" 2 & worker b "$KB" 1 & worker b "$KB" 2 &
+worker a "$KA" 1 & worker a "$KA" 2 & worker b "$KB" 1 & worker b "$KB" 2 & worker c "$KC" 1 &
 sleep "$CHANGE_AT_S"
 step CHANGE
 rs=$(now_ms); rcode="$(admin DELETE "/admin/keys/$KA_ID" "$EVIDENCE/revoke.json")"; re=$(now_ms)
@@ -101,51 +119,43 @@ pcode="$(admin PUT "/admin/keys/$KB_ID/limits" "$EVIDENCE/policy.json" '{"rpm_li
 echo "revoke call $rs-$re status $rcode; policy call $ps-$pe status $pcode" | tee -a "$EVIDENCE/facts.txt"
 wait
 step JUDGE
-cat "$EVIDENCE"/clients/a-*.csv | sort -n > "$EVIDENCE/a.csv"; cat "$EVIDENCE"/clients/b-*.csv | sort -n > "$EVIDENCE/b.csv"
+for k in a b c; do cat "$EVIDENCE"/clients/$k-*.csv | sort -n > "$EVIDENCE/$k.csv"; done
 check revoke.call_status 2xx "$(case "$rcode" in (2??) echo 2xx;; (*) echo "$rcode";; esac)"
 check policy.call_status 2xx "$(case "$pcode" in (2??) echo 2xx;; (*) echo "$pcode";; esac)"
+# steady state: NO 5xx and no transport failure on any key - budget_recovering included (a startup-only allowance)
+check steady.no_5xx_or_transport_failure 0 "$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" "$EVIDENCE/c.csv" | awk -F, '$3 >= 500 || $3 == "000"' | wc -l | tr -d ' ')"
+# revocation, strict
 check revoke.key_a_served_before 1 "$(awk -F, -v t="$rs" '$2 < t && $3 == 200 {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/a.csv")"
 check revoke.key_a_requests_after_revoke_seen 1 "$(awk -F, -v t="$re" '$1 > t {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/a.csv")"
-check revoke.no_200_started_after_revoke_returned 0 "$(awk -F, -v t="$re" '$1 > t && $3 == 200' "$EVIDENCE/a.csv" | wc -l | tr -d ' ')"
 check revoke.every_request_after_revoke_is_401 0 "$(awk -F, -v t="$re" '$1 > t && $3 != 401' "$EVIDENCE/a.csv" | wc -l | tr -d ' ')"
 observed revoke.statuses_overlapping_the_call "$(awk -F, -v s="$rs" -v e="$re" '$2 >= s && $1 <= e {print $3}' "$EVIDENCE/a.csv" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+# limits change: real rate-limit refusals, not merely "no 200"
 check policy.key_b_served_before 1 "$(awk -F, -v t="$ps" '$2 < t && $3 == 200 {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/b.csv")"
+check policy.key_b_429_rate_limit_exceeded_after_change yes "$(awk -F, -v t="$pe" '$1 > t && $3 == 429 && $5 == "rate_limit_exceeded" {n++} END {print (n >= 20) ? "yes" : "no:" n+0}' "$EVIDENCE/b.csv")"
+check policy.key_b_after_change_only_200_or_429_rate_limit 0 "$(awk -F, -v t="$pe" '$1 > t && !($3 == 200 || ($3 == 429 && $5 == "rate_limit_exceeded"))' "$EVIDENCE/b.csv" | wc -l | tr -d ' ')"
+# rpm_limit 1: at most one admission per minute window touched after the change, +1 for a request in flight at the change
+check policy.key_b_admissions_within_rpm yes "$(awk -F, -v t="$pe" '$1 > t && $3 == 200 {n++} $1 > t {m[int($1/60000)]=1} END {w=0; for (x in m) w++; print (n <= w + 1) ? "yes" : "no:" n "/" w}' "$EVIDENCE/b.csv")"
 first_refusal="$(awk -F, -v t="$pe" '$1 > t && $3 == 429 {print $1; exit}' "$EVIDENCE/b.csv")"
 observed policy.ms_from_change_returned_to_first_429_start "$([ -n "$first_refusal" ] && echo $(( first_refusal - pe )) || echo none)"
-observed policy.key_b_statuses_after_change "$(awk -F, -v t="$pe" '$1 > t {print $3}' "$EVIDENCE/b.csv" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
-conv=$(( (t0 + TRAFFIC_S - CONVERGE_S) * 1000 ))
-check policy.key_b_requests_in_converge_window_seen 1 "$(awk -F, -v t="$conv" '$1 > t {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/b.csv")"
-check policy.no_200_in_converge_window 0 "$(awk -F, -v t="$conv" '$1 > t && $3 == 200' "$EVIDENCE/b.csv" | wc -l | tr -d ' ')"
-# the first request on a new budget tag may get the documented transient 503 budget_recovering (decision D3-4)
-observed traffic.first_use_budget_recovering "$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" | awk -F, '$3 == 503 && $5 == "budget_recovering"' | wc -l | tr -d ' ')"
-check traffic.no_other_5xx_or_transport_failure 0 "$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" | awk -F, '($3 >= 500 && $5 != "budget_recovering") || $3 == "000"' | wc -l | tr -d ' ')"
+observed policy.key_b_statuses_after_change "$(awk -F, -v t="$pe" '$1 > t {print $3 "/" $5}' "$EVIDENCE/b.csv" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+# the unaffected control key is served throughout
+check control.key_c_all_served 0 "$(awk -F, '$3 != 200' "$EVIDENCE/c.csv" | wc -l | tr -d ' ')"
+check control.key_c_served_after_change yes "$(awk -F, -v t="$pe" '$1 > t && $3 == 200 {n++} END {print (n >= 10) ? "yes" : "no:" n+0}' "$EVIDENCE/c.csv")"
 
 step ACCOUNTING
 sleep 5
-served="$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" | awk -F, '$3 == 200' | wc -l | tr -d ' ')"
-provider="$(curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er .count)"
-check accounting.provider_requests_equal_200s "$served" "$provider"
-psql_db -c "\copy (select client_request_id, api_key_id, status, origin, cost_usd from usage_events where api_key_id in ('$KA_ID','$KB_ID')) to stdout with csv header" > "$EVIDENCE/usage-events.csv"
-python3 - "$EVIDENCE" <<'PY' > "$EVIDENCE/rows.txt"
-import csv, os, sys
-e = sys.argv[1]
-rows = list(csv.DictReader(open(os.path.join(e, "usage-events.csv"))))
-by = {}
-for r in rows: by.setdefault(r["client_request_id"], []).append(r)
-ok = [l.strip().split(",") for f in ("a.csv", "b.csv") for l in open(os.path.join(e, f)) if l.strip()]
-served = [o[3] for o in ok if o[2] == "200"]
-bad = [s for s in served if len(by.get(s, [])) != 1]
-# a refusal's row is UPSTREAM-origin at zero cost (run revoke-2: 482 such rows, provider count == 200s); what must never
-# happen is a CHARGE for a request that was not served
-upstream_extra = [k for k, v in by.items() if k not in set(served) and any(float(r["cost_usd"] or 0) > 0 for r in v)]
-print(len(served), len(bad), len(upstream_extra))
-PY
-read -r n_served n_bad n_extra < "$EVIDENCE/rows.txt"
-check accounting.every_200_has_exactly_one_row 0 "$n_bad"
+served="$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" "$EVIDENCE/c.csv" | awk -F, '$3 == 200' | wc -l | tr -d ' ')"
+curl -fsS "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests?limit=100000" > "$EVIDENCE/provider-requests.json"
+check accounting.provider_requests_equal_steady_200s "$served" "$(jq '[.requests[] | select(.request.url == "/v1/chat/completions")] | length' "$EVIDENCE/provider-requests.json")"
+python3 "$HERE/revoke-accounting.py" "$EVIDENCE" "$re" > "$EVIDENCE/rows.txt"
+read -r n_bad n_extra n_late < "$EVIDENCE/rows.txt"
+check accounting.every_steady_200_has_exactly_one_row 0 "$n_bad"
 check accounting.no_charge_for_a_refused_request 0 "$n_extra"
-for k in "$KA_ID" "$KB_ID"; do
+check accounting.no_dispatch_for_key_a_after_revoke 0 "$n_late"
+for k in "$KA_ID" "$KB_ID" "$KC_ID"; do
   ledger="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where api_key_id = '$k'")"
   rule="$(psql_db -c "select id from limit_rules where amount = 'COST' and action = 'BLOCK' and applies_when::jsonb ->> 'credential' = '$k' and count_by::jsonb = '[\"credential\"]'::jsonb and window_kind = 'CALENDAR' and window_unit = 'MONTH'" | head -1)"
+  check "accounting.budget_rule_present.$k" yes "$([ -n "$rule" ] && echo yes || echo no)"
   sum=0; bad=""
   for key in $(compose exec -T redis-counter redis-cli --scan --pattern "*:limitrule:$rule:credential=$k:*" 2>/dev/null | tr -d '\r' | grep -v ':applied:' | grep -v ':rsv:' || true); do
     v="$(compose exec -T redis-counter redis-cli get "$key" 2>/dev/null | tr -d '\r')"
