@@ -199,12 +199,41 @@ S="$EVIDENCE/accounting"; mkdir -p "$S"
 { echo "client_request_id,cohort,phase,replica,started_at_ms,latency_ms,http_status,error_code,id_echoed,cache_header,stream_chunks,stream_done,cancelled,prompt_chars"; cat "$OUT"; } > "$S/client-outcomes.csv"
 capture_problem=""
 drill_capture_quiescent "$S" "gateway stopped after the drill; postgres running with no client" || { echo "capture incomplete" >&2; exit 4; }
+# batch 55: the fake provider's own journal as MANDATORY receipts - "no unjournaled dispatch" is judged from the provider's
+# side too, not only from the gateway's records
+curl -fsS -m 120 "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests?limit=100000" > "$S/capture/provider-receipts.json" 2> "$S/capture/provider-receipts.err" \
+  || echo "provider receipts not captured" >> "$EVIDENCE/facts.txt"
 RECON_RC=0
-RECONCILE_REQUIRE_RECEIPTS=0 RECONCILE_REQUIRE_CAPTURE=1 FIXTURE_JOURNAL_ENTRIES=0 RECONCILE_SINCE="" \
+RECONCILE_REQUIRE_RECEIPTS=1 RECONCILE_REQUIRE_CAPTURE=1 FIXTURE_JOURNAL_ENTRIES=0 RECONCILE_SINCE="" \
   RECONCILE_EXPECTED_CALL_COST="$CALL_COST" "$HERE/reconcile.sh" "$S" > "$S/reconcile.log" 2>&1 || RECON_RC=$?
 observed accounting.reconcile_rc_original "$RECON_RC"
 check accounting.reconciler_violations_zero 0 "$(awk '/^VIOLATIONS/{v=1;next} /^[A-Z]/{v=0} v && $2 ~ /^[0-9]+$/ {s+=$2} END {print s+0}' "$S/reconciliation.txt")"
 observed accounting.unexplained "$(sed -n '/^UNEXPLAINEDS/,/^NOTES/p' "$S/reconciliation.txt" | awk '$2 ~ /^[0-9]+$/ && $2 > 0' | tr -s ' ' | tr '\n' ';')"
+check accounting.reconciler_required_receipts yes "$(grep -q 'provider receipts are MANDATORY' "$S/reconciliation.txt" && echo yes || echo no)"
+check accounting.reconciler_inputs_complete yes "$(grep -q 'INPUTS MISSING OR MALFORMED' "$S/reconciliation.txt" && echo no || echo yes)"
+# every UNEXPLAINED key must be individually proven: only client_request_without_settlement, and only for a request the
+# client saw refused with the journal's typed 503 accounting_unavailable (receipts, mandatory above, are joined to the
+# dispatches by the reconciler itself: a provider call with no dispatch row is its own VIOLATION/UNEXPLAINED category)
+python3 - "$S" > "$EVIDENCE/unexplained-proof.txt" <<'PYU' || true
+import csv, json, re, sys
+s = sys.argv[1]
+text = open(s + "/reconciliation.txt").read()
+sec = text.split("UNEXPLAINEDS", 1)[1].split("NOTES", 1)[0]
+clients = {r["client_request_id"]: r for r in csv.DictReader(open(s + "/client-outcomes.csv"))}
+bad, cat = [], None
+for line in sec.splitlines():
+    m = re.match(r"^  ([a-z_]+)\s+(\d+)$", line)
+    if m:
+        cat, n = m.group(1), int(m.group(2))
+        if n and cat != "client_request_without_settlement": bad.append("category %s %d" % (cat, n))
+        continue
+    if re.match(r"^      \.\.\. \d+ more$", line): bad.append("truncated key list in " + str(cat)); continue
+    if line.startswith("      ") and cat == "client_request_without_settlement":
+        k = line.split()[0]; c = clients.get(k)
+        if not c or (c["http_status"], c["error_code"]) != ("503", "accounting_unavailable"): bad.append("unproven " + k)
+print("UNPROVEN %d %s" % (len(bad), "; ".join(bad[:20])))
+PYU
+check accounting.every_unexplained_key_is_a_proven_typed_refusal "UNPROVEN 0" "$(head -c 11 "$EVIDENCE/unexplained-proof.txt")"
 compose start gateway > /dev/null 2>&1; wait_ready || true
 ledger="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where api_key_id = '$KEY_ID'")"
 rule="$(psql_db -c "select id from limit_rules where amount = 'COST' and action = 'BLOCK' and applies_when::jsonb ->> 'credential' = '$KEY_ID' and count_by::jsonb = '[\"credential\"]'::jsonb and window_kind = 'CALENDAR' and window_unit = 'MONTH'" | head -1)"

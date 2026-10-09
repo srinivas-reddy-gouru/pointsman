@@ -1,0 +1,9 @@
+[project]
+name = "pointsman-sdk-compat"
+version = "0.0.0"
+description = "Test-only: the OpenAI Python SDK against a Pointsman gateway backed by a FAKE provider (batch 55, B5). Not a gateway runtime dependency."
+requires-python = ">=3.12,<3.13"
+dependencies = ["openai==3.28.0"]
+
+[tool.uv]
+package = false
