@@ -408,6 +408,38 @@ correction, say), fence it: `POST /admin/budget/trust/{tag}/fence {"expected_gen
 PostgreSQL is marked first, then that generation's Redis epoch is deactivated so every replica refuses at once, then
 the local cache is dropped. Requests already admitted settle normally. Reopen by attestation as above.
 
+**Requests in flight when a gateway process died (BudgetReservationUnresolved).** A gateway killed with requests in
+flight (SIGKILL, OOM, host loss) and restarted on its own journal writes, at boot, one request row per in-flight
+request - status 503, `error_type` `accounting_interrupted`, usage `UNKNOWN`, zero cost - and one `UNKNOWN` provider
+dispatch row per send that had begun. Their budget reservations stay `ADMITTED`, held on the counter at what was
+reserved. **Nothing is refunded automatically**: the provider may have received and billed those requests, and a
+process dying is not evidence that it did not. With the reconcile applier on, the reservation resolver marks each such
+reservation `reserve_unresolved:interrupted_dispatched` (a dispatch row exists) or
+`reserve_unresolved:interrupted_no_dispatch_record` (none has landed - missing evidence, not proof that nothing was
+sent) once it is older than `reserve-resolve-delay-ms`, without changing its state, the counter or the tag's trust. They
+count in `pointsman_budget_reservation_unresolved`, and BudgetReservationUnresolved fires after 15 minutes. The tag is
+not fenced for this and keeps serving with the holds in place; a period rollover does not clear the alert.
+
+1. **List them.** `GET /admin/budget/trust/{tag}/evidence` returns `unresolvedReservations`: the total and the oldest
+   100, each with `requestId`, `counterKey`, `generation`, `reservedMicros`, `reason`, `createdAt` and the request's
+   `dispatches` / `dispatchOutcomes`. The same holds are already inside each counter's `outstanding`, so they are in the
+   `attestationFloor`. The gauge is per instance and counts every tag; the report is per tag.
+2. **Establish what the provider did**, per request id, from provider request and usage records (the dispatch rows name
+   provider, model, credential and send time). **`reservedMicros` is the amount held, not a maximum of the bill**: a
+   provider can bill more than the estimate that was reserved.
+3. **Decide.** If provider usage accounts for every listed request, fence the tag
+   (`POST /admin/budget/trust/{tag}/fence` with the generation from the report), re-read the evidence and attest each
+   counter at the floor plus whatever the provider billed above the reserves. A request billed less than its reserve,
+   or not at all, cannot be given back by attestation: the floor includes the full reserve and a balance below it is
+   refused 409. If the liability cannot be established, keep the tag fenced, or attest the cap (conservative
+   exhaustion: no allowance until the period rolls over).
+4. **Confirm.** The attestation installs generation + 1; the reservations of the older generation stop counting and the
+   alert resolves; the rows themselves stay as they were, as the record. Repeating an attestation with the old
+   generation is 409 and writes nothing. An interrupted request cannot settle later beside its 503 row (the delivery is
+   refused as a conflict); a slow request of the old generation that does settle after the attestation has its
+   adjustment PRESERVED (never applied under the attested balance, never voided) and fences the tag again, as for any
+   older-generation settlement. Never edit the rows or the counter store by hand.
+
 **Alerts** (`docker/grafana/alert-rules.yml`, group `budget-recovery`): BudgetTagFenced (a tag refuses until
 attested), BudgetReconcilePreserved, BudgetReservationUnresolved (15 minutes), BudgetStoreChecksFailing,
 BudgetEvidenceHeld (held settlement evidence exists: list, attest, archive) and RetentionRetainingUnresolved. Each

@@ -146,6 +146,11 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
             jdbc.execute("alter table counter_reservation add column if not exists " + column);
         }
         jdbc.execute("create index if not exists idx_cr_apply_pending on counter_reservation(apply_state) where apply_state in ('OWED', 'APPLYING', 'PRESERVED')");
+        // The resolver's unresolved gauge and the evidence report's list of unresolved reservations read only these rows;
+        // the resolver alone writes the prefix, after the request path is done with the row, so this costs the request
+        // path nothing.
+        jdbc.execute("create index if not exists idx_cr_reserve_unresolved on counter_reservation(counter_key)"
+                + " where apply_status like 'reserve_unresolved:%'");
         // Slice S5 (manual-recovery scope): the reservations a recovery's balances were built from (design 6, 4.5).
         // An ATTESTATION writes none - it covers nothing by construction - so an owed operation of an older generation
         // meeting an attested generation is PRESERVED, never re-applied or voided on the strength of a number.

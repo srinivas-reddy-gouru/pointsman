@@ -89,15 +89,19 @@ class ReservationResolverTest extends AbstractRedisStrategyTestAccess {
         raw.opsForHash().put(epoch, "active", "1");
     }
 
-    @SuppressWarnings("unchecked")
     private ReservationResolver resolver() {
+        return resolver(new SimpleMeterRegistry());
+    }
+
+    @SuppressWarnings("unchecked")
+    private ReservationResolver resolver(SimpleMeterRegistry meters) {
         ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
         when(j.getIfAvailable()).thenReturn(jdbc);
         ObjectProvider<RedisScriptExecutor> r = mock(ObjectProvider.class);
         when(r.getIfAvailable()).thenReturn(executor);
         ObjectProvider<BudgetTrustStore> tr = mock(ObjectProvider.class);
         when(tr.getIfAvailable()).thenReturn(trust);
-        return new ReservationResolver(manifest, j, r, tr, new SimpleMeterRegistry(), true, 1000, TTL, 50);
+        return new ReservationResolver(manifest, j, r, tr, meters, true, 1000, TTL, 50);
     }
 
     /** A manifest row in {@code state}, created {@code ageSeconds} ago. */
@@ -283,6 +287,32 @@ class ReservationResolverTest extends AbstractRedisStrategyTestAccess {
         assertThat(value(counterA)).isEqualTo(100);
         assertThat(markerState(request)).isEqualTo("held");
         verify(trust).fence(eq(tag), eq(1L), eq(BudgetTrustStore.FenceReason.RECONCILE_PRESERVED));
+    }
+
+    @Test
+    @DisplayName("THE GAUGE counts an unresolved row until an attestation supersedes its generation, then the alert resolves")
+    void anUnresolvedRowStopsCountingOnceAnAttestationSupersedesItsGeneration() {
+        UUID request = UUID.randomUUID();
+        UUID a = row(request, counterA, "UNKNOWN", 60, 1);
+        heldMarker(request, 1, counterA);
+        refusedUsageRow(request);
+        dispatch(request);
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        ReservationResolver r = resolver(meters);
+
+        r.pass();
+        assertThat(applyStatus(a)).isEqualTo("reserve_unresolved:dispatched");
+        assertThat(meters.get("pointsman.budget.reservation.unresolved").gauge().value()).as("no trust row: counted").isEqualTo(1.0);
+        jdbc.update("insert into budget_trust (tag, generation, state, trusted_at) values (?, 1, 'FENCED', now())", tag);
+        r.pass();
+        assertThat(meters.get("pointsman.budget.reservation.unresolved").gauge().value()).as("its own generation: counted")
+                .isEqualTo(1.0);
+        jdbc.update("update budget_trust set generation = 2, state = 'TRUSTED' where tag = ?", tag);   // attested
+        r.pass();
+        assertThat(meters.get("pointsman.budget.reservation.unresolved").gauge().value()).as("superseded: resolved").isZero();
+        assertThat(applyStatus(a)).as("the row is kept as it was").isEqualTo("reserve_unresolved:dispatched");
+        assertThat(value(counterA)).isEqualTo(BASE + HOLD);
+        jdbc.update("delete from budget_trust where tag = ?", tag);
     }
 
     // ── v1 qualification gate 2 pause drill (25 September 2026): a live release whose store call failed ────────────
