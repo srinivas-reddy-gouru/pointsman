@@ -6,7 +6,9 @@ dead port and an exporter missing the metric. A reader must print the value or n
 import http.server
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 
@@ -48,12 +50,12 @@ class Readers(unittest.TestCase):
         cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Exporter)
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.tmp = os.path.join(HERE, ".scrape-test")
-        os.makedirs(cls.tmp, exist_ok=True)
+        cls.tmp = tempfile.mkdtemp(prefix="scrape-test-")   # never inside the checkout: the launcher refuses a dirty tree
 
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     CASES = [("run-lowspace-drill.sh", "usable", "usable", "9.5E8"),
              ("run-crash-resolution-drill.sh", "gauge", "gauge pointsman_budget_reservation_unresolved", "3.0")]
