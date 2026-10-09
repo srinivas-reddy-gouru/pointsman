@@ -22,10 +22,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; HERE="$ROOT/load-test"
 PROJECT="${PROBE_PROJECT:-pointsman-loopback-ingress}"
 GATEWAY_PORT="${PROBE_GATEWAY_PORT:-28088}"; POSTGRES_PORT="${PROBE_POSTGRES_PORT:-25441}"
 REDIS_PORT="${PROBE_REDIS_PORT:-26387}"; WIREMOCK_PORT="${PROBE_WIREMOCK_PORT:-28095}"; TLS_PORT="${PROBE_TLS_PORT:-28443}"
-# rate x latency stays under max-in-flight (256) in the measured step and crosses it in the overload step:
-# 8/s x 5 s = 40 in flight; x7 = 56/s x 5 s = 280. About 2,090 requests in all.
+# rate x latency x the share that really holds a provider call (about 0.8: 15 % cache hits answer at once, 5 % abort at
+# 100 ms) stays under max-in-flight (256) in the measured step and crosses it in the overload step: 8/s x 5 s x 0.8 = 32;
+# x9 = 72/s x 5 s x 0.8 = 288. Run ingress-2 used x7 and peaked near 226, so nothing was shed. About 2,400 requests.
 RATE="${PROBE_RATE:-8}"; WARMUP="${PROBE_WARMUP_S:-20}"; MEASURED="${PROBE_MEASURED_S:-60}"; OVERLOAD="${PROBE_OVERLOAD_S:-20}"
-OVERLOAD_MULTIPLE="${PROBE_OVERLOAD_MULTIPLE:-7}"; RECOVERY="${PROBE_RECOVERY_S:-40}"; PROVIDER_MS="${PROBE_PROVIDER_MS:-5000}"
+OVERLOAD_MULTIPLE="${PROBE_OVERLOAD_MULTIPLE:-9}"; RECOVERY="${PROBE_RECOVERY_S:-40}"; PROVIDER_MS="${PROBE_PROVIDER_MS:-5000}"
 # latency bounds RELATIVE TO THE FIXTURE (provider latency + 3 s; the slow reader + 10 s), not a release objective
 P99_MS="${PROBE_P99_MS:-$(( PROVIDER_MS + 3000 ))}"; SLOW_P99_MS="${PROBE_SLOW_P99_MS:-$(( PROVIDER_MS + 10000 ))}"
 IDLE_S="${PROBE_IDLE_S:-90}"
@@ -253,7 +254,10 @@ step ACCOUNTING
 sleep 10
 compose stop -t 60 gateway > "$EVIDENCE/gateway-stop.log" 2>&1 || fail "gateway stop failed"
 S="$EVIDENCE/accounting"; mkdir -p "$S"
-cat "$EVIDENCE/gen/client-outcomes.csv" "$PROBE_OUT" > "$S/client-outcomes.csv"
+# probe requests that never reached admission have, correctly, no ledger row: the 413 body refusal and a transport
+# failure (status 0). They are judged here, not handed to the reconciler as requests it must settle (run ingress-2)
+awk -F, '$7 != 413 && $7 != 0' "$PROBE_OUT" > "$EVIDENCE/probe-outcomes.admitted.csv"
+cat "$EVIDENCE/gen/client-outcomes.csv" "$EVIDENCE/probe-outcomes.admitted.csv" > "$S/client-outcomes.csv"
 PROBE_REQUESTS=$(wc -l < "$PROBE_OUT" | tr -d ' ')
 capture_problem=""
 drill_capture_quiescent "$S" "gateway stopped after traffic; postgres running with no client" || fail "capture incomplete"

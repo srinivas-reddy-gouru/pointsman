@@ -61,11 +61,13 @@ worker() {   # worker <key label> <api key> <n> -> clients/<label>-<n>.csv: star
   local end=$(( $(date +%s) + TRAFFIC_S )) i=0 s e st id
   while [ "$(date +%s)" -lt "$end" ]; do
     i=$((i + 1)); id="rv-$1-$3-$i"; s=$(now_ms)
-    st="$(curl -sS -o /dev/null -w '%{http_code}' -m 20 -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
+    st="$(curl -sS -w '%{http_code}' -m 20 -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
       -H 'X-Cache-Control: no-cache' -H "X-Request-Id: $id" \
+      -o "$EVIDENCE/clients/body-$1-$3" \
       --data "$(jq -nc --arg c "revoke probe $id" '{model:"gpt-load",messages:[{role:"user",content:$c}],max_tokens:16}')" \
       "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" 2>/dev/null || echo 000)"
-    e=$(now_ms); echo "$s,$e,$st,$id" >> "$EVIDENCE/clients/$1-$3.csv"; sleep "$PAUSE"
+    code="$(jq -r '.error.code // empty' "$EVIDENCE/clients/body-$1-$3" 2>/dev/null || true)"
+    e=$(now_ms); echo "$s,$e,$st,$id,${code:-none}" >> "$EVIDENCE/clients/$1-$3.csv"; sleep "$PAUSE"
   done
 }
 
@@ -93,7 +95,9 @@ worker a "$KA" 1 & worker a "$KA" 2 & worker b "$KB" 1 & worker b "$KB" 2 &
 sleep "$CHANGE_AT_S"
 step CHANGE
 rs=$(now_ms); rcode="$(admin DELETE "/admin/keys/$KA_ID" "$EVIDENCE/revoke.json")"; re=$(now_ms)
-ps=$(now_ms); pcode="$(admin PUT "/admin/keys/$KB_ID/limits" "$EVIDENCE/policy.json" '{"rpm_limit":1}')"; pe=$(now_ms)
+ps=$(now_ms); # the limits PUT is a FIVE-FIELD REPLACE (admin-api.md): an omitted max_budget becomes uncapped, which removed key B's
+# budget rule in run revoke-2 - so the change restates the key's budget and only tightens the rate
+pcode="$(admin PUT "/admin/keys/$KB_ID/limits" "$EVIDENCE/policy.json" '{"rpm_limit":1,"max_budget":5000}')"; pe=$(now_ms)
 echo "revoke call $rs-$re status $rcode; policy call $ps-$pe status $pcode" | tee -a "$EVIDENCE/facts.txt"
 wait
 step JUDGE
@@ -112,7 +116,9 @@ observed policy.key_b_statuses_after_change "$(awk -F, -v t="$pe" '$1 > t {print
 conv=$(( (t0 + TRAFFIC_S - CONVERGE_S) * 1000 ))
 check policy.key_b_requests_in_converge_window_seen 1 "$(awk -F, -v t="$conv" '$1 > t {n++} END {print (n > 0) ? 1 : 0}' "$EVIDENCE/b.csv")"
 check policy.no_200_in_converge_window 0 "$(awk -F, -v t="$conv" '$1 > t && $3 == 200' "$EVIDENCE/b.csv" | wc -l | tr -d ' ')"
-check traffic.no_5xx_or_transport_failure 0 "$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" | awk -F, '$3 >= 500 || $3 == "000"' | wc -l | tr -d ' ')"
+# the first request on a new budget tag may get the documented transient 503 budget_recovering (decision D3-4)
+observed traffic.first_use_budget_recovering "$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" | awk -F, '$3 == 503 && $5 == "budget_recovering"' | wc -l | tr -d ' ')"
+check traffic.no_other_5xx_or_transport_failure 0 "$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" | awk -F, '($3 >= 500 && $5 != "budget_recovering") || $3 == "000"' | wc -l | tr -d ' ')"
 
 step ACCOUNTING
 sleep 5
@@ -129,12 +135,14 @@ for r in rows: by.setdefault(r["client_request_id"], []).append(r)
 ok = [l.strip().split(",") for f in ("a.csv", "b.csv") for l in open(os.path.join(e, f)) if l.strip()]
 served = [o[3] for o in ok if o[2] == "200"]
 bad = [s for s in served if len(by.get(s, [])) != 1]
-upstream_extra = [k for k, v in by.items() if k not in set(served) and any(r["origin"] == "UPSTREAM" for r in v)]
+# a refusal's row is UPSTREAM-origin at zero cost (run revoke-2: 482 such rows, provider count == 200s); what must never
+# happen is a CHARGE for a request that was not served
+upstream_extra = [k for k, v in by.items() if k not in set(served) and any(float(r["cost_usd"] or 0) > 0 for r in v)]
 print(len(served), len(bad), len(upstream_extra))
 PY
 read -r n_served n_bad n_extra < "$EVIDENCE/rows.txt"
 check accounting.every_200_has_exactly_one_row 0 "$n_bad"
-check accounting.no_upstream_row_for_a_refused_request 0 "$n_extra"
+check accounting.no_charge_for_a_refused_request 0 "$n_extra"
 for k in "$KA_ID" "$KB_ID"; do
   ledger="$(psql_db -c "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where api_key_id = '$k'")"
   rule="$(psql_db -c "select id from limit_rules where amount = 'COST' and action = 'BLOCK' and applies_when::jsonb ->> 'credential' = '$k' and count_by::jsonb = '[\"credential\"]'::jsonb and window_kind = 'CALENDAR' and window_unit = 'MONTH'" | head -1)"

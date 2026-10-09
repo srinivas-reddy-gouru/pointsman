@@ -79,8 +79,10 @@ def chat(key, content, model="gpt-load", headers=None, cache=False):
     if not cache:
         h["X-Cache-Control"] = "no-cache"
     h.update(headers or {})
-    st, b, hd = http("POST", "/v1/chat/completions", {"model": model, "max_tokens": 16,
-                                                     "messages": [{"role": "user", "content": content}]}, "Bearer " + key, h)
+    body = {"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": content}]}
+    if cache:   # a cacheable request is deterministic: without temperature 0 the temperature rule never serves it from
+        body["temperature"] = 0.0   # cache (runs g10-1/g10-2: MISS/MISS); ingress-generator.py's hit cohort sends the same
+    st, b, hd = http("POST", "/v1/chat/completions", body, "Bearer " + key, h)
     return st, b, {k.lower(): v for k, v in hd.items()}, h["X-Request-ID"]
 
 
