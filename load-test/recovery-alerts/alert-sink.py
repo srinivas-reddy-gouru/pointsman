@@ -21,7 +21,10 @@ class Sink(http.server.BaseHTTPRequestHandler):
             for alert in payload.get("alerts", []):
                 f.write(json.dumps({"received_at": time.time(), "status": alert.get("status"),
                                     "alertname": alert.get("labels", {}).get("alertname"),
-                                    "labels": alert.get("labels", {})}, sort_keys=True) + "\n")
+                                    "labels": alert.get("labels", {}),
+                                    # the alert's own event times (batch 53): a resolution must END after the repair
+                                    "startsAt": alert.get("startsAt"), "endsAt": alert.get("endsAt")},
+                                   sort_keys=True) + "\n")
         self.send_response(200)
         self.end_headers()
 

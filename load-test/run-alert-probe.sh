@@ -127,15 +127,74 @@ check idle.absent_first_use_metrics_raise_no_alert "" "$(firing)"
 
 # ---------------------------------------------------------------------------------------------------------- scrape
 step SCRAPE
-t="$(date +%s)"; compose stop -t 30 gateway > "$EVIDENCE/scrape-stop.log" 2>&1
+# Batch 53 (owner decision: a gateway-down alert independent of Jev): the SHIPPED GatewayTargetDown (for: the rendered
+# GATEWAY_TARGET_DOWN_FOR, 5m by default) must FIRE AT THE SINK after the target has been down that long - never before -
+# and RESOLVE AT THE SINK after the gateway is back. Judged on the receiver's own records (received_at and the alert's
+# startsAt/endsAt), so a stale series or an earlier record cannot pass for this failure or this repair.
+DOWN_FOR_S="$(python3 - "$ROOT/docker/grafana/alert-policy.env" <<'PYD'
+import re, sys
+v = next(l.split("=", 1)[1].strip() for l in open(sys.argv[1]) if l.startswith("GATEWAY_TARGET_DOWN_FOR="))
+n, u = int(re.match(r"(\d+)([smhd])", v).group(1)), re.match(r"(\d+)([smhd])", v).group(2)
+print(n * {"s": 1, "m": 60, "h": 3600, "d": 86400}[u])
+PYD
+)"
+echo "GATEWAY_TARGET_DOWN_FOR ${DOWN_FOR_S}s (from alert-policy.env)" >> "$EVIDENCE/facts.txt"
+check scrape.jev_disabled_for_this_test yes "$(promq 'pointsman_jev_enabled == 1' | jq -r 'if .status != "success" then "query-failed" elif (.data.result | length) == 0 then "yes" else "no" end')"
+check scrape.gateway_target_down_rule_loaded yes "$(prom rules | jq -r '[.data.groups[].rules[] | select(.name == "GatewayTargetDown")] | if length == 1 then "yes" else "no" end')"
+t="$(date +%s)"; compose stop -t 30 gateway > "$EVIDENCE/scrape-stop.log" 2>&1; t_down="$(date +%s)"
 check scrape.up_zero_recorded 0 "$(wait_up 0 30)"
 sleep 20
 check scrape.gateway_series_stale yes "$(promq 'gateway_usage_journal_held' | jq -r 'if .status != "success" then "query-failed" elif (.data.result | length) == 0 then "yes" else "no" end')"
-sleep 60
+# not before the declared duration: nothing for GatewayTargetDown at the sink before t_down + DOWN_FOR - 30 s of scrape slack
+sleep $(( DOWN_FOR_S - 60 > 0 ? DOWN_FOR_S - 60 : 0 ))
+check scrape.target_down_not_delivered_before_its_duration no "$(sink_has GatewayTargetDown firing "$t_down")"
+fired="$(wait_sink GatewayTargetDown firing "$t_down" 240)"
+check scrape.target_down_fired_at_sink yes "$fired"
+sink > "$EVIDENCE/sink-after-down.jsonl"
+python3 - "$EVIDENCE/sink-after-down.jsonl" "$t_down" "$DOWN_FOR_S" > "$EVIDENCE/target-down-timing.json" <<'PYT'
+import json, sys
+from datetime import datetime
+recs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+t, d = float(sys.argv[2]), int(sys.argv[3])
+f = [r for r in recs if r.get("alertname") == "GatewayTargetDown" and r.get("status") == "firing" and r["received_at"] >= t]
+first = min(f, key=lambda r: r["received_at"]) if f else None
+starts = first.get("startsAt") if first else None
+def ts(v):
+    v = v.replace("Z", "+00:00")
+    if "." in v:
+        head, frac = v.split(".", 1); tz = frac[frac.index("+"):] if "+" in frac else "+00:00"
+        v = head + "." + frac.split("+")[0][:6] + tz
+    return datetime.fromisoformat(v).timestamp()
+st = ts(starts) if starts else None
+print(json.dumps({"down_at": t, "first_received_at": first["received_at"] if first else None,
+                  "received_after_s": round(first["received_at"] - t, 1) if first else None,
+                  "starts_at": starts, "starts_after_s": round(st - t, 1) if st else None, "for_s": d,
+                  "instance": (first or {}).get("labels", {}).get("instance")}))
+PYT
+observed scrape.target_down_timing "$(cat "$EVIDENCE/target-down-timing.json")"
+check scrape.target_down_delivered_no_earlier_than_its_duration yes "$(jq -r --argjson d "$DOWN_FOR_S" 'if .received_after_s != null and .received_after_s >= ($d - 30) then "yes" else "no" end' "$EVIDENCE/target-down-timing.json")"
 observed scrape.alerts_firing_while_target_down "$(firing | sed 's/^$/none/')"
-observed scrape.alerts_delivered_while_target_down "$(sink | jq -r -s --argjson t "$t" 'map(select(.status == "firing" and .received_at >= $t) | .alertname) | unique | join(",") | if . == "" then "none" else . end')"
 compose start gateway > "$EVIDENCE/scrape-start.log" 2>&1; wait_ready || { echo "gateway did not come back" >&2; exit 3; }
+t_up="$(date +%s)"
 check scrape.up_restored 1 "$(wait_up 1 30)"
+check scrape.target_down_resolved_at_sink yes "$(wait_sink GatewayTargetDown resolved "$t_up" 240)"
+sink > "$EVIDENCE/sink-after-up.jsonl"
+check scrape.resolution_record_is_new_and_ends_after_restart yes "$(python3 - "$EVIDENCE/sink-after-up.jsonl" "$t_up" <<'PYR'
+import json, sys
+from datetime import datetime
+t = float(sys.argv[2])
+def ts(v):
+    v = v.replace("Z", "+00:00")
+    if "." in v:
+        head, frac = v.split(".", 1); tz = frac[frac.index("+"):] if "+" in frac else "+00:00"
+        v = head + "." + frac.split("+")[0][:6] + tz
+    return datetime.fromisoformat(v).timestamp()
+ok = [r for r in (json.loads(l) for l in open(sys.argv[1]) if l.strip())
+      if r.get("alertname") == "GatewayTargetDown" and r.get("status") == "resolved" and r["received_at"] >= t
+      and r.get("endsAt") and ts(r["endsAt"]) >= t - 30]
+print("yes" if ok else "no")
+PYR
+)"
 ok=0; for n in $(seq 1 10); do [ "$(chat "after restart $n")" = 200 ] && ok=$((ok + 1)); done
 check scrape.served_after_restart 10 "$ok"
 sleep 60
