@@ -124,7 +124,7 @@ check stall.epoch_pressure_fired_at_sink yes "$fired"
 observed stall.fired_after_s "$(sink | jq -s --argjson t "$t_stall" '[.[] | select(.alertname == "JournalEpochPressure" and .status == "firing" and .received_at >= $t) | .received_at] | min // empty' | xargs -I{} python3 -c "print(round({} - $t_stall, 1))" 2>/dev/null || echo none)"
 
 step RELEASE
-kill "$LOCK_PID" 2>/dev/null; wait "$LOCK_PID" 2>/dev/null; LOCK_PID=""
+kill "$LOCK_PID" 2>/dev/null; wait "$LOCK_PID" 2>/dev/null || true; LOCK_PID=""   # the killed session's 143 must not end the drill (run c4-epoch)
 psql_db -c "select pg_terminate_backend(pid) from pg_stat_activity where query like '%lock table usage_events%' and pid <> pg_backend_pid()" > /dev/null
 t_rel="$(date +%s)"
 check release.lock_gone 0 "$(psql_db -c "select count(*) from pg_locks l join pg_class c on c.oid = l.relation where c.relname = 'usage_events' and l.mode = 'ShareRowExclusiveLock'")"
