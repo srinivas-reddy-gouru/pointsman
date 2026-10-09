@@ -998,6 +998,36 @@ def test_an_unreadable_promoted_policy_refuses_before_any_request(tmp_path: Path
 
 
 
+# E-2 batch 47: the REAL gateway returns the promoted policy's `document` as a JSON-encoded STRING (the stored text,
+# QualityPolicyVersion.getDocument), not an object; every fake above served an object, so the first real held-out run was
+# refused before dispatch ("promoted quality policy 1 unreadable (status 200)").
+POLICY_OBJ = {"profiles": [{"id": "p1", "group": "quality-group", "baseline": "model-b", "baseline_fallbacks": [],
+                            "qualified": [{"model": "model-a"}]}]}
+
+
+def test_a_policy_document_served_as_a_json_string_is_read_and_recorded(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": "yes"}
+    fake.envelope["policy_doc"] = json.dumps(POLICY_OBJ)          # the shape the real gateway returns
+    s = setup(tmp_path, fake)
+    r = go(s)
+    assert r["status"] == "COMPLETE", (r["status"], r["stop_reasons"])
+    saved = json.loads((Path(s.out) / "quality-policy.json").read_text())
+    assert saved == POLICY_OBJ                                     # the parsed document, canonical, not the string
+    rec = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines() if '"quality_policy"' in x][0]
+    assert rec["sha256"] == hashlib.sha256(json.dumps(POLICY_OBJ, sort_keys=True, separators=(",", ":"))
+                                           .encode()).hexdigest()
+
+
+@pytest.mark.parametrize("document", ["not json", json.dumps([1, 2]), json.dumps("a string"), "", 7])
+def test_a_policy_document_that_is_not_an_object_refuses_before_any_request(tmp_path: Path, fake: Fake,
+                                                                           document: Any) -> None:
+    fake.envelope["policy_doc"] = document
+    s = setup(tmp_path, fake)
+    with pytest.raises(LiveRefused, match="promoted quality policy"):
+        go(s)
+    assert fake.requests == []
+
+
 def test_the_learner_state_of_the_evaluation_org_is_recorded_before_and_after(tmp_path: Path, fake: Fake) -> None:
     fake.answers = {"q-d1": "yes"}
     s = setup(tmp_path, fake)

@@ -50,7 +50,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import live_envelope as envelope
-from .live import QUALITY_HEADER, REQUIRED_HEADERS, LivePermit, LiveRefused, load_permit
+from .live import (
+    QUALITY_HEADER,
+    REQUIRED_HEADERS,
+    LivePermit,
+    LiveRefused,
+    load_permit,
+    parse_json_strict,
+)
 from .live_contract import (
     Arm,
     Case,
@@ -635,9 +642,17 @@ class LiveRun:
         profile's qualified set and baseline chain - not only the textual X-Quality-Route disclosure."""
         version = self.envelope.values.get("quality.policy_version")
         st, doc = self._operator_get(f"/admin/quality/policy/versions/{version}")
-        if st != 200 or not isinstance(doc, dict) or not isinstance(doc.get("document"), dict):
+        document = doc.get("document") if isinstance(doc, dict) else None
+        if isinstance(document, str):
+            # the real gateway returns the stored policy TEXT (QualityPolicyVersion.getDocument), a JSON string; parse it
+            # strictly - E-2, batch 47: every fake served an object, so the first real held-out run refused here
+            try:
+                document = parse_json_strict(document)
+            except (ValueError, LiveRefused):
+                document = None
+        if st != 200 or not isinstance(document, dict):
             raise LiveRefused(f"promoted quality policy {version} unreadable (status {st})")
-        raw = json.dumps(doc["document"], sort_keys=True, separators=(",", ":")).encode()
+        raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
         sha = hashlib.sha256(raw).hexdigest()
         prior = [r for r in self.journal.records if r.get("type") == "quality_policy"]
         if prior and (prior[0].get("version"), prior[0].get("sha256")) != (version, sha):
