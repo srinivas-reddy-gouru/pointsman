@@ -25,7 +25,7 @@ compose() {
   POINTSMAN_AUTH_PEPPER="contract-pepper-not-a-secret-$PROJECT" POINTSMAN_KEY_ENVIRONMENT=test POSTGRES_PASSWORD=postgres \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" \
-    -f "$ROOT/docker/docker-compose.v1.yml" "${SUBNET_OVERLAY[@]}" "$@"
+    -f "$ROOT/docker/docker-compose.v1.yml" -f "$HERE/v1-probe.compose.yml" "${SUBNET_OVERLAY[@]}" "$@"
 }
 finish() {
   local rc=$? n
