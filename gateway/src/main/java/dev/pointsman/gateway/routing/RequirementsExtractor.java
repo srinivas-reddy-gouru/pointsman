@@ -45,6 +45,19 @@ public class RequirementsExtractor {
     }
 
     public Requirements extract(ChatCompletionRequest request) {
+        return extract(request, estimator.promptEstimate(request));
+    }
+
+    /**
+     * requires(r) with the prompt NOT yet counted (floor zero), for exact-tokenizer mode: there the count depends on
+     * which authorised model or group the request resolves to, so admission resolves first and counts that route
+     * ({@code RequestAdmission}, the design note above {@code admit}). Never tokenizes; never reads the model name.
+     */
+    public Requirements extractUncounted(ChatCompletionRequest request) {
+        return extract(request, 0L);
+    }
+
+    private Requirements extract(ChatCompletionRequest request, long contextFloor) {
         EnumSet<Modality> input = EnumSet.noneOf(Modality.class);
         if (request.messages() != null) {
             for (ChatMessage message : request.messages()) {
@@ -53,7 +66,6 @@ public class RequirementsExtractor {
                 }
             }
         }
-        long contextFloor = estimator.promptEstimate(request);
         return new Requirements(
                 Set.copyOf(input),
                 // ─── THE FLIP HAPPENED HERE ──────────────────────────────────────────────

@@ -626,7 +626,7 @@ Data-plane body ceiling, before JSON parsing (also applies to chunked uploads).
 
 - `POINTSMAN_INTAKE_MAX_BODY_BYTES` - shipped as `1048576`.
 
-estimate (fast, default) or tokenizer (warmed explicit model-row encoding, text only). Tokenizer mode requires capabilities.token_encoding=cl100k_base or o200k_base on each concrete model row. Chat framing and tool scaffolding remain estimated.
+estimate (fast, default) or tokenizer (warmed explicit model-row encoding, text only). Tokenizer mode counts the model or group the request RESOLVES to under the key's resolution policy (an unknown or omitted name served by fallback-to-allowed or a key default is counted with the serving model's encoding), so every model row a request can be served by needs capabilities.token_encoding=cl100k_base or o200k_base; a resolved row or group member without one is refused 400 unsupported_request_control, and a fallback rung whose encoding the request was not counted with is skipped. Chat framing and tool scaffolding remain estimated.
 
 - `POINTSMAN_TOKENS_MODE` - shipped as `estimate`.
 

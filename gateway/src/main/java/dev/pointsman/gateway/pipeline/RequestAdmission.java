@@ -182,6 +182,51 @@ public class RequestAdmission {
         this.pricePer1kTokens = pricePer1kTokens;
     }
 
+    /*
+     * ── EXACT-TOKENIZER MODE: RESOLVE THE AUTHORISED ROUTE BEFORE COUNTING (batch 53, A2) ─────────────────────────
+     *
+     * THE ORDER THAT WAS WRONG. ChatCompletionsController.handle -> RequirementsExtractor.extract(request) ->
+     * TokenEstimator.promptEstimate(request) -> (tokenizer mode) tokenizedPrompt -> encodingsFor(request.model()):
+     * the RAW requested name looked up as a model row, else as a routing group. Only THEN admit() -> A* (allow set,
+     * EffectiveAllowSetCalculator) -> ResolutionPolicy.effective (global pointsman.resolution.* overridden by the
+     * key's unknown_model / on_denied; default_model rides IdentityBundle.defaultModel) -> ModelResolver.resolve
+     * (the ladder, the DENIED / strict exits and the blank flow - key default, semantic, smart tier, cheapest of
+     * E(r)) -> a ResolutionOutcome (Target model id, or RouteSet over a group/tier) whose route key is what every
+     * later stage reads -> reservation (LimitRuleEngine.attempt) -> ModelRouter (strategy: bandit sampling, the
+     * quality constraint, session affinity) -> FallbackLadder, which tests every rung with
+     * PipelineContext.violation (A*, lifecycle, requires(r) and the context fit at requires(r).contextFloor()).
+     * So a name the documented policy resolves - unknown or omitted under fallback-to-allowed, a key default, a
+     * prefix or normalised name - was refused by the COUNTER with 400 unsupported_request_control before the
+     * policy ever ran. Estimate mode never asked the name and was right.
+     *
+     * THE FLOW NOW (tokenizer mode only; estimate mode passes no TokenEstimator.Counting and is the old single pass).
+     * 1. DETERMINISTIC AUTHORISED RESOLUTION FIRST. Inside the resolve span, on the ONE pinned snapshot, A* and the
+     *    effective policy: resolve with requires(r) counted at a zero floor. ModelResolver is a pure function (no
+     *    clock, no randomness, no I/O but the deterministic semantic matcher), so this is not a selection: no
+     *    provider call, no reservation, no strategy, no quality decision, no learner. Refusals it reaches - DENIED
+     *    (403 model_not_allowed), strict modes (400 model_unresolvable), capability - leave here, uncounted. A name
+     *    outside the allow set is therefore never tokenized, let alone dispatched.
+     * 2. COUNT THE ROUTE KEY IT REACHED with the encodings of that key's rows: a model's declared token_encoding,
+     *    or every candidate row of a group (the existing group rule: the largest count wins). Any such row without a
+     *    supported encoding is the explicit 400 unsupported_request_control, as before. TokenizerAdmission bounds
+     *    every tokenization; counts are memoised per encoding, so the loop below never tokenizes the same text with
+     *    the same table twice.
+     * 3. RE-RESOLVE WITH THE REAL FLOOR. The floor narrows E(r) (a key default whose window is too small is
+     *    skipped by the blank flow exactly as in estimate mode). If the outcome's route key was already counted, the
+     *    count holds for it and we stop; otherwise its encodings join the counted set, the floor is the largest
+     *    count over the set, and we resolve again. The floor only grows when a NEW encoding joins, and only two are
+     *    supported, so this ends within a few rounds; a defensive bound refuses with the same 400 if it ever does
+     *    not. The final outcome is what resolution would have chosen had the count been known up front.
+     * 4. THE SERVING CANDIDATE, NOT THE INITIAL TARGET. requires(r) now carries the encodings it was counted with.
+     *    PipelineContext.violation - the predicate CapabilityFilter, every FallbackLadder rung, the cascade's
+     *    escalation and Gate 2 share - excludes, in tokenizer mode, a model whose declared encoding is not one of
+     *    them: its context fit and its reservation were never computed with its table. A context window too small
+     *    for the counted floor was already excluded there, rung by rung; that is unchanged. A DEGRADE substitute
+     *    whose encodings were not counted is refused explicitly (the catch refunds the reservation).
+     * Nothing here widens eligibility: every candidate is drawn from E(r) by the unchanged resolver, the allow set
+     * and the policy precedence are read once, and a quality group's route key is still the group (invariants 8, 9).
+     */
+
     /**
      * Admit one request, or refuse it.
      *
@@ -197,6 +242,22 @@ public class RequestAdmission {
                            Requirements requirements, long estPrompt, long estOutput,
                            String sessionId, String routingModeHeader,
                            ChatCompletionRequest resolutionBody, DegradeDisclosure onDegrade) {
+        return admit(bundle, tenantId, requestedModel, requirements, estPrompt, estOutput, sessionId,
+                routingModeHeader, resolutionBody, onDegrade, null);
+    }
+
+    /**
+     * Admit one request whose prompt count depends on what it resolves to (exact-tokenizer mode; see the design note
+     * above). {@code intake} arrives with the prompt NOT yet counted; {@code counting} counts the authorised route the
+     * resolver reaches, and the returned {@link Admission#requirements()} carry the count admission reserved with. A
+     * null {@code counting} is the single-pass estimate-mode admission, exactly as before: {@code intake} and
+     * {@code intakePrompt} are then the counted requirements and prompt.
+     */
+    public Admission admit(IdentityBundle bundle, String tenantId, String requestedModel,
+                           Requirements intake, long intakePrompt, long estOutput,
+                           String sessionId, String routingModeHeader,
+                           ChatCompletionRequest resolutionBody, DegradeDisclosure onDegrade,
+                           dev.pointsman.gateway.ratelimit.TokenEstimator.Counting counting) {
         // ── Stage 1: identity (the scope chain feeds A*) ──────────────────────────
         // ONE derivation, two consumers: observe() counts tenant-less resolutions (no_path - the
         // arc's steering number) and returns the derivation guardrail resolution walks - never a
@@ -225,7 +286,7 @@ public class RequestAdmission {
         // a DENIED/NO_CAPABLE outcome error-marks it (tracing.in marks + rethrows) so the 403/400 is
         // legible in the trace. REQ-S2-01 unchanged: every decision reads THIS snapshot ─────────────
         record ResolvedStages(RegistrySnapshot snapshot, EffectiveAllowSet allowSet,
-                              ResolutionOutcome outcome, String routeKey) { }
+                              ResolutionOutcome outcome, String routeKey, Requirements requirements) { }
         ResolvedStages stages = tracing.in("model.resolve", span -> {
             GatewayTracing.tag(span, "gen_ai.request.model", requestedModel);
             RegistrySnapshot snapshot = modelRegistry.snapshot();
@@ -247,11 +308,20 @@ public class RequestAdmission {
             // the estate. The type is chat's because those rungs are chat's; this class only hands
             // it over. An endpoint with no such body passes null, which disables rungs that would
             // have nothing to read anyway.
-            ResolutionOutcome outcome = modelResolver.resolve(
-                    new ModelResolver.RawModel(requestedModel, chain.defaultModel(), resolutionBody),
-                    requirements, allowSet, snapshot, policy);
+            ModelResolver.RawModel raw =
+                    new ModelResolver.RawModel(requestedModel, chain.defaultModel(), resolutionBody);
+            ResolutionOutcome outcome;
+            Requirements counted;
+            if (counting == null) {
+                outcome = modelResolver.resolve(raw, intake, allowSet, snapshot, policy);
+                counted = intake;
+            } else {
+                CountedResolution settled = resolveCounted(raw, intake, allowSet, snapshot, policy, counting);
+                outcome = settled.outcome();
+                counted = settled.requirements();
+            }
             GatewayTracing.event(span, "capability.filtered",
-                    "pointsman.requires", requiresSummary(requirements),
+                    "pointsman.requires", requiresSummary(counted),
                     "pointsman.eligible.size", Integer.toString(eligibleSize(outcome)));
             String routeKey = routeKeyOf(outcome, allowSet, span);
             // O-2 duplicate collapse: ONE name for the resolved model everywhere.
@@ -266,8 +336,11 @@ public class RequestAdmission {
                         "pointsman.lifecycle.to", outcome.disclosure().resolved());
             }
             GatewayTracing.event(span, "resolved");
-            return new ResolvedStages(snapshot, allowSet, outcome, routeKey);
+            return new ResolvedStages(snapshot, allowSet, outcome, routeKey, counted);
         });
+        // What admission reserves with: the intake count in estimate mode, the resolved route's count in tokenizer mode.
+        final Requirements requirements = stages.requirements();
+        final long estPrompt = counting == null ? intakePrompt : requirements.contextFloor();
         RegistrySnapshot snapshot = stages.snapshot();
         EffectiveAllowSet allowSet = stages.allowSet();
         ResolutionOutcome outcome = stages.outcome();
@@ -341,6 +414,16 @@ public class RequestAdmission {
                                     routingModeHeader));
                 });
                 routeKey = routeKeyOf(substituted, allowSet, null);
+                // Tokenizer mode: the substitute must be counted with its own table, like every other route. It was
+                // resolved under the counted floor, but if its encodings are not the ones that floor was counted with,
+                // neither the floor nor the reservation below holds for it: refused explicitly, before reserving
+                // again (the catch below returns what the first reservation took).
+                if (counting != null && !requirements.countedEncodings()
+                        .containsAll(counting.encodingsOf(routeKey, snapshot))) {
+                    throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
+                            "tokenizer mode cannot serve degrade target '" + routeKey + "': its token_encoding differs"
+                                    + " from the encodings this request was counted with");
+                }
                 outcome = substituted;
                 estCost = costOf(routeKey, estPrompt, estOutput);
                 // The degrade re-entry reserves AGAIN, against the substitute's price. Its own
@@ -425,6 +508,49 @@ public class RequestAdmission {
     @FunctionalInterface
     public interface DegradeDisclosure {
         void degraded(String from, String to, boolean hopSpent, ResolutionOutcome substituted);
+    }
+
+    /** Resolutions before the count settles: the floor grows only when a new encoding joins, and two are
+     *  supported, so the loop ends in at most four; the bound is defensive. */
+    static final int MAX_COUNTING_ROUNDS = 4;
+
+    private record CountedResolution(ResolutionOutcome outcome, Requirements requirements) { }
+
+    /**
+     * Exact-tokenizer mode, steps 1-3 of the design note above {@code admit}: resolve the AUTHORISED route with the
+     * prompt uncounted, count the route it reached with that route's encodings, re-resolve under the real floor, and
+     * stop when the outcome's route was already counted. Pure resolution plus counting on the pinned snapshot: no
+     * provider call, no reservation, no strategy. A refusal outcome is returned as-is (uncounted) for
+     * {@code routeKeyOf} to raise; a route with no supported encoding is the defined 400. Only the kept outcome is
+     * recorded on the resolution metric.
+     */
+    private CountedResolution resolveCounted(ModelResolver.RawModel raw, Requirements intake,
+                                             EffectiveAllowSet allowSet, RegistrySnapshot snapshot,
+                                             ResolutionPolicy policy,
+                                             dev.pointsman.gateway.ratelimit.TokenEstimator.Counting counting) {
+        java.util.Set<String> counted = new java.util.TreeSet<>();
+        Requirements current = intake.withCount(0L, java.util.Set.of());
+        for (int round = 0; round < MAX_COUNTING_ROUNDS; round++) {
+            ResolutionOutcome outcome = modelResolver.resolveUnrecorded(raw, current, allowSet, snapshot, policy);
+            String routeKey = switch (outcome) {
+                case ResolutionOutcome.Target t -> t.modelId();
+                case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
+                default -> null;   // a refusal: no route, nothing to count
+            };
+            if (routeKey == null) {
+                modelResolver.record(outcome);
+                return new CountedResolution(outcome, current);
+            }
+            java.util.Set<String> needed = counting.encodingsOf(routeKey, snapshot);
+            if (round > 0 && counted.containsAll(needed)) {
+                modelResolver.record(outcome);
+                return new CountedResolution(outcome, current);
+            }
+            counted.addAll(needed);
+            current = intake.withCount(counting.count(counted), counted);
+        }
+        throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
+                "tokenizer mode could not settle which model this request resolves to");
     }
 
     // ── resolution helpers (moved verbatim) ────────────────────────────────────

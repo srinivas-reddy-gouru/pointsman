@@ -398,8 +398,15 @@ public class ChatCompletionsController {
         // second endpoint can have it without copying it. requires(r) is extracted HERE because it
         // is derived from THIS endpoint's body; the seam takes the finished object, and the token
         // estimates for the same reason.
-        Requirements requirements = requirementsExtractor.extract(request);
-        long estPrompt = requirements.contextFloor();                 // reuse the admission count
+        // EXACT-TOKENIZER MODE counts the AUTHORISED ROUTE, not the raw name: an unknown or omitted name the
+        // documented resolution policy serves (fallback-to-allowed, a key default) names no row to count with until
+        // admission has resolved it. So the intake requirements carry no count, and admission resolves, counts that
+        // route's encodings and hands back the counted requirements (RequestAdmission, the note above admit). Estimate
+        // mode counts here, before admission, exactly as before.
+        final boolean exactTokenizer = tokenEstimator.tokenizerMode();
+        Requirements intake = exactTokenizer
+                ? requirementsExtractor.extractUncounted(request)
+                : requirementsExtractor.extract(request);
         long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (default 4096)
         // THE DEGRADE DISCLOSURE, rendered by this caller at the moment the seam decides it.
         // MANDATORY: a silent substitution is a lie about what served. It is a callback and not a
@@ -415,17 +422,17 @@ public class ChatCompletionsController {
         final java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed =
                 new java.util.concurrent.atomic.AtomicReference<>();
         final RoutingOutcome.Capture billedRouting = new RoutingOutcome.Capture();
-        billedRouting.admittedPromptTokens(estPrompt);
         // V52: read on the request thread, carried explicitly to every writer from here.
         billedRouting.requestIdentity(dev.pointsman.gateway.tenancy.RequestIdentity.current());
         RequestAdmission.Admission admission = requestAdmission.admit(bundle, tenantId,
-                request.model(), requirements, estPrompt, estOutput, sessionHeader, routingModeHeader,
+                request.model(), intake, intake.contextFloor(), estOutput, sessionHeader, routingModeHeader,
                 request,   // the resolver's blank-model rungs read this; a null switches them off
                 (from, to, hopSpent, substituted) -> {
                     servletResponse.setHeader("X-Degraded", from + "->" + to
                             + (hopSpent ? " refused: a second degrade crossed and the hop is spent" : ""));
                     emitDisclosure(servletResponse, atIntake.withModel(to), substituted, routingModeHeader);
-                });
+                },
+                exactTokenizer ? tokenEstimator.counting(request) : null);
         admission.requestIdentity(billedRouting.requestIdentity());
         // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT (review finding 8.3), AND "HERE" IS THE
         // LINE AFTER admit() RETURNS. The seam released what it acquired for a throw raised inside
@@ -439,6 +446,9 @@ public class ChatCompletionsController {
         // write on a committed response in the moved region is covered by the same catch that
         // was written for them.
         try {
+            // The count admission reserved with (the intake count in estimate mode): every later reader uses this one.
+            final Requirements requirements = admission.requirements();
+            billedRouting.admittedPromptTokens(requirements.contextFloor());
             RegistrySnapshot snapshot = admission.snapshot();
             EffectiveAllowSet allowSet = admission.allowSet();
             ResolutionOutcome outcome = admission.outcome();

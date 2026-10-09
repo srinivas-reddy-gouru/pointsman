@@ -145,16 +145,19 @@ public class TokenEstimator {
 
     /**
      * The encodings to count a request with: its model row's declared one, or - for a request addressed to a routing
-     * group, which admission counts before routing resolves it - the ones its candidates' rows declare (v1 qualification
-     * gate 4, Q04.17: tokenizer mode refused every group-addressed request with a 400, so the v1 profile's opt-in
-     * bandit/LinTS groups could not be called). Empty when any row involved declares no supported encoding: that
-     * request cannot be counted and is refused, as before.
+     * group - the ones its candidates' rows declare (v1 qualification gate 4, Q04.17: tokenizer mode refused every
+     * group-addressed request with a 400, so the v1 profile's opt-in bandit/LinTS groups could not be called). Empty when
+     * any row involved declares no supported encoding: that request cannot be counted and is refused, as before.
+     *
+     * <p>On the admission path the name is the RESOLVED route key (a model id or a group), never the raw requested name:
+     * {@code RequestAdmission} resolves the authorised route first and counts it through {@link Counting}. The raw-name
+     * path below ({@link #promptEstimate}) remains for callers outside admission.
      */
-    private java.util.Set<String> encodingsFor(String model) {
-        // An omitted model names no row and no group: the defined refusal below, not RegistrySnapshot.entry(null), whose
-        // immutable map throws on a null key (Step 4 contract fixture, 9 Oct 2026: a 502 for a client's omission).
+    private java.util.Set<String> encodingsFor(String model, dev.pointsman.gateway.registry.RegistrySnapshot snapshot) {
+        // An omitted model names no row and no group: the defined refusal, not RegistrySnapshot.entry(null), whose
+        // immutable map throws on a null key (Step 4 contract fixture, 9 Oct 2026: a 502 for a client's omission). The
+        // admission path never reaches here with a null (it counts the resolved route); this stays as the safety net.
         if (model == null) return java.util.Set.of();
-        var snapshot = registry.getObject().snapshot();
         String own = declaredEncoding(snapshot.entry(model));
         if (own != null) return java.util.Set.of(own);
         var resolver = candidates == null ? null : candidates.getIfAvailable();
@@ -170,17 +173,73 @@ public class TokenEstimator {
         return declared;
     }
 
-    private static String declaredEncoding(dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry row) {
+    /** A row's declared, supported token encoding ({@code capabilities.token_encoding}), or null. */
+    public static String declaredEncoding(dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry row) {
         Object declared = row == null ? null : row.capabilities().get("token_encoding");
         return declared instanceof String name && (name.equals("cl100k_base") || name.equals("o200k_base")) ? name : null;
     }
 
+    /** Whether this gateway counts prompts with a declared tokenizer ({@code pointsman.tokens.mode=tokenizer}). */
+    public boolean tokenizerMode() {
+        return encodings != null;
+    }
+
+    private static dev.pointsman.gateway.exception.UnsupportedRequestControlException uncountable() {
+        return new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
+                "tokenizer mode requires a model row, or every candidate row of a routing group, with"
+                        + " token_encoding=cl100k_base or o200k_base");
+    }
+
+    /** One request's exact-tokenizer counts, for admission's resolve-then-count flow. Tokenizer mode only. */
+    public Counting counting(ChatCompletionRequest request) {
+        if (encodings == null) throw new IllegalStateException("counting() is exact-tokenizer mode only");
+        return new Counting(request);
+    }
+
+    /**
+     * The counts of ONE request, memoised per encoding: admission may resolve more than once while the count settles,
+     * and must never tokenize the same text with the same table twice. Every tokenization passes
+     * {@link TokenizerAdmission} and releases its slot on every path.
+     */
+    public final class Counting {
+        private final ChatCompletionRequest request;
+        private final java.util.Map<String, Long> byEncoding = new java.util.HashMap<>();
+
+        private Counting(ChatCompletionRequest request) {
+            this.request = request;
+        }
+
+        /** The encodings {@code routeKey} (a model id or a group, on the pinned snapshot) is counted with; the defined
+         *  400 when any row involved declares none. */
+        public java.util.Set<String> encodingsOf(String routeKey,
+                                                 dev.pointsman.gateway.registry.RegistrySnapshot snapshot) {
+            java.util.Set<String> names = encodingsFor(routeKey, snapshot);
+            if (names.isEmpty()) throw uncountable();
+            return names;
+        }
+
+        /** The largest count over {@code names}: what admission reserves, so it never reserves less than any
+         *  candidate counted with its own table would. */
+        public long count(java.util.Set<String> names) {
+            if (names.isEmpty()) throw uncountable();
+            var missing = names.stream().filter(n -> !byEncoding.containsKey(n)).toList();
+            if (!missing.isEmpty()) {
+                tokenizerAdmission.acquire();
+                try {
+                    for (String name : missing) {
+                        byEncoding.put(name, countWith(encodings.getEncoding(name).orElseThrow(), request));
+                    }
+                } finally { tokenizerSlots.release(); }
+            }
+            long largest = 0;
+            for (String name : names) largest = Math.max(largest, byEncoding.get(name));
+            return largest;
+        }
+    }
+
     private long tokenizedPrompt(ChatCompletionRequest request) {
-        java.util.Set<String> names = encodingsFor(request.model());
-        if (names.isEmpty())
-            throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
-                    "tokenizer mode requires a model row, or every candidate row of a routing group, with"
-                            + " token_encoding=cl100k_base or o200k_base");
+        java.util.Set<String> names = encodingsFor(request.model(), registry.getObject().snapshot());
+        if (names.isEmpty()) throw uncountable();
         tokenizerAdmission.acquire();
         try {
             // A group whose candidates declare different encodings is counted with each; the largest count is the one
