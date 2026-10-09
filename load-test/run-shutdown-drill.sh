@@ -46,13 +46,31 @@ stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
 fail() { echo "check failed: $1 $(stamp)" | tee -a "$STATUS"; drill_set_verdict FAIL 1 "$1"; exit 1; }
 
+# DRILL_V1=true (Q08.06, 9 Oct 2026): the drill on the v1 release profile - the v1 overlay stacked AFTER the journal
+# drill's overlay (so its manifest, applier, transaction-first, deny/enforce, tokenizer and MiniLM settings win over the
+# journal drill's defaults) and BEFORE the shutdown overlay (whose drain knobs are the drill under test). The budget
+# counter then lives in the separate counter Redis, and exact tokenizer mode needs the model's token encoding.
+# Deviations from the profile that remain, by construction of this drill: no learner (only gateway + wiremock are
+# started; journal-recovery.compose.yml sets POINTSMAN_BANDIT_ENABLED=false), journal max entries 1000 and the 250 ms
+# replay/retry intervals of the drill overlays.
+V1_OVERLAY=(); COUNTER_SERVICE=redis-stack; MODEL_CAPABILITIES='{}'
+if [ "${DRILL_V1:-false}" = true ]; then
+  V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml"); COUNTER_SERVICE=redis-counter
+  MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
+fi
+# DRILL_SUBNET (as RESTORE_SUBNET): an explicit project subnet, chosen free of the host's routes and networks.
+SUBNET_OVERLAY=()
+if [ -n "${DRILL_SUBNET:-}" ]; then
+  printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$DRILL_SUBNET" > "$EVIDENCE/subnet.compose.yml"
+  SUBNET_OVERLAY=(-f "$EVIDENCE/subnet.compose.yml")
+fi
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
   JOURNAL_WIREMOCK_PORT="$WIREMOCK_PORT" JOURNAL_WIREMOCK_DIR="$HERE/wiremock" \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test POSTGRES_PASSWORD=postgres \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" \
-    -f "$HERE/shutdown-drill.compose.yml" "$@"
+    "${V1_OVERLAY[@]}" -f "$HERE/shutdown-drill.compose.yml" "${SUBNET_OVERLAY[@]}" "$@"
 }
 # shellcheck disable=SC1091
 . "$HERE/evidence-capture.sh"
@@ -117,8 +135,8 @@ budget_rule_id() {   # the key's monthly COST rule, discovered as the soak does 
 budget_counter_micros() {   # the key's budget counter(s) in Redis, summed, as the soak's store-agreement gate reads them
   local keys sum=0 v rule
   rule="$(budget_rule_id | head -1)"; [ -n "$rule" ] || { echo "no-rule"; return; }
-  keys="$(compose exec -T redis-stack redis-cli --scan --pattern "*:limitrule:$rule:credential=$KEY_ID:*" 2>/dev/null | tr -d '\r')"
-  for k in $keys; do v="$(compose exec -T redis-stack redis-cli get "$k" 2>/dev/null | tr -d '\r')"; [ -n "$v" ] && sum=$(( sum + v )); done
+  keys="$(compose exec -T "$COUNTER_SERVICE" redis-cli --scan --pattern "*:limitrule:$rule:credential=$KEY_ID:*" 2>/dev/null | tr -d '\r')"
+  for k in $keys; do v="$(compose exec -T "$COUNTER_SERVICE" redis-cli get "$k" 2>/dev/null | tr -d '\r')"; [ -n "$v" ] && sum=$(( sum + v )); done
   echo "$sum"
 }
 ledger_micros() {   # ledger cost for the key from a capture, in micro-dollars
@@ -138,7 +156,7 @@ gateway_log() { compose logs --no-color --timestamps gateway 2>/dev/null; }
 step SETUP
 { echo "started=$(stamp)"
   echo "source=$(cat "$ROOT/source-commit.txt" 2>/dev/null || git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-  echo "drill: base=$N_BASE long=$N_LONG cancel=$N_CANCEL short=$N_SHORT slow=$N_SLOW; stream ${STREAM_MS}ms short ${SHORT_MS}ms sync delay ${SYNC_DELAY_MS}ms; drain timeout $DRAIN_TIMEOUT; cancel after ${CANCEL_AFTER_S}s"
+  echo "drill: base=$N_BASE long=$N_LONG cancel=$N_CANCEL short=$N_SHORT slow=$N_SLOW; stream ${STREAM_MS}ms short ${SHORT_MS}ms sync delay ${SYNC_DELAY_MS}ms; drain timeout $DRAIN_TIMEOUT; cancel after ${CANCEL_AFTER_S}s; v1=${DRILL_V1:-false} counter=$COUNTER_SERVICE subnet=${DRILL_SUBNET:-docker-assigned}"
 } > "$EVIDENCE/facts.txt"
 compose down --volumes --remove-orphans > "$EVIDENCE/precleanup.log" 2>&1 || true
 compose up --detach --build gateway wiremock > "$EVIDENCE/compose-up.log" 2>&1 || fail "stack did not start"
@@ -150,7 +168,7 @@ echo "gateway image $(docker inspect -f '{{.Image}}' "$GATEWAY_ID"); journal $JO
 org_id="$(post_admin /admin/organizations "$(jq -nc --arg n "shutdown-drill-$MARKER" '{name:$n,max_budget:10000}')" | jq -er .id)"
 key="$(post_admin "/admin/organizations/$org_id/keys" '{"label":"shutdown-drill","kind":"service","budget_usd":5000,"rate_limit_rpm":1000000,"rate_limit_tpm":1000000000}')"
 API_KEY="$(jq -er .key <<<"$key")"; KEY_ID="$(jq -er .id <<<"$key")"
-post_admin /admin/registry/models '{"provider_name":"openai","model_id":"gpt-load","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{},"enabled":true}' > "$EVIDENCE/registry-model.json"
+post_admin /admin/registry/models "$(jq -nc --argjson caps "$MODEL_CAPABILITIES" '{provider_name:"openai",model_id:"gpt-load",input_per1k:0.0002,output_per1k:0.0006,context_window:128000,capabilities:$caps,enabled:true}')" > "$EVIDENCE/registry-model.json"
 # SSE bodies are built in a variable with printf -v: a $(...) substitution strips trailing newlines, and the first run's
 # stub fused every event into one line - the gateway saw a single event, no usage, and the long streams no first byte.
 stream_body() {   # stream_body <words> -> STREAM_BODY
