@@ -36,7 +36,10 @@ compare prints one TSV verdict per expected counter (PASS/FAIL/SKIP) and exits 1
     stage's explicit lazy-initialisation allowance, which may not be combined with --plus;
   * every member's live value equals its attested balance plus what was sent after reopening (--plus), and is never
     below the truth's lower bound;
-  * the epoch sets hold no unexpected counter.
+  * the epoch sets hold no unexpected counter;
+  * (review 50, A) the RAW inputs hold no duplicated or conflicting live, attested or membership record, no live
+    counter or attestation outside the expected population (unless a declared --allow-unexpected-live stale key, which
+    must then be present), and only non-negative integer values.
 """
 import argparse
 import hashlib
@@ -228,6 +231,43 @@ def compare(t, live, attested, plus, members, allow_not_member=()):
     return verdicts
 
 
+def validate_inputs(t, live_rows, attested_rows, member_rows, allow_unexpected_live=()):
+    """Review 50, A: the RAW post-restore inputs, before any map or set can hide a duplicate. Every live cost counter,
+    attestation row and membership line appears at most once; nothing outside the expected population appears unless
+    named by a stage allowance (--allow-unexpected-live); every value is a non-negative integer."""
+    verdicts = []
+    expected = set(t["counters"])
+
+    def dupes(rows, what):
+        seen = {}
+        for name, value in rows:
+            seen.setdefault(name, []).append(value)
+        for name, values in sorted(seen.items()):
+            if len(values) > 1:
+                kind = "conflicting" if len(set(values)) > 1 else "duplicated"
+                verdicts.append(("FAIL", f"{what}_{kind}.{name}", "one record", values))
+
+    for rows, what in ((live_rows, "live"), (attested_rows, "attested"), ([(m, None) for m in member_rows], "member")):
+        dupes(rows, what)
+        for name, value in rows:
+            if what != "member" and (not isinstance(value, int) or value < 0):
+                verdicts.append(("FAIL", f"{what}_value_not_a_nonnegative_integer.{name}", "integer >= 0", value))
+    for name in sorted({n for n, _ in live_rows} - expected - set(allow_unexpected_live)):
+        verdicts.append(("FAIL", f"unexpected_live_counter.{name}", "absent", "present"))
+    for name in sorted({n for n, _ in attested_rows} - expected):
+        verdicts.append(("FAIL", f"unexpected_attestation.{name}", "absent", "present"))
+    for name in sorted(set(allow_unexpected_live) - {n for n, _ in live_rows}):
+        verdicts.append(("FAIL", f"allowance_unused.{name}", "present (declared stale)", "absent"))
+    return verdicts
+
+
+def parse_int(text):
+    text = text.strip()
+    if not text.lstrip("-").isdigit():
+        return text
+    return int(text)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -243,6 +283,8 @@ def main(argv=None):
     pc.add_argument("--members", required=True)
     pc.add_argument("--plus", action="append", default=[], help="counter=micros sent after reopening")
     pc.add_argument("--allow-not-member", action="append", default=[])
+    pc.add_argument("--allow-unexpected-live", action="append", default=[],
+                    help="a live counter outside the expected population that this stage declares as retained/stale")
     a = p.parse_args(argv)
     try:
         if a.cmd == "truth":
@@ -263,22 +305,27 @@ def main(argv=None):
         with open(a.truth) as f:
             t = json.load(f)
         with open(a.counters) as f:
-            live = {}
-            for name, value in cost_counter_lines(f):
-                live[name] = int(value)
-        attested = {}
+            live_rows = [(name, parse_int(value or "")) for name, value in cost_counter_lines(f)]
+        attested_rows = []
         with open(a.attested) as f:
-            for line in f:
-                if line.strip():
-                    k, v = line.rstrip("\n").split("\t")
-                    attested[k] = int(v)
+            for n, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) != 2:
+                    raise OracleError(f"attested line {n}: expected <counter>TAB<micros>")
+                attested_rows.append((parts[0], parse_int(parts[1])))
         with open(a.members) as f:
-            members = {line.strip() for line in f if line.strip()}
+            member_rows = [line.strip() for line in f if line.strip()]
+        problems = validate_inputs(t, live_rows, attested_rows, member_rows, a.allow_unexpected_live)
+        live = {n: v for n, v in live_rows}
+        attested = {n: v for n, v in attested_rows}
+        members = set(member_rows)
         plus = {}
         for item in a.plus:
             k, v = item.rsplit("=", 1)
             plus[k] = plus.get(k, 0) + int(v)
-        verdicts = compare(t, live, attested, plus, members, set(a.allow_not_member))
+        verdicts = problems + compare(t, live, attested, plus, members, set(a.allow_not_member))
         for v in verdicts:
             print("\t".join(str(x) for x in v))
         return 1 if any(v[0] == "FAIL" for v in verdicts) else 0

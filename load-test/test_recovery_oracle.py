@@ -237,3 +237,84 @@ class CliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RawInputCliTest(unittest.TestCase):
+    """Review 50, A: post-restore inputs are validated RAW, through the actual CLI, before any map or set exists."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = pathlib.Path(self.tmp.name)
+        t = build()
+        self.upper = {k: v["upper"] for k, v in t["counters"].items()}
+        (self.d / "truth.json").write_text(json.dumps(t))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_compare(self, live=None, attested=None, members=None, extra=()):
+        live = live if live is not None else "".join(capture(sorted(self.upper), self.upper))
+        attested = attested if attested is not None else "".join(f"{k}\t{v}\n" for k, v in self.upper.items())
+        members = members if members is not None else "".join(k + "\n" for k in self.upper)
+        (self.d / "live.tsv").write_text(live)
+        (self.d / "attested.tsv").write_text(attested)
+        (self.d / "members.txt").write_text(members)
+        r = subprocess.run([sys.executable, str(HERE / "recovery-oracle.py"), "compare", "--truth", str(self.d / "truth.json"),
+                            "--counters", str(self.d / "live.tsv"), "--attested", str(self.d / "attested.tsv"),
+                            "--members", str(self.d / "members.txt"), *extra], capture_output=True, text=True)
+        return r.returncode, [l.split("\t")[1] for l in r.stdout.splitlines() if l.startswith("FAIL\t")]
+
+    def test_the_valid_inputs_pass(self):
+        self.assertEqual(self.run_compare(), (0, []))
+
+    def test_a_conflicting_duplicate_live_counter_fails_whichever_comes_first(self):
+        for zero_first in (True, False):
+            rows = capture(sorted(self.upper), self.upper)
+            dup = f"{ORG_A_CAP}\tstring\t-1\t0\n"
+            rc, failed = self.run_compare(live="".join([dup] + rows if zero_first else rows + [dup]))
+            self.assertEqual(rc, 1)
+            self.assertIn("live_conflicting." + ORG_A_CAP, failed)
+
+    def test_an_identical_duplicate_live_counter_fails_too(self):
+        rows = capture(sorted(self.upper), self.upper)
+        rc, failed = self.run_compare(live="".join(rows + [rows[0]]))
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(f.startswith("live_duplicated.") for f in failed))
+
+    def test_a_conflicting_duplicate_attestation_fails(self):
+        attested = f"{KB_CAP}\t0\n" + "".join(f"{k}\t{v}\n" for k, v in self.upper.items())
+        rc, failed = self.run_compare(attested=attested)
+        self.assertEqual(rc, 1)
+        self.assertIn("attested_conflicting." + KB_CAP, failed)
+
+    def test_a_duplicated_membership_line_fails(self):
+        rc, failed = self.run_compare(members="".join(k + "\n" for k in self.upper) + KA_CAP + "\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("member_duplicated." + KA_CAP, failed)
+
+    def test_an_unexpected_live_counter_or_attestation_fails(self):
+        stray = "{other}:limitrule:unexpected:m24321"
+        rc, failed = self.run_compare(live="".join(capture(sorted(self.upper), self.upper)) + f"{stray}\tstring\t-1\t7\n")
+        self.assertEqual((rc, failed), (1, ["unexpected_live_counter." + stray]))
+        rc, failed = self.run_compare(attested="".join(f"{k}\t{v}\n" for k, v in self.upper.items()) + f"{stray}\t7\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("unexpected_attestation." + stray, failed)
+
+    def test_a_declared_stale_key_is_allowed_only_when_present(self):
+        stray = "{other}:limitrule:stale:m24320"
+        live = "".join(capture(sorted(self.upper), self.upper)) + f"{stray}\tstring\t-1\t7\n"
+        self.assertEqual(self.run_compare(live=live, extra=("--allow-unexpected-live", stray)), (0, []))
+        rc, failed = self.run_compare(extra=("--allow-unexpected-live", stray))
+        self.assertEqual((rc, failed), (1, ["allowance_unused." + stray]))
+
+    def test_a_non_integer_or_negative_value_fails(self):
+        for bad in ("abc", "-5"):
+            rows = capture(sorted(self.upper), self.upper)
+            rows[0] = rows[0].rsplit("\t", 1)[0] + f"\t{bad}\n"
+            rc, failed = self.run_compare(live="".join(rows))
+            self.assertEqual(rc, 1, bad)
+            self.assertTrue(any(f.startswith("live_value_not_a_nonnegative_integer.") for f in failed), (bad, failed))
+
+    def test_a_malformed_attestation_line_is_an_input_error(self):
+        rc, _ = self.run_compare(attested="no-tab-here\n")
+        self.assertEqual(rc, 2)

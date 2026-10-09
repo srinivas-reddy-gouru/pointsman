@@ -1,6 +1,6 @@
 {
  "version": 1,
- "frozen": "2026-10-09, review 49 repair",
+ "frozen": "2026-10-09, review 49 repair; review 50 B (stub allowance enforced before dispatch)",
  "rule": "A case PASSES only when every required check (each {L} expanded for every label) appears EXACTLY ONCE in verdicts.tsv and is PASS, and every external test id is listed as passed in the external evidence. A missing check or test is INCOMPLETE; a failed or duplicated one is FAIL. INCOMPLETE and FAIL both refuse acceptance.",
  "cases": {
   "seed": {
@@ -8,7 +8,9 @@
    "checks": [
     "acceptance.seed.key_a2_request_1",
     "acceptance.seed.key_a2_request_2",
-    "acceptance.seed.cost_calibration_micros"
+    "acceptance.seed.cost_calibration_micros",
+    "acceptance.seed.stub_allowance_given",
+    "acceptance.seed.stub_allowance_never_refused_a_send"
    ]
   },
   "oracle": {

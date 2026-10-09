@@ -190,11 +190,28 @@ chat() {
   request_id="$(date -u +%H%M%S%N)"
   body="$(jq -nc --arg model "$2" --arg content "$MARKER-$3-$request_id" \
     '{model:$model,temperature:0,max_tokens:50,messages:[{role:"user",content:$content}]}')"
+  if ! stub_allowance_guard 1; then printf 'allowance-refused'; return 0; fi
   status="$(curl -sS --max-time 30 -o "$EVIDENCE_DIR/responses/$request_id-$3.json" -w '%{http_code}' \
     -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
     --data "$body" "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" || true)"
   [ "$ACCEPTANCE" != true ] || acc_log_chat "$1" "$3" "$status"   # the fixture log: the oracle's only input
   printf '%s' "$status"
+}
+
+# Review 50, B: when a host launcher hands the drill a stub-request allowance, every request is refused BEFORE dispatch
+# if it could exceed it. Callers run inside $(...), so a refusal is recorded durably (allowance-refused) and the drill's
+# final check fails on it; an unreadable stub count also refuses (uncertainty is not zero).
+stub_allowance_guard() {
+  [ -n "${RESTORE_STUB_REQUEST_ALLOWANCE:-}" ] || return 0
+  local c n="${1:-1}"
+  c="$(provider_count 2>/dev/null)" || c=""
+  if [ -z "$c" ]; then
+    echo "stub count unreadable before a send" >>"$EVIDENCE_DIR/allowance-refused"; return 1
+  fi
+  if [ $(( c + n )) -gt "$RESTORE_STUB_REQUEST_ALLOWANCE" ]; then
+    echo "refused: $c sent, $n more would exceed the allowance $RESTORE_STUB_REQUEST_ALLOWANCE" >>"$EVIDENCE_DIR/allowance-refused"
+    return 1
+  fi
 }
 
 provider_count() {

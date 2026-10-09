@@ -155,6 +155,7 @@ acc_held_window() {
   acc_stub "$neg" 5 10000
   acc_stub "$inflight" "$ACC_INFLIGHT_STUB_COMPLETION" 180000   # still at the provider when the gateway is killed
   before="$(provider_count)"
+  stub_allowance_guard 3 || { echo "acceptance: the stub-request allowance does not cover the failure window" >&2; exit 1; }
   acc_send "$ACTIVE_KEY" "$inflight" inflight 300 & ACC_INFLIGHT_PID=$!   # outlives the stub delay: never a client cancel
   acc_send "$ACTIVE_KEY" "$pos" held-pos 45 & pos_pid=$!
   acc_send "$KEY_A2" "$neg" held-neg 45 & neg_pid=$!
@@ -460,6 +461,10 @@ acc_after_restore() {
 # the frozen case manifest decides; every case result is a check, so a missing or failed case fails the drill
 acc_summary() {
   local rc
+  # review 50, B: the host launcher's allowance was enforced before every send and never had to refuse one
+  check acceptance.seed.stub_allowance_given yes "$([ -n "${RESTORE_STUB_REQUEST_ALLOWANCE:-}" ] && echo yes || echo no)"
+  check acceptance.seed.stub_allowance_never_refused_a_send absent \
+    "$([ -s "$EVIDENCE_DIR/allowance-refused" ] && echo present || echo absent)"
   set +e
   python3 "$ACC_SUMMARY" --cases "$ACC_CASES" --verdicts "$EVIDENCE_DIR/verdicts.tsv" \
     ${ACC_EXTERNAL_EVIDENCE:+--external "$ACC_EXTERNAL_EVIDENCE"} >"$EVIDENCE_DIR/acceptance-summary.tsv" 2>"$EVIDENCE_DIR/acceptance-summary.err"
