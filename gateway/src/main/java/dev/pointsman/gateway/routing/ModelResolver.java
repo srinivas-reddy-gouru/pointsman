@@ -69,6 +69,19 @@ public class ModelResolver {
     public ResolutionOutcome resolve(RawModel raw, Requirements requirements,
                                      EffectiveAllowSet allowSet, RegistrySnapshot snapshot,
                                      ResolutionPolicy policy) {
+        ResolutionOutcome outcome = resolveUnrecorded(raw, requirements, allowSet, snapshot, policy);
+        record(outcome);
+        return outcome;
+    }
+
+    /**
+     * The same pure function WITHOUT counting the outcome on {@code pointsman_resolution_total}: exact-tokenizer
+     * admission resolves while its count settles and records only the outcome it keeps ({@link #record}), so one
+     * request is one resolution on the metric, as in estimate mode.
+     */
+    public ResolutionOutcome resolveUnrecorded(RawModel raw, Requirements requirements,
+                                               EffectiveAllowSet allowSet, RegistrySnapshot snapshot,
+                                               ResolutionPolicy policy) {
         // E(r): the capability-filtered A* — deterministically ordered (A* is TreeMap-backed).
         Set<String> eligible = new LinkedHashSet<>();
         for (String id : allowSet.modelIds()) {
@@ -82,7 +95,6 @@ public class ModelResolver {
         ResolutionOutcome outcome = requested.isEmpty()
                 ? blankFlow(raw, requirements, eligible, allowSet, snapshot, policy, "", List.of())
                 : ladder(requested, raw, requirements, eligible, allowSet, snapshot, policy);
-        count(outcome);
         return outcome;
     }
 
@@ -402,7 +414,8 @@ public class ModelResolver {
         return missing.isEmpty() ? List.of("unknown") : List.copyOf(missing);
     }
 
-    private void count(ResolutionOutcome outcome) {
+    /** Counts one kept outcome on {@code pointsman_resolution_total} (closed enums). */
+    public void record(ResolutionOutcome outcome) {
         String kind = switch (outcome) {
             case ResolutionOutcome.Target t -> "target";
             case ResolutionOutcome.RouteSet r -> "route_set";

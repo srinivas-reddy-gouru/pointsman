@@ -24,6 +24,10 @@ import java.util.Set;
  * @param streaming       {@code stream: true}
  * @param contextFloor    estimated prompt tokens (the existing {@code TokenEstimator}, V-12)
  * @param outputFloor     {@code max_tokens} when the caller set one, else null
+ * @param countedEncodings exact-tokenizer mode: the token encodings {@code contextFloor} was counted with (the largest
+ *                        count over them). EMPTY in estimate mode, where no model's table was used. When non-empty,
+ *                        {@link PipelineContext#violation} refuses a dispatch candidate whose declared encoding is not
+ *                        one of them: neither its context fit nor its reservation was computed with its table.
  */
 public record Requirements(
         Set<CapabilityVector.Modality> inputModalities,
@@ -31,10 +35,23 @@ public record Requirements(
         boolean structuredOutput,
         boolean streaming,
         long contextFloor,
-        Integer outputFloor) {
+        Integer outputFloor,
+        Set<String> countedEncodings) {
 
     public Requirements {
         inputModalities = inputModalities == null ? Set.of() : Set.copyOf(inputModalities);
+        countedEncodings = countedEncodings == null ? Set.of() : Set.copyOf(countedEncodings);
+    }
+
+    /** Estimate mode (and every pre-tokenizer caller): counted with no model's table. */
+    public Requirements(Set<CapabilityVector.Modality> inputModalities, boolean tools, boolean structuredOutput,
+                        boolean streaming, long contextFloor, Integer outputFloor) {
+        this(inputModalities, tools, structuredOutput, streaming, contextFloor, outputFloor, Set.of());
+    }
+
+    /** The same requirements with the prompt counted: {@code contextFloor} under {@code encodings}. */
+    public Requirements withCount(long contextFloor, Set<String> encodings) {
+        return new Requirements(inputModalities, tools, structuredOutput, streaming, contextFloor, outputFloor, encodings);
     }
 
     /** A requirements object demanding nothing beyond text (unit-test convenience). */

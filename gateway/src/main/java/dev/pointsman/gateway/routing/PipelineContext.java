@@ -75,6 +75,17 @@ public record PipelineContext(
         if (contextGap != null) {
             return contextGap;
         }
+        // Exact-tokenizer mode: the floor above, and the reservation, were counted with these tables only. A candidate
+        // declaring another (or none) would be judged and charged on a count never made with its own - so it is not a
+        // destination, on the initial set, any fallback rung, a cascade escalation and at Gate 2 alike. Estimate mode
+        // counts with no model's table (an empty set) and is untouched.
+        if (!requirements.countedEncodings().isEmpty()) {
+            String encoding = dev.pointsman.gateway.ratelimit.TokenEstimator.declaredEncoding(entry);
+            if (encoding == null || !requirements.countedEncodings().contains(encoding)) {
+                return "was not counted with its token encoding (tokenizer mode counted with "
+                        + requirements.countedEncodings() + ")";
+            }
+        }
         return null;
     }
 }

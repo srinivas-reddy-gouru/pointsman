@@ -108,6 +108,41 @@ class TokenizerModeTest {
         assertThatThrownBy(() -> counter.promptEstimate(request)).hasMessageContaining("token_encoding");
     }
 
+    /**
+     * Batch 53 / A2: admission counts the RESOLVED route through {@link TokenEstimator.Counting}. A route with no declared
+     * encoding (and a null, which never reaches the snapshot) is the defined 400; each encoding is tokenized once however
+     * often admission re-resolves; and the tokenizer slot comes back on every path, a refusal inside the count included.
+     */
+    @Test
+    void theResolvedRouteIsCountedOncePerEncodingAndEverySlotIsReturned() {
+        var registry = mock(ModelRegistry.class);
+        var snapshot = mock(RegistrySnapshot.class);
+        when(snapshot.entry(null)).thenThrow(new NullPointerException("Map.of rejects a null key"));
+        var o200k = mock(RegistrySnapshot.ModelEntry.class);
+        when(o200k.capabilities()).thenReturn(Map.of("token_encoding", "o200k_base"));
+        var silent = mock(RegistrySnapshot.ModelEntry.class);
+        when(silent.capabilities()).thenReturn(Map.of());
+        when(snapshot.entry("m-o")).thenReturn(o200k);
+        when(snapshot.entry("m-silent")).thenReturn(silent);
+        var counter = new TokenEstimator(4096, "tokenizer", provider(registry), 1, 0, 0);
+        var request = new ChatCompletionRequest(null, List.of(new ChatMessage("user", "こんにちは世界")), 10, null, false);
+        var counting = counter.counting(request);
+
+        assertThat(counting.encodingsOf("m-o", snapshot)).containsExactly("o200k_base");
+        assertThatThrownBy(() -> counting.encodingsOf("m-silent", snapshot)).hasMessageContaining("token_encoding");
+        assertThatThrownBy(() -> counting.encodingsOf(null, snapshot))
+                .isInstanceOf(dev.pointsman.gateway.exception.UnsupportedRequestControlException.class);
+        long first = counting.count(Set.of("o200k_base"));
+        assertThat(counter.counting(request.withModel("m-o")).count(Set.of("o200k_base"))).isEqualTo(first);
+
+        // One active slot, no waiting room: a held slot would make the next count refuse tokenizer_busy.
+        assertThat(counting.count(Set.of("o200k_base"))).isEqualTo(first);
+        var image = request.withMessages(List.of(new ChatMessage("user", "look", List.of(
+                new ContentPart("image_url", null, new ContentPart.ImageUrl("https://x/i.png", null))))));
+        assertThatThrownBy(() -> counter.counting(image).count(Set.of("cl100k_base"))).hasMessageContaining("image");
+        assertThat(counter.counting(request).count(Set.of("cl100k_base"))).isPositive();
+    }
+
     @SuppressWarnings("unchecked")
     private static <T> org.springframework.beans.factory.ObjectProvider<T> provider(T bean) {
         var p = (org.springframework.beans.factory.ObjectProvider<T>) mock(org.springframework.beans.factory.ObjectProvider.class);

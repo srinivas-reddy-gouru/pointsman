@@ -91,6 +91,7 @@ public final class PipelineFixtures {
         boolean serviceTiers;        // slice ② (REQ-S9-08): service_tier passthrough capability
         Instant deprecatedAt;        // slice ② (REQ-S10-03): RFC 9745 Deprecation value
         Integer contextWindow;
+        String tokenEncoding;        // tokenizer mode: capabilities.token_encoding (null = none declared)
         BigDecimal inputPer1k = BigDecimal.ONE;
         BigDecimal outputPer1k = BigDecimal.ONE;
         final List<String> aliases = new ArrayList<>();
@@ -110,6 +111,7 @@ public final class PipelineFixtures {
         public ModelSpec serviceTiers(boolean st)       { this.serviceTiers = st; return this; }
         public ModelSpec deprecatedAt(Instant at)       { this.deprecatedAt = at; return this; }
         public ModelSpec context(int contextWindow)     { this.contextWindow = contextWindow; return this; }
+        public ModelSpec encoding(String tokenEncoding) { this.tokenEncoding = tokenEncoding; return this; }
         public ModelSpec price(String inputPer1k, String outputPer1k) {
             this.inputPer1k = new BigDecimal(inputPer1k);
             this.outputPer1k = new BigDecimal(outputPer1k);
@@ -140,6 +142,9 @@ public final class PipelineFixtures {
             }
             if (tier != null) {
                 caps.put("tier", tier);
+            }
+            if (tokenEncoding != null) {
+                caps.put("token_encoding", tokenEncoding);
             }
             return caps;
         }

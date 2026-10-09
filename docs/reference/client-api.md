@@ -125,7 +125,10 @@ The [compatibility matrix](compatibility.md#request-controls) includes the remai
 explicitly refused controls. The [adapter matrix](../explanation/modules/providers.md#request-controls-by-adapter)
 explains forwarding differences. Unknown fields are not a general pass-through
 contract. Context checks use the configured tokenizer mode and model metadata;
-chat framing and tool scaffolding still limit provider-exact counting claims.
+chat framing and tool scaffolding still limit provider-exact counting claims. In
+exact-tokenizer mode the count is taken after model resolution, with the encoding of
+the model or group that will serve, so an omitted or unknown `model` behaves as the
+key's resolution policy says, the same as in estimate mode.
 
 ### Request headers
 
