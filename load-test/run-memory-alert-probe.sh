@@ -116,7 +116,9 @@ while [ "$(date +%s)" -lt "$end" ]; do
   if [ -n "$t_press" ] && [ -z "$released" ] && [ "$ws" != NA ] && python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) < 0.8 * int(sys.argv[2]) else 1)" "$ws" "$LIMIT"; then
     released="$(date +%s)"; observed release.below_at "$released ($ws bytes)"
   fi
-  [ -n "$released" ] && resolved="$(firing_at GatewayMemoryPressure resolved "$released")"
+  # resolution is judged from the sink's own record AFTER the firing one: d1-memory attempt 1 required it after this
+  # loop's 10 s sample noticed the fall, and the sink had already received it 1.3 s earlier
+  [ -n "$fired" ] && [ -n "$released" ] && resolved="$(firing_at GatewayMemoryPressure resolved "$fired")"
   [ -n "$resolved" ] && break
   sleep 10
 done
