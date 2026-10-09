@@ -58,6 +58,13 @@ if [ "${DRILL_V1:-false}" = true ]; then
   V1_OVERLAY=(-f "$ROOT/docker/docker-compose.v1.yml"); COUNTER_SERVICE=redis-counter
   MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
 fi
+# DRILL_SIGNAL=KILL (Q08.07, 9 Oct 2026): the same in-flight shapes, but the gateway is SIGKILLed (compose kill) instead
+# of stopped: no drain, no executor shutdown, so the graceful-shutdown log assertions do not apply and are not judged;
+# the gateway must die with 137, restart on its OWN journal volume, and boot replay must leave every accepted request
+# with exactly one ledger row, no duplicates, a reconciled stage B and the budget counter equal to the ledger. This is
+# 40 requests in flight at the kill, not a sustained-rate generator.
+SIGNAL="${DRILL_SIGNAL:-TERM}"
+[[ "$SIGNAL" = TERM || "$SIGNAL" = KILL ]] || { echo "DRILL_SIGNAL must be TERM or KILL" >&2; exit 2; }
 # DRILL_SUBNET (as RESTORE_SUBNET): an explicit project subnet, chosen free of the host's routes and networks.
 SUBNET_OVERLAY=()
 if [ -n "${DRILL_SUBNET:-}" ]; then
@@ -238,11 +245,16 @@ received="$(provider_count "$MARKER")"
 [ "$received" = "$expected_sends" ] || fail "premise: the provider received $received of $expected_sends requests before the signal"
 step SIGTERM
 sig_at=$(date +%s%3N)
-compose stop --timeout 120 gateway > "$EVIDENCE/compose-stop.log" 2>&1 || fail "compose stop failed"
+if [ "$SIGNAL" = KILL ]; then
+  compose kill -s KILL gateway > "$EVIDENCE/compose-kill.log" 2>&1 || fail "compose kill failed"
+  for _ in $(seq 1 100); do [ "$(docker inspect --format '{{.State.Running}}' "$GATEWAY_ID")" = false ] && break; sleep 0.1; done
+else
+  compose stop --timeout 120 gateway > "$EVIDENCE/compose-stop.log" 2>&1 || fail "compose stop failed"
+fi
 stopped_at=$(date +%s%3N)
 wait   # every client has returned (the stop ended their streams or their timeouts did)
 exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$GATEWAY_ID")"
-echo "SIGTERM at $(( sig_at - t0 )) ms after the first client; gateway stopped after $(( stopped_at - sig_at )) ms with exit code $exit_code $(stamp)" | tee -a "$EVIDENCE/facts.txt"
+echo "SIG$SIGNAL at $(( sig_at - t0 )) ms after the first client; gateway stopped after $(( stopped_at - sig_at )) ms with exit code $exit_code $(stamp)" | tee -a "$EVIDENCE/facts.txt"
 gateway_log > "$EVIDENCE/gateway-log-after-sigterm.txt"
 rejected=$(grep -c 'RejectedExecutionException' "$EVIDENCE/gateway-log-after-sigterm.txt" || true)
 settlement_failed=$(grep -c 'stream settlement failed\|settlement FAILED\|settlement failed' "$EVIDENCE/gateway-log-after-sigterm.txt" || true)
@@ -308,6 +320,15 @@ dups=$(count_of "$SB" duplicate_ledger_row_for_one_client_request); dupset=$(cou
 echo "accepted-work check rc=$accepted_rc; duplicates=${dups:-0} duplicate_settlements=${dupset:-0}; $(tail -2 "$SB/accepted-work.txt" | head -1)" | tee -a "$EVIDENCE/facts.txt"
 
 # ------------------------------------------------------------------------------------------------------- verdict
+if [ "$SIGNAL" = KILL ]; then
+  [ "$exit_code" = 137 ] || fail "the gateway did not die by SIGKILL (exit $exit_code)"
+  [ "$RECON_RC" = 0 ] || fail "stage B did not reconcile (rc=$RECON_RC)"
+  [ "$accepted_rc" = 0 ] || fail "accepted work without exactly one ledger row after replay (see B-after-replay/accepted-work.txt)"
+  [ "${dups:-0}" = 0 ] && [ "${dupset:-0}" = 0 ] || fail "duplicate rows after replay"
+  [ "$budget_b" = "$ledger_micros_b" ] || fail "budget counter ${budget_b}µ\$ != ledger ${ledger_micros_b}µ\$ after SIGKILL and replay"
+  drill_set_verdict PASS 0 "accepted work recovered across SIGKILL (exit 137): boot replay on its own journal, one row per request, no duplicates, stage B reconciled, budget equals ledger"
+  exit 0
+fi
 [ "$rejected" = 0 ] || fail "settlements were rejected by the executor ($rejected RejectedExecutionException lines)"
 [ "$settlement_failed" = 0 ] || fail "$settle_failed settlement failure line(s) in the gateway log"
 [ -n "$shutdown_line" ] || fail "the settlement executor published no shutdown line"
