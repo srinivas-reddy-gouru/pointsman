@@ -380,8 +380,22 @@ before using it in an incident.
    counter it names it is `archivable`: archive it with `POST /admin/budget/held/{event_id}/archive
    {"evidence_ref": ...}`. The record moves intact into the journal's `a/` directory under its sha256
    (`<event>.<sha256>.held.json`), stops being retried, and frees its journal slot; a repeat is a no-op; it is never
-   deleted. The archive stays on the journal volume (move it to the incident record when convenient; the gateway
-   never reads it again). `load-test/journal-records.py <journal> count --selector archived` lists it.
+   deleted. `load-test/journal-records.py <journal> count --selector archived` lists it.
+
+   **The archive is still evidence** (review 49, F4). An archived record is never replayed, but the gateway READS the
+   archive, read-only: if the database is later restored to before the attestation that included a record, that
+   inclusion is gone, and the archived record counts again - once - in its counters' evidence floor, appears in
+   `GET /admin/budget/held` as `archived: true`, and fires BudgetEvidenceHeld until an attestation includes it again
+   (attest as above; there is nothing to re-archive). Therefore:
+   - **Keep `a/` on the journal volume** for as long as any restorable database backup predates the attestation that
+     included its records. Copy it to the incident record, but do not remove it from the volume before then.
+   - If it was removed, **copy it back before attesting** after a restore. Without it the gateway cannot see that
+     spend: it is then part of the backup gap - supply it from the incident record or provider usage, or attest the
+     cap. The gateway cannot tell that an archive is missing.
+   - A corrupt or conflicting archive file (bytes not matching the sha256 in its name, an unreadable record, one event
+     archived twice, or an event both held and archived) is listed in the evidence report's `archiveProblems` and
+     REFUSES every attestation (409) until reviewed. Review it against the incident record; move only a file you have
+     established to be a bad copy out of `a/`, and supply the spend it described yourself.
 6. Admit a small identified verification cohort, including an exhausted-budget key.
    Check that the exhausted key is refused without provider dispatch, admitted work
    reconciles by request/attempt identity, and journal/backlog counters drain without

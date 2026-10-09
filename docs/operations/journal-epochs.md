@@ -137,7 +137,9 @@ minute, counted by `gateway_usage_journal_held` and alerted by BudgetEvidenceHel
 and an operator archives them (`POST /admin/budget/held/{event_id}/archive`; `docs/operating-notes.md`). An archived
 record moves intact to `a/` as `<event>.<sha256>.held.json`: never replayed, never deleted by the gateway, and its
 epoch slot is released. The gateway and `journal-records.py` (selector `archived`) accept `a/`; a drain refuses it
-like quarantine - move the archive to the incident record before a downgrade, since an older reader refuses the
+like quarantine. The archive is still read (read-only) as recovery evidence after a restore to before the attestation
+that included it (`docs/operating-notes.md`), so keep it on the volume while any restorable backup predates that
+attestation; move it to the incident record before a downgrade only after that, since an older reader refuses the
 unknown directory.
 
 Downgrading to a root-only reader is safe only after stopping the gateway and verifying a drained volume:

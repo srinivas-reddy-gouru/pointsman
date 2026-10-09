@@ -293,7 +293,7 @@ tests:
           instance: a
           job: gateway
           severity: warning
-        exp_annotations: &id001
+        exp_annotations: &id002
           summary: 'Budget tags are fenced or recovering: their budgeted requests refuse 503 budget_recovering'
           description: Read GET /admin/budget/trust and each tag's /evidence report, then attest the balance (exact with the evidence, or the cap). -1 means the trust rows could not be read.
           runbook: docs/operating-notes.md#budget-recovery
@@ -343,11 +343,42 @@ tests:
           instance: a
           job: gateway
           severity: critical
-        exp_annotations:
-          summary: The usage journal holds settlements whose database rows are gone
-          description: A restored database lost these settlements; the journal record is the only evidence of the spend. List them (GET /admin/budget/held), attest each tag including them, then archive them. Never delete the journal.
+        exp_annotations: &id001
+          summary: Settlement evidence exists that no attestation covers, or the evidence archive cannot be trusted
+          description: 'Held journal records (or archived ones whose inclusion a database restore lost) are the only evidence of their spend: list them (GET /admin/budget/held), attest each tag including them, then archive live ones. Archive problems (corrupt or conflicting files in the journal''s a/) refuse every attestation until reviewed. Never delete the journal or its archive. -1 means the archive
+            could not be read.'
           runbook: docs/operating-notes.md#budget-recovery
     - eval_time: 7m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_evidence_archived_unincluded{instance="a",job="gateway"}
+      values: 0 0 1 1 0 0
+    - series: pointsman_budget_evidence_archive_problems{instance="b",job="gateway"}
+      values: 0 0 -1 -1 0 0
+    - series: gateway_usage_journal_held{instance="c",job="gateway"}
+      values: '0x5'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetEvidenceHeld
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetEvidenceHeld
+          instance: a
+          job: gateway
+          severity: critical
+        exp_annotations: *id001
+      - exp_labels:
+          alertname: BudgetEvidenceHeld
+          instance: b
+          job: gateway
+          severity: critical
+        exp_annotations: *id001
+    - eval_time: 5m
       alertname: BudgetEvidenceHeld
       exp_alerts: []
   - interval: 1m
@@ -363,7 +394,7 @@ tests:
           instance: a
           job: gateway
           severity: warning
-        exp_annotations: *id001
+        exp_annotations: *id002
   - interval: 1m
     input_series:
     - series: pointsman_budget_reservation_unresolved{instance="a",job="gateway"}
@@ -415,7 +446,7 @@ tests:
           instance: a
           job: gateway
           severity: critical
-        exp_annotations: &id002
+        exp_annotations: &id003
           summary: The budget counter store checks are failing or have stopped running
           description: The fence's ACL and noeviction checks failed, or no check ran for three intervals. Budget correctness depends on them; fix the counter store configuration.
           runbook: docs/operating-notes.md#budget-recovery
@@ -424,7 +455,7 @@ tests:
           instance: b
           job: gateway
           severity: critical
-        exp_annotations: *id002
+        exp_annotations: *id003
     - eval_time: 15m
       alertname: BudgetStoreChecksFailing
       exp_alerts: []
@@ -448,7 +479,7 @@ tests:
           instance: a
           job: gateway
           severity: warning
-        exp_annotations: &id003
+        exp_annotations: &id004
           summary: Retention is keeping rows past their horizon because a reservation is unresolved
           description: Billing or manifest rows past retention are kept because they still describe an unresolved hold. Resolve the reservation; retention then removes them on its next run.
           runbook: docs/operating-notes.md#budget-recovery
@@ -457,7 +488,7 @@ tests:
           instance: b
           job: gateway
           severity: warning
-        exp_annotations: *id003
+        exp_annotations: *id004
     - eval_time: 5m
       alertname: RetentionRetainingUnresolved
       exp_alerts: []

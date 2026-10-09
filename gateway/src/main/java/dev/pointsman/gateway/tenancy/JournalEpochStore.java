@@ -151,6 +151,18 @@ final class JournalEpochStore implements AutoCloseable {
             return paths.filter(p -> p.getFileName().toString().endsWith(".held.json")).count();
         } catch (IOException e) { return -1; }
     }
+    /** Every entry of {@code a/} (review 49, F4: read-only reconciliation of archived held evidence). Empty when the
+     *  directory does not exist; an IOException when it cannot be listed - never an empty answer for an unreadable one. */
+    List<Path> archivedEntries() throws IOException {
+        Path a = root.resolve("a");
+        if (!Files.exists(a, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        if (Files.isSymbolicLink(a) || !Files.isDirectory(a, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("the journal archive is not a directory: " + a);
+        }
+        try (var paths = Files.list(a)) {
+            return paths.sorted().toList();
+        }
+    }
     /** Whether an archived copy of the record with this identity exists in {@code a/} (an archive repeat is a no-op). */
     java.util.Optional<Path> archivedHeld(String identity) {
         Path a = root.resolve("a");

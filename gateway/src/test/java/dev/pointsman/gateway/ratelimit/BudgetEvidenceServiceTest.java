@@ -60,6 +60,8 @@ class BudgetEvidenceServiceTest extends AbstractRedisStrategyTest {
     }
 
     private final List<UsageJournal.HeldRecord> held = new ArrayList<>();
+    private final List<UsageJournal.HeldRecord> archived = new ArrayList<>();
+    private final List<String> archiveProblems = new ArrayList<>();
     private ReservationManifest manifest;
     private UsageJournal journal;
     private String tag;
@@ -81,8 +83,12 @@ class BudgetEvidenceServiceTest extends AbstractRedisStrategyTest {
         journal = mock(UsageJournal.class);
         when(journal.enabled()).thenReturn(true);
         when(journal.heldRecords()).thenAnswer(i -> List.copyOf(held));
+        when(journal.archivedHeld()).thenAnswer(i -> new UsageJournal.ArchivedScan(List.copyOf(archived),
+                List.copyOf(archiveProblems)));
         tag = "org_" + UUID.randomUUID();   // '_' would be a LIKE wildcard: the report must not need escaping
         held.clear();
+        archived.clear();
+        archiveProblems.clear();
     }
 
     @SuppressWarnings("unchecked")
@@ -485,5 +491,90 @@ class BudgetEvidenceServiceTest extends AbstractRedisStrategyTest {
         attestation(mock(AdminAuditor.class), true).attest(tag, 2L, "ev", Map.of(k, 0L));
         service.refreshNotTrusted();
         assertThat(service.notTrustedGauge()).isZero();
+    }
+
+    // ── review 49, F4: archived evidence after a restore to before its inclusion ───────────────────────────────
+
+    /** What a PostgreSQL restore to before the attestation does to these tables: the generation and its attested
+     *  balances, and the inclusions that attestation wrote, are gone; the journal volume (and its archive) is not. */
+    private void restoreDatabaseToBefore(long generation, String key, long init) {
+        jdbc.update("delete from budget_held_inclusion where tag = ?", tag);
+        jdbc.update("delete from budget_counter_init where tag = ? and generation > ?", tag, generation);
+        jdbc.update("update budget_trust set generation = ?, state = 'FENCED', fence_reason = 'declared_restore' where tag = ?",
+                generation, tag);
+        assertThat(jdbc.queryForObject("select initial_micros from budget_counter_init where counter_key = ? and generation = ?",
+                Long.class, key, generation)).isEqualTo(init);
+    }
+
+    @Test
+    @DisplayName("F4: archived after attestation, then a restore to before it - the archive counts once, is re-included, never twice")
+    void anArchivedRecordCountsAgainOnceAfterARestoreToBeforeItsInclusion() {
+        String k = key(null, MONTH_START);
+        trust(2, "FENCED", Instant.now().minus(Duration.ofDays(3)));
+        init(k, 2, 100_000);
+        heldRecord(tag, k, 2, 70_000);
+        BudgetEvidenceService service = evidence(true);
+        attestation(mock(AdminAuditor.class), true).attest(tag, 2L, "ev-1", Map.of(k, 170_000L));
+        archived.add(held.remove(0));   // the operator archived it once it was included
+        assertThat(only(service.report(tag), k).held()).as("included: carried by generation 3's balance").isZero();
+        assertThat(service.held()).as("resolved archived records are not listed").isEmpty();
+
+        restoreDatabaseToBefore(2, k, 100_000);
+        BudgetEvidenceService.Counter c = only(service.report(tag), k);
+        assertThat(c.held()).as("the archive is the only evidence left: counted, once").isEqualTo(70_000);
+        assertThat(c.heldCount()).isEqualTo(1);
+        assertThat(c.heldRecords()).singleElement().satisfies(h -> assertThat(h.archived()).isTrue());
+        assertThat(c.attestationFloor()).isEqualTo(170_000);
+        assertThat(service.held()).singleElement().satisfies(h -> {
+            assertThat(h.archived()).isTrue();
+            assertThat(h.archivable()).isFalse();
+        });
+        assertThatThrownBy(() -> attestation(mock(AdminAuditor.class), true).attest(tag, 2L, "ev-2", Map.of(k, 169_999L)))
+                .isInstanceOf(BudgetAttestationService.BelowEvidenceFloor.class);
+        attestation(mock(AdminAuditor.class), true).attest(tag, 2L, "ev-2", Map.of(k, 170_000L));
+        assertThat(only(service.report(tag), k).held()).as("re-included by the new attestation").isZero();
+        assertThat(jdbc.queryForObject("select count(*) from budget_held_inclusion where tag = ?", Integer.class, tag))
+                .isEqualTo(1);
+        org.mockito.Mockito.verify(journal, org.mockito.Mockito.never()).archiveHeld(any());   // nothing replayed or moved
+
+        // the same procedure again (another restore to before it): counted once again, never twice
+        restoreDatabaseToBefore(2, k, 100_000);
+        assertThat(only(service.report(tag), k).held()).isEqualTo(70_000);
+        assertThat(only(service.report(tag), k).heldCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("F4: a record both live and archived is counted once; corrupt or conflicting archive evidence refuses attestation")
+    void corruptOrConflictingArchiveEvidenceRefusesAttestation() {
+        String k = key(null, MONTH_START);
+        trust(2, "FENCED", Instant.now().minus(Duration.ofDays(3)));
+        init(k, 2, 100_000);
+        heldRecord(tag, k, 2, 70_000);
+        archived.add(held.get(0));   // the scan reports this as a problem in production; the count must still be once
+        BudgetEvidenceService service = evidence(true);
+        assertThat(only(service.report(tag), k).heldCount()).isEqualTo(1);
+        archiveProblems.add("x.held.json: bytes do not match the name's sha256");
+        assertThat(service.report(tag).archiveProblems()).containsExactly("x.held.json: bytes do not match the name's sha256");
+        assertThatThrownBy(() -> attestation(mock(AdminAuditor.class), true).attest(tag, 2L, "ev", Map.of(k, 1_000_000L)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("problem");
+        assertThat(jdbc.queryForObject("select generation from budget_trust where tag = ?", Long.class, tag)).isEqualTo(2);
+        service.refreshNotTrusted();
+        assertThat(service.archiveProblemsGauge()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("F4: the archived-evidence gauge counts archived records an attestation does not (or no longer) cover")
+    void theArchivedUnincludedGaugeFollowsInclusion() {
+        String k = key(null, MONTH_START);
+        trust(2, "FENCED", Instant.now().minus(Duration.ofDays(3)));
+        init(k, 2, 100_000);
+        heldRecord(tag, k, 2, 70_000);
+        archived.add(held.remove(0));
+        BudgetEvidenceService service = evidence(true);
+        service.refreshNotTrusted();
+        assertThat(service.archivedUnincludedGauge()).isEqualTo(1);
+        attestation(mock(AdminAuditor.class), true).attest(tag, 2L, "ev", Map.of(k, 170_000L));
+        service.refreshNotTrusted();
+        assertThat(service.archivedUnincludedGauge()).isZero();
     }
 }

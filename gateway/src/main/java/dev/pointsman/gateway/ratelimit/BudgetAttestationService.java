@@ -114,6 +114,13 @@ public class BudgetAttestationService {
             Map<String, BudgetEvidenceService.Counter> floor = Map.of();
             BudgetEvidenceService report = evidence == null ? null : evidence.getIfAvailable();
             if (report != null) {
+                // review 49, F4: corrupt or conflicting archived evidence means the evidence is not complete; never
+                // attest over it. The operator reviews the named files (docs/operating-notes.md) first.
+                List<String> problems = report.archiveProblems();
+                if (!problems.isEmpty()) {
+                    throw new IllegalStateException("the journal's archive of held settlement evidence has " + problems.size()
+                            + " problem(s): " + problems + "; review them before attesting (operating notes, archived evidence)");
+                }
                 Map<String, BudgetEvidenceService.Counter> counters = report.countersFor(tag, currentGeneration,
                         JdbcBudgetTrustStore.millis(rows.get(0).get("trusted_at"), Long.MAX_VALUE));
                 Map<String, Integer> census = new java.util.TreeMap<>();

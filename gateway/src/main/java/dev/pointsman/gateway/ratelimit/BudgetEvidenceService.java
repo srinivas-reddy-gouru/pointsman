@@ -29,7 +29,10 @@ import java.util.TreeMap;
  *   <li>{@code held}: journal records EVIDENCE_HELD naming the counter that no attestation has yet included for it
  *       ({@code budget_held_inclusion}, V64) - a settlement whose rows the restored database lost, so it can never also
  *       be in {@code settled}. Inclusion, not generation numbers, decides: a restore can roll a tag back and a later
- *       attestation can reissue a generation number a record already carries.</li>
+ *       attestation can reissue a generation number a record already carries. ARCHIVED records count too (review
+ *       49, F4): read-only from the journal's archive, when a restore to before their attestation lost the inclusion;
+ *       a corrupt or conflicting archive is reported ({@code archiveProblems}) and refuses attestation. The V64
+ *       comment's "the record counts again" holds only while the archive stays on the journal volume.</li>
  *   <li>{@code outstanding}: ADMITTED reservations of G (reserved, not yet settled).</li>
  *   <li>{@code uncertain}: PREPARED or UNKNOWN reservations of G, and RELEASED ones whose release is pending or
  *       unresolved: the reserve may or may not hold on the counter.</li>
@@ -57,12 +60,15 @@ public class BudgetEvidenceService {
                           Long lowerBound, Long upperBound, Status status, String note, List<HeldRef> heldRecords,
                           long attestationFloor) { }
 
-    /** A held record counted in a counter's floor; an attestation of that counter records its inclusion. */
-    public record HeldRef(String eventId, long costMicros, String sha256, long generation) { }
+    /** A held record counted in a counter's floor; an attestation of that counter records its inclusion. {@code
+     *  archived}: read from the journal's archive (review 49, F4) - archived earlier, its inclusion since lost. */
+    public record HeldRef(String eventId, long costMicros, String sha256, long generation, boolean archived) { }
 
+    /** {@code archiveProblems}: archived held records that are corrupt or conflicting (review 49, F4). While any exists
+     *  the evidence is not complete and an attestation is refused. */
     public record Report(String tag, long generation, String state, String fenceReason, String trustedAt,
                          boolean manifestEnabled, boolean journalEnabled, int openBoundaries, String backupGap,
-                         List<Counter> counters) { }
+                         List<Counter> counters, List<String> archiveProblems) { }
 
     private final JdbcTemplate jdbc;
     private final ObjectProvider<ReservationManifest> manifest;
@@ -80,6 +86,16 @@ public class BudgetEvidenceService {
         io.micrometer.core.instrument.Gauge.builder("pointsman.budget.tags_not_trusted", notTrusted,
                         java.util.concurrent.atomic.AtomicLong::get)
                 .description("Budget tags FENCED or RECOVERING (refusing budgeted requests until attested); -1 unreadable")
+                .register(meters);
+        // review 49, F4: archived held evidence an attestation no longer covers (its inclusion lost to an older restore),
+        // and archive files that cannot be trusted. BudgetEvidenceHeld fires on either. -1 = could not be read.
+        io.micrometer.core.instrument.Gauge.builder("pointsman.budget.evidence.archived_unincluded", archivedUnincluded,
+                        java.util.concurrent.atomic.AtomicLong::get)
+                .description("Archived held settlement records not included by any attestation for every counter they name")
+                .register(meters);
+        io.micrometer.core.instrument.Gauge.builder("pointsman.budget.evidence.archive_problems", archiveProblems,
+                        java.util.concurrent.atomic.AtomicLong::get)
+                .description("Corrupt or conflicting files in the journal's archive of held settlement evidence")
                 .register(meters);
         this.jdbc = jdbc;
         this.manifest = manifest;
@@ -184,16 +200,30 @@ public class BudgetEvidenceService {
         }
         UsageJournal j = journal.getIfAvailable();
         boolean journalOn = j != null && j.enabled();
+        List<String> problems = List.of();
         if (journalOn) {
             java.util.Set<String> included = included(tag);
-            for (UsageJournal.HeldRecord h : j.heldRecords()) {
+            // review 49, F4: the archive is evidence too. A record archived after an attestation included it is not
+            // counted while that inclusion exists; a database restored to before the attestation has lost the
+            // inclusion, and the archived record counts again - once, read-only, never replayed.
+            UsageJournal.ArchivedScan archive = j.archivedHeld();
+            problems = archive.problems();
+            List<UsageJournal.HeldRecord> evidence = new ArrayList<>(j.heldRecords());
+            evidence.addAll(archive.records());
+            java.util.Set<String> live = new java.util.HashSet<>();
+            for (UsageJournal.HeldRecord h : j.heldRecords()) live.add(h.eventId().toString());
+            java.util.Set<String> counted = new java.util.HashSet<>();
+            for (UsageJournal.HeldRecord h : evidence) {
                 if (!tag.equals(h.settlement().tag)) continue;
+                boolean archived = !live.contains(h.eventId().toString());
                 for (SettlementReservation.Counter c : h.settlement().counters) {
                     // an attestation that included it for this counter already carries it in its balance
                     if (c.counterKey == null || included.contains(h.eventId() + "|" + c.counterKey)) continue;
+                    if (!counted.add(h.eventId() + "|" + c.counterKey)) continue;   // once per (record, counter)
                     Acc a = at.apply(c.counterKey);
                     a.held += h.costMicros(); a.heldCount++;
-                    a.heldRefs.add(new HeldRef(h.eventId().toString(), h.costMicros(), h.sha256(), h.settlement().generation));
+                    a.heldRefs.add(new HeldRef(h.eventId().toString(), h.costMicros(), h.sha256(), h.settlement().generation,
+                            archived));
                     a.bucketStart = Math.min(a.bucketStart, c.periodStartMs);
                 }
             }
@@ -261,14 +291,17 @@ public class BudgetEvidenceService {
                 ? "not observable: spend acknowledged after the restored backup exists only outside this database "
                 + "(a retained counter store, the journal, provider usage); a lower bound here is a floor, never complete"
                 : "none recorded: no open recovery boundary";
-        return new Report(tag, generation, state, fenceReason, trustedAtText, manifestOn, journalOn, open, gap, out);
+        return new Report(tag, generation, state, fenceReason, trustedAtText, manifestOn, journalOn, open, gap, out,
+                List.copyOf(problems));
     }
 
     // ── B4 (P3): held evidence, listed and archived ──────────────────────────────────────────────────────────────
 
-    /** One held record as the operator sees it: archivable once its tag's generation moved past the record's. */
+    /** One held record as the operator sees it: archivable once every counter it names is included. {@code archived}:
+     *  already in the journal's archive but not (or no longer) included for every counter - after a restore to before
+     *  the attestation that included it (review 49, F4). Re-including it is attestation; it is never re-archived. */
     public record Held(String eventId, String tag, long generation, long costMicros, String sha256,
-                       List<String> counters, List<String> includedFor, boolean archivable) { }
+                       List<String> counters, List<String> includedFor, boolean archivable, boolean archived) { }
 
     public record Archived(String eventId, String outcome, String sha256) { }
 
@@ -280,7 +313,14 @@ public class BudgetEvidenceService {
             List<String> keys = h.settlement().counters.stream().map(c -> c.counterKey).toList();
             List<String> includedFor = includedFor(h.eventId());
             out.add(new Held(h.eventId().toString(), h.settlement().tag, h.settlement().generation, h.costMicros(),
-                    h.sha256(), keys, includedFor, includedFor.containsAll(keys)));
+                    h.sha256(), keys, includedFor, includedFor.containsAll(keys), false));
+        }
+        for (UsageJournal.HeldRecord h : j.archivedHeld().records()) {
+            List<String> keys = h.settlement().counters.stream().map(c -> c.counterKey).toList();
+            List<String> includedFor = includedFor(h.eventId());
+            if (includedFor.containsAll(keys)) continue;   // resolved: carried by an attestation
+            out.add(new Held(h.eventId().toString(), h.settlement().tag, h.settlement().generation, h.costMicros(),
+                    h.sha256(), keys, includedFor, false, true));
         }
         return out;
     }
@@ -323,8 +363,10 @@ public class BudgetEvidenceService {
     }
 
     private final java.util.concurrent.atomic.AtomicLong notTrusted = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong archivedUnincluded = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong archiveProblems = new java.util.concurrent.atomic.AtomicLong();
 
-    /** Refresh the not-trusted gauge on the store checks' cadence. */
+    /** Refresh the not-trusted and archived-evidence gauges on the store checks' cadence. */
     @org.springframework.scheduling.annotation.Scheduled(initialDelayString = "0",
             fixedDelayString = "${pointsman.budget.fence.store-check-ms:60000}")
     public void refreshNotTrusted() {
@@ -333,6 +375,39 @@ public class BudgetEvidenceService {
         } catch (RuntimeException unreadable) {
             notTrusted.set(-1);
         }
+        UsageJournal j = journal.getIfAvailable();
+        if (j == null || !j.enabled()) {
+            archivedUnincluded.set(0);
+            archiveProblems.set(0);
+            return;
+        }
+        try {
+            UsageJournal.ArchivedScan scan = j.archivedHeld();
+            archiveProblems.set(scan.problems().size());
+            long n = 0;
+            for (UsageJournal.HeldRecord h : scan.records()) {
+                List<String> keys = h.settlement().counters.stream().map(c -> c.counterKey).toList();
+                if (!includedFor(h.eventId()).containsAll(keys)) n++;
+            }
+            archivedUnincluded.set(n);
+        } catch (RuntimeException unreadable) {
+            archivedUnincluded.set(-1);
+            archiveProblems.set(-1);
+        }
+    }
+
+    long archivedUnincludedGauge() {
+        return archivedUnincluded.get();
+    }
+
+    long archiveProblemsGauge() {
+        return archiveProblems.get();
+    }
+
+    /** The archive's problems, for the attestation's refusal. */
+    List<String> archiveProblems() {
+        UsageJournal j = journal.getIfAvailable();
+        return j == null || !j.enabled() ? List.of() : j.archivedHeld().problems();
     }
 
     long notTrustedGauge() {

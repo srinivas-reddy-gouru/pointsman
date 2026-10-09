@@ -439,6 +439,66 @@ public class UsageJournal implements AutoCloseable {
     public record HeldRecord(UUID eventId, String fileName, SettlementReservation settlement, long costMicros,
                              String sha256) { }
 
+    /**
+     * Review 49, F4: the archived held records, read-only. An archived record is no longer replayed, but it may still be
+     * evidence: a database restored to before the attestation that included it has lost that inclusion, and only the
+     * archive still shows the spend. Every file must be {@code <event>.<sha256>.held.json} with bytes matching the name's
+     * sha256 and an event id matching the name; one event archived twice, or both held and archived, is a conflict.
+     * Anything else is a PROBLEM, listed by file name: the caller refuses to treat the evidence as complete.
+     */
+    public record ArchivedScan(java.util.List<HeldRecord> records, java.util.List<String> problems) { }
+
+    private static final java.util.regex.Pattern ARCHIVED_NAME =
+            java.util.regex.Pattern.compile("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.([0-9a-f]{64})\\.held\\.json");
+
+    public ArchivedScan archivedHeld() {
+        java.util.List<HeldRecord> records = new java.util.ArrayList<>();
+        java.util.List<String> problems = new java.util.ArrayList<>();
+        if (!enabled()) return new ArchivedScan(records, problems);
+        java.util.Map<UUID, String> seen = new java.util.HashMap<>();
+        try {
+            for (Path p : store.archivedEntries()) {
+                String name = p.getFileName().toString();
+                var m = ARCHIVED_NAME.matcher(name);
+                if (Files.isSymbolicLink(p) || !Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) || !m.matches()) {
+                    problems.add(name + ": not an archived held record");
+                    continue;
+                }
+                byte[] bytes = Files.readAllBytes(p);
+                String sha = sha256(bytes);
+                if (!sha.equals(m.group(2))) {
+                    problems.add(name + ": bytes do not match the name's sha256 (" + sha + ")");
+                    continue;
+                }
+                UsageEvent event;
+                try {
+                    event = mapper.readValue(bytes, UsageEvent.class);
+                } catch (com.fasterxml.jackson.core.JacksonException unreadable) {
+                    problems.add(name + ": unreadable");
+                    continue;
+                }
+                if (event.getEventId() == null || !event.getEventId().toString().equals(m.group(1)) || event.getSettlement() == null) {
+                    problems.add(name + ": its event id or settlement does not match its name");
+                    continue;
+                }
+                String previous = seen.put(event.getEventId(), name);
+                if (previous != null) {
+                    problems.add(name + ": event " + event.getEventId() + " is also archived as " + previous);
+                    continue;
+                }
+                if (heldUntil.containsKey(event.getEventId().toString())) {
+                    problems.add(name + ": event " + event.getEventId() + " is both held and archived");
+                    continue;
+                }
+                records.add(new HeldRecord(event.getEventId(), name, event.getSettlement(),
+                        SettlementReservation.micros(event.getCostUsd()), sha));
+            }
+        } catch (IOException e) {
+            throw unavailable(e);
+        }
+        return new ArchivedScan(records, problems);
+    }
+
     /** The outcome of an archive request. */
     public enum Archive { ARCHIVED, ALREADY_ARCHIVED, NOT_HELD }
 

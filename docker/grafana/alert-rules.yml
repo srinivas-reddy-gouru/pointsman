@@ -210,13 +210,13 @@ groups:
           description: "The fence's ACL and noeviction checks failed, or no check ran for three intervals. Budget correctness depends on them; fix the counter store configuration."
           runbook: "docs/operating-notes.md#budget-recovery"
       - alert: BudgetEvidenceHeld
-        expr: gateway_usage_journal_held > 0
+        expr: gateway_usage_journal_held > 0 or pointsman_budget_evidence_archived_unincluded != 0 or pointsman_budget_evidence_archive_problems != 0
         for: 0m
         labels:
           severity: critical
         annotations:
-          summary: "The usage journal holds settlements whose database rows are gone"
-          description: "A restored database lost these settlements; the journal record is the only evidence of the spend. List them (GET /admin/budget/held), attest each tag including them, then archive them. Never delete the journal."
+          summary: "Settlement evidence exists that no attestation covers, or the evidence archive cannot be trusted"
+          description: "Held journal records (or archived ones whose inclusion a database restore lost) are the only evidence of their spend: list them (GET /admin/budget/held), attest each tag including them, then archive live ones. Archive problems (corrupt or conflicting files in the journal's a/) refuse every attestation until reviewed. Never delete the journal or its archive. -1 means the archive could not be read."
           runbook: "docs/operating-notes.md#budget-recovery"
       - alert: RetentionRetainingUnresolved
         expr: max without (table) (gateway_retention_retained_unresolved) > 0 or pointsman_budget_manifest_retention_unresolved_past_horizon > 0

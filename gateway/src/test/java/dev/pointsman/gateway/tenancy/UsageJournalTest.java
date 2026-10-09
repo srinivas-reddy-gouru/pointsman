@@ -790,6 +790,51 @@ class UsageJournalTest {
         afterArchive.close();
     }
 
+    /** Review 49, F4: the archive is read back - read-only - as evidence; anything that cannot be trusted is named. */
+    @Test
+    void theArchiveIsReadBackAndCorruptOrConflictingFilesAreProblems() throws Exception {
+        UsageJournal journal = open(10);
+        FakeDelivery delivery = new FakeDelivery();
+        delivery.result = SettlementDelivery.Result.EVIDENCE_HELD;
+        journal.setSettlementDelivery(delivery);
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        journal.append(settling(first));
+        journal.append(settling(second));
+        journal.replay();
+        assertThat(journal.archiveHeld(first)).isEqualTo(UsageJournal.Archive.ARCHIVED);
+        UsageJournal.ArchivedScan clean = journal.archivedHeld();
+        assertThat(clean.problems()).isEmpty();
+        assertThat(clean.records()).singleElement().satisfies(r -> {
+            assertThat(r.eventId()).isEqualTo(first);
+            assertThat(r.settlement().tag).isEqualTo("t1");
+        });
+        assertThat(journal.pending()).as("reading the archive replays nothing").isEqualTo(1);
+
+        Path a = directory.resolve("a");
+        Path good = Files.list(a).findFirst().orElseThrow();
+        // the same event archived twice under another sha: a conflict
+        byte[] altered = (new String(Files.readAllBytes(good)) + " ").getBytes();
+        String alteredSha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(altered));
+        Files.write(a.resolve(first + "." + alteredSha + ".held.json"), altered);
+        // bytes that do not match the name's sha256
+        Files.write(a.resolve(UUID.randomUUID() + "." + "0".repeat(64) + ".held.json"), "{}".getBytes());
+        // a name that is not an archived record
+        Files.write(a.resolve("stray.txt"), "x".getBytes());
+        // an event that is both held (still in its epoch) and archived
+        byte[] heldBytes = Files.readAllBytes(record(second + ".json"));
+        String heldSha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(heldBytes));
+        Files.write(a.resolve(second + "." + heldSha + ".held.json"), heldBytes);
+
+        UsageJournal.ArchivedScan scan = journal.archivedHeld();
+        assertThat(scan.problems()).hasSize(4);
+        assertThat(String.join("\n", scan.problems()))
+                .contains("is also archived as").contains("do not match the name's sha256")
+                .contains("not an archived held record").contains("both held and archived");
+        assertThat(scan.records()).extracting(UsageJournal.HeldRecord::eventId).containsExactly(first);
+        journal.close();
+    }
+
     @Test
     void aRetiredRecordIsDoneAndCounted() throws Exception {
         UsageJournal journal = open(10);
