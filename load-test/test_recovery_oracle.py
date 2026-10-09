@@ -1,4 +1,9 @@
-"""Step 3, B5: the recovery acceptance oracle. Pure; no containers. Every expected number is written by hand."""
+"""Step 3, B5 / review 49: the recovery acceptance oracle. Pure; no containers. Every expected number is written by hand.
+
+The negative controls review 49 asks for are here: deleting only an organisation counter, deleting only a key counter,
+an empty population, an omitted membership, an in-flight liability above the reservation - each must FAIL; the valid
+fixture must PASS.
+"""
 import importlib.util
 import json
 import pathlib
@@ -12,171 +17,222 @@ SPEC = importlib.util.spec_from_file_location("recovery_oracle", HERE / "recover
 oracle = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(oracle)
 
-KA = "aaaaaaaa-0000-0000-0000-000000000001"
-KA2 = "aaaaaaaa-0000-0000-0000-000000000002"
-KB = "bbbbbbbb-0000-0000-0000-000000000001"
-KC = "cccccccc-0000-0000-0000-000000000001"
-TA, TB, TC = "tag-a", "tag-b", "tag-c"
-ORG_RULE, KEY_RULE = "11111111", "22222222"
-B = "2026-10"
-
-
-def cap(tag):
-    return "{%s}:limitrule:%s:%s" % (tag, ORG_RULE, B)
-
-
-def keycap(tag, key):
-    return "{%s}:limitrule:%s:credential=%s:%s" % (tag, KEY_RULE, key, B)
-
-
-COUNTERS = [cap(TA), keycap(TA, KA), keycap(TA, KA2), cap(TB), keycap(TB, KB), cap(TC), keycap(TC, KC)]
-
-
-def capture(values=None):
-    values = values or {}
-    return [f"{k}\tstring\t-1\t{values.get(k, 999)}\n" for k in COUNTERS] + [
-        "rl:tb:x\thash\t-1\tirrelevant\n", "{tag-a}:budget:epoch\thash\t-1\tg|1\n",
-        "{tag-a}:limitrule:%s:%s:applied:1\tset\t-1\tx\n" % (ORG_RULE, B)]
-
-
+ORG_A, ORG_B, ORG_C = ("5f2ada64-ee93-4d7f-a915-a2e7eee9a910", "1b683f1e-52bb-47e3-b111-6e06718f3865",
+                       "0c0c0c0c-0000-4000-8000-000000000003")
+KA, KA2, KB, KC = ("f91741ed-b8be-431d-8ebf-10ce84606031", "aaaaaaaa-0000-4000-8000-000000000002",
+                   "acf319fd-8f80-4553-bae0-3d89cafea1f0", "cccccccc-0000-4000-8000-000000000001")
+KREVOKED = "dddddddd-0000-4000-8000-000000000009"
+BUCKET = "m24321"
+FIXTURE = {"bucket": BUCKET, "orgs": [{"id": ORG_A}, {"id": ORG_B}, {"id": ORG_C}],
+           "keys": [{"id": KA, "org": ORG_A}, {"id": KA2, "org": ORG_A}, {"id": KB, "org": ORG_B},
+                    {"id": KC, "org": ORG_C}, {"id": KREVOKED, "org": ORG_A}]}
 LOG = [
     {"label": "pre-a", "key_id": KA, "kind": "ack", "actual_micros": 35},
     {"label": "pre-a", "key_id": KA, "kind": "ack", "actual_micros": 35},
     {"label": "pre-a2", "key_id": KA2, "kind": "ack", "actual_micros": 35},
     {"label": "refused", "key_id": KA2, "kind": "refused"},
+    {"label": "revoked", "key_id": KREVOKED, "kind": "refused"},
     {"label": "post-a", "key_id": KA, "kind": "ack", "actual_micros": 35},
     {"label": "held+", "key_id": KA, "kind": "held", "actual_micros": 305},
     {"label": "held-", "key_id": KA2, "kind": "held", "actual_micros": 8},
-    {"label": "inflight", "key_id": KA, "kind": "inflight", "reserved_micros": 41},
+    # the stub's contract says 35; the gateway reserved only 34 - the liability, not the reservation, is the truth
+    {"label": "inflight", "key_id": KA, "kind": "inflight", "liability_max_micros": 35, "reserved_micros": 34},
     {"label": "b", "key_id": KB, "kind": "ack", "actual_micros": 35},
     {"label": "c-first-after-backup", "key_id": KC, "kind": "ack", "actual_micros": 35},
 ]
+ORG_A_CAP = oracle.org_cap(ORG_A, BUCKET)
+KA_CAP = oracle.key_cap(ORG_A, KA, BUCKET)
+KA2_CAP = oracle.key_cap(ORG_A, KA2, BUCKET)
+ORG_B_CAP, KB_CAP = oracle.org_cap(ORG_B, BUCKET), oracle.key_cap(ORG_B, KB, BUCKET)
+ORG_C_CAP, KC_CAP = oracle.org_cap(ORG_C, BUCKET), oracle.key_cap(ORG_C, KC, BUCKET)
+EXPECTED = {ORG_A_CAP, KA_CAP, KA2_CAP, ORG_B_CAP, KB_CAP, ORG_C_CAP, KC_CAP}
+
+
+def build(log=LOG, fixture=FIXTURE):
+    return oracle.truth(oracle.read_log(json.dumps(r) for r in log), oracle.read_fixture(json.dumps(fixture)))
+
+
+def capture(names, values=None):
+    values = values or {}
+    return [f"{n}\tstring\t-1\t{values.get(n, 999)}\n" for n in names] + ["rl:tb:x\thash\t-1\tx\n"]
+
+
+class NamingTest(unittest.TestCase):
+    def test_the_names_are_the_gateways_as_observed_on_the_host(self):
+        # batch 47's host capture (cqb47-restore-20261009T012018Z, failure point): org A and org B as the gateway named them
+        self.assertEqual(oracle.org_cap(ORG_A, BUCKET),
+                         "{13e453f4-ddd0-324f-2f37-88624da2743d}:limitrule:dfdb178b-9a0d-e397-79f8-eed6c987e703:m24321")
+        self.assertEqual(oracle.key_cap(ORG_A, KA, BUCKET),
+                         "{13e453f4-ddd0-324f-2f37-88624da2743d}:limitrule:1f536038-205e-b5db-611f-4e574d3bde16"
+                         ":credential=f91741ed-b8be-431d-8ebf-10ce84606031:m24321")
+        self.assertEqual(oracle.org_cap(ORG_B, BUCKET),
+                         "{aca28802-b2bf-45ba-84b0-37f34972422b}:limitrule:de748a0a-93fe-dc5a-62cd-e4cde6f6a010:m24321")
+        self.assertEqual(oracle.bucket_of(2026, 10), BUCKET)
 
 
 class TruthTest(unittest.TestCase):
     def setUp(self):
-        self.t = oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in LOG), oracle.parse_counters(capture()))
+        self.t = build()
         self.c = self.t["counters"]
 
-    def test_only_cost_counter_strings_are_taken(self):
-        self.assertEqual(sorted(self.c), sorted(COUNTERS))
+    def test_the_population_comes_from_the_fixture_not_from_any_capture(self):
+        self.assertEqual(set(self.c), EXPECTED)   # the revoked key never had a liability: no counter expected for it
 
     def test_the_org_cap_holds_every_key_of_the_org_once(self):
-        # 35+35+35 (KA) + 35 (KA2) acknowledged, 305 + 8 held, 41 in flight; the refusal costs nothing
-        self.assertEqual(self.c[cap(TA)]["ack"], 140)
-        self.assertEqual(self.c[cap(TA)]["held"], 313)
-        self.assertEqual(self.c[cap(TA)]["lower"], 453)
-        self.assertEqual(self.c[cap(TA)]["upper"], 494)
+        self.assertEqual(self.c[ORG_A_CAP]["ack"], 140)
+        self.assertEqual(self.c[ORG_A_CAP]["held"], 313)
+        self.assertEqual(self.c[ORG_A_CAP]["lower"], 453)
+        self.assertEqual(self.c[ORG_A_CAP]["upper"], 488)   # + the stub's 35, not the reservation's 34
 
     def test_each_key_cap_holds_only_its_key(self):
-        self.assertEqual(self.c[keycap(TA, KA)]["lower"], 35 * 3 + 305)
-        self.assertEqual(self.c[keycap(TA, KA)]["upper"], 35 * 3 + 305 + 41)
-        self.assertEqual(self.c[keycap(TA, KA2)]["lower"], 35 + 8)
-        self.assertEqual(self.c[keycap(TA, KA2)]["upper"], 35 + 8)
+        self.assertEqual(self.c[KA_CAP]["upper"], 35 * 3 + 305 + 35)
+        self.assertEqual(self.c[KA2_CAP]["upper"], 35 + 8)
+        self.assertEqual(self.c[KB_CAP]["upper"], 35)
+        self.assertEqual(self.c[ORG_C_CAP]["upper"], 35)
 
-    def test_other_tags_are_isolated_including_one_first_budgeted_after_the_backup(self):
-        self.assertEqual(self.c[cap(TB)]["upper"], 35)
-        self.assertEqual(self.c[keycap(TB, KB)]["upper"], 35)
-        self.assertEqual(self.c[cap(TC)]["upper"], 35)
-        self.assertEqual(self.t["keys_without_counters"], [])
+    def test_f2_the_in_flight_liability_is_the_stub_contract_and_the_reservation_is_only_reported(self):
+        self.assertEqual(self.c[KA_CAP]["inflight_liability_max"], 35)
+        self.assertEqual(self.c[KA_CAP]["inflight_reserved_info"], 34)
+        log = [dict(r) for r in LOG]
+        log[8] = {"label": "inflight", "key_id": KA, "kind": "inflight", "reserved_micros": 34}
+        with self.assertRaises(oracle.OracleError):   # a reservation alone is never accepted as the liability
+            build(log)
+
+
+class CoverageTest(unittest.TestCase):
+    def setUp(self):
+        self.t = build()
+
+    def failed(self, names, allow=()):
+        return [v[1] for v in oracle.coverage(self.t, names, set(allow)) if v[0] == "FAIL"]
+
+    def test_the_exact_population_passes(self):
+        self.assertEqual(self.failed(sorted(EXPECTED)), [])
+
+    def test_f1_deleting_only_the_organisation_counter_fails(self):
+        self.assertEqual(self.failed(sorted(EXPECTED - {ORG_A_CAP})), ["present." + ORG_A_CAP])
+
+    def test_f1_deleting_only_a_key_counter_fails(self):
+        self.assertEqual(self.failed(sorted(EXPECTED - {KA2_CAP})), ["present." + KA2_CAP])
+
+    def test_f1_an_empty_observed_population_fails_for_every_counter(self):
+        self.assertEqual(len(self.failed([])), len(EXPECTED))
+
+    def test_unexpected_and_duplicated_counters_fail(self):
+        stray = "{%s}:limitrule:%s:%s" % (oracle.org_tag(ORG_A), "00000000-0000-0000-0000-000000000000", BUCKET)
+        failed = self.failed(sorted(EXPECTED) + [stray, KB_CAP])
+        self.assertIn("unexpected." + stray, failed)
+        self.assertIn("duplicate." + KB_CAP, failed)
+
+    def test_an_explicit_stage_allowance_is_skip_and_a_stray_allowance_fails(self):
+        self.assertEqual(self.failed(sorted(EXPECTED - {ORG_C_CAP, KC_CAP}), allow=[ORG_C_CAP, KC_CAP]), [])
+        self.assertEqual(self.failed(sorted(EXPECTED), allow=["{x}:limitrule:y:m1"]),
+                         ["allowance_names_no_expected_counter.{x}:limitrule:y:m1"])
 
 
 class RefusalsTest(unittest.TestCase):
-    def test_a_counter_no_logged_key_maps_to_is_an_error(self):
-        names = oracle.parse_counters(capture()) + ["{platform}:limitrule:%s:%s" % (ORG_RULE, B)]
-        with self.assertRaises(oracle.OracleError):
-            oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in LOG), names)
+    def test_f1_an_empty_fixture_is_refused(self):
+        for bad in ({"bucket": BUCKET, "orgs": [], "keys": []},
+                    {"bucket": BUCKET, "orgs": [{"id": ORG_A}], "keys": []},
+                    {"bucket": "2026-10", "orgs": [{"id": ORG_A}], "keys": [{"id": KA, "org": ORG_A}]},
+                    {"bucket": BUCKET, "orgs": [{"id": ORG_A}, {"id": ORG_A}], "keys": [{"id": KA, "org": ORG_A}]},
+                    {"bucket": BUCKET, "orgs": [{"id": ORG_A}], "keys": [{"id": KA, "org": ORG_B}]}):
+            with self.assertRaises(oracle.OracleError):
+                oracle.read_fixture(json.dumps(bad))
 
-    def test_a_period_rollover_inside_the_drill_is_an_error(self):
-        names = oracle.parse_counters(capture()) + ["{%s}:limitrule:%s:2026-11" % (TA, ORG_RULE)]
+    def test_a_log_with_no_liability_is_refused(self):
         with self.assertRaises(oracle.OracleError):
-            oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in LOG), names)
+            build([{"label": "x", "key_id": KA, "kind": "refused"}])
+
+    def test_a_logged_key_the_fixture_does_not_declare_is_refused(self):
+        with self.assertRaises(oracle.OracleError):
+            build(LOG + [{"label": "stray", "key_id": "eeeeeeee-0000-4000-8000-000000000001", "kind": "ack",
+                          "actual_micros": 1}])
 
     def test_malformed_log_lines_are_refused(self):
         for bad in ({"label": "x", "key_id": KA, "kind": "ack"},
-                    {"label": "x", "key_id": KA, "kind": "inflight"},
                     {"label": "x", "key_id": KA, "kind": "guess", "actual_micros": 1},
                     {"key_id": KA, "kind": "ack", "actual_micros": 1}):
             with self.assertRaises(oracle.OracleError):
                 oracle.read_log([json.dumps(bad)])
 
-    def test_a_key_whose_requests_reach_no_counter_is_reported(self):
-        log = LOG + [{"label": "stray", "key_id": "dddddddd-0000-0000-0000-000000000001", "kind": "ack", "actual_micros": 1}]
-        t = oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in log), oracle.parse_counters(capture()))
-        self.assertEqual(t["keys_without_counters"], ["dddddddd-0000-0000-0000-000000000001"])
-
 
 class CompareTest(unittest.TestCase):
     def setUp(self):
-        self.t = oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in LOG), oracle.parse_counters(capture()))
-
-    def verdicts(self, live, attested=None, plus=None):
-        return oracle.compare(self.t, oracle.counter_values(capture(live)), attested, plus or {})
-
-    def test_reopened_at_the_truth_passes(self):
-        upper = {k: v["upper"] for k, v in self.t["counters"].items()}
-        v = self.verdicts(upper, attested=upper)
-        self.assertTrue(all(x[0] == "PASS" for x in v), v)
-
-    def test_a_regrant_below_the_truth_fails(self):
-        live = {k: v["upper"] for k, v in self.t["counters"].items()}
-        live[cap(TA)] = 452   # one micro below the acknowledged + held spend
-        v = self.verdicts(live, attested=live)
-        failed = [x[1] for x in v if x[0] == "FAIL"]
-        self.assertIn("attested_is_truth_upper." + cap(TA), failed)
-        self.assertIn("live_not_below_truth." + cap(TA), failed)
-
-    def test_spend_after_reopening_is_added_exactly(self):
-        upper = {k: v["upper"] for k, v in self.t["counters"].items()}
-        live = dict(upper)
-        live[cap(TB)] += 35
-        live[keycap(TB, KB)] += 35
-        v = self.verdicts(live, attested=upper, plus={cap(TB): 35, keycap(TB, KB): 35})
-        self.assertTrue(all(x[0] == "PASS" for x in v), v)
-        v = self.verdicts(live, attested=upper)   # without declaring it, the extra 35 is a failure
-        self.assertIn("live_equals_attested_plus_sent." + cap(TB), [x[1] for x in v if x[0] == "FAIL"])
-
-
-class MembershipTest(unittest.TestCase):
-    def setUp(self):
-        self.t = oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in LOG), oracle.parse_counters(capture()))
+        self.t = build()
         self.upper = {k: v["upper"] for k, v in self.t["counters"].items()}
 
-    def test_a_counter_outside_its_epoch_set_is_skipped_not_passed(self):
-        live = dict(self.upper)
-        live[keycap(TA, KA2)] = 0   # a leftover value the gateway does not read
-        members = set(self.upper) - {keycap(TA, KA2)}
-        v = oracle.compare(self.t, oracle.counter_values(capture(live)), self.upper, {}, members)
-        self.assertEqual([x[0] for x in v if x[1].endswith(keycap(TA, KA2))], ["PASS", "SKIP"])
-        self.assertFalse([x for x in v if x[0] == "FAIL"])
+    def failed(self, live, attested=None, plus=None, members=None, allow=()):
+        v = oracle.compare(self.t, live, self.upper if attested is None else attested, plus or {},
+                           set(EXPECTED) if members is None else members, set(allow))
+        return [x[1] for x in v if x[0] == "FAIL"]
 
-    def test_a_counter_sent_to_after_reopening_must_be_a_member(self):
-        members = set(self.upper) - {cap(TB)}
-        v = oracle.compare(self.t, oracle.counter_values(capture(self.upper)), self.upper, {cap(TB): 35}, members)
-        self.assertIn("sent_after_reopening_but_not_a_member." + cap(TB), [x[1] for x in v if x[0] == "FAIL"])
+    def test_reopened_at_the_truth_passes(self):
+        self.assertEqual(self.failed(dict(self.upper)), [])
+
+    def test_a_regrant_below_the_truth_fails(self):
+        live = dict(self.upper); live[ORG_A_CAP] = 452
+        failed = self.failed(live, attested=live)
+        self.assertIn("attested_is_truth_upper." + ORG_A_CAP, failed)
+        self.assertIn("live_not_below_truth." + ORG_A_CAP, failed)
+
+    def test_attesting_the_reservation_instead_of_the_liability_fails(self):
+        attested = dict(self.upper); attested[KA_CAP] -= 1   # 34 in place of 35
+        self.assertIn("attested_is_truth_upper." + KA_CAP, self.failed(dict(attested), attested=attested))
+
+    def test_a_missing_attestation_fails_rather_than_comparing_none(self):
+        attested = dict(self.upper); del attested[KB_CAP]
+        self.assertIn("attested_is_truth_upper." + KB_CAP, self.failed(dict(self.upper), attested=attested))
+
+    def test_f1_an_omitted_membership_fails_unless_explicitly_allowed(self):
+        members = set(EXPECTED) - {KA2_CAP}
+        self.assertEqual(self.failed(dict(self.upper), members=members), ["member." + KA2_CAP])
+        self.assertEqual(self.failed(dict(self.upper), members=members, allow=[KA2_CAP]), [])
+        # an allowance cannot excuse a counter the drill spent on after reopening
+        self.assertEqual(self.failed(dict(self.upper), members=members, allow=[KA2_CAP], plus={KA2_CAP: 35}),
+                         ["member." + KA2_CAP])
+
+    def test_spend_after_reopening_is_added_exactly_and_an_undeclared_increase_fails(self):
+        live = dict(self.upper); live[ORG_B_CAP] += 35; live[KB_CAP] += 35
+        self.assertEqual(self.failed(live, plus={ORG_B_CAP: 35, KB_CAP: 35}), [])
+        self.assertIn("live_equals_attested_plus_sent." + ORG_B_CAP, self.failed(live))
+
+    def test_unexpected_members_and_plus_names_fail(self):
+        stray = "{x}:limitrule:y:m1"
+        self.assertIn("unexpected_member." + stray, self.failed(dict(self.upper), members=set(EXPECTED) | {stray}))
+        self.assertIn("plus_names_no_expected_counter." + stray, self.failed(dict(self.upper), plus={stray: 1}))
+
+    def test_f1_an_empty_truth_is_an_error_not_a_pass(self):
+        with self.assertRaises(oracle.OracleError):
+            oracle.compare({"counters": {}}, {}, {}, {}, set())
 
 
 class CliTest(unittest.TestCase):
-    def test_truth_then_compare_through_the_command_line(self):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(HERE / "recovery-oracle.py"), *args], capture_output=True, text=True)
+
+    def test_truth_coverage_and_compare_through_the_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
+            (d / "fixture.json").write_text(json.dumps(FIXTURE))
             (d / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in LOG))
-            (d / "failure.tsv").write_text("".join(capture()))
-            truth = subprocess.run([sys.executable, str(HERE / "recovery-oracle.py"), "truth", "--log", str(d / "log.jsonl"),
-                                    "--counters", str(d / "failure.tsv")], capture_output=True, text=True, check=True)
-            (d / "truth.json").write_text(truth.stdout)
-            upper = {k: v["upper"] for k, v in json.loads(truth.stdout)["counters"].items()}
-            (d / "after.tsv").write_text("".join(capture(upper)))
+            (d / "failure.tsv").write_text("".join(capture(sorted(EXPECTED))))
+            ok = self.run_cli("truth", "--fixture", str(d / "fixture.json"), "--log", str(d / "log.jsonl"),
+                              "--observed", str(d / "failure.tsv"))
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            (d / "truth.json").write_text(ok.stdout)
+            (d / "partial.tsv").write_text("".join(capture(sorted(EXPECTED - {ORG_A_CAP}))))
+            self.assertEqual(self.run_cli("truth", "--fixture", str(d / "fixture.json"), "--log", str(d / "log.jsonl"),
+                                          "--observed", str(d / "partial.tsv")).returncode, 1)
+            upper = {k: v["upper"] for k, v in json.loads(ok.stdout)["counters"].items()}
+            (d / "live.tsv").write_text("".join(capture(sorted(upper), upper)))
             (d / "attested.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in upper.items()))
-            ok = subprocess.run([sys.executable, str(HERE / "recovery-oracle.py"), "compare", "--truth", str(d / "truth.json"),
-                                 "--counters", str(d / "after.tsv"), "--attested", str(d / "attested.tsv")],
-                                capture_output=True, text=True)
-            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-            (d / "after.tsv").write_text("".join(capture({**upper, cap(TA): 0})))
-            bad = subprocess.run([sys.executable, str(HERE / "recovery-oracle.py"), "compare", "--truth", str(d / "truth.json"),
-                                  "--counters", str(d / "after.tsv"), "--attested", str(d / "attested.tsv")],
-                                 capture_output=True, text=True)
-            self.assertEqual(bad.returncode, 1)
+            (d / "members.txt").write_text("".join(k + "\n" for k in upper))
+            args = ["compare", "--truth", str(d / "truth.json"), "--counters", str(d / "live.tsv"),
+                    "--attested", str(d / "attested.tsv"), "--members", str(d / "members.txt")]
+            self.assertEqual(self.run_cli(*args).returncode, 0)
+            (d / "members.txt").write_text("")
+            self.assertEqual(self.run_cli(*args).returncode, 1)
 
 
 if __name__ == "__main__":

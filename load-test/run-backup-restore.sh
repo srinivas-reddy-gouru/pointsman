@@ -111,6 +111,8 @@ cleanup() {
   local run_rc=$? cleanup_rc=0 remaining_containers remaining_volumes
   trap - EXIT
   set +e
+  # the stub provider's request total, read before teardown: a host launcher's cumulative request allowance needs it
+  provider_count >"$EVIDENCE_DIR/stub-requests-total" 2>/dev/null || rm -f "$EVIDENCE_DIR/stub-requests-total"
   compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || cleanup_rc=15
   compose logs --no-color gateway postgres redis-stack ${EXTRA_LOG_SERVICES:-} >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || cleanup_rc=15
   # Review 36: a failing run's owned fixture is evidence. Unless RESTORE_RETAIN_ON_FAILURE=0, a run that did not pass
@@ -455,17 +457,23 @@ attested_matches_snapshot() {
 # the ordinary checks run.
 verify_restored() {
   local label="$1" before after fenced_before
-  restore_journal
-  journal_manifest "$JOURNAL_DIR" >"$EVIDENCE_DIR/$label-journal-before-boot.sha256"
-  check "$label.journal_before_boot_matches_failure_copy" \
-    "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)" \
-    "$(sha256sum <"$EVIDENCE_DIR/$label-journal-before-boot.sha256" | cut -d' ' -f1)"
-  if [ "$ACCEPTANCE" = true ]; then
-    check "$label.journal_held_settlements_before_boot" 2 "$(journal_scan "$JOURNAL_DIR" count --selector request-settled)"
-    record "$label.journal_entries_before_boot" "request=$(journal_request_entries) dispatch=$(journal_dispatch_entries)"
+  if [ "$ACCEPTANCE" = true ] && [ "$label" = restore-b ]; then
+    # review 49, F4: restore B is the SECOND failure of the same lineage - the journal volume is the one restore A left
+    # (its archive included), the database is restored again from the same backup, from before A's attestations
+    acc_lineage_journal_before_boot "$label"
   else
-    check "$label.journal_request_entries_before_boot" 1 "$(journal_request_entries)"
-    check "$label.journal_dispatch_entries_before_boot" 1 "$(journal_dispatch_entries)"
+    restore_journal
+    journal_manifest "$JOURNAL_DIR" >"$EVIDENCE_DIR/$label-journal-before-boot.sha256"
+    check "$label.journal_before_boot_matches_failure_copy" \
+      "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)" \
+      "$(sha256sum <"$EVIDENCE_DIR/$label-journal-before-boot.sha256" | cut -d' ' -f1)"
+    if [ "$ACCEPTANCE" = true ]; then
+      check "acceptance.$label.journal_held_settlements_before_boot" 2 "$(journal_scan "$JOURNAL_DIR" count --selector request-settled)"
+      record "$label.journal_entries_before_boot" "request=$(journal_request_entries) dispatch=$(journal_dispatch_entries)"
+    else
+      check "$label.journal_request_entries_before_boot" 1 "$(journal_request_entries)"
+      check "$label.journal_dispatch_entries_before_boot" 1 "$(journal_dispatch_entries)"
+    fi
   fi
   if [ "${RESTORE_V1:-false}" = true ] && [ "$label" = restore-a ]; then
     # Q05.08: a truncated journal record (the first half of the held record, under a fresh name) must be set aside
@@ -898,14 +906,17 @@ record restore-a.gateway_boot_seconds "$(elapsed "$RESTORE_DONE_AT" "$GATEWAY_RE
 record restore-a.rpo_seconds_backup_to_failure "$(elapsed "$BACKUP_DONE_AT" "$FAILURE_AT")"
 
 # ---- 4B. Restore with Redis lost ----------------------------------------------------------------
-compose stop --timeout 30 gateway >"$EVIDENCE_DIR/restore-b-gateway-stop.log" 2>&1
+if [ "$ACCEPTANCE" = true ]; then
+  acc_failure2_capture   # the second failure of the lineage: a crash, its truth fixed, then the counter store is lost
+else
+  compose stop --timeout 30 gateway >"$EVIDENCE_DIR/restore-b-gateway-stop.log" 2>&1
+fi
 RESTORE_B_STARTED_AT="$(now)"
 REDIS_VOLUME=redis_fresh
 COUNTER_VOLUME=counter_fresh
 compose up --detach --no-deps --force-recreate "$COUNTER_SERVICE" >"$EVIDENCE_DIR/restore-b-redis-up.log" 2>&1
 for _ in $(seq 1 60); do compose exec -T "$COUNTER_SERVICE" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
 restore_into postgres_restored_b restore-b
-[ "$ACCEPTANCE" != true ] || ACC_INTERRUPT_TAG="$(jq -r --arg k "$TENANT_B_KEY_ID" '.tag_of_key[$k]' "$EVIDENCE_DIR/truth.json")"
 verify_restored restore-b fenced
 if [ "$ACCEPTANCE" = true ]; then
   acc_after_restore restore-b

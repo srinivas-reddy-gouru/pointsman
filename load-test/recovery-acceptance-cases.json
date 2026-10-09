@@ -1,0 +1,238 @@
+{
+ "version": 1,
+ "frozen": "2026-10-09, review 49 repair",
+ "rule": "A case PASSES only when every required check (each {L} expanded for every label) appears EXACTLY ONCE in verdicts.tsv and is PASS, and every external test id is listed as passed in the external evidence. A missing check or test is INCOMPLETE; a failed or duplicated one is FAIL. INCOMPLETE and FAIL both refuse acceptance.",
+ "cases": {
+  "seed": {
+   "labels": [],
+   "checks": [
+    "acceptance.seed.key_a2_request_1",
+    "acceptance.seed.key_a2_request_2",
+    "acceptance.seed.cost_calibration_micros"
+   ]
+  },
+  "oracle": {
+   "labels": [],
+   "checks": [
+    "acceptance.oracle.population_exact_at_failure_1",
+    "acceptance.oracle.population_exact_at_failure_2"
+   ]
+  },
+  "R1": {
+   "description": "PostgreSQL restored, counter store retained, declared",
+   "labels": [
+    "restore-a"
+   ],
+   "checks": [
+    "acceptance.{L}.no_tag_trusted_at_boot",
+    "acceptance.{L}.tags_fenced_by_the_declared_restore",
+    "acceptance.{L}.active_key_refused",
+    "acceptance.{L}.second_org_a_key_refused",
+    "acceptance.{L}.tenant_b_refused",
+    "acceptance.{L}.refusals_are_budget_recovering",
+    "acceptance.{L}.provider_calls_while_held",
+    "acceptance.{L}.held_tags_are_exactly_the_three_organisations",
+    "acceptance.{L}.evidence_report_status.org_a",
+    "acceptance.{L}.evidence_report_status.org_b",
+    "acceptance.{L}.evidence_report_status.org_c",
+    "acceptance.{L}.backup_gap_stated_not_observable",
+    "acceptance.{L}.p4.below_floor_refused",
+    "acceptance.{L}.p4.below_floor_mutated_nothing",
+    "acceptance.{L}.attest.org_a",
+    "acceptance.{L}.attest.org_c",
+    "acceptance.{L}.reopened.active_key_serves",
+    "acceptance.{L}.reopened.second_org_a_key_serves",
+    "acceptance.{L}.reopened.tenant_b_serves",
+    "acceptance.{L}.reopened.org_c_serves",
+    "acceptance.{L}.reopened.exhausted_budget_key_still_refused",
+    "acceptance.{L}.oracle_after-reopen.exit",
+    "acceptance.{L}.oracle_after-reopen.failed_counters",
+    "acceptance.{L}.oracle_after-reopen.expected_counters_compared",
+    "acceptance.{L}.journal_pending_after_archive",
+    "acceptance.{L}.lost_rows_are_exactly_the_expected",
+    "{L}.recovery_boundary_declared_before_traffic",
+    "acceptance.{L}.attest.org_b",
+    "acceptance.{L}.journal_held_settlements_before_boot",
+    "acceptance.{L}.q0508.truncated_record_set_aside_intact",
+    "acceptance.{L}.held_usage_row_delivered.held_pos",
+    "acceptance.{L}.held_usage_row_delivered.held_neg",
+    "acceptance.{L}.held_dispatch_row_observed"
+   ]
+  },
+  "R2": {
+   "description": "PostgreSQL restored again, counter store lost, declared; backup gap from the fixture log",
+   "labels": [
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.{L}.no_tag_trusted_at_boot",
+    "acceptance.{L}.tags_fenced_by_the_declared_restore",
+    "acceptance.{L}.active_key_refused",
+    "acceptance.{L}.second_org_a_key_refused",
+    "acceptance.{L}.tenant_b_refused",
+    "acceptance.{L}.refusals_are_budget_recovering",
+    "acceptance.{L}.provider_calls_while_held",
+    "acceptance.{L}.held_tags_are_exactly_the_three_organisations",
+    "acceptance.{L}.evidence_report_status.org_a",
+    "acceptance.{L}.evidence_report_status.org_b",
+    "acceptance.{L}.evidence_report_status.org_c",
+    "acceptance.{L}.backup_gap_stated_not_observable",
+    "acceptance.{L}.p4.below_floor_refused",
+    "acceptance.{L}.p4.below_floor_mutated_nothing",
+    "acceptance.{L}.attest.org_a",
+    "acceptance.{L}.attest.org_c",
+    "acceptance.{L}.reopened.active_key_serves",
+    "acceptance.{L}.reopened.second_org_a_key_serves",
+    "acceptance.{L}.reopened.tenant_b_serves",
+    "acceptance.{L}.reopened.org_c_serves",
+    "acceptance.{L}.reopened.exhausted_budget_key_still_refused",
+    "acceptance.{L}.oracle_after-reopen.exit",
+    "acceptance.{L}.oracle_after-reopen.failed_counters",
+    "acceptance.{L}.oracle_after-reopen.expected_counters_compared",
+    "acceptance.{L}.journal_pending_after_archive",
+    "acceptance.{L}.lost_rows_are_exactly_the_expected",
+    "{L}.recovery_boundary_declared_before_traffic"
+   ]
+  },
+  "R3": {
+   "description": "a tag first budgeted after the backup",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.window.org_c_first_budgeted_request",
+    "acceptance.{L}.r3.org_c_first_budgeted_after_backup_refused",
+    "acceptance.{L}.r3.org_c_recovering",
+    "acceptance.{L}.attest.org_c"
+   ]
+  },
+  "R4": {
+   "description": "two keys under one org cap",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.window.key_a2_request",
+    "acceptance.{L}.r4.org_a_cap_and_its_key_caps_exact",
+    "acceptance.{L}.r4.org_a_counters_compared"
+   ]
+  },
+  "R5": {
+   "description": "positive and negative deltas; actual usage above and below the reservation",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.r5.held_positive_client_status",
+    "acceptance.r5.held_negative_client_status",
+    "acceptance.r5.held_positive_journaled_at_its_cost",
+    "acceptance.r5.held_negative_journaled_at_its_cost",
+    "acceptance.r5.positive_actual_exceeds_its_reservation",
+    "acceptance.r5.negative_actual_below_its_reservation",
+    "acceptance.{L}.r5.org_a_cap_held_is_both_settlements_once"
+   ]
+  },
+  "R6": {
+   "description": "a dispatch unresolved at the failure: stub-contract liability attested, never settled or charged again",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.r6.exactly_one_unsettled_request_besides_the_held",
+    "acceptance.r6.inflight_request_has_reservations_at_failure",
+    "acceptance.r6.no_settlement_record_for_the_inflight_at_failure",
+    "acceptance.{L}.r6.inflight_never_settled_after_recovery",
+    "acceptance.{L}.oracle_after-restart.failed_counters"
+   ]
+  },
+  "R7": {
+   "description": "repeated replay after a restart is a no-op; the expired-deduplication replay is covered by the named real-Redis tests (focused phase), not by this drill",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.{L}.r7.restart_duplicated_no_usage_row",
+    "acceptance.{L}.oracle_after-restart.exit",
+    "acceptance.{L}.oracle_after-restart.expected_counters_compared",
+    "acceptance.{L}.r7.no_owed_adjustment_left_unexplained"
+   ],
+   "external": [
+    "dev.pointsman.gateway.ratelimit.recovery.ReconcileApplierTest.anOperationPastItsRecordedLifetimeIsPreservedAndTheTagFenced",
+    "dev.pointsman.gateway.ratelimit.recovery.ReconcileApplierTest.aPositiveDeltaIsAppliedOnceAndRepeatsAreDuplicates",
+    "dev.pointsman.gateway.ratelimit.recovery.ReconcileApplierTest.lateSettlementsAfterTwoRecoveryGenerationsArePreservedOrVoidAndRepeatsChangeNothing"
+   ]
+  },
+  "R8": {
+   "description": "repeated operator actions",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.{L}.r8.repeated_attestation_refused.org_a",
+    "acceptance.{L}.r8.repeated_attestation_mutated_nothing.org_a",
+    "acceptance.{L}.r8.repeated_attestation_refused.org_c",
+    "acceptance.{L}.r8.repeated_attestation_mutated_nothing.org_c",
+    "acceptance.{L}.r8.archive_repeat_is_noop.held_pos",
+    "acceptance.{L}.r8.archive_repeat_is_noop.held_neg",
+    "acceptance.restore-a.r8.repeated_attestation_refused.org_b",
+    "acceptance.restore-a.r8.repeated_attestation_mutated_nothing.org_b",
+    "acceptance.restore-a.r8.archive.held_pos",
+    "acceptance.restore-a.r8.archive.held_neg"
+   ]
+  },
+  "R9": {
+   "description": "attestation interrupted between commit and activation; refusal inside the lease; activation after it",
+   "labels": [],
+   "checks": [
+    "acceptance.restore-b.r9.committed_not_activated",
+    "acceptance.restore-b.r9.still_not_activated_after_restart",
+    "acceptance.restore-b.r9.lease_probe_window",
+    "acceptance.restore-b.r9.refused_inside_the_lease",
+    "acceptance.restore-b.r9.no_provider_call_inside_the_lease",
+    "acceptance.restore-b.r9.activated_by_the_next_request"
+   ]
+  },
+  "R10": {
+   "description": "held evidence visible after restart; alerts fire and resolve at the local sink",
+   "labels": [
+    "restore-a",
+    "restore-b"
+   ],
+   "checks": [
+    "acceptance.{L}.r10.held_list_status",
+    "acceptance.{L}.r10.held_records_listed",
+    "acceptance.{L}.r10.held_not_archivable_before_attestation",
+    "acceptance.{L}.r10.alert_evidence_held_fired_at_sink",
+    "acceptance.{L}.r10.alert_tag_fenced_fired_at_sink",
+    "acceptance.{L}.r10.archived_records_in_the_journal_archive",
+    "acceptance.{L}.r10.alert_evidence_held_resolved_at_sink",
+    "acceptance.{L}.r10.alert_tag_fenced_resolved_at_sink",
+    "acceptance.{L}.r10.archived_bytes_match_their_sha256_names",
+    "acceptance.restore-a.r10.held_archivable_after_attestation"
+   ]
+  },
+  "F4": {
+   "description": "archive, then a database restored to before the including attestation: counted once again from the archive, re-included, never replayed",
+   "labels": [],
+   "checks": [
+    "acceptance.restore-b.f4.journal_holds_no_live_held_record",
+    "acceptance.restore-b.f4.journal_archive_holds_both_held_records",
+    "acceptance.restore-b.f4.journal_is_the_one_failure_2_left",
+    "acceptance.restore-b.f4.held_listed_as_archived",
+    "acceptance.restore-b.f4.no_archive_problems",
+    "acceptance.restore-b.f4.archived_records_resolved_by_attestation",
+    "acceptance.restore-b.f4.archived_record_not_replayed_into_the_ledger.held_pos",
+    "acceptance.restore-b.f4.archived_record_not_replayed_into_the_ledger.held_neg",
+    "acceptance.restore-b.r5.org_a_cap_held_is_both_settlements_once",
+    "acceptance.restore-a.f4.held_listed_as_archived",
+    "acceptance.restore-a.f4.no_archive_problems"
+   ]
+  }
+ }
+}
