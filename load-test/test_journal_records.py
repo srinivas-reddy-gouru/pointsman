@@ -33,6 +33,12 @@ class JournalInventoryTest(unittest.TestCase):
     def test_empty_known_slots_allow_drain(self):
         (self.root / 's00').mkdir(); (self.root / 'q').mkdir()
         self.assertEqual(self.run_helper('drain').returncode, 0)
+    def test_archived_held_evidence_is_listed_never_pending_and_refuses_drain(self):
+        # Step 3, B4: a/ holds held settlement records an operator archived after attesting them
+        a = self.root / 'a'; a.mkdir(); (a / ('e.%s.held.json' % ('0' * 64))).write_text('{}')
+        self.assertEqual(self.run_helper('count').stdout.strip(), '0')
+        self.assertEqual(self.run_helper('count', '--selector', 'archived').stdout.strip(), '1')
+        self.assertEqual(self.run_helper('drain').returncode, 2)
     def test_unknown_directory_refuses(self):
         (self.root / 'forgotten').mkdir()
         self.assertEqual(self.run_helper('drain').returncode, 2)

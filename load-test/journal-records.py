@@ -24,11 +24,15 @@ def inventory(root):
     def visit(directory, level):
         for p in sorted(directory.iterdir()):
             mode = p.lstat().st_mode
-            if stat.S_ISDIR(mode) and level == 0 and (re.fullmatch(r's[0-9a-f]{2}', p.name) or p.name == 'q'):
+            if stat.S_ISDIR(mode) and level == 0 and (re.fullmatch(r's[0-9a-f]{2}', p.name) or p.name in ('q', 'a')):
                 visit(p, 1)
             elif stat.S_ISREG(mode):
                 if p.parent.name == 'q' and p.parent != root:
                     found.append((p, 'quarantine'))
+                elif p.parent.name == 'a' and p.parent != root:
+                    # Step 3, B4: held settlement evidence an operator archived after attesting it: resolved, never
+                    # replayed, still evidence (a drain refuses it, as it refuses quarantine)
+                    found.append((p, 'archived'))
                 elif p.parent == root and p.name == 'journal.lock':
                     found.append((p, 'lock'))
                 elif p.name.endswith('.unreadable'):
@@ -56,6 +60,7 @@ def selected(p, kind, selector):
         'request-intent': kind == 'intent' and not dispatch,
         'dispatch-intent': kind == 'intent' and dispatch,
         'quarantine': kind == 'quarantine',
+        'archived': kind == 'archived',
     }[selector]
 
 
@@ -77,7 +82,7 @@ def main():
     parser.add_argument('root', type=Path)
     parser.add_argument('mode', choices=['count', 'paths', 'names', 'manifest', 'drain'])
     parser.add_argument('--selector', default='pending', choices=['all', 'pending', 'request', 'dispatch',
-        'intent', 'settled', 'request-settled', 'request-intent', 'dispatch-intent', 'quarantine'])
+        'intent', 'settled', 'request-settled', 'request-intent', 'dispatch-intent', 'quarantine', 'archived'])
     parser.add_argument('--name', default='*')
     args = parser.parse_args()
     if args.mode == 'drain':

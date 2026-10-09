@@ -119,7 +119,10 @@ final class JournalEpochStore implements AutoCloseable {
                 if (Files.isSymbolicLink(p)) throw new IOException("Symlink in journal: " + p);
                 if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
                     if (p.getFileName().toString().matches("s[0-9a-f]{2}")) dirs.add(p);
-                    else if (!p.getFileName().toString().equals("q")) throw new IOException("Unknown journal directory " + p);
+                    // q/ quarantine and a/ archived held evidence (Step 3, B4) are kept on the volume, never replayed
+                    else if (!p.getFileName().toString().equals("q") && !p.getFileName().toString().equals("a")) {
+                        throw new IOException("Unknown journal directory " + p);
+                    }
                 }
             }
         }

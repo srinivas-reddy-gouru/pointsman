@@ -777,6 +777,17 @@ class UsageJournalTest {
         reopened.replay();
         assertThat(again.delivered).as("an archived record is never delivered again").hasSize(1);
         reopened.close();
+
+        // a restart with the archive area present boots (an unknown journal directory refuses startup) and replays nothing
+        UsageJournal afterArchive = open(10);
+        FakeDelivery third = new FakeDelivery();
+        afterArchive.setSettlementDelivery(third);
+        afterArchive.replay();
+        assertThat(third.delivered).isEmpty();
+        assertThat(afterArchive.pending()).isZero();
+        assertThat(afterArchive.archiveHeld(held)).isEqualTo(UsageJournal.Archive.ALREADY_ARCHIVED);
+        assertThat(Files.readAllBytes(archived)).isEqualTo(original);
+        afterArchive.close();
     }
 
     @Test
