@@ -135,8 +135,14 @@ budget_rule_id() {   # the key's monthly COST rule, discovered as the soak does 
 budget_counter_micros() {   # the key's budget counter(s) in Redis, summed, as the soak's store-agreement gate reads them
   local keys sum=0 v rule
   rule="$(budget_rule_id | head -1)"; [ -n "$rule" ] || { echo "no-rule"; return; }
-  keys="$(compose exec -T "$COUNTER_SERVICE" redis-cli --scan --pattern "*:limitrule:$rule:credential=$KEY_ID:*" 2>/dev/null | tr -d '\r')"
-  for k in $keys; do v="$(compose exec -T "$COUNTER_SERVICE" redis-cli get "$k" 2>/dev/null | tr -d '\r')"; [ -n "$v" ] && sum=$(( sum + v )); done
+  # The manifest's settlement dedupe sets (:applied:<hour>) and reservation records (:rsv:) share the prefix and are not
+  # counters (as run-journal-replay-drill.sh); anything else that is not an integer is reported, never summed or skipped.
+  keys="$(compose exec -T "$COUNTER_SERVICE" redis-cli --scan --pattern "*:limitrule:$rule:credential=$KEY_ID:*" 2>/dev/null | tr -d '\r' | grep -v ':applied:' | grep -v ':rsv:' || true)"
+  for k in $keys; do
+    v="$(compose exec -T "$COUNTER_SERVICE" redis-cli get "$k" 2>/dev/null | tr -d '\r')"
+    case "$v" in ''|*[!0-9-]*) echo "non-integer:$k"; return ;; esac
+    sum=$(( sum + v ))
+  done
   echo "$sum"
 }
 ledger_micros() {   # ledger cost for the key from a capture, in micro-dollars
