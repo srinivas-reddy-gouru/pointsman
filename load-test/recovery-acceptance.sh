@@ -122,7 +122,8 @@ acc_seed_traffic() {
 # calibration: the oracle's price arithmetic must be the gateway's, or the ground truth means nothing
 acc_seed_calibration() {
   check acceptance.seed.cost_calibration_micros "$ACC_STD_MICROS" \
-    "$(psql_q "select string_agg(distinct (round(cost_usd * 1000000))::bigint::text, ',') from usage_events where origin = 'UPSTREAM'")"
+    "$(psql_q "select string_agg(distinct (round(cost_usd * 1000000))::bigint::text, ',') from usage_events where origin = 'UPSTREAM' and status = 200")"
+  # (refusals are recorded too - 402/403/503 rows at cost 0 - and are not priced requests; host drill 1, 2026-10-09)
 }
 
 acc_window_traffic() {
@@ -413,9 +414,20 @@ acc_reopen() {
   acc_compare "$label" after-restart "$sent"
   check "$r.r7.no_owed_adjustment_left_unexplained" 0 \
     "$(psql_q "select count(*) from counter_reservation where apply_state in ('OWED', 'APPLYING')")"
-  # R6: the in-flight request was never settled or charged after recovery - its liability lives only in the attestation
-  check "$r.r6.inflight_never_settled_after_recovery" 0 \
-    "$(psql_q "select count(*) from usage_events where request_id = '${ACC_INFLIGHT_REQUEST_ID:-00000000-0000-0000-0000-000000000000}'")"
+  # R6: the in-flight request was never SETTLED or CHARGED after recovery - its liability lives only in the attestation.
+  # (Corrected after host drill 1, 2026-10-09: replaying its journal intent records an UNCHARGED interruption - a usage
+  # row with status 503 accounting_interrupted, cost 0, provenance UNKNOWN - and an UNKNOWN provider dispatch. That is
+  # the honest record of an unresolved dispatch, not a settlement; the first version counted any row at all.)
+  local inflight="${ACC_INFLIGHT_REQUEST_ID:-00000000-0000-0000-0000-000000000000}"
+  check "$r.r6.inflight_never_settled_or_charged_after_recovery" 0 \
+    "$(psql_q "select count(*) from usage_events where request_id = '$inflight' and (cost_usd > 0 or status between 200 and 299)")"
+  check "$r.r6.inflight_has_no_charge_rows" 0 "$(psql_q "select count(*) from usage_charges where event_id = '$inflight'")"
+  record "$r.r6.inflight_rows_after_recovery" "$(psql_q "select status || '/' || coalesce(error_type, '') || '/' || usage_provenance || '/' || cost_usd from usage_events where request_id = '$inflight'" | paste -sd' ' -)"
+  if [ "$label" = restore-a ]; then
+    # restore A replays the failure-1 journal, which still holds the in-flight request's dispatch intent
+    check "$r.r6.inflight_dispatch_recorded_unknown" UNKNOWN \
+      "$(psql_q "select string_agg(distinct outcome, ',') from provider_dispatches where request_id = '$inflight'")"
+  fi
   # the archive area, kept as evidence; every file is its own name's sha256
   mkdir -p "$EVIDENCE_DIR/$label-journal-archive"
   cp -a "$JOURNAL_DIR/a"/. "$EVIDENCE_DIR/$label-journal-archive"/ 2>/dev/null || true

@@ -1,6 +1,6 @@
 {
  "version": 1,
- "frozen": "2026-10-09, review 49 repair; review 50 B (stub allowance enforced before dispatch)",
+ "frozen": "2026-10-09, review 49 repair; review 50 B; host drill 1 corrections (R6 settled-or-charged, seed calibration on priced rows)",
  "rule": "A case PASSES only when every required check (each {L} expanded for every label) appears EXACTLY ONCE in verdicts.tsv and is PASS, and every external test id is listed as passed in the external evidence. A missing check or test is INCOMPLETE; a failed or duplicated one is FAIL. INCOMPLETE and FAIL both refuse acceptance.",
  "cases": {
   "seed": {
@@ -138,7 +138,7 @@
    ]
   },
   "R6": {
-   "description": "a dispatch unresolved at the failure: stub-contract liability attested, never settled or charged again",
+   "description": "a dispatch unresolved at the failure: stub-contract liability attested; after recovery never settled or charged (an uncharged interruption record and an UNKNOWN dispatch are the honest record, not a settlement)",
    "labels": [
     "restore-a",
     "restore-b"
@@ -147,7 +147,9 @@
     "acceptance.r6.exactly_one_unsettled_request_besides_the_held",
     "acceptance.r6.inflight_request_has_reservations_at_failure",
     "acceptance.r6.no_settlement_record_for_the_inflight_at_failure",
-    "acceptance.{L}.r6.inflight_never_settled_after_recovery",
+    "acceptance.{L}.r6.inflight_never_settled_or_charged_after_recovery",
+    "acceptance.{L}.r6.inflight_has_no_charge_rows",
+    "acceptance.restore-a.r6.inflight_dispatch_recorded_unknown",
     "acceptance.{L}.oracle_after-restart.failed_counters"
    ]
   },
