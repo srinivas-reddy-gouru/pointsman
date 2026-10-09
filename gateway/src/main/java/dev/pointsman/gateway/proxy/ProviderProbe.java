@@ -51,7 +51,9 @@ public class ProviderProbe {
         } catch (Exception failure) {
             String reason = failure.getClass().getSimpleName()
                     + (failure.getMessage() == null ? "" : ": " + abbreviate(failure.getMessage()));
-            log.warn("provider probe failed name={} model={} reason={}", provider.name(), modelId, reason);
+            // The admin caller gets the reason; the LOG gets the allowlisted summary only (inv. 5).
+            log.warn("provider probe failed name={} model={} reason={}", provider.name(), modelId,
+                    dev.pointsman.gateway.exception.ProviderErrorSummary.of(failure));
             return reason;
         } finally {
             ReasoningWireCapture.clear();    // a reasoning-quirked probe must not leak a capture

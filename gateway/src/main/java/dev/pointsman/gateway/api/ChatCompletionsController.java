@@ -1660,7 +1660,7 @@ public class ChatCompletionsController {
                                     // (REQ-S9-05) — routing.get() holds it (re-recorded at first chunk).
                                     reportFailureReward(routing.get());
                                 }
-                                auditLogger.logError(request, "unknown", ex.getMessage());
+                                auditLogger.logError(request, "unknown", ex);   // the allowlisted summary, never the body (inv. 5)
                                 // Before any emitted chunk the transport status is still ours to set.
                                 // After commitment, the established SSE error event remains the only channel.
                                 if (!firstChunk.get() && !servletResponse.isCommitted()) {

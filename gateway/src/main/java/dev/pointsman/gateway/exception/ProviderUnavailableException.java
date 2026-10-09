@@ -21,6 +21,13 @@ public class ProviderUnavailableException extends GatewayException {
             provider, model, 503, "provider_unavailable", ErrorCodes.PROVIDER_UNAVAILABLE, cause);
     }
 
+    /** The fixed text only: the constructor appends the cause's message, which is the provider's
+     *  error body ({@link ProviderErrorSummary}); that stays out of every log. */
+    @Override
+    public String logSafeMessage() {
+        return "Provider '" + getProvider() + "' is currently unavailable";
+    }
+
     @Override
     public boolean isRetryable() { return true; }
 }

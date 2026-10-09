@@ -50,8 +50,14 @@ public class ProviderCallLogger {
                 req.model(), elapsedMs, chunksEmitted);
     }
 
-    public void logError(ChatCompletionRequest req, String provider, String message) {
+    /**
+     * The failure as its {@link dev.pointsman.gateway.exception.ProviderErrorSummary} - class, status,
+     * category - never its message: a provider exception's message is the provider's error body, which
+     * can echo the prompt or a credential. Taking the THROWABLE (not a string) is the point: no caller
+     * can hand this method a raw message.
+     */
+    public void logError(ChatCompletionRequest req, String provider, Throwable failure) {
         log.warn("event=llm_error  model={}  provider={}  error=\"{}\"",
-                req.model(), provider, message);
+                req.model(), provider, dev.pointsman.gateway.exception.ProviderErrorSummary.of(failure));
     }
 }

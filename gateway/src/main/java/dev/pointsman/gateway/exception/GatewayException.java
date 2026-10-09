@@ -101,9 +101,44 @@ public abstract class GatewayException extends RuntimeException {
      */
     public abstract boolean isRetryable();
 
+    /**
+     * The message as it may appear in a LOG: {@link #getMessage()} minus any text taken from the
+     * cause chain. A provider exception's message carries the provider's error body (Spring AI:
+     * {@code "HTTP 500 - <body>"}), which can echo the prompt or a credential (invariant 5), so the
+     * subclasses that append their cause's message override this with their fixed text; the base
+     * version also withholds any cause message found verbatim, so a future subclass that appends one
+     * stays log-safe. The client-facing message ({@link #getMessage()}) is unchanged.
+     */
+    public String logSafeMessage() {
+        String message = getMessage();
+        if (message == null) {
+            return null;
+        }
+        Throwable c = getCause();
+        for (int depth = 0; c != null && depth < 6; depth++) {
+            String text = c.getMessage();
+            if (text != null && !text.isBlank() && message.contains(text)) {
+                message = message.replace(text, WITHHELD);
+            }
+            if (c.getCause() == c) {
+                break;
+            }
+            c = c.getCause();
+        }
+        return message;
+    }
+
+    /** What replaces upstream text in a {@link #logSafeMessage()}. */
+    public static final String WITHHELD = "<upstream detail withheld>";
+
+    /**
+     * Log-safe: frameworks render an exception with {@code toString()} (Resilience4j's breaker
+     * events, Spring MVC's "Resolved [...]"), so this prints {@link #logSafeMessage()}, never the
+     * raw message.
+     */
     @Override
     public String toString() {
         return String.format("%s[provider=%s, model=%s, status=%d]: %s",
-                getClass().getSimpleName(), provider, model, httpStatus, getMessage());
+                getClass().getSimpleName(), provider, model, httpStatus, logSafeMessage());
     }
 }

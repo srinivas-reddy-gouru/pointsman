@@ -115,8 +115,8 @@ public class OpenAiCompatibleProvider implements LlmProvider {
                         attachReasoning, quirks.reasoningTokens()))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> mapError(quirks, req.model(), ex))
-                .doOnError(ex -> log.error("dynamic streaming error provider={} model={}",
-                        providerName, req.model(), ex));
+                .doOnError(ex -> log.error("dynamic streaming error provider={} model={}: {}",
+                        providerName, req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5
     }
 
     /**

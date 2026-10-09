@@ -10,9 +10,9 @@ package dev.pointsman.gateway.exception;
  * pointlessly. So the client sees <b>502 {@code provider_error}</b>.
  *
  * <p>The message is fixed and sanitized — provider 401 bodies embed a partially-redacted fragment of
- * the failing (operator's) key, which must never reach a client envelope. The raw upstream detail is
- * logged server-side at ERROR by the minting site in
- * {@link dev.pointsman.gateway.exception.strategy.AbstractProviderExceptionStrategy} (the page-someone line).
+ * the failing (operator's) key, which must never reach a client envelope - nor a log: the minting site in
+ * {@link dev.pointsman.gateway.exception.strategy.AbstractProviderExceptionStrategy} logs the page-someone
+ * line at ERROR with the upstream status and the {@link ProviderErrorSummary}, never the body.
  *
  * <p><b>Chain-advancing:</b> every provider in the fallback chain authenticates with its own
  * credential, so one provider rejecting the gateway's key says nothing about the next —

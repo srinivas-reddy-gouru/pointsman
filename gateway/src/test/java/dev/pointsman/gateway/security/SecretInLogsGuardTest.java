@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p><b>Sink-mutation (reintroduce the leak → red):</b> make {@link ProviderCallLogger#logRequest} include
  * the message content (or {@code logError} echo the raw provider payload) and this reddens on the secret.
+ * The full error-path guard, through the real gateway, is {@code ProviderErrorBodyLogRedactionTest}.
  */
 @Tag("security-guard")
 class SecretInLogsGuardTest {
@@ -52,15 +53,16 @@ class SecretInLogsGuardTest {
     @Test
     void aSecretInThePromptContentNeverReachesTheAuditLog() {
         // A key-shaped secret carried in the prompt content — the audit logger records model + message
-        // COUNT, never the content, so the secret must be absent. (The error message here is a realistic
-        // gateway-produced string with NO secret — logError records its message verbatim by design, so a
-        // secret-bearing message is a separate content-redaction concern, not this key-omission guard.)
+        // COUNT, never the content, so the secret must be absent.
         ChatCompletionRequest req = new ChatCompletionRequest(
                 "gpt-4o-mini", List.of(new ChatMessage("user", "my key is " + SECRET)), 64, null, false);
 
         logger.logRequest(req);                                        // the prompt-content path
         logger.logResponse(req, response(), 12L);                      // the response path
-        logger.logError(req, "openai", "provider returned HTTP 500");  // a realistic, secret-free error
+        // An error whose provider body echoes the secret: logError takes the throwable and logs only
+        // its allowlisted summary, so the secret is absent here too.
+        logger.logError(req, "openai", new org.springframework.ai.retry.TransientAiException(
+                "HTTP 500 - upstream echoed: " + SECRET));
 
         String allLines = appender.list.stream()
                 .map(ILoggingEvent::getFormattedMessage).reduce("", (a, b) -> a + "\n" + b);

@@ -134,8 +134,10 @@ class ProviderCallLoggerTest {
     // ── logError ─────────────────────────────────────────────────────────────
 
     @Test
-    void logErrorEmitsWarnLevelEventWithProviderAndMessage() {
-        logger.logError(REQUEST, "openai", "rate limit exceeded");
+    void logErrorEmitsWarnLevelEventWithProviderAndTheAllowlistedSummary() {
+        logger.logError(REQUEST, "openai", new dev.pointsman.gateway.exception.RateLimitException(
+                "openai", "gpt-4o-mini", new org.springframework.ai.retry.TransientAiException(
+                        "HTTP 429 - provider body that echoes the prompt")));
 
         assertThat(listAppender.list).hasSize(1);
         var event = listAppender.list.get(0);
@@ -143,12 +145,14 @@ class ProviderCallLoggerTest {
         assertThat(event.getFormattedMessage())
                 .contains("llm_error")
                 .contains("openai")
-                .contains("rate limit exceeded");
+                .contains("RateLimitException").contains("status=429").contains("upstream_status=429")
+                .doesNotContain("provider body that echoes the prompt");
+        assertThat(event.getThrowableProxy()).as("the throwable is never attached").isNull();
     }
 
     @Test
     void logErrorIncludesModelFromRequest() {
-        logger.logError(REQUEST, "anthropic", "overloaded");
+        logger.logError(REQUEST, "anthropic", new IllegalStateException("overloaded"));
 
         String msg = listAppender.list.get(0).getFormattedMessage();
         assertThat(msg).contains("gpt-4o-mini");
