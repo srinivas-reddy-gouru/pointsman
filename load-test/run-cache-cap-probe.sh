@@ -181,9 +181,20 @@ g=NA; for _ in $(seq 1 30); do g="$(metric 'gateway_cache_l2_documents' | cut -d
 check preseed.gateway_count_reads_it "$d3" "$g"
 check preseed.writes_still_open 1 "$(metric 'gateway_cache_l2_writes_admitted' | cut -d. -f1)"
 
+# ------------------------------------------------------------------------------------------------------------ warm
+step WARM
+# c5 attempt 1 (batch 55): the traffic key's FIRST request got the documented first-use 503 budget_recovering (D3-4) and
+# was counted as a continuity failure. The key is warmed here, its requests recorded apart from the traffic window.
+warm_ok=no; for i in $(seq 1 15); do read -r st _ <<<"$(chat "$KTRAF" "CAPWARM-$RUN $i" "cap-warm-$i")"; echo "$i $st" >> "$EVIDENCE/warm.txt"
+  [ "$st" = 200 ] && { warm_ok=yes; break; }; sleep 1; done
+check warm.traffic_key_served yes "$warm_ok"
+
 # ------------------------------------------------------------------------------------------------------------ traffic
 step TRAFFIC
-echo "t_ms,physical_docs,gateway_docs,writes_admitted,skipped_full,used_memory,evicted" > "$EVIDENCE/samples.csv"
+echo "t_ms,physical_docs,gateway_docs,writes_admitted,skipped_full,used_memory,evicted,traffic_ns_docs" > "$EVIDENCE/samples.csv"
+# the traffic tenant's own documents: only a store can raise it (expiry of the preseed cannot), so it is the oracle for
+# "stores landed after reopening" - attempt 1 used the index total, which concurrent expiry kept falling
+ns_every=0
 ( while [ ! -e "$EVIDENCE/sampler.stop" ]; do
     curl -fsS -m 5 "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" > "$EVIDENCE/.s" 2>/dev/null || : > "$EVIDENCE/.s"
     gd="$(awk 'index($0, "gateway_cache_l2_documents") == 1 {v = $NF} END {print v == "" ? "NA" : v}' "$EVIDENCE/.s")"
@@ -191,7 +202,8 @@ echo "t_ms,physical_docs,gateway_docs,writes_admitted,skipped_full,used_memory,e
     sf="$(awk 'index($0, "gateway_cache_store_skipped_total") == 1 && index($0, "reason=\"full\"") {v += $NF; s = 1} END {print s ? v : 0}' "$EVIDENCE/.s")"
     rcli INFO all > "$EVIDENCE/.ri" 2>/dev/null || : > "$EVIDENCE/.ri"
     um="$(awk -F: '$1 == "used_memory" {print $2+0}' "$EVIDENCE/.ri")"; ev="$(awk -F: '$1 == "evicted_keys" {print $2+0}' "$EVIDENCE/.ri")"
-    echo "$(date +%s%3N),$(num_docs),$gd,$wa,$sf,${um:-NA},${ev:-NA}" >> "$EVIDENCE/samples.csv"
+    ns_every=$(( ns_every + 1 )); if [ $(( ns_every % 5 )) = 1 ]; then tn="$(ns_count "$TRAF")"; else tn=""; fi
+    echo "$(date +%s%3N),$(num_docs),$gd,$wa,$sf,${um:-NA},${ev:-NA},$tn" >> "$EVIDENCE/samples.csv"
     sleep 2
   done ) &
 SAMPLER=$!
@@ -226,7 +238,7 @@ with concurrent.futures.ThreadPoolExecutor(64) as ex:
     while time.time() - start < max_s:
         i += 1; ex.submit(one, i)
         _, reopened = phase() if i % 25 == 0 else (None, None)
-        if reopened and time.time() * 1000 - reopened > 60000:
+        if reopened and time.time() * 1000 - reopened > 90000:
             break
         time.sleep(max(0.0, start + i / rps - time.time()))
 print(json.dumps({"sent": i, "elapsed_s": round(time.time() - start, 1)}))
@@ -264,8 +276,12 @@ check("reopen.index_back_under_the_cap", True, bool(reopen) and (num(reopen["phy
 if reopen:
     after = [s for s in S if int(s["t_ms"]) >= int(reopen["t_ms"])]
     lo = min(num(s["physical_docs"]) for s in after if num(s["physical_docs"]) is not None)
-    hi_after = max(num(s["physical_docs"]) for s in after[after.index(min(after, key=lambda s: num(s["physical_docs"]) or 10**9)):] if num(s["physical_docs"]) is not None)
-    check("reopen.stores_landed_after_reopening", True, hi_after > lo)
+    before_reopen = [num(s["traffic_ns_docs"]) for s in S if int(s["t_ms"]) <= int(reopen["t_ms"]) and num(s["traffic_ns_docs"]) is not None]
+    after_reopen = [num(s["traffic_ns_docs"]) for s in after if num(s["traffic_ns_docs"]) is not None]
+    obs("reopen.traffic_namespace_docs", "last before %s, max after %s" % (before_reopen[-1] if before_reopen else None, max(after_reopen) if after_reopen else None))
+    check("reopen.stores_landed_after_reopening", True, bool(before_reopen) and bool(after_reopen) and max(after_reopen) > before_reopen[-1])
+    sk_after = [num(s["skipped_full"]) for s in after]
+    check("reopen.no_full_skip_after_reopening", True, bool(sk_after) and sk_after[-1] == sk_after[0])
     ev_first, ev_last = num(S[0]["evicted"]), num(S[-1]["evicted"])
     obs("reopen.evicted_keys", "%s -> %s (eviction not exercised by design)" % (ev_first, ev_last))
 closed_window = [t for t in T if t_close and int(t["start_ms"]) >= t_close and (not reopen or int(t["start_ms"]) < int(reopen["t_ms"]))]
