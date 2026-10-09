@@ -587,3 +587,48 @@ controls the spec lists exist (operator credential reference, max calls, max inp
 spend, stop on exhaustion, unknown-charge report) and a spend cap is approved. A spec whose
 dataset identity, license or provenance is blank refuses to run; held-out numbers are labeled
 invalid while `policy.frozen` is false. Tests: `python3 -m unittest load-test/test_jev_eval.py`.
+
+## Step 4 probes: provider credential lifecycle and token corpus (fixture only)
+
+Both stand up the disposable v1-profile stack the other Step 4 probes use (`docker-compose.yml` +
+`journal-recovery.compose.yml` + `docker-compose.v1.yml` + `v1-probe.compose.yml`, loopback ports only, WireMock 3.9.1
+as the only provider), require an empty `EVIDENCE` directory and an unoccupied project, stop (never remove) the stack
+at exit, write `verdicts.tsv` (PASS / FAIL / OBSERVED / NOT_RUN) and one `TERMINAL` line in `status`, and exit 0 only
+when nothing FAILed. With `S4_RUN_DIR` set they write the client-attempt count, counted from files, to
+`$S4_RUN_DIR/requests-actual`. Neither prints a virtual key, the admin password or an outbound key value into evidence;
+a `secret-scan.txt` and a FAIL line record it if one ever does.
+
+**`run-credential-lifecycle-probe.sh`** (Q04.13-.15, provider credential deleted mid-flight). A probe-owned
+`openai_compatible` provider `credpool` on the same WireMock, primary `env:PROBE_POOL_PRIMARY_UNSET` (never set), two
+sibling credentials A and B whose env values are random per run (`credentials.compose.yml` in the evidence names the
+variables; the values never touch the disk). The journal's Authorization header is compared as a 12-hex sha256 prefix.
+Phases: before (both members serve), during (one slow request in flight on each member, A deleted: the one on A
+finishes 200, settled once and attributed to A; nothing after the delete reaches A), after (B only), refuse (deleting
+the last live key while the provider is enabled is 409; after disable / delete / re-enable the pool has no live key
+and the pool key gets `503 all_allowed_models_unavailable` with nothing sent and nothing charged), with a control key
+on the code-backed `openai` provider serving 200 in every phase. Accounting: WireMock count = 200s = dispatch rows
+claiming a send; per member, journal count = dispatch rows attributed to it; one ledger row of 0.000035 per 200;
+budget counter = ledger per key; the last-live-key WARN logged exactly once.
+Population: client attempts = 80 + warm-up retries (82 when each key's first request is served; at most 100);
+upstream requests to WireMock = 77 exactly when correct (hard upper bound 95). Runtime: image build plus about two
+minutes of traffic (two 8 s slow answers, about 80 sequential requests); budget 10 minutes.
+
+**`run-token-corpus-probe.sh` + `token-corpus.py`** (Q09.09 code / JSON / non-Latin / long history / tool history /
+near-window inputs, Q09.10 admission -> count -> window). 19 deterministic cases. Their expected admission counts are
+frozen in `token-corpus.expected.json`, counted offline with jtokkit 1.1.0 (the gateway's own library and version)
+through the gateway's formula; the probe refuses to start if the corpus drifted. Refreeze after changing the corpus:
+
+    python3 load-test/token-corpus.py emit-strings | \
+      java -cp ~/.m2/repository/com/knuddels/jtokkit/1.1.0/jtokkit-1.1.0.jar load-test/TokenCorpusCount.java | \
+      python3 load-test/token-corpus.py freeze > load-test/token-corpus.expected.json
+
+Each under-window case is sent once WITHOUT `max_tokens` to `gpt-load-4k` (window 4096) or `gpt-load` (8192); the cap
+the gateway derives and sends upstream is `window - count`, so the gateway's own count is read from WireMock's journal
+and compared exactly with the frozen number (the tool case only as a lower bound: the tool-definition term is the
+gateway's canonical JSON). The boundary family is built from the measured count of the near-window case under the
+documented rule `prompt + max_tokens <= window` (ContextFit): at the window 200, one over `422 context_length_exceeded`,
+input alone over `400 no_capable_model_allowed` with `X-Missing-Capability: context_window`; refusals send nothing and
+charge nothing. The stub's usage is fixed at 25/50, so the ledger's prompt tokens are compared only as "the provider's
+report", never with the admission count. Population: client attempts = 26 + warm-up retries (27 normally, at most 36);
+upstream requests = 23 exactly when correct (hard upper bound 32). Runtime: image build plus under a minute.
+Tests: `python3 -m unittest load-test/test_token_corpus.py`.
