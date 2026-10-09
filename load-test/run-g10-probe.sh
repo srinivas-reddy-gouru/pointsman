@@ -41,6 +41,8 @@ for _ in $(seq 1 150); do curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/hea
 docker inspect -f '{{.Name}} {{.Image}} {{.Config.Image}}' $(compose ps -q) > "$EVIDENCE/container-images.txt"
 curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' http://127.0.0.1:$GATEWAY_PORT/admin/registry/models \
   --data '{"provider_name":"openai","model_id":"gpt-load","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{"token_encoding":"cl100k_base"},"enabled":true}' > "$EVIDENCE/model.json"
+curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' http://127.0.0.1:$GATEWAY_PORT/admin/registry/models \
+  --data '{"provider_name":"openai","model_id":"gpt-load-2","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{"token_encoding":"cl100k_base"},"enabled":true}' > "$EVIDENCE/model-2.json"
 echo "PROBE $(date -u +%FT%TZ)" >> "$EVIDENCE/status"
 rc=0
 python3 "$HERE/g10-tenancy-probe.py" "http://127.0.0.1:$GATEWAY_PORT" "http://127.0.0.1:$WIREMOCK_PORT" "$EVIDENCE" "$ADMIN_USER" "$ADMIN_PASSWORD" \
