@@ -30,6 +30,28 @@ class TokenizerModeTest {
     }
 
     /**
+     * Step 4 contract fixture (9 Oct 2026, run contract-1): a request that OMITS the model reached
+     * RegistrySnapshot.entry(null), whose immutable map throws NullPointerException on a null key, and the client got a
+     * 502 "unexpected gateway exception". Tokenizer mode cannot count a request that names no model row, so it is the
+     * same defined 400 as an unknown name - never a server error. The mock throws as the real snapshot does.
+     */
+    @Test
+    void anOmittedModelIsTheDefinedRefusalNeverANullPointer() {
+        var registry = mock(ModelRegistry.class);
+        var snapshot = mock(RegistrySnapshot.class);
+        when(registry.snapshot()).thenReturn(snapshot);
+        when(snapshot.entry(null)).thenThrow(new NullPointerException("Map.of rejects a null key"));
+        @SuppressWarnings("unchecked")
+        var provider = (org.springframework.beans.factory.ObjectProvider<ModelRegistry>) mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getObject()).thenReturn(registry);
+        var counter = new TokenEstimator(4096, "tokenizer", provider);
+        var request = new ChatCompletionRequest(null, List.of(new ChatMessage("user", "no model named")), 10, null, false);
+        assertThatThrownBy(() -> counter.promptEstimate(request))
+                .isInstanceOf(dev.pointsman.gateway.exception.UnsupportedRequestControlException.class)
+                .hasMessageContaining("token_encoding");
+    }
+
+    /**
      * v1 qualification gate 4 (Q04.17, 25 September 2026): admission counts BEFORE routing resolves the requested name, so
      * a request addressed to a routing group names no model row. Tokenizer mode refused every such request with a 400 -
      * the v1 profile's opt-in bandit/LinTS groups could not be called at all (measured: the learner drill's first request,
