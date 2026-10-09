@@ -160,7 +160,8 @@ class FlywayValidateBootTest {
                 "58",   // V58 quality-guarded routing: audit-lane jobs and drop tallies, the operator aux account
                 "59",   // V59 quality review-07 repair: evaluated identity, served provenance, aux overrun fence
                 "60",   // V60 quality review-10 repair: epoch optimistic lock, aux captured pricing identity
-                "61"    // V61 budget_recovery_boundary: a restored / counter-lost tag never trusted at zero (P1)
+                "61",   // V61 budget_recovery_boundary: a restored / counter-lost tag never trusted at zero (P1)
+                "62"    // V62 budget_recovery_scope membership: the restore hold decided by rows, not clocks (R46-1)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

@@ -174,7 +174,45 @@ final class BudgetTrustTables {
         @Column(name = "closed_reason")
         private String closedReason;
 
+        @Column(name = "membership_recorded", nullable = false)
+        private Boolean membershipRecorded;
+
         protected RecoveryBoundary() {
+        }
+    }
+
+    /** V62: the scopes that existed when a boundary was recorded (review 46, R46-1). */
+    @Entity
+    @Table(name = "budget_recovery_scope")
+    @IdClass(RecoveryScope.Key.class)
+    static class RecoveryScope {
+        @Id
+        @Column(name = "boundary_id", nullable = false)
+        private UUID boundaryId;
+
+        @Id
+        @Column(name = "scope_id", nullable = false)
+        private UUID scopeId;
+
+        protected RecoveryScope() {
+        }
+
+        static class Key implements Serializable {
+            private UUID boundaryId;
+            private UUID scopeId;
+
+            protected Key() {
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                return o instanceof Key k && Objects.equals(boundaryId, k.boundaryId) && Objects.equals(scopeId, k.scopeId);
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(boundaryId, scopeId);
+            }
         }
     }
 }

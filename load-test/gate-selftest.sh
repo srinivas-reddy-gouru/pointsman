@@ -367,6 +367,17 @@ expect_match "drill process: retry-capture names the non-quiescent state"       
 # signalled a process group that did not exist), refuse a launch it cannot own, treat a missing terminal line as DEAD,
 # and treat a PASS line beside a nonzero exit as a disagreement, not a pass. Each case runs the real run-endurance.sh
 # with STAGE_CMD pointing at a scripted stage. Needs an idle host (no running containers, lock free), like a real run.
+# R46-3 (review 46): the probes run the real runner on stub stages against an ISOLATED lock file (ENDURANCE_TEST_LOCK),
+# never the host lock: a launcher that holds the host lock for this whole self-test (its exclusive host coordination)
+# must not turn these probes into "host busy". They still need a coordinated host - the host lock free, or provably
+# held by the process that launched this self-test (GATE_PARENT_LOCK_PID, checked with fuser) - because the stall
+# probe kills stray `sleep 600` processes, which is only safe when no other workload can be running.
+ENDURANCE_PROBE_LOCK="$(mktemp)"
+HOST_LOCK="${GATE_HOST_LOCK:-/var/lock/pointsman-fault.lock}"   # overridable for the lock-arrangement control only
+host_coordinated() {
+  flock -n "$HOST_LOCK" true && return 0
+  [ -n "${GATE_PARENT_LOCK_PID:-}" ] && fuser "$HOST_LOCK" 2>/dev/null | tr -s ' ' '\n' | grep -qx "$GATE_PARENT_LOCK_PID"
+}
 probe_endurance() {   # probe_endurance <scenario> -> "rc=<n>|<sequence-status joined by ;>|leftover=<n>|lock=<free|held>"
   local tmp rc stage; tmp="$(mktemp -d)"; stage="$tmp/stage.sh"
   case "$1" in
@@ -403,16 +414,16 @@ S
   esac
   chmod +x "$stage"
   local holder=""
-  if [ "$1" = launch-fail ]; then ( flock /var/lock/pointsman-fault.lock sleep 30 ) & holder=$!; sleep 0.5; fi
-  STAGE_CMD="$stage" WATCH_SECONDS=2 WARMUP_MIN=0 VALIDATION_MIN=1 SOAK_MIN=1 GRACE_MIN=0 STOP_WAIT_S=3 BETWEEN_S=0 \
-    CURRENT_RUN_FILE="$tmp/current" ./run-endurance.sh "$tmp/root" > "$tmp/out" 2>&1; rc=$?
+  if [ "$1" = launch-fail ]; then ( flock "$ENDURANCE_PROBE_LOCK" sleep 30 ) & holder=$!; sleep 0.5; fi
+  STAGE_CMD="$stage" ENDURANCE_TEST_LOCK="$ENDURANCE_PROBE_LOCK" WATCH_SECONDS=2 WARMUP_MIN=0 VALIDATION_MIN=1 SOAK_MIN=1 \
+    GRACE_MIN=0 STOP_WAIT_S=3 BETWEEN_S=0 CURRENT_RUN_FILE="$tmp/current" ./run-endurance.sh "$tmp/root" > "$tmp/out" 2>&1; rc=$?
   [ -n "$holder" ] && { kill "$holder" 2>/dev/null; pkill -P "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; }
   local leftover; leftover="$(pgrep -f "$tmp/stage.sh|sleep 600" | wc -l | tr -d ' ')"
   pkill -KILL -f "sleep 600" 2>/dev/null   # never leave a self-test process behind, whatever the runner did
   printf 'rc=%s|%s|leftover=%s|lock=%s' "$rc" "$(tr '\n' ';' < "$tmp/root/sequence-status" 2>/dev/null)" "$leftover" \
-    "$(flock -n /var/lock/pointsman-fault.lock true && echo free || echo held)"
+    "$(flock -n "$ENDURANCE_PROBE_LOCK" true && echo free || echo held)"
 }
-if [ "$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')" = 0 ] && flock -n /var/lock/pointsman-fault.lock true; then
+if [ "$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')" = 0 ] && host_coordinated; then
   e_pass="$(probe_endurance pass)"; e_nz="$(probe_endurance pass-nonzero)"; e_nt="$(probe_endurance no-terminal)"
   e_stall="$(probe_endurance stall)"; e_lf="$(probe_endurance launch-fail)"
   expect_match "endurance: two passing stages are SEQUENCE PASS, exit 0"            "$e_pass"  "SEQUENCE PASS"
@@ -433,7 +444,7 @@ if [ "$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')" = 0 ] && flock -n /var/lo
   case "$e_lf" in *"must never run"*) note "endurance: a refused launch runs no stage" "FAIL"; failures=$((failures + 1)) ;;
     *) note "endurance: a refused launch runs no stage" "ok" ;; esac
 else
-  note "endurance: runner cases" "NOT RUN - host busy (containers running or lock held); rerun on an idle host"
+  note "endurance: runner cases" "NOT RUN - host not coordinated (containers running, or the host lock held by a process other than GATE_PARENT_LOCK_PID); rerun on an idle host or under the launcher's lock"
   failures=$((failures + 1))
 fi
 

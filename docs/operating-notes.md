@@ -317,10 +317,15 @@ before using it in an incident.
    refuses to start; the same id at a later restart is a no-op. The gateway also records a
    `COUNTER_STORE_LOSS` boundary on its own when a previously active tag's epoch is missing
    from the counter store, but that safety net sees nothing in a deployment with no active
-   epoch, so the declaration is the supported step. A boundary recorded for a counter-store
-   loss on a database that was NOT restored can be closed with
-   `POST /admin/budget/recovery/{id}/close {"reason": ...}`; closing stops it holding tags
-   first seen later and never reopens a tag it already holds.
+   epoch, so the declaration is the supported step. The boundary records WHICH scopes exist at
+   that moment (not a timestamp), so clock skew between hosts cannot make an old tenant look
+   new. **Use a new id for every restore**: the same id at a later restart is the same incident
+   and a no-op, while a reused id for a new restore keeps the old membership and would not list
+   tenants created since. A declared-restore boundary cannot be closed (409): its tenants not
+   yet seen are protected only at their first request, so each is resolved by attestation when
+   it appears. A boundary recorded for a counter-store loss on a database that was NOT restored
+   can be closed with `POST /admin/budget/recovery/{id}/close {"reason": ...}`; closing stops it
+   holding tags first seen later and never reopens a tag it already holds.
 3. Read the trust inventory with a root-admin identity. `FENCED` or `RECOVERING` tags
    require investigation (`RECOVERING` tags held by a recovery boundary appear here on their
    first request after the restore, not before). A database ledger total alone cannot supply their balances:

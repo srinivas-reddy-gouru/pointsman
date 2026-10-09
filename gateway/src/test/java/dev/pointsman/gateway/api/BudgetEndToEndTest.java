@@ -456,12 +456,15 @@ class BudgetEndToEndTest {
 
     @Autowired
     dev.pointsman.gateway.ratelimit.BudgetRecoveryBoundary recoveryBoundary;
+    @Autowired
+    org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     /**
      * P1 (batch 45), through the real request path: after a DECLARED restore, a tenant first seen without a trust row
      * and with no establishable creation after the boundary is refused 503 budget_recovering before any provider call,
-     * is listed for the operator as RECOVERING, and the boundary is visible and closable through the admin API (closing
-     * reopens nothing). The real-PostgreSQL/Redis cases are in BudgetRestoreRecoveryTest.
+     * is listed for the operator as RECOVERING, and the boundary is visible through the admin API. A DECLARED_RESTORE
+     * boundary cannot be closed (409, review 46 R46-2); a COUNTER_STORE_LOSS boundary can, and closing reopens nothing.
+     * The real-PostgreSQL/Redis cases are in BudgetRestoreRecoveryTest.
      */
     @Test
     void aTenantFirstSeenAfterADeclaredRestoreIsRefusedBeforeAnyProviderCall() {
@@ -492,7 +495,7 @@ class BudgetEndToEndTest {
         UUID boundary = recoveryBoundary.record(dev.pointsman.gateway.ratelimit.BudgetRecoveryBoundary.Source.DECLARED_RESTORE,
                 "e2e-restore-" + orgId);
         String closeUrl = "http://localhost:" + port + "/admin/budget/recovery/" + boundary + "/close";
-        boolean closed = false;
+        UUID loss = null;
         try {
             var sends = com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(urlEqualTo("/v1/chat/completions"));
             int providerCallsBefore = openAiMock.findAll(sends).size();
@@ -514,17 +517,29 @@ class BudgetEndToEndTest {
 
             assertThat(admin.postForEntity(closeUrl, java.util.Map.of("reason", " "), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.BAD_REQUEST);
-            ResponseEntity<String> close = admin.postForEntity(closeUrl,
+            ResponseEntity<String> declaredClose = admin.postForEntity(closeUrl,
                     java.util.Map.of("reason", "test: the database was not restored"), String.class);
-            assertThat(close.getStatusCode()).isEqualTo(HttpStatus.OK);
-            closed = true;
-            assertThat(admin.postForEntity(closeUrl, java.util.Map.of("reason", "again"), String.class).getStatusCode())
+            assertThat(declaredClose.getStatusCode()).as("a declared restore boundary is never closed")
+                    .isEqualTo(HttpStatus.CONFLICT);
+            assertThat(declaredClose.getBody()).contains("DECLARED_RESTORE boundary cannot be closed");
+
+            loss = recoveryBoundary.record(dev.pointsman.gateway.ratelimit.BudgetRecoveryBoundary.Source.COUNTER_STORE_LOSS,
+                    "e2e-loss-" + orgId);
+            String lossClose = "http://localhost:" + port + "/admin/budget/recovery/" + loss + "/close";
+            assertThat(admin.postForEntity(lossClose, java.util.Map.of("reason", "test: counter loss only, database intact"),
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(admin.postForEntity(lossClose, java.util.Map.of("reason", "again"), String.class).getStatusCode())
                     .isEqualTo(HttpStatus.CONFLICT);
             assertThat(chat("gpt-e2e-a", "restore-still-held-" + orgId, 50).getStatusCode())
-                    .as("closing the boundary reopens nothing it already held").isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    .as("closing a boundary reopens nothing already held").isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         } finally {
-            if (!closed) {
-                recoveryBoundary.close(boundary, "test", "test cleanup: the database was not restored");
+            // TEST CLEANUP ONLY (shared context): a declared boundary cannot be closed through the product, so the rows
+            // this test recorded are removed directly, so that later tests' first-sight tags are not held by them.
+            for (UUID id : java.util.Arrays.asList(boundary, loss)) {
+                if (id != null) {
+                    jdbcTemplate.update("delete from budget_recovery_scope where boundary_id = ?", id);
+                    jdbcTemplate.update("delete from budget_recovery_boundary where id = ?", id);
+                }
             }
         }
     }

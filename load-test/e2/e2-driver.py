@@ -48,7 +48,7 @@ MODELS = ("fake-base", "fake-cheap", "fake-strong")
 GROUP, GROUP_BASE = "qg-dry", "qg-base"
 POLICY_SCHEMA = "pointsman.quality-policy/v1"
 # per-step allotments of FAKE requests (the fake's own counter is the witness); the sum stays inside the 1,460 bound
-ALLOT = {"S00": 0, "S01": 0, "S02": 0, "S02W": 1, "S03": 540, "S03M": 180, "S03N": 180, "S04": 1, "S04R": 0, "S05": 36,
+ALLOT = {"S00": 0, "S01": 0, "S02": 0, "S02C": 5, "S02W": 1, "S03": 540, "S03M": 180, "S03N": 180, "S04": 1, "S04R": 0, "S05": 36,
          "S06": 0, "S07": 0, "S08": 0, "S09": 0, "S10": 0, "S11": 360, "S12": 0, "S13": 20, "S14": 60, "S15": 0}
 VERDICT_MARGIN = 0.10           # synthetic, for this dry run only; NOT the application's quality contract
 
@@ -281,6 +281,14 @@ class Driver:
         self.need(st in (200, 201) and key.get("key"), f"key ({st})")
         self.org = org["id"]
         self.env[KEY_ENV] = key["key"]
+        # a SECOND, untouched tenant for the cold-start contract case (S02C), so the evaluation tenant's runs never
+        # depend on how its own first requests raced
+        st, cold = self.post("/admin/organizations", {"name": "e2-cold", "max_budget": 1})
+        self.need(st in (200, 201), f"cold org ({st})")
+        st, ckey = self.post(f"/admin/organizations/{cold['id']}/keys", {"label": "e2-cold-key", "kind": "service",
+                                                                        "rate_limit_rpm": 6000, "rate_limit_tpm": 1000000})
+        self.need(st in (200, 201) and ckey.get("key"), f"cold key ({st})")
+        self.cold_key = ckey["key"]
         # the registry reload is asynchronous after commit: wait until the three rows are visible through the operator GET
         for _ in range(30):
             if self.registry_sha() is not None:
@@ -369,6 +377,49 @@ class Driver:
             return False, {"refused": False}
         except LiveRefused as e:
             return "model and version must both match" in str(e), {"refusal": str(e)[:300]}
+
+    def chat(self, key: str, content: str) -> tuple[int, str]:
+        req = urllib.request.Request(self.a.gateway.rstrip("/") + "/v1/chat/completions", method="POST",
+                                     data=json.dumps({"model": "fake-base", "max_tokens": 8, "stream": False,
+                                                      "messages": [{"role": "user", "content": content}]}).encode())
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", "Bearer " + key)
+        req.add_header("X-Cache-Control", "no-store")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, r.read().decode(errors="replace")[:500]
+        except urllib.error.HTTPError as e:
+            return e.code, (e.read() or b"").decode(errors="replace")[:500]
+
+    def s02c(self) -> tuple[bool, Any]:
+        """THE COLD-START CONTRACT, as its own case (review 46): concurrent FIRST requests of a brand-new tenant. While
+        one of them activates the tag's budget epoch, the others are refused 503 budget_recovering BEFORE dispatch (a
+        transient, retryable refusal - public behaviour, not hidden by the warm-up below). Every request is 200 or that
+        503; the fake provider sees exactly the 200s (nothing refused was sent); and a request after them is served."""
+        import threading
+        before = self.fake_count()
+        results: list[tuple[int, str]] = []
+        lock = threading.Lock()
+
+        def one(i: int) -> None:
+            r = self.chat(self.cold_key, f"E2 task r-s2-00{i}: cold-start contract")
+            with lock:
+                results.append(r)
+        threads = [threading.Thread(target=one, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        served = sum(1 for st, _ in results if st == 200)
+        refused = [b for st, b in results if st == 503]
+        odd = [st for st, _ in results if st not in (200, 503)]
+        dispatched = self.fake_count() - before
+        after_status, _ = self.chat(self.cold_key, "E2 task r-s2-003: after the cold start")
+        ok = (not odd and served >= 1 and all("budget_recovering" in b for b in refused) and dispatched == served
+              and after_status == 200)
+        return ok, {"statuses": sorted(st for st, _ in results), "served": served, "refused_503": len(refused),
+                    "dispatched_to_provider": dispatched, "after_status": after_status,
+                    "contract": "transient 503 budget_recovering before dispatch for concurrent first requests"}
 
     def s02w(self) -> tuple[bool, Any]:
         """Attempt-2 repair: ONE sequential request activates the tenant's budget epoch before any concurrent run.
@@ -618,6 +669,7 @@ class Driver:
         S("S00", "held-out QG before any promotion is refused before dispatch", self.s00)
         S("S01", "register Q: 201, then the same spec 200 with the same id", self.s01)
         S("S02", "F1: calibration with an arm version unlike the permit is refused", self.s02)
+        S("S02C", "cold-start contract: concurrent first requests are served or refused 503 before dispatch", self.s02c)
         S("S02W", "one sequential request activates the tenant's budget epoch before the concurrent runs", self.s02w)
         S("S03", "calibration Q complete, one registry snapshot, every reserve settled",
           lambda: self.calibrate("Q", "S03 calibration Q"))

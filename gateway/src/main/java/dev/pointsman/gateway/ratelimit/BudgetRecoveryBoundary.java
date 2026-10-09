@@ -31,10 +31,13 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <h2>The rule</h2>
  * While a boundary is OPEN, a tag first seen without a row starts RECOVERING (refused 503 budget_recovering before any
- * dispatch, reopened only by attestation) when its scope was created before the latest open boundary, or when its
- * creation cannot be established (the platform tag, a non-scope tag, no scope row). Otherwise it starts TRUSTED as
- * before, so tenants created after the boundary are not held. {@code scopes.created_at} is the surviving signal: it is
- * written once at tenant creation and lives in the restored database itself.
+ * dispatch, reopened only by attestation) when the boundary's MEMBERSHIP lists its scope - the scopes that existed when
+ * the boundary was recorded, captured in the same transaction (V62) - or when its scope cannot be established (the
+ * platform tag, a non-scope tag, no scope row), or when an open boundary predates membership (V61; it holds every
+ * first-sight tag). Otherwise it starts TRUSTED as before, so tenants created after every open boundary are not held.
+ * Review 46 (R46-1): the decision no longer compares timestamps. {@code scopes.created_at} and {@code boundary_at} come
+ * from different wall clocks, possibly different hosts, so a forward-dated or equal timestamp or a clock stepped back
+ * could make a tenant that existed at the restore look new. Membership is a fact about rows, not about clocks.
  *
  * <h2>How a boundary is recorded, before traffic can use the affected tags</h2>
  * <ul>
@@ -46,7 +49,12 @@ import java.util.concurrent.atomic.AtomicReference;
  *       generation-1 TRUSTED row is created against an unchecked counter store. A deployment with no ACTIVE epoch at all
  *       gives this check nothing to see: the declared restore id is the supported step, not this.</li>
  * </ul>
- * Closing a boundary stops it affecting tags first seen later; it never reopens a held tag.
+ * Closing (R46-2): only a COUNTER_STORE_LOSS boundary can be closed - the operator's statement that the database was
+ * NOT restored, so its first-sight holds were false positives; it stops the boundary holding tags first seen later and
+ * never reopens a held tag. A DECLARED_RESTORE boundary cannot be closed: its unseen members are protected lazily, at
+ * their first budgeted request, and closing it first would trust them at zero. It stays open; each member is resolved
+ * by attestation when it is first seen. The same restore id at a restart is the SAME incident (a no-op); every new
+ * restore must use a NEW id, because a reused id keeps the old membership and would not list scopes created since.
  */
 @Component
 public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
@@ -69,23 +77,28 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
 
     @com.fasterxml.jackson.databind.annotation.JsonNaming(com.fasterxml.jackson.databind.PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Boundary(UUID id, String source, String sourceRef, Instant boundaryAt, Instant recordedAt,
-                           Instant closedAt, String closedBy, String closedReason) { }
+                           Instant closedAt, String closedBy, String closedReason, boolean membershipRecorded,
+                           long memberScopes) { }
 
     private final JdbcTemplate jdbc;
     private final ObjectProvider<RedisScriptExecutor> redis;
     private final MeterRegistry meters;
     private final Clock clock;
     private final String declaredRestoreId;
+    private final org.springframework.transaction.support.TransactionTemplate tx;
     private final AtomicReference<String> checkedRunId = new AtomicReference<>();
 
     @org.springframework.beans.factory.annotation.Autowired
-    public BudgetRecoveryBoundary(JdbcTemplate jdbc, ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
+    public BudgetRecoveryBoundary(JdbcTemplate jdbc, org.springframework.transaction.support.TransactionTemplate tx,
+                                  ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
                                   @Value("${pointsman.budget.recovery.restore-id:}") String declaredRestoreId) {
-        this(jdbc, redis, meters, Clock.systemUTC(), declaredRestoreId);
+        this(jdbc, tx, redis, meters, Clock.systemUTC(), declaredRestoreId);
     }
 
-    BudgetRecoveryBoundary(JdbcTemplate jdbc, ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters, Clock clock,
+    BudgetRecoveryBoundary(JdbcTemplate jdbc, org.springframework.transaction.support.TransactionTemplate tx,
+                           ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters, Clock clock,
                            String declaredRestoreId) {
+        this.tx = tx;
         this.jdbc = jdbc;
         this.redis = redis;
         this.meters = meters;
@@ -119,23 +132,48 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
      */
     public Initial initialState(String tag) {
         checkCounterStore();
-        List<Map<String, Object>> open = jdbc.queryForList("select id, boundary_at from budget_recovery_boundary "
-                + "where closed_at is null order by boundary_at desc");
+        List<Map<String, Object>> open = jdbc.queryForList("select id, source, membership_recorded from "
+                + "budget_recovery_boundary where closed_at is null order by recorded_at desc");
         if (open.isEmpty()) {
             return Initial.TRUSTED;
         }
-        UUID boundaryId = uuid(open.get(0).get("id"));
-        Instant boundaryAt = instant(open.get(0).get("boundary_at"));
-        Instant created = scopeCreatedAt(tag);
-        if (created != null && boundaryAt != null && !created.isBefore(boundaryAt)) {
-            return Initial.TRUSTED;   // created after the boundary: genuinely new, nothing before it to lose
+        UUID scope = scopeOf(tag);
+        Map<String, Object> holding = null;
+        String why = null;
+        if (scope == null) {
+            holding = open.get(0);
+            why = "is not a scope (no membership can list it)";
+        } else {
+            for (Map<String, Object> b : open) {
+                if (!Boolean.TRUE.equals(b.get("membership_recorded"))) {
+                    holding = b;
+                    why = "met an open boundary recorded without membership (it holds every first-sight tag)";
+                    break;
+                }
+                Integer member = jdbc.queryForObject("select count(*) from budget_recovery_scope where boundary_id = ? "
+                        + "and scope_id = ?", Integer.class, b.get("id"), scope);
+                if (member != null && member > 0) {
+                    holding = b;
+                    why = "existed when the open recovery boundary was recorded";
+                    break;
+                }
+            }
+            if (holding == null) {
+                Integer exists = jdbc.queryForObject("select count(*) from scopes where id = ?", Integer.class, scope);
+                if (exists == null || exists == 0) {
+                    holding = open.get(0);
+                    why = "has no scope row, so whether it existed at the boundary cannot be established";
+                }
+            }
         }
-        String source = String.valueOf(jdbc.queryForObject("select source from budget_recovery_boundary where id = ?",
-                String.class, boundaryId));
+        if (holding == null) {
+            return Initial.TRUSTED;   // in no open boundary's membership: created after every one of them
+        }
+        UUID boundaryId = uuid(holding.get("id"));
+        String source = String.valueOf(holding.get("source"));
         meters.counter("pointsman.budget.recovery.held", "source", source.toLowerCase(java.util.Locale.ROOT)).increment();
-        log.error("budget recovery: tag {} has no trust row and {} the open recovery boundary {} ({}); it starts "
-                + "RECOVERING and refuses 503 budget_recovering until its balance is attested", tag,
-                created == null ? "no establishable creation time before" : "was created before", boundaryId, source);
+        log.error("budget recovery: tag {} has no trust row and {} ({} {}); it starts RECOVERING and refuses 503 "
+                + "budget_recovering until its balance is attested", tag, why, source, boundaryId);
         return new Initial("RECOVERING", boundaryId);
     }
 
@@ -169,7 +207,10 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
         checkedRunId.set(runId);
     }
 
-    /** Record a boundary once per (source, ref); a repeat is a no-op. Returns the boundary's id. */
+    /**
+     * Record a boundary once per (source, ref); a repeat is a no-op that returns the existing boundary (open or, for a
+     * counter-store loss, closed). The boundary and its MEMBERSHIP - every scope that exists now - commit together.
+     */
     public UUID record(Source source, String sourceRef) {
         List<UUID> existing = jdbc.queryForList("select id from budget_recovery_boundary where source = ? and "
                 + "source_ref = ?", UUID.class, source.name(), sourceRef);
@@ -178,33 +219,45 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
         }
         UUID id = UUID.randomUUID();
         Timestamp now = Timestamp.from(clock.instant());
+        Integer members;
         try {
-            jdbc.update("insert into budget_recovery_boundary (id, source, source_ref, boundary_at, recorded_at) "
-                    + "values (?, ?, ?, ?, ?)", id, source.name(), sourceRef, now, now);
+            members = tx.execute(status -> {
+                jdbc.update("insert into budget_recovery_boundary (id, source, source_ref, boundary_at, recorded_at, "
+                        + "membership_recorded) values (?, ?, ?, ?, ?, true)", id, source.name(), sourceRef, now, now);
+                return jdbc.update("insert into budget_recovery_scope (boundary_id, scope_id) select ?, id from scopes",
+                        id);
+            });
         } catch (org.springframework.dao.DuplicateKeyException racedByAnotherInstance) {
             return jdbc.queryForObject("select id from budget_recovery_boundary where source = ? and source_ref = ?",
                     UUID.class, source.name(), sourceRef);
         }
         meters.counter("pointsman.budget.recovery.boundary", "source", source.name().toLowerCase(java.util.Locale.ROOT))
                 .increment();
-        log.error("budget recovery boundary {} recorded ({} {}): tags first seen without a trust row whose scope "
-                + "predates it start RECOVERING until attested", id, source, sourceRef);
+        log.error("budget recovery boundary {} recorded ({} {}) with {} member scope(s): those first seen without a "
+                + "trust row start RECOVERING until attested", id, source, sourceRef, members);
         return id;
     }
 
     public List<Boundary> list() {
-        return jdbc.query("select id, source, source_ref, boundary_at, recorded_at, closed_at, closed_by, closed_reason "
-                        + "from budget_recovery_boundary order by recorded_at desc",
+        return jdbc.query("select b.id, b.source, b.source_ref, b.boundary_at, b.recorded_at, b.closed_at, b.closed_by, "
+                        + "b.closed_reason, b.membership_recorded, (select count(*) from budget_recovery_scope m "
+                        + "where m.boundary_id = b.id) from budget_recovery_boundary b order by b.recorded_at desc",
                 (rs, i) -> new Boundary(uuid(rs.getObject(1)), rs.getString(2), rs.getString(3),
                         instant(rs.getTimestamp(4)), instant(rs.getTimestamp(5)), instant(rs.getTimestamp(6)),
-                        rs.getString(7), rs.getString(8)));
+                        rs.getString(7), rs.getString(8), rs.getBoolean(9), rs.getLong(10)));
     }
 
-    /** Close an open boundary. It stops affecting tags first seen later; tags it already held stay held. */
+    /** Close an open COUNTER_STORE_LOSS boundary. It stops holding tags first seen later; tags it already held stay
+     *  held. A DECLARED_RESTORE boundary is refused (see the class comment). */
     public Optional<Boundary> close(UUID id, String by, String reason) {
         if (reason == null || reason.isBlank()) {
             throw new IllegalArgumentException("reason is required: closing a boundary asserts something about the "
                     + "database (for example that it was not restored)");
+        }
+        List<String> source = jdbc.queryForList("select source from budget_recovery_boundary where id = ?", String.class, id);
+        if (!source.isEmpty() && Source.DECLARED_RESTORE.name().equals(source.get(0))) {
+            throw new IllegalStateException("a DECLARED_RESTORE boundary cannot be closed: its members not yet seen would "
+                    + "be trusted at zero on their first request; each is resolved by attestation when first seen");
         }
         int closed = jdbc.update("update budget_recovery_boundary set closed_at = ?, closed_by = ?, closed_reason = ? "
                 + "where id = ? and closed_at is null", Timestamp.from(clock.instant()), by, reason, id);
@@ -215,15 +268,12 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
         return now;   // empty: no such boundary
     }
 
-    private Instant scopeCreatedAt(String tag) {
-        UUID scope;
+    private static UUID scopeOf(String tag) {
         try {
-            scope = UUID.fromString(tag);
+            return UUID.fromString(tag);
         } catch (IllegalArgumentException notAScope) {
-            return null;   // the platform tag, or anything that is not a scope id: no creation time to compare
+            return null;   // the platform tag, or anything that is not a scope id
         }
-        List<Timestamp> created = jdbc.queryForList("select created_at from scopes where id = ?", Timestamp.class, scope);
-        return created.isEmpty() || created.get(0) == null ? null : created.get(0).toInstant();
     }
 
     private static UUID uuid(Object value) {

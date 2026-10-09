@@ -120,8 +120,13 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private Replica replica(String declaredRestoreId) {
+        return replica(declaredRestoreId, Clock.systemUTC());
+    }
+
+    /** A replica whose BOUNDARY reads {@code boundaryClock} (review 46: wall clocks may be skewed or stepped back). */
+    @SuppressWarnings("unchecked")
+    private Replica replica(String declaredRestoreId, Clock boundaryClock) {
         RateLimitProperties props = new RateLimitProperties();
         props.setRpmWindowMillis(86_400_000);
         props.setTpmWindowMillis(86_400_000);
@@ -131,7 +136,7 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
                 List.of(new TokenBucketStrategy(executor, Clock.systemUTC())), "token-bucket"));
         ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redis = mock(ObjectProvider.class);
         when(redis.getIfAvailable()).thenReturn(executor);
-        BudgetRecoveryBoundary boundary = new BudgetRecoveryBoundary(jdbc, redis, meters, Clock.systemUTC(),
+        BudgetRecoveryBoundary boundary = new BudgetRecoveryBoundary(jdbc, tx, redis, meters, boundaryClock,
                 declaredRestoreId);
         boundary.afterSingletonsInstantiated();   // what the container does before the server accepts requests
         JdbcBudgetTrustStore store = new JdbcBudgetTrustStore(jdbc, meters, Clock.systemUTC(), null, boundary);
@@ -163,6 +168,7 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
     void cleanStores() {
         snapshot = mock(LimitRuleSnapshot.class);
         raw.getConnectionFactory().getConnection().serverCommands().flushAll();
+        jdbc.update("delete from budget_recovery_scope");
         jdbc.update("delete from budget_recovery_boundary");
         jdbc.update("delete from budget_counter_init");
         jdbc.update("delete from budget_trust");
@@ -326,7 +332,7 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
     }
 
     @Test
-    @DisplayName("premature reopen: a stale generation is refused, closing the boundary reopens nothing")
+    @DisplayName("premature reopen: a stale generation is refused, and a declared boundary cannot be closed")
     void aPrematureReopenIsRefused() {
         Tenant p1 = new Tenant(daysAgo(2));
         Replica restored = replica("restore-f");
@@ -334,19 +340,20 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
         assertThatThrownBy(() -> attestation(restored).attest(p1.tag, 2L, "stale review", Map.of(p1.costKey(), 0L)))
                 .isInstanceOf(IllegalStateException.class);
         UUID id = restored.boundary().list().get(0).id();
-        restored.boundary().close(id, "op", "the database was not restored");
-        assertThat(restored.spend(p1, "0.1").fenceReason()).as("held tags stay held after a close")
+        assertThatThrownBy(() -> restored.boundary().close(id, "op", "the database was not restored"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("DECLARED_RESTORE");
+        assertThat(restored.spend(p1, "0.1").fenceReason()).as("an already-held tag stays held")
                 .isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
-        assertThatThrownBy(() -> restored.boundary().close(id, "op", "again")).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> restored.boundary().close(id, "op", " ")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    @DisplayName("closing a boundary (database intact): tags first seen later start trusted again")
+    @DisplayName("closing a COUNTER_STORE_LOSS boundary (database intact): its members first seen later start trusted")
     void aClosedBoundaryNoLongerHoldsNewSights() {
-        Replica r = replica("restore-g");
-        r.boundary().close(r.boundary().list().get(0).id(), "op", "counter-store loss only; database intact");
-        Tenant later = new Tenant(daysAgo(5));
+        Tenant later = new Tenant(daysAgo(5));                 // existed when the loss boundary was recorded
+        Replica r = replica("");
+        UUID loss = r.boundary().record(BudgetRecoveryBoundary.Source.COUNTER_STORE_LOSS, "run-g");
+        r.boundary().close(loss, "op", "counter-store loss only; database intact");
         assertThat(r.spend(later, "0.1").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
         assertThat(later.row().get("state")).isEqualTo("TRUSTED");
     }
@@ -367,10 +374,99 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
     @SuppressWarnings("unchecked")
     void aDeclaredRestoreThatCannotRecordItsBoundaryFailsStartup() {
         JdbcTemplate broken = new JdbcTemplate(new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/none", "x", "y"));
-        BudgetRecoveryBoundary b = new BudgetRecoveryBoundary(broken, mock(ObjectProvider.class), new SimpleMeterRegistry(),
-                Clock.systemUTC(), "restore-i");
+        BudgetRecoveryBoundary b = new BudgetRecoveryBoundary(broken, new TransactionTemplate(
+                new DataSourceTransactionManager(broken.getDataSource())), mock(ObjectProvider.class),
+                new SimpleMeterRegistry(), Clock.systemUTC(), "restore-i");
         assertThatThrownBy(b::afterSingletonsInstantiated).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("refusing to start");
+    }
+
+    // ---- review 46, R46-1: membership, not wall clocks -----------------------------------------------------------
+
+    @Test
+    @DisplayName("R46-1: a scope that EXISTED at the boundary but is forward-dated is held (the timestamp is not trusted)")
+    void aForwardDatedExistingScopeIsHeld() {
+        Tenant ahead = new Tenant(Instant.now().plus(Duration.ofSeconds(60)));   // created_at ahead of the boundary clock
+        Replica restored = replica("restore-r1-ahead");
+        LimitRuleEngine.Count first = restored.spend(ahead, "0.1");
+        assertThat(first.costVerdict()).isNotEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(first.fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(ahead.row().get("state")).isEqualTo("RECOVERING");
+    }
+
+    @Test
+    @DisplayName("R46-1: a scope whose created_at EQUALS the boundary instant is held")
+    void anEqualTimestampExistingScopeIsHeld() {
+        Instant t = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        Tenant same = new Tenant(t);
+        Replica restored = replica("restore-r1-equal", Clock.fixed(t, java.time.ZoneOffset.UTC));
+        assertThat(restored.spend(same, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(same.row().get("state")).isEqualTo("RECOVERING");
+    }
+
+    @Test
+    @DisplayName("R46-1: a boundary recorded on a clock stepped BACK still holds the scopes that existed")
+    void aBackwardClockStepStillHoldsExistingScopes() {
+        Tenant existing = new Tenant(Instant.now());
+        Replica restored = replica("restore-r1-back", Clock.offset(Clock.systemUTC(), Duration.ofDays(-1)));
+        assertThat(restored.spend(existing, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(existing.row().get("state")).isEqualTo("RECOVERING");
+    }
+
+    @Test
+    @DisplayName("R46-1: a tenant genuinely created after the boundary is trusted even when its clock reads EARLIER")
+    void aGenuinelyNewTenantWithAnOlderTimestampIsTrusted() {
+        Replica restored = replica("restore-r1-new");                                 // boundary recorded now
+        Tenant fresh = new Tenant(Instant.now().minus(Duration.ofDays(3)));            // created after it, clock behind
+        assertThat(restored.spend(fresh, "0.1").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(fresh.row().get("state")).isEqualTo("TRUSTED");
+        assertThat(restored.boundary().list().get(0).membershipRecorded()).isTrue();
+    }
+
+    @Test
+    @DisplayName("R46-1: an open boundary recorded WITHOUT membership (V61) holds every first-sight tag, even a new one")
+    void aBoundaryWithoutMembershipHoldsEveryone() {
+        jdbc.update("insert into budget_recovery_boundary (id, source, source_ref, boundary_at, recorded_at, "
+                + "membership_recorded) values (?, 'DECLARED_RESTORE', 'pre-v62', current_timestamp, current_timestamp, "
+                + "false)", UUID.randomUUID());
+        Replica r = replica("");
+        Tenant fresh = new Tenant(Instant.now());
+        assertThat(r.spend(fresh, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+    }
+
+    // ---- review 46, R46-2: a declared restore cannot be closed away before its members are seen -------------------
+
+    @Test
+    @DisplayName("R46-2: closing a declared boundary is refused, so a NEVER-SEEN old tenant is still held at first sight")
+    void aNeverSeenOldTenantStaysProtected() {
+        Tenant old = new Tenant(daysAgo(30));
+        Replica restored = replica("restore-r2");
+        UUID id = restored.boundary().list().get(0).id();
+        assertThatThrownBy(() -> restored.boundary().close(id, "op", "all reconciled, trust me"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(restored.spend(old, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(old.row().get("state")).isEqualTo("RECOVERING");
+    }
+
+    @Test
+    @DisplayName("R46-2: a restart with the SAME restore id keeps the one boundary open and its unseen members held")
+    void aRestartWithTheSameIdKeepsProtection() {
+        Tenant old = new Tenant(daysAgo(30));
+        replica("restore-r2-same");
+        Replica restarted = replica("restore-r2-same");
+        assertThat(restarted.boundary().list()).hasSize(1);
+        assertThat(restarted.boundary().list().get(0).closedAt()).isNull();
+        assertThat(restarted.spend(old, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+    }
+
+    @Test
+    @DisplayName("R46-2: closing a counter-loss boundary leaves an open declared boundary protecting its members")
+    void closingALossBoundaryLeavesTheDeclaredOneInForce() {
+        Tenant old = new Tenant(daysAgo(30));
+        Replica r = replica("restore-r2-both");
+        UUID loss = r.boundary().record(BudgetRecoveryBoundary.Source.COUNTER_STORE_LOSS, "run-r2");
+        r.boundary().close(loss, "op", "database intact");
+        assertThat(r.spend(old, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
     }
 
     @Test

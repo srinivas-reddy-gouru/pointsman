@@ -32,6 +32,13 @@ RPS="${RPS:-200}"; WARMUP_MIN="${WARMUP_MIN:-5}"; VALIDATION_MIN="${VALIDATION_M
 WATCH_SECONDS="${WATCH_SECONDS:-300}"; GRACE_MIN="${GRACE_MIN:-40}"; STOP_WAIT_S="${STOP_WAIT_S:-120}"; BETWEEN_S="${BETWEEN_S:-60}"
 CURRENT_RUN_FILE="${CURRENT_RUN_FILE:-/srv/pointsman-testing/CURRENT_RUN}"
 LOCK=/var/lock/pointsman-fault.lock
+# Self-test only (review 46, R46-3): the stub-stage probes in gate-selftest.sh take an ISOLATED lock file, so they can
+# run while the orchestrator that launched the self-test holds the real host lock. Honoured only together with the
+# self-test STAGE_CMD (which launches no workload); a real run can never be pointed at another lock.
+if [ -n "${ENDURANCE_TEST_LOCK:-}" ]; then
+  [ -n "${STAGE_CMD:-}" ] || { echo "ENDURANCE_TEST_LOCK is honoured only with a self-test STAGE_CMD; refusing" >&2; exit 2; }
+  LOCK="$ENDURANCE_TEST_LOCK"
+fi
 mkdir -p "$ROOT"; chmod 700 "$ROOT"
 SEQ="$ROOT/sequence-status"; WATCH="$ROOT/watchdog.log"
 stamp() { date -u +%FT%TZ; }

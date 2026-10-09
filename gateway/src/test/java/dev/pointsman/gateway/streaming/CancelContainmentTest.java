@@ -112,13 +112,48 @@ class CancelContainmentTest {
             assertThat(done.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             Thread.sleep(1);
             assertThat(finals.get()).as("doFinally exactly once, iteration " + i).isEqualTo(1);
-            // Reactor's cancel stops the drain loop from STARTING another delivery, but one onNext already past the
-            // loop's cancelled check when dispose() is called still reaches the consumer and may observe the flag set
-            // after dispose() returned (seen once in a loaded estate, 2026-10-08). So: at most the one in-flight
-            // delivery, never a stream of them. The exactly-once settlement above is the containment's real contract.
+            // A timing race cannot show whether a delivery STARTED after the cancel: one already past the containment's
+            // cancelled check when dispose() is called still finishes after it returned (seen once in a loaded estate,
+            // 2026-10-08). So this asserts only "at most that one". The real property - nothing NEW is delivered after
+            // the cancel, even by an upstream that keeps emitting - is pinned deterministically by
+            // aBrokenUpstreamThatKeepsEmittingAfterTheCancelDeliversNothingMore.
             assertThat(afterDispose.get()).as("at most the one delivery already in flight at the dispose")
                     .isLessThanOrEqualTo(1);
         }
+    }
+
+    /**
+     * DETERMINISTIC (review 46): the timing-based race above cannot show whether a delivery STARTS after the cancel. Here
+     * the upstream is driven by hand: its cancel throws (the D-1 case) and it KEEPS EMITTING after dispose() returned, as
+     * a chain whose cleanup failed may. Nothing it emits after the cancel may reach the consumer, and settlement still
+     * runs exactly once - the stream was settled at the cancel, so a later chunk would be unaccounted content.
+     */
+    @Test
+    void aBrokenUpstreamThatKeepsEmittingAfterTheCancelDeliversNothingMore() {
+        java.util.concurrent.atomic.AtomicReference<org.reactivestreams.Subscriber<? super Integer>> downstream =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicInteger cancels = new java.util.concurrent.atomic.AtomicInteger();
+        Flux<Integer> upstream = Flux.from(s -> {
+            downstream.set(s);
+            s.onSubscribe(new Subscription() {
+                @Override public void request(long n) { }
+                @Override public void cancel() { cancels.incrementAndGet(); throw new java.util.ConcurrentModificationException(); }
+            });
+        });
+        List<Integer> delivered = new ArrayList<>();
+        List<RuntimeException> reported = new ArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger finals = new java.util.concurrent.atomic.AtomicInteger();
+        Disposable d = CancelContainment.contain(upstream, reported::add)
+                .doFinally(sig -> finals.incrementAndGet()).subscribe(delivered::add);
+        downstream.get().onNext(1);                       // before the cancel: delivered
+        d.dispose();                                      // the client leaves; the upstream cancel throws
+        downstream.get().onNext(2);                       // the broken upstream keeps emitting
+        downstream.get().onNext(3);
+        downstream.get().onComplete();
+        assertThat(delivered).as("only what arrived before the cancel").containsExactly(1);
+        assertThat(cancels.get()).isEqualTo(1);
+        assertThat(reported).hasSize(1);
+        assertThat(finals.get()).as("settled exactly once").isEqualTo(1);
     }
 
     @Test

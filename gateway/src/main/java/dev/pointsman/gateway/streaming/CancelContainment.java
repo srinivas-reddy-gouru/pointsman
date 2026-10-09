@@ -22,6 +22,12 @@ import java.util.function.Consumer;
  * chain's own cleanup, which nothing downstream can finish for it: containment does NOT prove that the upstream library
  * released what its failed cleanup held. A {@link RuntimeException} from {@code onFailure} itself is contained too;
  * an {@link Error} is never swallowed.
+ *
+ * <p>Once cancelled, nothing more is delivered downstream (review 46). An upstream whose cancel threw may keep emitting:
+ * its cleanup is exactly what failed. The stream was settled at the cancel, so a chunk delivered after it would be
+ * content nothing accounted for. Late {@code onNext} and {@code onComplete} are dropped; a late error goes to Reactor's
+ * dropped-error hook. Reactor's own operators already stop starting new deliveries after a cancel; this makes the
+ * guarantee hold for an upstream that does not.
  */
 public final class CancelContainment {
 
@@ -36,6 +42,7 @@ public final class CancelContainment {
         private final CoreSubscriber<? super T> actual;
         private final Consumer<RuntimeException> onFailure;
         private Subscription upstream;
+        private volatile boolean cancelled;
 
         Containing(CoreSubscriber<? super T> actual, Consumer<RuntimeException> onFailure) {
             this.actual = actual;
@@ -44,13 +51,30 @@ public final class CancelContainment {
 
         @Override public Context currentContext() { return actual.currentContext(); }
         @Override public void onSubscribe(Subscription s) { this.upstream = s; actual.onSubscribe(this); }
-        @Override public void onNext(T t) { actual.onNext(t); }
-        @Override public void onError(Throwable t) { actual.onError(t); }
-        @Override public void onComplete() { actual.onComplete(); }
+        @Override public void onNext(T t) {
+            if (!cancelled) {
+                actual.onNext(t);
+            }
+        }
+
+        @Override public void onError(Throwable t) {
+            if (cancelled) {
+                Operators.onErrorDropped(t, actual.currentContext());
+            } else {
+                actual.onError(t);
+            }
+        }
+
+        @Override public void onComplete() {
+            if (!cancelled) {
+                actual.onComplete();
+            }
+        }
         @Override public void request(long n) { upstream.request(n); }
 
         @Override
         public void cancel() {
+            cancelled = true;   // before the upstream cancel: whatever it does next, nothing more goes downstream
             try {
                 upstream.cancel();
             } catch (RuntimeException cancelFailure) {
