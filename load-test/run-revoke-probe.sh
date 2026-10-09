@@ -42,6 +42,7 @@ compose() {
 }
 finish() {
   local rc=$? n
+  set +e +o pipefail   # the exit path must always publish its terminal line (run revoke-1 lost it to pipefail)
   n="$(cat "$EVIDENCE"/clients/*.csv 2>/dev/null | wc -l | tr -d ' ')"
   [ -n "${S4_RUN_DIR:-}" ] && echo "$n" > "$S4_RUN_DIR/requests-actual"
   echo "requests sent: $n" >> "$EVIDENCE/facts.txt"
@@ -83,7 +84,7 @@ KB="$(jq -er .key "$EVIDENCE/key-b.json")"; KB_ID="$(jq -er .id "$EVIDENCE/key-b
 jq 'del(.key)' "$EVIDENCE/key-a.json" > "$EVIDENCE/key-a.redacted.json"; jq 'del(.key)' "$EVIDENCE/key-b.json" > "$EVIDENCE/key-b.redacted.json"
 rm -f "$EVIDENCE/key-a.json" "$EVIDENCE/key-b.json"
 admin POST /admin/registry/models "$EVIDENCE/model.json" '{"provider_name":"openai","model_id":"gpt-load","input_per1k":0.0002,"output_per1k":0.0006,"context_window":128000,"capabilities":{"token_encoding":"cl100k_base"},"enabled":true}' > /dev/null
-curl -fsS -X POST "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/reset" > /dev/null
+curl -fsS -X DELETE "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests" > /dev/null   # WireMock 3: DELETE resets the request journal
 { echo "key A $KA_ID"; echo "key B $KB_ID"; } >> "$EVIDENCE/facts.txt"
 
 step TRAFFIC
