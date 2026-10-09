@@ -158,6 +158,19 @@ class Review54FalsePasses(unittest.TestCase):
 
 
 class Coverage(unittest.TestCase):
+    def test_setup_records_before_the_start_sentinel_are_not_coverage_gaps(self):
+        # c2-ingress (batch 55): the TLS health check, with no request id, precedes the start sentinel by design
+        s = good(); s["proxy"].insert(0, {"request_id": "", "status": 200, "upstream_status": "200"})
+        rc, r, _ = judge(s); self.assertEqual(rc, 0, r); self.assertEqual(r["pre_coverage_setup_records"], 1)
+
+    def test_a_client_request_logged_before_the_start_sentinel_fails(self):
+        s = good(); s["proxy"].insert(0, {"request_id": "g-%s-1" % RUN, "status": 200, "upstream_status": "200"})
+        rc, _, checks = judge(s); self.assertEqual(rc, 1); self.assertIn("proxy.client_before_coverage_start", checks)
+
+    def test_a_missing_start_sentinel_is_incomplete(self):
+        s = good(); s["proxy"] = s["proxy"][1:]
+        rc, _, checks = judge(s); self.assertEqual(rc, 2); self.assertIn("proxy.start_sentinel", checks)
+
     def test_empty_proxy_log_is_incomplete(self):
         s = good(); s["proxy"] = []; s["proxy_pre"] = []
         rc, r, checks = judge(s); self.assertNotEqual(rc, 0); self.assertIn("proxy.end_sentinel", checks)

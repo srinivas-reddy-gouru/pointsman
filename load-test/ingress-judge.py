@@ -79,6 +79,8 @@ DISPATCH_SENT_ANSWERED = {"OBSERVED", "ESTIMATED", "ERROR_RESPONSE"}
 
 class Judgement:
     def __init__(self):
+        self.pre_coverage = 0       # setup records before the start sentinel (reported, never counted as clients)
+        self.pre_coverage_ids = []
         self.findings = []          # (severity, check, detail)
         self.classes = Counter()
         self.examples = defaultdict(list)
@@ -249,11 +251,17 @@ def load_proxy(j, base, m):
         j.incomplete("proxy.sentinels", "no coverage sentinels declared")
     else:
         ids = [e["request_id"] for e in records]
-        if not ids or ids[0] != start or ids.count(start) != 1:
-            j.incomplete("proxy.start_sentinel", "the first access record is not the single start sentinel")
+        if ids.count(start) != 1:
+            j.incomplete("proxy.start_sentinel", "the start sentinel is not in the access log exactly once")
         if not ids or ids[-1] != end or ids.count(end) != 1:
             j.incomplete("proxy.end_sentinel", "the last access record is not the single end sentinel (truncated or early EOF)")
         if start in ids:
+            # records before the start sentinel are the run's own setup (the TLS health check carries no request id);
+            # coverage begins at the sentinel, so a CLIENT request found before it is a contradiction, never ignored
+            pre = records[:ids.index(start)]
+            if pre:
+                j.pre_coverage = len(pre)
+            j.pre_coverage_ids = [e["request_id"] for e in pre if e["request_id"]]
             records = records[ids.index(start) + 1:]
         records = [e for e in records if e["request_id"] != end]
     return records
@@ -356,6 +364,9 @@ def judge(manifest_path):
 
     # ---- populations, both directions -------------------------------------------------------------------------
     cids = Counter(r["client_request_id"] for r in clients)
+    for rid in j.pre_coverage_ids:
+        if rid in cids:
+            j.fail("proxy.client_before_coverage_start", "%s was logged before the start sentinel" % rid)
     for cid, n in cids.items():
         if n > 1:
             j.fail("clients.duplicate_identity", "%s x%d" % (cid, n))
@@ -551,7 +562,7 @@ def main(argv):
         print("ingress-judge: checker error %s: %s" % (type(e).__name__, e), file=sys.stderr)
         return 3
     result = {"schema": "pointsman.ingress-judgement/v1", "run_id": m.get("run_id"), "verdict": j.verdict(),
-              "classes": dict(j.classes),
+              "classes": dict(j.classes), "pre_coverage_setup_records": j.pre_coverage,
               "findings": [{"severity": s, "check": c, "detail": d} for s, c, d in j.findings[:500]],
               "findings_total": Counter(s for s, _, _ in j.findings),
               "examples": {k: v for k, v in j.examples.items() if k != "settled"}}
