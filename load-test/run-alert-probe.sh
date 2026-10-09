@@ -17,7 +17,8 @@
 #   lowspace  NOT RUN live (see the phase): the J8 gauge's presence only.
 #   override  the deployment-time threshold path: alert-policy.env copied with JEV_TARGET_DOWN_FOR=1m, rendered by the
 #             shipped scripts/render-alert-rules.sh into a copy, loaded by the running Prometheus, and the loaded rule's
-#             duration read back from /api/v1/rules (Q10.16). The shipped policy file governs only the Jev group.
+#             duration read back from /api/v1/rules (Q10.16). The shipped policy file governs the Jev group and the
+#             gateway-availability group (GATEWAY_TARGET_DOWN_FOR, unchanged here, so only the Jev line may differ).
 # Budget fence fire/resolve at the sink is Step 3 R10 evidence and is not repeated here.
 # Usage: EVIDENCE=<empty dir> [PROBE_SUBNET=a.b.c.0/24] [PROBE_PROJECT=..] ./run-alert-probe.sh
 # Writes requests-actual into $S4_RUN_DIR when set (the overnight launcher's request accounting).
@@ -159,7 +160,8 @@ observed database.alerts_firing_90s_after_recovery "$(firing | sed 's/^$/none/')
 # ---------------------------------------------------------------------------------------------------------- override
 step OVERRIDE
 O="$EVIDENCE/override"; mkdir -p "$O/repo/docker/grafana" "$O/repo/scripts"
-cp "$ROOT/docker/grafana/alert-policy.env" "$ROOT/docker/grafana/alert-rules.jev.tmpl.yml" "$ROOT/docker/grafana/alert-rules.yml" "$O/repo/docker/grafana/"
+cp "$ROOT/docker/grafana/alert-policy.env" "$ROOT/docker/grafana/alert-rules.jev.tmpl.yml" "$ROOT/docker/grafana/alert-rules.gateway.tmpl.yml" \
+  "$ROOT/docker/grafana/alert-rules.yml" "$O/repo/docker/grafana/"
 cp "$ROOT/scripts/render-alert-rules.sh" "$O/repo/scripts/"
 sed -i.bak 's/^JEV_TARGET_DOWN_FOR=.*/JEV_TARGET_DOWN_FOR=1m/' "$O/repo/docker/grafana/alert-policy.env"
 rc=0; bash "$O/repo/scripts/render-alert-rules.sh" > "$O/render.log" 2>&1 || rc=$?; check override.render_exit 0 "$rc"

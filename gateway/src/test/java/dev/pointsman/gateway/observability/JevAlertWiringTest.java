@@ -47,7 +47,10 @@ class JevAlertWiringTest {
         assertThat(rules).contains("pointsman_jev_calls_total[", "up{job=\"gateway\"} == 0");
         // per instance, or a healthy replica dilutes a broken one (review F1)
         assertThat(rules).contains("sum by (instance)", "and on (instance)", "unless on (instance)");
-        assertThat(rules).doesNotContain("and on() ", "absent(");
+        // scoped to the Jev block: the gateway-availability group uses absent() on purpose (GatewayTargetAbsent);
+        // a Jev rule must not - an absent Jev series is an idle or disabled feature, not an alert
+        String jev = rules.substring(rules.indexOf("  # jev-rules:begin"), rules.indexOf("  # jev-rules:end"));
+        assertThat(jev).doesNotContain("and on() ", "absent(");
         // the numerators are failures and refusals ONLY - never abstentions, skips or hints
         assertThat(rules).doesNotContain("outcome=\"abstained\"", "outcome=\"skipped\"", "reason=\"hint\"");
         assertThat(Files.readString(repoFile("docker/grafana/prometheus.yml"))).contains("rule_files").contains("alert-rules.yml");

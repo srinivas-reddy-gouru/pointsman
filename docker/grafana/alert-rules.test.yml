@@ -492,3 +492,150 @@ tests:
     - eval_time: 5m
       alertname: RetentionRetainingUnresolved
       exp_alerts: []
+
+  # 20-26. Gateway target availability (9 Oct 2026, owner decision): a target-down alert that does NOT depend on Jev. The
+  #     live probe stopped a Jev-OFF gateway and nothing fired; JevTargetDown is scoped to Jev deployments by design.
+  #     Three populations are kept apart: an expected target that FAILS (up == 0: GatewayTargetDown), an expected job
+  #     whose targets DISAPPEAR (no up series at all: GatewayTargetAbsent) and an optional component that is not
+  #     deployed or not a gateway (policy-service, tracing, Jev): never a page from this group. Timings assume the
+  #     shipped GATEWAY_TARGET_DOWN_FOR=5m.
+  #
+  # 20. Jev OFF (no pointsman_jev_enabled series anywhere): a goes down at 11m. Pending for 5m, so quiet at 15m45s
+  #     (4m45s down) and firing at 16m15s; b stays up and never fires; JevTargetDown stays quiet (not its business).
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="b",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 15m45s, alertname: GatewayTargetDown, exp_alerts: [] }
+      - eval_time: 16m15s
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetDown, instance: a, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target a is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - { eval_time: 30m, alertname: JevTargetDown, exp_alerts: [] }
+      - { eval_time: 30m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 21. Healthy: every expected target up, nothing in this group fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 30m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 22. A blip shorter than the duration: down 11m-15m (four minutes), then up. Never fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x3 1x25'
+    alert_rule_test:
+      - { eval_time: 14m45s, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 20m, alertname: GatewayTargetDown, exp_alerts: [] }
+
+  # 23. Recovery: down 11m-21m, so firing at 18m; up again from 21m, so resolved at 22m.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x9 1x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetDown, instance: a, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target a is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - { eval_time: 22m, alertname: GatewayTargetDown, exp_alerts: [] }
+
+  # 24. A Jev-enabled instance (a) and a Jev-off instance (c) both go down at 11m. GatewayTargetDown fires for BOTH -
+  #     availability does not depend on a feature flag - and JevTargetDown fires for a alone, as the context alert that
+  #     says the Jev panels for a are unobservable. Both firing for a is by design (see docs/operating-notes.md).
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="c",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x10 stale'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetDown, instance: a, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target a is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+          - exp_labels: { alertname: GatewayTargetDown, instance: c, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target c is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - eval_time: 20m
+        alertname: JevTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: JevTargetDown, instance: a, job: gateway, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Gateway target a is not being scraped"
+              description: "Prometheus cannot reach this gateway instance, so no Jev (or other) series from it is current. Absence of a series here is unobservability, not quiet operation. Check the target and network before reading any Jev panel for this instance."
+              runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+  # 25. Disappearance: the only expected gateway target leaves service discovery at 6m (stale marker, then no samples),
+  #     comes back at 16m. up == 0 can never say this - there is no up series to compare - so GatewayTargetDown stays
+  #     quiet and GatewayTargetAbsent fires after its 5m, then resolves when the target returns.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x5 stale _x9 1x10'
+    alert_rule_test:
+      - { eval_time: 10m45s, alertname: GatewayTargetAbsent, exp_alerts: [] }
+      - eval_time: 12m
+        alertname: GatewayTargetAbsent
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetAbsent, job: gateway, severity: critical, component: gateway }
+            exp_annotations: &gateway-target-absent
+              summary: "No gateway scrape target exists"
+              description: "Prometheus has had no up series for job gateway for GATEWAY_TARGET_DOWN_FOR: every expected gateway target was removed from service discovery or the scrape configuration, or Prometheus lost them. No gateway alert in this file can fire while this holds. This rule file assumes a Prometheus whose job gateway is expected; on one that scrapes no gateway this alert fires by design."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - { eval_time: 12m, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 17m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 25b. Prometheus has never had a gateway target (lost it at restart, or a misconfigured job name): fires at 5m.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="policy-service:8081",job="policy-service"}'
+        values: '1x20'
+    alert_rule_test:
+      - { eval_time: 4m45s, alertname: GatewayTargetAbsent, exp_alerts: [] }
+      - eval_time: 6m
+        alertname: GatewayTargetAbsent
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetAbsent, job: gateway, severity: critical, component: gateway }
+            exp_annotations: *gateway-target-absent
+
+  # 26. Optional components are not gateway targets: the learner (policy-service) down, a tracing target down, and no Jev
+  #     series at all - with the gateway itself up, this group is quiet. And the documented boundary: with TWO expected
+  #     gateway targets, one leaving discovery (c) is indistinguishable from an intentional scale-down, so neither rule
+  #     fires for it while another gateway target remains (a fixed fleet size is a deployment's own rule to add).
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="c",job="gateway"}'
+        values: '1x5 stale'
+      - series: 'up{instance="policy-service:8081",job="policy-service"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="tempo:3200",job="tempo"}'
+        values: '0x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 30m, alertname: GatewayTargetAbsent, exp_alerts: [] }
