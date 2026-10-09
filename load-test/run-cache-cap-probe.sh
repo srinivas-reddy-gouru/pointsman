@@ -22,7 +22,7 @@
 # landing again; no document crossing namespaces. Eviction is NOT exercised (maxmemory 3 GB is not reached) - a
 # stated limit of this probe.
 # Usage: EVIDENCE=<empty dir> [PROBE_SUBNET=..] [PROBE_PROJECT=..] ./run-cache-cap-probe.sh   (S4_RUN_DIR: requests-actual,
-#        dispatches-actual, seed-actual)
+#        dispatches-actual, preseed-actual)
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; HERE="$ROOT/load-test"
 PROJECT="${PROBE_PROJECT:-pointsman-cache-cap}"
@@ -61,7 +61,7 @@ finish() {
   touch "$EVIDENCE/sampler.stop"
   [ -f "$EVIDENCE/traffic.csv" ] && SENT=$(( SENT + $(wc -l < "$EVIDENCE/traffic.csv") - 1 ))
   if [ -n "${S4_RUN_DIR:-}" ]; then echo "$SENT" > "$S4_RUN_DIR/requests-actual"; echo "$SENT" > "$S4_RUN_DIR/dispatches-actual"
-    echo "$SEEDED" > "$S4_RUN_DIR/seed-actual"; fi
+    echo "$SEEDED" > "$S4_RUN_DIR/preseed-actual"; echo 0 > "$S4_RUN_DIR/seed-actual"; fi
   echo "client requests $SENT; preseeded documents $SEEDED" >> "$EVIDENCE/facts.txt"
   compose logs --no-color --timestamps gateway > "$EVIDENCE/gateway-logs.txt" 2>&1
   failed="$(grep -c '^FAIL' "$V" 2>/dev/null)"; failed="${failed:-0}"
