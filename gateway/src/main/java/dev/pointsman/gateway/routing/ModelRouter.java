@@ -611,7 +611,8 @@ public class ModelRouter {
                     attempt.error(ex);
                     attempt.tag("pointsman.outcome", callOutcome.label());
                     log.warn("[ladder] attempt {} ({}) failed [{}]: {}", ladder.attempts(),
-                            candidate.id(), callOutcome.label(), ex.getMessage());
+                            candidate.id(), callOutcome.label(),
+                            dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex));   // inv. 5: never the body
                 } catch (Error error) {
                     // Never laddered (the process may be unhealthy), but never stranded either: the send was
                     // settled UNKNOWN inside resilientComplete, and this attempt's model reservation is released,
@@ -729,39 +730,15 @@ public class ModelRouter {
     }
 
     /**
-     * A one-line, bounded description of the terminal failure behind an exhausted ladder.
-     *
-     * <p><b>Secret safety (invariant #5 — redact by default).</b> Only {@link
-     * dev.pointsman.gateway.exception.GatewayException} messages are printed verbatim: those are FIXED and
-     * sanitized at mapping time by construction — {@code UpstreamAuthException} exists precisely
-     * because a provider's 401 body embeds a partially-redacted key fragment that must never be
-     * echoed. For every other throwable the CLASS NAME is logged and the message is DROPPED, because
-     * a raw upstream exception can carry the provider's response body verbatim. Never widen this to
-     * {@code t.getMessage()} unconditionally.
-     *
-     * <p>Depth-bounded (and self-reference guarded) so a pathological cause chain cannot produce an
-     * unbounded log line.
+     * A one-line, bounded description of the terminal failure behind an exhausted ladder - the
+     * {@link dev.pointsman.gateway.exception.ProviderErrorSummary}, the one chokepoint for provider
+     * failures in logs. (This method used to print every GatewayException message verbatim on the
+     * belief that those were fixed text; three of them append the provider's error body, which is
+     * how a canary body reached the exhaustion line in the live probe of 9 October 2026.)
      */
     private static String describeFailureChain(Throwable failure) {
-        if (failure == null) {
-            return "none-recorded";
-        }
-        StringBuilder chain = new StringBuilder();
-        Throwable t = failure;
-        for (int depth = 0; t != null && depth < 5; depth++) {
-            if (depth > 0) {
-                chain.append(" <- ");
-            }
-            chain.append(t.getClass().getSimpleName());
-            if (t instanceof dev.pointsman.gateway.exception.GatewayException) {
-                chain.append('(').append(t.getMessage()).append(')');   // fixed + sanitized by construction
-            }
-            if (t.getCause() == t) {
-                break;
-            }
-            t = t.getCause();
-        }
-        return chain.toString();
+        return failure == null ? "none-recorded"
+                : dev.pointsman.gateway.exception.ProviderErrorSummary.of(failure);
     }
 
     private static RuntimeException asRuntime(Throwable t) {
@@ -1009,7 +986,8 @@ public class ModelRouter {
                     ProviderCallOutcome oc = ProviderCallOutcome.classify(
                             ex, attempt.providerName(), attempt.model());
                     log.warn("[ladder/stream] attempt {} ({}) failed pre-first-byte [{}]: {}",
-                            ladder.attempts(), attempt.id(), oc.label(), ex.getMessage());
+                            ladder.attempts(), attempt.id(), oc.label(),
+                            dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex));   // inv. 5: never the body
                     return hopOrFail(request, oc, attempt, decided, outcome, pipeline, dirs,
                             ladder, firstChunkEmitted, ex, budgetGate);
                 });

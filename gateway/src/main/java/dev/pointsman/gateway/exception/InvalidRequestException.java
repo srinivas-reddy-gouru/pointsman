@@ -22,6 +22,13 @@ public class InvalidRequestException extends GatewayException {
             provider, model, 400, "invalid_request_error", cause);
     }
 
+    /** The fixed text only: the constructor appends the cause's message, which is the provider's
+     *  error body ({@link ProviderErrorSummary}); that stays out of every log. */
+    @Override
+    public String logSafeMessage() {
+        return "Invalid request to provider '" + getProvider() + "'";
+    }
+
     @Override
     public boolean isRetryable() { return false; }
 }

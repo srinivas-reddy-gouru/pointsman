@@ -236,11 +236,15 @@ public class GatewayExceptionHandler {
             // admission_refused{reason}; logged once a minute with the suppressed count, not once per refusal.
             String suffix = JOURNAL_REFUSAL_LOG.allow("refused");
             if (suffix != null) log.error("Non-retryable provider error [{}]: {}{}", ex.getClass().getSimpleName(),
-                    ex.getMessage(), suffix);
+                    ex.logSafeMessage(), suffix);
         } else if (ex.isRetryable()) {
-            log.warn("Provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
+            // inv. 5: the allowlisted summary, never getMessage() - three provider exceptions append the
+            // provider's error body to it, and that message is still what the CLIENT receives below.
+            log.warn("Provider error [{}]: {}", ex.getClass().getSimpleName(),
+                    dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex));
         } else {
-            log.error("Non-retryable provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
+            log.error("Non-retryable provider error [{}]: {}", ex.getClass().getSimpleName(),
+                    dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex));
         }
         ResponseEntity<Map<String, Object>> response = errorResponse(
                 HttpStatus.resolve(ex.getHttpStatus()),
@@ -482,10 +486,18 @@ public class GatewayExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex,
             jakarta.servlet.http.HttpServletRequest request) {
-        log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
+        if (dev.pointsman.gateway.exception.ProviderErrorSummary.carriesProviderError(ex)) {
+            // A provider failure in the chain: its message (and every message the stack trace would
+            // render) can be the provider's error body - the allowlisted summary only (inv. 5).
+            log.error("Unexpected gateway exception — provider layer should have mapped this: {}",
+                    dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex));
+        } else {
+            log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
+        }
         recordFailureToLedger(request, 502, "provider_error", null, null);
         return errorResponse(HttpStatus.BAD_GATEWAY,
-                // A fixed message: the exception's own text is logged above and never sent. It used to
+                // A fixed message: the exception's own text is never sent (and is logged above only when
+                // no provider failure is in its chain). It used to
                 // be appended here, which put pool state, SQL and hostnames in client responses for any
                 // exception no specific handler mapped (review, 2026-09-14). The 502/provider_error
                 // status and type are unchanged here; correcting them is a separate contract decision.

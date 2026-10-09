@@ -96,7 +96,7 @@ public class OpenAiProvider implements LlmProvider {
                 .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))
-                .doOnError(ex -> log.error("streaming error model={}", req.model(), ex));
+                .doOnError(ex -> log.error("streaming error model={}: {}", req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5
     }
 
     // ── Helpers — shared with the dynamic adapter via OpenAiDtoMapper ─────────

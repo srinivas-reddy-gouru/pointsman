@@ -137,7 +137,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         if (httpEx != null) {
             int status = httpEx.getStatusCode().value();
             String body = httpEx.getResponseBodyAsString();
-            log.debug("[{}] HTTP {} → mapping by status. body={}", provider, status, abbreviate(body));
+            log.debug("[{}] HTTP {} → mapping by status", provider, status);   // never the body (inv. 5)
             return mapByStatus(status, body, httpEx.getResponseHeaders(), provider, model, raw);
         }
 
@@ -179,12 +179,12 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             int status, String body, org.springframework.http.HttpHeaders headers,
             String provider, String model, Throwable raw) {
         return switch (status) {
-            case 401, 403 -> upstreamAuthRejected(provider, model, raw, Integer.toString(status), body);
+            case 401, 403 -> upstreamAuthRejected(provider, model, raw, Integer.toString(status));
             case 404      -> new ModelNotFoundException(provider, model, raw);
             case 408, 504 -> new ProviderTimeoutException(provider, model, raw);
             case 422      -> new InvalidRequestException(provider, model, raw);
             // 402 Payment Required IS billing by definition (DeepSeek: "Insufficient Balance").
-            case 402      -> providerBillingExhausted(provider, model, raw, body);
+            case 402      -> providerBillingExhausted(provider, model, raw);
             // A 429 is usually contention - but OpenAI ships EXHAUSTED QUOTA on this status too
             // (code insufficient_quota), and the two need opposite operator stories: a rate
             // limit resolves itself, an empty account does not. Body-sniff before defaulting.
@@ -192,7 +192,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             // survive only through the HttpStatusCodeException path - UpstreamRateLimitCapture
             // is what puts a 429 on that path); absent, the cooldown applies its default.
             case 429      -> looksLikeBillingExhaustion(body)
-                    ? providerBillingExhausted(provider, model, raw, body)
+                    ? providerBillingExhausted(provider, model, raw)
                     : new RateLimitException(provider, model, raw,
                             RetryAfterHint.from(headers, java.time.Instant.now()).orElse(null));
             case 500, 502 -> new BadGatewayException(provider, model, raw);
@@ -233,7 +233,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         }
         // Anthropic ships billing exhaustion as a 400: "Your credit balance is too low".
         if (looksLikeBillingExhaustion(lower)) {
-            return providerBillingExhausted(provider, model, raw, body);
+            return providerBillingExhausted(provider, model, raw);
         }
         if (lower.contains("content_filter")
                 || lower.contains("content_policy")
@@ -262,7 +262,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
 
         // Billing before rate limit: insufficient_quota messages also mention quota/limits.
         if (looksLikeBillingExhaustion(lower)) {
-            return providerBillingExhausted(provider, model, raw, text);
+            return providerBillingExhausted(provider, model, raw);
         }
         if (lower.contains("rate limit") || lower.contains("too many requests")
                 || lower.contains("ratelimit")) {
@@ -274,7 +274,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         }
         if (lower.contains("unauthorized") || lower.contains("invalid api key")
                 || lower.contains("authentication")) {
-            return upstreamAuthRejected(provider, model, raw, "keyword-match", text);
+            return upstreamAuthRejected(provider, model, raw, "keyword-match");
         }
         if (lower.contains("not found") || lower.contains("model_not_found")
                 || lower.contains("not_found_error")) {
@@ -292,8 +292,8 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         }
 
         GatewayException fell = fallback.get();
-        log.warn("[{}] no specific mapping found; defaulting to {}. text={}",
-                provider, fell.getClass().getSimpleName(), abbreviate(text));
+        log.warn("[{}] no specific mapping found; defaulting to {}. cause={}",
+                provider, fell.getClass().getSimpleName(), ProviderErrorSummary.of(raw));   // never the text (inv. 5)
         return fell;
     }
 
@@ -332,26 +332,26 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
      * line. A rate limit never needs this - it resolves itself; an empty account does not.
      */
     private static GatewayException providerBillingExhausted(
-            String provider, String model, Throwable raw, String detail) {
+            String provider, String model, Throwable raw) {
         log.error("[{}] provider account balance/quota EXHAUSTED - OPERATOR ACTION REQUIRED: "
                         + "top up or raise the quota for this provider's account; until then its "
                         + "traffic is served by fallbacks (cooldown probes re-check it). "
-                        + "Upstream detail: {}", provider, abbreviate(detail));
+                        + "Upstream: {}", provider, ProviderErrorSummary.of(raw));
         return new dev.pointsman.gateway.exception.ProviderBillingException(provider, model, raw);
     }
 
     /**
      * Upstream 401/403: the provider rejected the <em>gateway's</em> credential — an operator-side
-     * configuration problem, never the client's. This is the one place the raw upstream detail is
-     * preserved, server-side at ERROR (the page-someone line): provider 401 bodies embed fragments
-     * of the failing operator key, so the client-facing {@link UpstreamAuthException} message is
-     * fixed and sanitized instead of echoing the cause.
+     * configuration problem, never the client's. The page-someone line at ERROR names the provider,
+     * the upstream status and the {@link ProviderErrorSummary} - never the body: provider 401 bodies
+     * embed fragments of the failing operator key (and any body can echo the prompt, invariant 5),
+     * so neither this log line nor the client-facing {@link UpstreamAuthException} message carries it.
      */
     private static GatewayException upstreamAuthRejected(
-            String provider, String model, Throwable raw, String upstreamStatus, String detail) {
+            String provider, String model, Throwable raw, String upstreamStatus) {
         log.error("[{}] provider rejected the gateway's credentials (upstream {}) — OPERATOR ACTION "
-                        + "REQUIRED: check this provider's API key/permissions. Upstream detail: {}",
-                provider, upstreamStatus, abbreviate(detail));
+                        + "REQUIRED: check this provider's API key/permissions. Upstream: {}",
+                provider, upstreamStatus, ProviderErrorSummary.of(raw));
         return new UpstreamAuthException(provider, model, raw);
     }
 
