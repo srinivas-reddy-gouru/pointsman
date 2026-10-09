@@ -196,16 +196,44 @@ except AssertionError as e:
 rec("NOT_RUN", "q10_03.both_replicas", "single-replica deployment basis (decision 6); multi-replica revocation is not this topology")
 
 # ------------------------------------------------------------------------------------------------------------ Q10.04
-prompt = "g10 shared prompt across tenants %s" % RUN
+# The write is asynchronous, so a hit is POLLED for (bounded), never assumed after a sleep; each tier is judged on its own
+# (X-Cache: HIT-L1 exact in-process, HIT-L2 semantic Redis), and a cross-tenant MISS is interpreted only after the same
+# tenant demonstrably hits that tier (batch 53, review 52).
+def poll_hit(key, content, want, tries=20):
+    seen = []
+    for _ in range(tries):
+        st, _, hd, rid = chat(key, content, cache=True)
+        seen.append(hd.get("x-cache"))
+        if st == 200 and hd.get("x-cache", "") in want:
+            return True, seen, rid
+        time.sleep(0.5)
+    return False, seen, None
+
+
+prompt = "g10 shared prompt across tenants %s: what is the boiling point of water at sea level" % RUN
+paraphrase = "g10 shared prompt across tenants %s: what is the boiling point of water at sea level?" % RUN
 s1, _, h1, _ = chat(KA, prompt, cache=True)
-time.sleep(3)   # the answer is stored after the response completes (run g10-1: an immediate repeat was a MISS)
-s2, _, h2, _ = chat(KA, prompt, cache=True)
-check("q10_04.control.same_tenant_repeat_is_a_cache_hit", s1 == 200 and s2 == 200 and h2.get("x-cache", "").startswith("HIT"),
-      {"first": h1.get("x-cache"), "second": h2.get("x-cache")})
+ok_l1, seen_l1, _ = poll_hit(KA, prompt, ("HIT-L1",))
+check("q10_04.control.same_tenant_exact_repeat_hits_l1", s1 == 200 and ok_l1, {"first": h1.get("x-cache"), "polls": seen_l1})
+ok_l2, seen_l2, _ = poll_hit(KA, paraphrase, ("HIT-L2",))
+if ok_l2:
+    check("q10_04.control.same_tenant_paraphrase_hits_l2", True, {"polls": seen_l2})
+else:
+    rec("OBSERVED", "q10_04.semantic_tier_not_exercised", {"polls": seen_l2, "note": "no HIT-L2 for the paraphrase: the L2 cross-tenant check below is then NOT interpretable"})
 before = provider_count(prompt)
 s3, _, h3, _ = chat(KB, prompt, cache=True)
-check("q10_04.other_tenant_same_prompt_is_not_a_hit", s3 == 200 and h3.get("x-cache") == "MISS", h3.get("x-cache"))
-check("q10_04.other_tenant_reached_the_provider", (provider_count(prompt) or 0) - (before or 0) == 1, {"before": before})
+check("q10_04.other_tenant_exact_prompt_is_a_miss", s3 == 200 and h3.get("x-cache") == "MISS", h3.get("x-cache"))
+check("q10_04.other_tenant_exact_prompt_reached_the_provider", (provider_count(prompt) or 0) - (before or 0) == 1, {"before": before})
+if ok_l2:
+    before_p = provider_count(paraphrase)
+    s4, _, h4, _ = chat(KB, paraphrase, cache=True)
+    check("q10_04.other_tenant_paraphrase_is_a_miss", s4 == 200 and h4.get("x-cache") == "MISS", h4.get("x-cache"))
+    check("q10_04.other_tenant_paraphrase_reached_the_provider", (provider_count(paraphrase) or 0) - (before_p or 0) == 1, {"before": before_p})
+else:
+    rec("NOT_RUN", "q10_04.other_tenant_paraphrase_is_a_miss", "the semantic tier was not demonstrated within tenant A")
+# billing: tenant B paid for its own provider call (its org usage rose); tenant A's hits were not charged to B
+ub = js(http("GET", "/admin/usage?org=" + B, auth=ADMIN)[1])
+rec("OBSERVED", "q10_04.org_b_usage_after", ub)
 
 # ------------------------------------------------------------------------------------------------------------ Q10.05
 ua_before = js(http("GET", "/admin/usage?org=" + B, auth=ADMIN)[1])

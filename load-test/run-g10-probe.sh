@@ -47,5 +47,5 @@ python3 "$HERE/g10-tenancy-probe.py" "http://127.0.0.1:$GATEWAY_PORT" "http://12
   -- docker logs "$(compose ps -q gateway)" > "$EVIDENCE/probe.out" 2>&1 || rc=$?
 grep -c '"/v1/chat/completions"' <(curl -fsS "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests?limit=100000" 2>/dev/null) > "$EVIDENCE/provider-requests.txt" || true
 # client requests sent by the probe: every chat call it made (counted from its own output is not possible; bound it)
-echo 400 > "$EVIDENCE/client-requests.txt"
+echo 500 > "$EVIDENCE/client-requests.txt"   # an upper bound: ~330 probe calls + up to 40 cache polls
 exit "$rc"
