@@ -1,0 +1,29 @@
+  # The gateway container's memory as the KERNEL accounts it (docs/operating-notes.md#gateway-memory-alerts). RENDERED from
+  # alert-policy.env by scripts/render-alert-rules.sh - edit GATEWAY_MEMORY_* there, not this block.
+  # Source: the gateway's own cgroup v2 files (CgroupMemoryMetrics): working set = memory.current - inactive_file, the
+  # unreclaimable footprint the v1 resource policy bounds at 80 % of the container limit. NOT the JVM heap: the heap is a
+  # quarter of the limit and says nothing about direct buffers, native memory or the page cache the kernel cannot drop.
+  # Missing data is not healthy: an unreadable cgroup, a container with no memory limit, or a gateway that exports no
+  # series at all while its scrape succeeds is GatewayMemoryUnobservable, never a quiet zero.
+  - name: gateway-memory
+    rules:
+      - alert: GatewayMemoryPressure
+        expr: (gateway_cgroup_memory_working_set_bytes{job="gateway"} / gateway_cgroup_memory_limit_bytes{job="gateway"}) > ${GATEWAY_MEMORY_RATIO} and on(instance, job) gateway_cgroup_memory_limit_set{job="gateway"} == 1
+        for: ${GATEWAY_MEMORY_FOR}
+        labels:
+          severity: warning
+          component: gateway
+        annotations:
+          summary: "Gateway {{ $labels.instance }} unreclaimable memory above the resource policy"
+          description: "The gateway container's working set (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. This is the footprint the kernel cannot reclaim; near the limit the next growth is an OOM kill of the gateway. Check the request mix and in-flight load, the journal backlog and the cache tiers; the JVM heap alone does not explain it."
+          runbook: "docs/operating-notes.md#gateway-memory-alerts"
+      - alert: GatewayMemoryUnobservable
+        expr: (gateway_cgroup_memory_readable{job="gateway"} == 0) or (gateway_cgroup_memory_limit_set{job="gateway"} == 0) or (up{job="gateway"} == 1 unless on(instance, job) gateway_cgroup_memory_readable{job="gateway"})
+        for: ${GATEWAY_MEMORY_UNOBSERVABLE_FOR}
+        labels:
+          severity: warning
+          component: gateway
+        annotations:
+          summary: "Gateway {{ $labels.instance }} container memory is not observable"
+          description: "For GATEWAY_MEMORY_UNOBSERVABLE_FOR the gateway's container memory could not be judged: its cgroup v2 memory files are unreadable (not a cgroup v2 container, or a different mount: pointsman.observability.cgroup-memory.path), the container has no memory limit, or the scrape succeeds without the series (the reader is disabled). GatewayMemoryPressure cannot fire while this holds."
+          runbook: "docs/operating-notes.md#gateway-memory-alerts"

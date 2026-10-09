@@ -5,6 +5,7 @@
 # them into each template and replaces the block between that template's markers:
 #   alert-rules.gateway.tmpl.yml -> gateway-availability-rules markers (GatewayTargetDown, GatewayTargetAbsent)
 #   alert-rules.jev.tmpl.yml     -> jev-rules markers (the jev-classifier group)
+#   alert-rules.memory.tmpl.yml  -> gateway-memory-rules markers (GatewayMemoryPressure, GatewayMemoryUnobservable)
 # Run it after editing the policy, then redeploy Prometheus. JevAlertRulesRenderedTest fails a build whose
 # committed blocks were not rendered from the committed policy; scripts/alert-rules-test.sh runs promtool's
 # unit tests against the result. Usage: scripts/render-alert-rules.sh [--check]   (--check: exit 1 if stale)
@@ -22,6 +23,8 @@ BLOCKS = [
      "  # gateway-availability-rules:begin" + MARK, "  # gateway-availability-rules:end"),
     (f"{root}/docker/grafana/alert-rules.jev.tmpl.yml",
      "  # jev-rules:begin" + MARK, "  # jev-rules:end"),
+    (f"{root}/docker/grafana/alert-rules.memory.tmpl.yml",
+     "  # gateway-memory-rules:begin" + MARK, "  # gateway-memory-rules:end"),
 ]
 DURATION = re.compile(r"^[0-9]+[smhd]$")
 policy = {}
@@ -40,7 +43,8 @@ def ratio(k):
 def positive_int(k):
     if not re.match(r"^[1-9][0-9]*$", policy.get(k, "")): sys.exit(f"{k} must be a positive integer, got {policy.get(k)!r}")
 for k in ("GATEWAY_TARGET_DOWN_FOR", "JEV_ALERT_WINDOW", "JEV_ALERT_FOR", "JEV_TARGET_DOWN_FOR", "JEV_INSTRUMENTATION_FOR"): duration(k)
-for k in ("JEV_ALERT_FAILED_RATIO", "JEV_ALERT_REFUSED_RATIO"): ratio(k)
+for k in ("JEV_ALERT_FAILED_RATIO", "JEV_ALERT_REFUSED_RATIO", "GATEWAY_MEMORY_RATIO"): ratio(k)
+for k in ("GATEWAY_MEMORY_FOR", "GATEWAY_MEMORY_UNOBSERVABLE_FOR"): duration(k)
 positive_int("JEV_ALERT_MIN_EVENTS")
 rules = open(rules_path).read()
 new_rules, used = rules, set()

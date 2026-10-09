@@ -35,6 +35,9 @@ class JevAlertRulesRenderedTest {
     private static final String GATEWAY_BEGIN = "  # gateway-availability-rules:begin" + MARK;
     private static final String GATEWAY_END = "  # gateway-availability-rules:end";
     private static final String GATEWAY_TEMPLATE = "docker/grafana/alert-rules.gateway.tmpl.yml";
+    private static final String MEMORY_BEGIN = "  # gateway-memory-rules:begin" + MARK;
+    private static final String MEMORY_END = "  # gateway-memory-rules:end";
+    private static final String MEMORY_TEMPLATE = "docker/grafana/alert-rules.memory.tmpl.yml";
     private static final Pattern DURATION = Pattern.compile("^[0-9]+[smhd]$");
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Z_]+)}");
 
@@ -58,10 +61,11 @@ class JevAlertRulesRenderedTest {
     @DisplayName("the policy values are well-formed: Prometheus durations, ratios in (0,1], a positive event floor")
     void thePolicyIsValid() throws IOException {
         Map<String, String> p = policy();
-        for (String k : new String[]{"GATEWAY_TARGET_DOWN_FOR", "JEV_ALERT_WINDOW", "JEV_ALERT_FOR", "JEV_TARGET_DOWN_FOR", "JEV_INSTRUMENTATION_FOR"}) {
+        for (String k : new String[]{"GATEWAY_TARGET_DOWN_FOR", "JEV_ALERT_WINDOW", "JEV_ALERT_FOR", "JEV_TARGET_DOWN_FOR", "JEV_INSTRUMENTATION_FOR",
+                "GATEWAY_MEMORY_FOR", "GATEWAY_MEMORY_UNOBSERVABLE_FOR"}) {
             assertThat(p.get(k)).as(k).matches(DURATION);
         }
-        for (String k : new String[]{"JEV_ALERT_FAILED_RATIO", "JEV_ALERT_REFUSED_RATIO"}) {
+        for (String k : new String[]{"JEV_ALERT_FAILED_RATIO", "JEV_ALERT_REFUSED_RATIO", "GATEWAY_MEMORY_RATIO"}) {
             double v = Double.parseDouble(p.get(k));
             assertThat(v).as(k).isGreaterThan(0).isLessThanOrEqualTo(1);
         }
@@ -121,9 +125,23 @@ class JevAlertRulesRenderedTest {
     }
 
     @Test
+    @DisplayName("the committed gateway-memory group IS the rendered template, and its ratio and durations come from the policy")
+    void theCommittedMemoryBlockIsTheRenderedTemplate() throws IOException {
+        Map<String, String> p = policy();
+        String committed = committed(MEMORY_BEGIN, MEMORY_END);
+        assertThat(committed).isEqualTo(render(MEMORY_TEMPLATE, MEMORY_BEGIN, MEMORY_END, p));
+        assertThat(committed).contains("> " + p.get("GATEWAY_MEMORY_RATIO") + " and on(instance, job)")
+                .contains("for: " + p.get("GATEWAY_MEMORY_FOR") + "\n").contains("for: " + p.get("GATEWAY_MEMORY_UNOBSERVABLE_FOR") + "\n");
+        Map<String, String> changed = new LinkedHashMap<>(p);
+        changed.put("GATEWAY_MEMORY_RATIO", "0.70");
+        assertThat(render(MEMORY_TEMPLATE, MEMORY_BEGIN, MEMORY_END, changed)).isNotEqualTo(committed).contains("> 0.70 and");
+    }
+
+    @Test
     @DisplayName("every policy key is used by a template, so a renamed key cannot linger unused")
     void everyPolicyKeyIsUsed() throws IOException {
-        String templates = Files.readString(repoFile(JEV_TEMPLATE)) + Files.readString(repoFile(GATEWAY_TEMPLATE));
+        String templates = Files.readString(repoFile(JEV_TEMPLATE)) + Files.readString(repoFile(GATEWAY_TEMPLATE))
+                + Files.readString(repoFile(MEMORY_TEMPLATE));
         for (String key : policy().keySet()) {
             assertThat(templates).as(key).contains("${" + key + "}");
         }

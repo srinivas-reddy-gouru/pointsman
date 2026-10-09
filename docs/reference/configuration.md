@@ -118,6 +118,12 @@ Where the dashboard's charts query metrics from.
 
 - `POINTSMAN_OBSERVABILITY_PROMETHEUS_URL` - defaults to `http://localhost:9090`.
 
+The container's memory as the kernel accounts it (cgroup v2 working set and limit, read from the gateway's own cgroup files; docs/operating-notes.md#gateway-memory-alerts). ON by default; reads at most once per interval. A different cgroup mount needs PATH; unreadable files export NaN and fire GatewayMemoryUnobservable, never zero.
+
+- `POINTSMAN_OBSERVABILITY_CGROUP_MEMORY_ENABLED` - defaults to `true`.
+- `POINTSMAN_OBSERVABILITY_CGROUP_MEMORY_PATH` - defaults to `/sys/fs/cgroup`.
+- `POINTSMAN_OBSERVABILITY_CGROUP_MEMORY_MIN_INTERVAL_MS` - defaults to `5000`.
+
 Tracing exports default OFF. Without the collector (the opt-in tracing profile) the exporter dials an absent localhost:4318 and fills the logs with export errors; a fresh install's first `docker logs` should not read as broken. Set true alongside --profile tracing.
 
 - `POINTSMAN_OTEL_ENABLED` - defaults to `false`.

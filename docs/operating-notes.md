@@ -223,6 +223,35 @@ such as an always-firing watchdog alert routed to an external dead-man's-switch 
 second Prometheus that scrapes the first. The shipped compose stack also has no Alertmanager:
 alerts are visible on Prometheus's own alerts page until a deployment routes them somewhere.
 
+## Gateway memory alerts
+
+The `gateway-memory` group in `docker/grafana/alert-rules.yml` watches the gateway container's memory **as the kernel
+accounts it**, not the JVM heap. Its source is the gateway's own cgroup v2 files, read by `CgroupMemoryMetrics` at most
+once per `pointsman.observability.cgroup-memory.min-interval-ms` (5 s):
+
+| Metric | Meaning |
+|---|---|
+| `gateway_cgroup_memory_working_set_bytes` | `memory.current` minus `inactive_file`: what the kernel cannot reclaim. NaN when unreadable. |
+| `gateway_cgroup_memory_limit_bytes` | `memory.max`. NaN when the container has no limit, or the file is unreadable. |
+| `gateway_cgroup_memory_limit_set` | 1 when a numeric limit is set. |
+| `gateway_cgroup_memory_readable` | 1 when the files were read on the last sample. |
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `GatewayMemoryPressure` | working set / limit > `GATEWAY_MEMORY_RATIO` (0.80) for `GATEWAY_MEMORY_FOR` (5m), with a limit set | warning |
+| `GatewayMemoryUnobservable` | the files are unreadable, no limit is set, or the scrape succeeds without the series, for `GATEWAY_MEMORY_UNOBSERVABLE_FOR` (10m) | warning |
+
+The ratio is the v1 resource policy's bound on the unreclaimable footprint (80 % of the container limit; see
+`docker-compose.v1.yml`). The kernel keeps a cgroup near its limit with reclaimable page cache, so raw memory usage
+alerts constantly and means nothing; the heap is a quarter of the limit and misses direct buffers and native memory.
+
+**What this covers, and what it does not.** The metric is the gateway process's own cgroup: on a cgroup v1 host, a
+gateway outside a container, or a container without a memory limit, it is unobservable and says so
+(`GatewayMemoryUnobservable`), rather than reporting zero. It does not watch the other containers (PostgreSQL, the two
+Redis stores); a deployment that needs them alerted adds a container-metrics collector (cAdvisor, a Kubernetes
+kubelet), and must alert on that collector's own absence the same way. Disabling the reader
+(`POINTSMAN_OBSERVABILITY_CGROUP_MEMORY_ENABLED=false`) removes the series, which `GatewayMemoryUnobservable` reports.
+
 ## What to alert on when the counter store fails open
 
 Rate limits may fail open when Redis is unreachable. With the default
