@@ -219,13 +219,22 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
         }
         UUID id = UUID.randomUUID();
         Timestamp now = Timestamp.from(clock.instant());
-        Integer members;
+        int[] counts;
         try {
-            members = tx.execute(status -> {
+            counts = tx.execute(status -> {
                 jdbc.update("insert into budget_recovery_boundary (id, source, source_ref, boundary_at, recorded_at, "
                         + "membership_recorded) values (?, ?, ?, ?, ?, true)", id, source.name(), sourceRef, now, now);
-                return jdbc.update("insert into budget_recovery_scope (boundary_id, scope_id) select ?, id from scopes",
+                int members = jdbc.update("insert into budget_recovery_scope (boundary_id, scope_id) select ?, id from scopes",
                         id);
+                // Step 3, B2 (recovery contract 1.4): under a DECLARED restore a TRUSTED row is no proof of a complete
+                // balance - a retained counter misses deferred positive adjustments (D-2), and a lost OWED adjustment
+                // leaves no evidence at all - so every trusted tag is held until its balance is attested. Same
+                // transaction as the boundary: a restart with the same id finds the boundary and fences nothing again.
+                int fenced = source == Source.DECLARED_RESTORE
+                        ? jdbc.update("update budget_trust set state = 'FENCED', fence_reason = 'declared_restore', "
+                                + "updated_at = current_timestamp where state = 'TRUSTED'")
+                        : 0;
+                return new int[] {members, fenced};
             });
         } catch (org.springframework.dao.DuplicateKeyException racedByAnotherInstance) {
             return jdbc.queryForObject("select id from budget_recovery_boundary where source = ? and source_ref = ?",
@@ -233,8 +242,13 @@ public class BudgetRecoveryBoundary implements SmartInitializingSingleton {
         }
         meters.counter("pointsman.budget.recovery.boundary", "source", source.name().toLowerCase(java.util.Locale.ROOT))
                 .increment();
-        log.error("budget recovery boundary {} recorded ({} {}) with {} member scope(s): those first seen without a "
-                + "trust row start RECOVERING until attested", id, source, sourceRef, members);
+        if (counts[1] > 0) {
+            meters.counter("pointsman.budget.fenced", "reason", BudgetTrustStore.FenceReason.DECLARED_RESTORE.wire())
+                    .increment(counts[1]);
+        }
+        log.error("budget recovery boundary {} recorded ({} {}) with {} member scope(s) and {} trusted tag(s) fenced: "
+                + "tags first seen without a trust row start RECOVERING, fenced tags refuse, until each is attested",
+                id, source, sourceRef, counts[0], counts[1]);
         return id;
     }
 

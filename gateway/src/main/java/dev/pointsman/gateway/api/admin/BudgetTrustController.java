@@ -39,10 +39,30 @@ public class BudgetTrustController {
                                 @JsonProperty("evidence_ref") String evidenceRef,
                                 @JsonProperty("balances") Map<String, Long> balances) { }
 
+    /** The fence body (Step 3, B2): the generation reviewed, what shows the balance is wrong, and a short reason. */
+    public record FenceRequest(@JsonProperty("expected_generation") Long expectedGeneration,
+                               @JsonProperty("evidence_ref") String evidenceRef,
+                               @JsonProperty("reason") String reason) { }
+
     @GetMapping
     public List<BudgetAttestationService.TrustRow> list() {
         authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return attestation.list();
+    }
+
+    /** Fence a TRUSTED tag so it can be corrected by attestation; idempotent on a tag already fenced. */
+    @PostMapping("/{tag}/fence")
+    public BudgetAttestationService.Fenced fence(@PathVariable String tag, @RequestBody FenceRequest request) {
+        authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        try {
+            return attestation.fence(tag, request.expectedGeneration(), request.evidenceRef(), request.reason());
+        } catch (IllegalArgumentException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage());
+        } catch (java.util.NoSuchElementException unknown) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, unknown.getMessage());
+        } catch (IllegalStateException stale) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, stale.getMessage());
+        }
     }
 
     @PostMapping("/{tag}/attest")

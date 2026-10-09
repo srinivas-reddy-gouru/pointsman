@@ -282,7 +282,7 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
     }
 
     @Test
-    @DisplayName("restore with Redis RETAINED, declared: the never-trusted tag is held; a retained active tag serves")
+    @DisplayName("restore with Redis RETAINED, declared: the never-trusted tag AND the retained trusted tag are held")
     void aDeclaredRestoreWithRedisRetained() {
         Tenant p1 = new Tenant(daysAgo(2));
         Tenant active = new Tenant(daysAgo(30));
@@ -296,9 +296,13 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
         assertThat(p1.row().get("state")).isEqualTo("RECOVERING");
         assertThat(raw.opsForValue().get(p1.costKey())).as("the retained counter is the operator's evidence")
                 .isEqualTo("400000");
-        assertThat(restored.spend(active, "0.1").costVerdict())
-                .as("a tag whose row and epoch both survived serves on its retained counters (documented M1)")
-                .isEqualTo(RuleCostVerdict.ADMIT);
+        LimitRuleEngine.Count retained = restored.spend(active, "0.1");
+        assertThat(retained.costVerdict()).as("Step 3 B2: under a DECLARED restore a TRUSTED row is no proof of a complete "
+                + "balance; the retained tag is held until attested (it used to serve at once: M1)")
+                .isNotEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(active.row().get("state")).isEqualTo("FENCED");
+        assertThat(jdbc.queryForObject("select fence_reason from budget_trust where tag = ?", String.class, active.tag))
+                .isEqualTo("declared_restore");
     }
 
     @Test
@@ -467,6 +471,110 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
         UUID loss = r.boundary().record(BudgetRecoveryBoundary.Source.COUNTER_STORE_LOSS, "run-r2");
         r.boundary().close(loss, "op", "database intact");
         assertThat(r.spend(old, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+    }
+
+    // ---- Step 3, B2: an uncertain TRUSTED budget can be fenced and corrected without editing the database ----------
+
+    private Map<String, Object> trustRow(Tenant t) {
+        return jdbc.queryForMap("select generation, state, fence_reason from budget_trust where tag = ?", t.tag);
+    }
+
+    @Test
+    @DisplayName("B2: an operator fence stops a replica that has the trust CACHED, at its next request, and writes nothing")
+    void anOperatorFenceStopsAReplicaWithCachedTrust() {
+        Tenant t = new Tenant(daysAgo(5));
+        Replica a = replica("");
+        Replica b = replica("");
+        assertThat(a.spend(t, "0.1").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(b.spend(t, "0.1").costVerdict()).as("b now caches TRUSTED + ACTIVE").isEqualTo(RuleCostVerdict.ADMIT);
+        String before = raw.opsForValue().get(t.costKey());
+
+        BudgetAttestationService.Fenced f = attestation(a).fence(t.tag, 1L, "ticket 42: lost correction", "operator test");
+
+        assertThat(f.changed()).isTrue();
+        assertThat(f.epoch()).as("the epoch of generation 1 is now inactive").isEqualTo(1L);
+        assertThat(trustRow(t)).containsEntry("state", "FENCED").containsEntry("fence_reason", "operator");
+        LimitRuleEngine.Count onB = b.spend(t, "0.1");
+        assertThat(onB.costVerdict()).as("refused on the replica with cached trust").isNotEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(onB.fenceReason()).isNotNull();
+        assertThat(b.spend(t, "0.1").fenceReason()).as("and stays refused").isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(a.spend(t, "0.1").fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+        assertThat(raw.opsForValue().get(t.costKey())).as("the refusals wrote nothing").isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("B2: after an operator fence, attestation reopens the tag at the attested (corrected) balance")
+    void anOperatorFencedTagReopensAtTheAttestedBalance() {
+        Tenant t = new Tenant(daysAgo(5));
+        Replica r = replica("");
+        r.spend(t, "0.3");
+        attestation(r).fence(t.tag, 1L, "provider invoice shows 0.8 spent", null);
+        attestation(r).attest(t.tag, 1L, "provider invoice 2026-10", Map.of(t.costKey(), 800_000L));
+        assertThat(r.spend(t, "0.3").costVerdict()).as("0.8 + 0.3 > 1.0").isEqualTo(RuleCostVerdict.REFUSE);
+        assertThat(r.spend(t, "0.2").costVerdict()).as("0.8 + 0.2 <= 1.0").isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(trustRow(t)).containsEntry("state", "TRUSTED");
+        assertThat(trustRow(t).get("fence_reason")).as("cleared by the attestation").isNull();
+    }
+
+    @Test
+    @DisplayName("B2: a request admitted BEFORE the fence settles afterwards; what it leaves on the counter is recorded")
+    void aRequestInFlightAtTheFenceSettlesAfterIt() {
+        Tenant t = new Tenant(daysAgo(5));
+        Replica r = replica("");
+        r.spend(t, "0.1");
+        LimitRuleEngine.Count inFlight = r.spend(t, "0.4");               // admitted: 0.4 reserved
+        assertThat(inFlight.costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        attestation(r).fence(t.tag, 1L, "x", null);
+        inFlight.reconcile(0, new BigDecimal("0.3"));                      // the provider's actual: 0.3
+        assertThat(raw.opsForValue().get(t.costKey())).as("the settlement adjustment of the SAME generation still applies "
+                + "on a fenced (inactive) epoch: the counter holds 0.1 + the actual 0.3, so the fenced tag keeps converging")
+                .isEqualTo("400000");
+    }
+
+    @Test
+    @DisplayName("B2: a stale generation is refused, a repeat is idempotent, an unaffected tenant keeps serving")
+    void fenceGuardsAndIsolation() {
+        Tenant t = new Tenant(daysAgo(5));
+        Tenant other = new Tenant(daysAgo(5));
+        Replica r = replica("");
+        r.spend(t, "0.1");
+        r.spend(other, "0.1");
+        assertThatThrownBy(() -> attestation(r).fence(t.tag, 2L, "x", null)).isInstanceOf(IllegalStateException.class);
+        assertThat(trustRow(t)).as("a refused fence changed nothing").containsEntry("state", "TRUSTED");
+        assertThatThrownBy(() -> attestation(r).fence(t.tag, 1L, " ", null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> attestation(r).fence("no-such-tag", 1L, "x", null))
+                .isInstanceOf(java.util.NoSuchElementException.class);
+        assertThat(attestation(r).fence(t.tag, 1L, "x", null).changed()).isTrue();
+        BudgetAttestationService.Fenced again = attestation(r).fence(t.tag, 1L, "x", null);
+        assertThat(again.changed()).as("idempotent").isFalse();
+        assertThat(again.epoch()).isEqualTo(1L);
+        assertThat(r.spend(other, "0.1").costVerdict()).as("unaffected tenant").isEqualTo(RuleCostVerdict.ADMIT);
+    }
+
+    @Test
+    @DisplayName("B2: a fence never touches a NEWER generation's epoch (an attestation that won the race)")
+    void aFenceLeavesANewerGenerationsEpochAlone() {
+        Tenant t = new Tenant(daysAgo(5));
+        Replica r = replica("");
+        r.spend(t, "0.1");
+        attestation(r).fence(t.tag, 1L, "x", null);
+        attestation(r).attest(t.tag, 1L, "x", Map.of(t.costKey(), 100_000L));     // generation 2, epoch active
+        jdbc.update("update budget_trust set state = 'FENCED', generation = 1 where tag = ?", t.tag);   // a stale view
+        BudgetAttestationService.Fenced f = attestation(r).fence(t.tag, 1L, "stale", null);
+        assertThat(f.epoch()).as("generation 2's epoch is not deactivated by a generation-1 fence").isEqualTo(0L);
+        assertThat(raw.opsForHash().get(LimitRuleEngine.epochKey(t.tag), "active")).isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("B2: an engine fence records its reason (here: the lost epoch), so the operator sees why")
+    void anEngineFenceRecordsItsReason() {
+        Tenant t = new Tenant(daysAgo(5));
+        Replica r = replica("");
+        r.spend(t, "0.1");
+        t.loseRedis();
+        replica("").spend(t, "0.1");
+        assertThat(trustRow(t)).containsEntry("state", "FENCED");
+        assertThat(trustRow(t).get("fence_reason")).isNotNull();
     }
 
     @Test

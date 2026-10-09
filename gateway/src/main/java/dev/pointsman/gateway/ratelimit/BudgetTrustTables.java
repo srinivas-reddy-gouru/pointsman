@@ -62,6 +62,9 @@ final class BudgetTrustTables {
         @Column(name = "updated_at", nullable = false)
         private Instant updatedAt;
 
+        @Column(name = "fence_reason")
+        private String fenceReason;
+
         protected Trust() {
         }
     }

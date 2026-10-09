@@ -49,14 +49,19 @@ public class BudgetAttestationService {
         this.redis = redis;
     }
 
-    public record TrustRow(String tag, long generation, String state, String activation) { }
+    public record TrustRow(String tag, long generation, String state, String activation, String fenceReason) { }
+
+    /** The outcome of an operator fence: the generation now fenced, whether this call changed it (false = it was
+     *  already not trusted: an idempotent repeat), and what the Redis half did (1 epoch inactive, 0 a newer
+     *  generation's epoch left alone, -1 no epoch, null the counter store was not reachable). */
+    public record Fenced(String tag, long generation, boolean changed, Long epoch) { }
 
     public record Attested(String tag, long generation, UUID recoveryId, int counters) { }
 
     public List<TrustRow> list() {
-        return jdbc.query("select tag, generation, state, activation_state from budget_trust "
+        return jdbc.query("select tag, generation, state, activation_state, fence_reason from budget_trust "
                         + "order by state <> 'FENCED', tag",
-                (rs, i) -> new TrustRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4)));
+                (rs, i) -> new TrustRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5)));
     }
 
     public Attested attest(String tag, Long expectedGeneration, String evidenceRef, Map<String, Long> balances) {
@@ -103,7 +108,7 @@ public class BudgetAttestationService {
                         evidenceRef);
             }
             jdbc.update("update budget_trust set generation = ?, state = 'TRUSTED', recovery_id = ?, trusted_at = current_timestamp, "
-                    + "activation_state = 'NONE', activation_id = null, activation_started_at = null, "
+                    + "activation_state = 'NONE', activation_id = null, activation_started_at = null, fence_reason = null, "
                     + "updated_at = current_timestamp where tag = ?", generation, recoveryId, tag);
             // Slice S5 (design 6, D13): an attestation is an operator's number, not a derivation. It records NO
             // recovery inclusions, and says so in its audit row: every owed adjustment of an older generation on
@@ -125,6 +130,75 @@ public class BudgetAttestationService {
         }
         return attested;
     }
+
+    /**
+     * STEP 3, B2: fence a TRUSTED tag whose balance the operator knows to be wrong (a lost settlement correction after a
+     * restore with the counter store retained, say), so it can be corrected by attestation without editing the database.
+     *
+     * <p>Order, and why: (1) one transaction locks the row, checks the reviewed generation, sets FENCED with reason
+     * {@code operator} and audits - after it commits, no activation can re-complete the epoch (the activator only acts
+     * on a TRUSTED row); (2) the Redis epoch of THAT generation is marked inactive, which every replica's reserve script
+     * refuses atomically whatever trust it has cached (the engine then re-reads the row and refuses); (3) this
+     * instance's cache is dropped. Requests already admitted keep their reservations and settle normally; adjustments of
+     * the same generation still apply. A repeat on a tag that is already FENCED or RECOVERING changes nothing in
+     * PostgreSQL and re-runs (2): idempotent. If the counter store is unreachable the fence is still durable (and no
+     * reservation can be admitted without the counter store anyway); the result says so, and a retry completes (2).
+     */
+    public Fenced fence(String tag, Long expectedGeneration, String evidenceRef, String reason) {
+        if (expectedGeneration == null || expectedGeneration < 1) {
+            throw new IllegalArgumentException("expected_generation is required and must be positive: use the generation "
+                    + "read from the budget trust inventory");
+        }
+        if (evidenceRef == null || evidenceRef.isBlank()) {
+            throw new IllegalArgumentException("evidence_ref is required: a fence names what shows the balance is wrong");
+        }
+        Object[] outcome = tx.execute(status -> {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "select generation, state from budget_trust where tag = ? for update", tag);
+            if (rows.isEmpty()) {
+                throw new java.util.NoSuchElementException("no budget trust for tag " + tag);
+            }
+            long generation = ((Number) rows.get(0).get("generation")).longValue();
+            if (generation != expectedGeneration) {
+                throw new IllegalStateException("tag " + tag + " is at generation " + generation + ", not "
+                        + expectedGeneration + "; re-read trust before fencing");
+            }
+            String state = (String) rows.get(0).get("state");
+            boolean changed = "TRUSTED".equals(state);
+            if (changed) {
+                jdbc.update("update budget_trust set state = 'FENCED', fence_reason = 'operator', updated_at = current_timestamp "
+                        + "where tag = ? and generation = ?", tag, generation);
+                auditor.record("budget.fence", "budget_tag", tag, Map.of("generation", generation,
+                        "evidence_ref", evidenceRef, "reason", reason == null ? "" : reason,
+                        "effect", "budgeted requests refuse 503 budget_recovering until attested"));
+            }
+            return new Object[] {generation, changed};
+        });
+        long generation = (Long) outcome[0];
+        boolean changed = (Boolean) outcome[1];
+        if (changed) {
+            meters.counter("pointsman.budget.fenced", "reason", BudgetTrustStore.FenceReason.OPERATOR.wire()).increment();
+        }
+        Long epoch = null;
+        RedisScriptExecutor executor = redis.getIfAvailable();
+        if (executor != null) {
+            try {
+                if (fenceScript == null) {
+                    fenceScript = executor.longScript("lua/budget_epoch_fence.lua");
+                }
+                epoch = executor.evalLong(fenceScript, List.of(LimitRuleEngine.epochKey(tag)), Long.toString(generation));
+            } catch (RuntimeException unreachable) {
+                epoch = null;   // durable already; a retry completes the Redis half
+            }
+        }
+        BudgetTrustStore store = trustStores.getIfAvailable();
+        if (store != null) {
+            store.invalidate(tag);
+        }
+        return new Fenced(tag, generation, changed, epoch);
+    }
+
+    private volatile org.springframework.data.redis.core.script.RedisScript<Long> fenceScript;
 
     /** Activate the attested generation through the protocol: its A2 replaces the older generation's epoch. A failure
      *  here leaves the generation TRUSTED and not ACTIVE, which the engine's next reservation activates. */

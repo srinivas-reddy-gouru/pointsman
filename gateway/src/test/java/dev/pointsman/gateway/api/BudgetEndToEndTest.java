@@ -492,8 +492,13 @@ class BudgetEndToEndTest {
                     passwordEncoder.encode("fence-pw"), dev.pointsman.gateway.tenancy.Role.ADMIN));
         }
         TestRestTemplate admin = rest.withBasicAuth("fence-admin", "fence-pw");
-        UUID boundary = recoveryBoundary.record(dev.pointsman.gateway.ratelimit.BudgetRecoveryBoundary.Source.DECLARED_RESTORE,
-                "e2e-restore-" + orgId);
+        // A declared-restore boundary row inserted directly (membership not recorded: it holds every first-sight tag).
+        // record(DECLARED_RESTORE) would also fence every TRUSTED tag of this SHARED context (Step 3 B2) and break the
+        // tests that follow; that path is pinned on real stores by BudgetRestoreRecoveryTest.
+        UUID boundary = UUID.randomUUID();
+        jdbcTemplate.update("insert into budget_recovery_boundary (id, source, source_ref, boundary_at, recorded_at, "
+                + "membership_recorded) values (?, 'DECLARED_RESTORE', ?, current_timestamp, current_timestamp, false)",
+                boundary, "e2e-restore-" + orgId);
         String closeUrl = "http://localhost:" + port + "/admin/budget/recovery/" + boundary + "/close";
         UUID loss = null;
         try {
@@ -541,6 +546,90 @@ class BudgetEndToEndTest {
                     jdbcTemplate.update("delete from budget_recovery_boundary where id = ?", id);
                 }
             }
+        }
+    }
+
+    /**
+     * Step 3, B2, through the admin API: a TRUSTED tag is fenced (audited, the reviewed generation required), its next
+     * budgeted request refuses 503 budget_recovering before any provider call, the inventory shows why, and an
+     * attestation reopens it. Bad input is 400, a stale generation 409, an unknown tag 404, a repeat 200 unchanged.
+     */
+    @Test
+    void anOperatorFencesATrustedTagThroughTheApiAndReopensItByAttestation() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        UUID keyId = UUID.randomUUID();
+        String tag = dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId).toString();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(dev.pointsman.gateway.identity.TestBundles
+                .bundle(keyId, true, orgId, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                        IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of())));
+        ruleRepo.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(new dev.pointsman.gateway.core.limit.LimitRule(
+                UUID.randomUUID(), dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId),
+                java.util.Map.of(), java.util.List.of(),
+                dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal("0.25"),
+                new dev.pointsman.gateway.core.limit.LimitWindow(
+                        dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                        dev.pointsman.gateway.core.limit.LimitWindow.Unit.DAY,
+                        new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null)),
+                dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
+                dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+        stubModel("gpt-e2e-a");
+        if (adminAccounts.findAll().stream().noneMatch(a -> "fence-admin".equals(a.getUsername()))) {
+            adminAccounts.save(new dev.pointsman.gateway.tenancy.AdminAccount("fence-admin",
+                    passwordEncoder.encode("fence-pw"), dev.pointsman.gateway.tenancy.Role.ADMIN));
+        }
+        TestRestTemplate admin = rest.withBasicAuth("fence-admin", "fence-pw");
+        assertThat(chat("gpt-e2e-a", "op-fence-1-" + orgId, 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // $0.10
+        String base = "http://localhost:" + port + "/admin/budget/trust/" + tag;
+
+        assertThat(admin.postForEntity(base + "/fence", java.util.Map.of("expected_generation", 1, "evidence_ref", " "),
+                String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(admin.postForEntity(base + "/fence", java.util.Map.of("expected_generation", 7, "evidence_ref", "x"),
+                String.class).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(admin.postForEntity("http://localhost:" + port + "/admin/budget/trust/no-such-tag/fence",
+                java.util.Map.of("expected_generation", 1, "evidence_ref", "x"), String.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(rest.postForEntity(base + "/fence", java.util.Map.of("expected_generation", 1, "evidence_ref", "x"),
+                String.class).getStatusCode()).as("operator-only").isIn(HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN);
+
+        ResponseEntity<String> fenced = admin.postForEntity(base + "/fence",
+                java.util.Map.of("expected_generation", 1, "evidence_ref", "ticket 7: a lost correction", "reason", "test"),
+                String.class);
+        assertThat(fenced.getStatusCode()).as(fenced.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(fenced.getBody()).contains("\"changed\":true");
+        ResponseEntity<String> repeat = admin.postForEntity(base + "/fence",
+                java.util.Map.of("expected_generation", 1, "evidence_ref", "ticket 7"), String.class);
+        assertThat(repeat.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(repeat.getBody()).contains("\"changed\":false");
+
+        var sends = com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(urlEqualTo("/v1/chat/completions"));
+        int before = openAiMock.findAll(sends).size();
+        ResponseEntity<String> refused = chat("gpt-e2e-a", "op-fence-2-" + orgId, 50);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(refused.getBody()).contains("budget_recovering");
+        assertThat(openAiMock.findAll(sends)).as("refused before any provider call").hasSize(before);
+        assertThat(admin.getForEntity("http://localhost:" + port + "/admin/budget/trust", String.class).getBody())
+                .contains(tag).contains("\"fenceReason\":\"operator\"");
+
+        org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory f =
+                new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
+                        new org.springframework.data.redis.connection.RedisStandaloneConfiguration(
+                                REDIS.getHost(), REDIS.getMappedPort(6379)));
+        f.afterPropertiesSet();
+        try {
+            org.springframework.data.redis.core.StringRedisTemplate redis =
+                    new org.springframework.data.redis.core.StringRedisTemplate(f);
+            redis.afterPropertiesSet();
+            String counterKey = redis.keys("{" + tag + "}:limitrule:*").iterator().next();
+            ResponseEntity<String> attested = admin.postForEntity(base + "/attest", java.util.Map.of(
+                    "expected_generation", 1, "evidence_ref", "invoice shows 0.20 spent",
+                    "balances", java.util.Map.of(counterKey, 200_000L)), String.class);
+            assertThat(attested.getStatusCode()).as(attested.getBody()).isEqualTo(HttpStatus.OK);
+            assertThat(chat("gpt-e2e-a", "op-fence-3-" + orgId, 50).getStatusCode())
+                    .as("0.20 corrected + 0.10 > 0.25: the corrected balance is enforced").isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        } finally {
+            f.destroy();
         }
     }
 

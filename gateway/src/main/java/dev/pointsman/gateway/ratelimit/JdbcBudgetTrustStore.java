@@ -146,8 +146,8 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
     @Override
     public void fence(String tag, long generation, FenceReason reason) {
         invalidate(tag);
-        int changed = jdbc.update("update budget_trust set state = 'FENCED', updated_at = current_timestamp "
-                + "where tag = ? and generation = ? and state = 'TRUSTED'", tag, generation);
+        int changed = jdbc.update("update budget_trust set state = 'FENCED', fence_reason = ?, updated_at = current_timestamp "
+                + "where tag = ? and generation = ? and state = 'TRUSTED'", reason.wire(), tag, generation);
         untrustedUntil.put(tag, clock.millis() + UNTRUSTED_RECHECK_MILLIS);
         meters.counter("pointsman.budget.fenced", "reason", reason.wire()).increment();
         if (changed > 0) {
@@ -174,8 +174,8 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
         try {
             if (initial.held()) {
                 jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, recovery_id, trusted_at, "
-                        + "activation_state, activation_seq, updated_at) values (?, 1, 'RECOVERING', 0, ?, null, 'NONE', "
-                        + "0, current_timestamp)", tag, initial.boundaryId());
+                        + "activation_state, activation_seq, fence_reason, updated_at) values (?, 1, 'RECOVERING', 0, ?, null, "
+                        + "'NONE', 0, 'recovery_boundary', current_timestamp)", tag, initial.boundaryId());
             } else {
                 jdbc.update("insert into budget_trust (tag, generation, state, max_durable_seq, trusted_at, "
                         + "activation_state, activation_seq, updated_at) values (?, 1, 'TRUSTED', 0, current_timestamp, "

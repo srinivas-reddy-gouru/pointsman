@@ -84,6 +84,10 @@ public interface BudgetTrustStore {
         /** Slice S4a: an owed adjustment could not be applied and was PRESERVED (too late, its counter unknown to the
          *  fence, an impossible result, or attempts exhausted): the tag's balance is not provably complete. */
         RECONCILE_PRESERVED(8),
+        /** Step 3, B2: an operator fenced a trusted tag through the audited API (its counter is known to be wrong). */
+        OPERATOR(100),
+        /** Step 3, B2: a declared restore fenced every tag that was TRUSTED in the restored database. */
+        DECLARED_RESTORE(101),
         UNTRUSTED(0);
 
         private final int code;
