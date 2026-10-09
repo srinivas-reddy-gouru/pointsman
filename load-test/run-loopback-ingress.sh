@@ -14,8 +14,12 @@
 #   3. bodies (Q08.03): a legal body uploaded slowly, the largest legal body the guardrails allow, and an over-limit
 #      body - each through TLS, each status recorded, the over-limit one must reach no provider and no ledger row.
 #   4. idle connection (Q08.04): one TLS connection held idle for IDLE_S, then reused or cleanly reopened.
-#   5. accounting: the stores captured quiescent and judged by the shipped reconciler (0 violations); every client
-#      request with exactly one ledger row is the reconciler's rule; no reservation is left (counter == ledger).
+#   5. accounting: the stores captured quiescent (with the reservation manifest and the provider's request journal as
+#      receipts) and judged twice: by the shipped reconciler (receipts MANDATORY) and by ingress-judge.py (batch 55,
+#      review 54 F1), which is the gate. The judge reads one sealed observations manifest - client, ledger, dispatch,
+#      receipt and proxy populations in both directions, collector exits, start/end sentinels bracketing the proxy
+#      log, probe intents and transport bytes, gateway_intake_shed_total before/after - and every reconciler
+#      UNEXPLAINED key must be individually proven. No reservation is left (counter == ledger).
 # Usage: EVIDENCE=<empty dir> [PROBE_SUBNET=..] [PROBE_PROJECT=..] ./run-loopback-ingress.sh  (S4_RUN_DIR: requests-actual)
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; HERE="$ROOT/load-test"
@@ -40,6 +44,8 @@ for c in docker curl jq python3 openssl; do command -v "$c" >/dev/null || { echo
 [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ] || { echo "project $PROJECT is occupied" >&2; exit 2; }
 mkdir -p "$EVIDENCE"; chmod 700 "$EVIDENCE"; STATUS="$EVIDENCE/status"; : > "$STATUS"
 V="$EVIDENCE/verdicts.tsv"; : > "$V"; FAILED=0; PROBE_REQUESTS=0
+export DRILL_MANIFEST=true   # drill_capture_quiescent exports counter_reservation/usage_charges only with this set
+RUNTAG="$(date +%s)-$$"; SEAL_START="seal-start-$RUNTAG"; SEAL_END="seal-end-$RUNTAG"
 stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$STATUS"; }
 check() { local r=FAIL; [ "$2" = "$3" ] && r=PASS; [ $r = PASS ] || FAILED=$((FAILED + 1)); printf '%s\t%s\texpected=%s\tactual=%s\n' "$r" "$1" "$2" "$3" | tee -a "$V"; }
@@ -87,23 +93,27 @@ wait_ready() { for _ in $(seq 1 150); do curl -fsS "http://127.0.0.1:$GATEWAY_PO
 post_admin() { curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' --data "$2" "http://127.0.0.1:$GATEWAY_PORT$1"; }
 provider_count() { curl -fsS -H 'Content-Type: application/json' --data "$(jq -nc --arg m "$1" '{method:"POST",urlPath:"/v1/chat/completions",bodyPatterns:[{contains:$m}]}')" "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er .count; }
 PROBE_OUT="$EVIDENCE/probe-outcomes.csv"; : > "$PROBE_OUT"
+PROBE_INTENTS="$EVIDENCE/probe-intents.txt"; : > "$PROBE_INTENTS"     # written BEFORE each probe is sent
+PROBE_TRANSPORT="$EVIDENCE/probe-transport.csv"; echo "client_request_id,bytes_sent" > "$PROBE_TRANSPORT"
 probe_row() {   # probe_row <id> <started ms> <latency ms> <status> <prompt chars>: the reconciler's columns, so every
   # probe request is a client request it can account for (a ledger row nobody asked for would break its rule)
   echo "$1,syn,WARMUP,A,$2,$3,$4,,yes,,0,no,no,$5" >> "$PROBE_OUT"
 }
 tls_chat() {   # tls_chat <out prefix> <body file> [extra curl args...] -> "status seconds"; records a probe row
-  local out="$1" body="$2" id s r st tt; shift 2; id="lb-$(basename "$out")-$$"
-  PROBE_REQUESTS=$((PROBE_REQUESTS + 1)); s=$(date +%s%3N)
-  r="$(curl -sS -k -o "$out.body" -D "$out.headers" -w '%{http_code} %{time_total}' -m 120 "$@" \
+  local out="$1" body="$2" id s r st tt rq up; shift 2; id="lb-$(basename "$out")-$$"
+  PROBE_REQUESTS=$((PROBE_REQUESTS + 1)); s=$(date +%s%3N); echo "$id" >> "$PROBE_INTENTS"
+  r="$(curl -sS -k -o "$out.body" -D "$out.headers" -w '%{http_code} %{time_total} %{size_request} %{size_upload}' -m 120 "$@" \
     -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
     -H "X-Request-ID: $id" --data-binary "@$body" "https://127.0.0.1:$TLS_PORT/v1/chat/completions" 2>"$out.err" || true)"
-  read -r st tt <<<"${r:-000 0}"
+  read -r st tt rq up <<<"${r:-000 0 unknown unknown}"
   probe_row "$id" "$s" "$(( $(date +%s%3N) - s ))" "${st:-000}" "$(wc -c < "$body" | tr -d ' ')"
+  # bytes curl reports writing (request head + body); 0 is the only value that proves nothing was sent
+  case "$rq$up" in (*[!0-9]*|'') echo "$id,unknown" >> "$PROBE_TRANSPORT";; (*) echo "$id,$(( rq + up ))" >> "$PROBE_TRANSPORT";; esac
   echo "${st:-000} ${tt:-0}"
 }
 reconcile_stage() {
   RECON_RC=0
-  RECONCILE_REQUIRE_RECEIPTS=0 RECONCILE_REQUIRE_CAPTURE=1 FIXTURE_JOURNAL_ENTRIES=0 RECONCILE_SINCE="" \
+  RECONCILE_REQUIRE_RECEIPTS=1 RECONCILE_REQUIRE_CAPTURE=1 FIXTURE_JOURNAL_ENTRIES=0 RECONCILE_SINCE="" \
   RECONCILE_EXPECTED_CALL_COST="$CALL_COST" "$HERE/reconcile.sh" "$1" > "$1/reconcile.log" 2>&1 || RECON_RC=$?
 }
 
@@ -196,6 +206,13 @@ docker inspect -f '{{.Image}} {{.Config.Image}} {{json .HostConfig.PortBindings}
 check tls.published_on_loopback_only '127.0.0.1' "$(docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}}{{end}}{{end}}' "$NGINX_NAME")"
 for _ in $(seq 1 30); do curl -fsS -k -m 5 "https://127.0.0.1:$TLS_PORT/actuator/health" -o "$EVIDENCE/tls-health.json" 2>/dev/null && break; sleep 1; done
 check tls.endpoint_healthy UP "$(jq -r .status "$EVIDENCE/tls-health.json" 2>/dev/null || echo none)"
+# Coverage sentinel: every proxy access record the judge counts lies after this one and before seal-end.
+check proxy.start_sentinel_sent 200 "$(curl -sS -k -o /dev/null -w '%{http_code}' -m 10 -H "X-Request-ID: $SEAL_START" "https://127.0.0.1:$TLS_PORT/actuator/health" 2>/dev/null || echo 000)"
+shed_total() {   # gateway_intake_shed_total, scraped to a file first (never curl | awk under pipefail)
+  curl -fsS -m 5 "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" > "$EVIDENCE/$1.prom" 2>/dev/null || { echo null; return; }
+  awk '/^gateway_intake_shed_total /{v=$2} END {print (v == "" ? "null" : v)}' "$EVIDENCE/$1.prom"
+}
+SHED_BEFORE="$(shed_total shed-before)"
 printf 'INGRESS_A=https://127.0.0.1:%s\nINGRESS_B=https://127.0.0.1:%s\nINGRESS_KEY=%s\nINGRESS_MODEL=gpt-load\n' "$TLS_PORT" "$TLS_PORT" "$API_KEY" > "$T/ingress.env"
 chmod 600 "$T/ingress.env"
 
@@ -291,31 +308,50 @@ check q08_03.over_limit_reached_no_provider 0 "$(( $(provider_count overlimit) -
 
 # ---------------------------------------------------------------------------------------------------------- idle
 step IDLE
-python3 - "$TLS_PORT" "$API_KEY" "$IDLE_S" "$PROBE_OUT" "$$" > "$EVIDENCE/idle.txt" 2>&1 <<'PY' || true
-import http.client, json, ssl, sys, time
-port, key, idle, rows, pid = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
+python3 - "$TLS_PORT" "$API_KEY" "$IDLE_S" "$PROBE_OUT" "$$" "$PROBE_INTENTS" "$PROBE_TRANSPORT" > "$EVIDENCE/idle.txt" 2>&1 <<'PY' || true
+import http.client, json, select, ssl, sys, time
+port, key, idle, rows, pid, intents, transport = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
 def send(conn, n):
-    cid = "lb-idle-%s-%s" % (n, pid); s = int(time.time() * 1000)
+    cid = "lb-idle-%s-%s" % (n, pid); s = int(time.time() * 1000); sent = "unknown"
+    open(intents, "a").write(cid + "\n")
     try:
-        conn.request("POST", "/v1/chat/completions", body, dict(h, **{"X-Request-ID": cid})); r = conn.getresponse(); r.read(); st = r.status
+        conn.request("POST", "/v1/chat/completions", body, dict(h, **{"X-Request-ID": cid}))
+        sent = "all"      # request() returned: head and body were handed to the socket; never evidence of non-dispatch
+        r = conn.getresponse(); r.read(); st = r.status
     except Exception:
         st = 0
     with open(rows, "a") as f:
         f.write("%s,syn,WARMUP,A,%d,%d,%d,,yes,,0,no,no,%d\n" % (cid, s, int(time.time() * 1000) - s, st, len(body)))
+    open(transport, "a").write("%s,%s\n" % (cid, sent))
     if st == 0: raise ConnectionError("closed")
     return st
+def closed_by_peer(conn):
+    # An idle HTTP/1.1 connection has nothing to read; readable means the proxy closed it (EOF or TLS close_notify).
+    # Detected BEFORE any byte is written, so a closed connection is replaced instead of producing a request whose
+    # fate is unknown (batch 53: lb-idle-2 was written into a closed socket and could only be judged by absence).
+    if conn.sock is None or not select.select([conn.sock], [], [], 0)[0]:
+        return False
+    try:
+        return conn.sock.recv(1) == b""
+    except (ssl.SSLError, OSError):
+        return True
 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 c = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=60)
 body = json.dumps({"model": "gpt-load", "max_tokens": 16, "messages": [{"role": "user", "content": "idle probe %s" % pid}]})
 h = {"Authorization": "Bearer " + key, "Content-Type": "application/json", "X-Cache-Control": "no-cache"}
 print("first", send(c, 1))
 time.sleep(idle)
-try:
-    print("after_idle_same_connection", send(c, 2))
-except Exception as e:
-    print("after_idle_same_connection closed:", type(e).__name__)
+if closed_by_peer(c):
+    print("after_idle_peer_closed_before_write yes")
     c2 = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=60)
     print("after_idle_new_connection", send(c2, 3))
+else:
+    try:
+        print("after_idle_same_connection", send(c, 2))
+    except Exception as e:
+        print("after_idle_same_connection closed:", type(e).__name__)
+        c2 = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=60)
+        print("after_idle_new_connection", send(c2, 3))
 PY
 observed q08_04.idle_connection "$(tr '\n' ';' < "$EVIDENCE/idle.txt")"
 check q08_04.served_after_idle yes "$(grep -Eq '^after_idle_(same|new)_connection 200$' "$EVIDENCE/idle.txt" && echo yes || echo no)"
@@ -323,6 +359,8 @@ check q08_04.served_after_idle yes "$(grep -Eq '^after_idle_(same|new)_connectio
 # ---------------------------------------------------------------------------------------------------------- accounting
 step ACCOUNTING
 sleep 10
+SHED_AFTER="$(shed_total shed-after)"
+check proxy.end_sentinel_sent 200 "$(curl -sS -k -o /dev/null -w '%{http_code}' -m 10 -H "X-Request-ID: $SEAL_END" "https://127.0.0.1:$TLS_PORT/actuator/health" 2>/dev/null || echo 000)"
 compose stop -t 60 gateway > "$EVIDENCE/gateway-stop.log" 2>&1 || fail "gateway stop failed"
 S="$EVIDENCE/accounting"; mkdir -p "$S"
 # THE FULL POPULATION (review 52, P1): every generator row and every probe row; nothing is filtered by status. A request
@@ -331,13 +369,45 @@ cat "$EVIDENCE/gen/client-outcomes.csv" "$PROBE_OUT" > "$S/client-outcomes.csv"
 PROBE_REQUESTS=$(wc -l < "$PROBE_OUT" | tr -d ' ')
 capture_problem=""
 drill_capture_quiescent "$S" "gateway stopped after traffic; postgres running with no client" || fail "capture incomplete"
+# provider receipts: the fake provider's own request journal (cleared after the fixture control), read once quiescent
+RECEIPTS_RC=0
+curl -fsS -m 120 "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests?limit=200000" > "$S/capture/provider-receipts.json" 2> "$S/capture/provider-receipts.err" || RECEIPTS_RC=$?
 reconcile_stage "$S"
 observed accounting.reconcile_rc_original "$RECON_RC"
 check accounting.reconciler_violations_zero 0 "$(awk '/^VIOLATIONS/{v=1;next} /^[A-Z]/{v=0} v && $2 ~ /^[0-9]+$/ {s+=$2} END {print s+0}' "$S/reconciliation.txt")"
-docker logs "$NGINX_NAME" > "$EVIDENCE/nginx-access-at-adjudication.log" 2>&1 || true
+NGINX_STATE="$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$NGINX_NAME" 2>/dev/null || echo "unknown unknown")"
+NGINX_RC=0; docker logs "$NGINX_NAME" > "$EVIDENCE/nginx-access-at-adjudication.log" 2>&1 || NGINX_RC=$?
+# the batch 53 adjudicator, kept only as an observation (review 54 F1: it can pass missing or contradictory evidence)
 ADJ_RC=0; python3 "$HERE/ingress-adjudicate.py" "$S" "$EVIDENCE/nginx-access-at-adjudication.log" > "$EVIDENCE/adjudication.out" 2>&1 || ADJ_RC=$?
-check accounting.every_request_settled_or_typed_no_dispatch 0 "$ADJ_RC"
-observed accounting.adjudication "$(cat "$EVIDENCE/adjudication.out" | head -c 600)"
+observed accounting.adjudication_batch53_rule "rc=$ADJ_RC $(head -c 400 "$EVIDENCE/adjudication.out")"
+cp "$EVIDENCE/gen/client-outcomes.csv" "$S/gen-outcomes.csv"
+{ head -1 "$EVIDENCE/gen/client-outcomes.csv"; cat "$PROBE_OUT"; } > "$S/probe-outcomes.csv"
+cp "$PROBE_INTENTS" "$PROBE_TRANSPORT" "$EVIDENCE/gen/ingress-phases.csv" "$EVIDENCE/gen/ingress-diagnostics.jsonl" "$EVIDENCE/gen/ingress-summary.json" "$S/"
+cp "$EVIDENCE/nginx-access-at-adjudication.log" "$S/proxy-access.log"
+python3 - "$S" "$RUNTAG" "$(jq -r .run_id "$EVIDENCE/gen/ingress-summary.json" 2>/dev/null)" "$NGINX_RC" "$NGINX_STATE" \
+  "$RECEIPTS_RC" "$RECON_RC" "$SHED_BEFORE" "$SHED_AFTER" "$SEAL_START" "$SEAL_END" <<'PYM' || fail "observations manifest not written"
+import hashlib, json, os, sys
+s, tag, gen_run, nginx_rc, nginx_state, rc_receipts, rc_recon, shed_b, shed_a, s0, s1 = sys.argv[1:12]
+running, restarts = (nginx_state.split() + ["unknown", "unknown"])[:2]
+num = lambda v: None if v in ("", "null") else float(v)
+m = {"schema": "pointsman.ingress-observations/v1", "run_id": "loopback-ingress-" + tag, "generator_run_id": gen_run, "probe_tag": tag,
+     "clients": {"generator_outcomes": "gen-outcomes.csv", "generator_phases": "ingress-phases.csv",
+                 "generator_diagnostics": "ingress-diagnostics.jsonl", "generator_summary": "ingress-summary.json",
+                 "probe_outcomes": "probe-outcomes.csv", "probe_intents": "probe-intents.txt", "probe_transport": "probe-transport.csv"},
+     "ledger": {"capture_manifest": "capture/manifest.txt", "usage_events": "capture/usage_events.csv",
+                "provider_dispatches": "capture/provider_dispatches.csv", "counter_reservation": "capture/counter_reservation.csv"},
+     "receipts": {"path": "capture/provider-receipts.json", "collector_exit": int(rc_receipts)},
+     "proxy": {"path": "proxy-access.log", "collector_exit": int(nginx_rc), "running_at_collection": running == "true",
+               "restart_count": int(restarts) if restarts.isdigit() else None, "start_sentinel": s0, "end_sentinel": s1},
+     "reconciler": {"report": "reconciliation.txt", "exit": int(rc_recon)},
+     "shed_counter": {"before": num(shed_b), "after": num(shed_a)}}
+named = [v for k in ("clients", "ledger") for v in m[k].values()] + [m["receipts"]["path"], m["proxy"]["path"], m["reconciler"]["report"]]
+m["sealed"] = {r: hashlib.sha256(open(os.path.join(s, r), "rb").read()).hexdigest() for r in named if os.path.isfile(os.path.join(s, r))}
+json.dump(m, open(os.path.join(s, "observations.json"), "w"), indent=1)
+PYM
+JUDGE_RC=0; python3 "$HERE/ingress-judge.py" "$S/observations.json" "$S/judgement.json" > "$EVIDENCE/judgement.out" 2>&1 || JUDGE_RC=$?
+check accounting.ingress_judge_pass 0 "$JUDGE_RC"
+observed accounting.judgement "$(head -c 800 "$EVIDENCE/judgement.out")"
 observed accounting.verdict "$(grep -m1 '^VERDICT' "$S/reconciliation.txt" 2>/dev/null || echo none)"
 check accounting.journal_drained 0 "$(journal_scan "$JOURNAL" count --selector pending 2>/dev/null || echo unknown)"
 compose start gateway > /dev/null 2>&1; wait_ready || fail "gateway did not restart for the counter read"

@@ -247,6 +247,7 @@ async def _one_request(ep, cohort, n, phase, cid, key, model, cfg, lag_ms):
         return Outcome(**out), "network"
     if got is None:
         out.update(error="generator_saturated", latency_ms=int((time.time() - started) * 1000))
+        out['diagnostic'] = dict(stage='not_acquired')   # no connection was obtained: no request byte was written
         return Outcome(**out), "saturated"
     reader, writer = got
     reusable = False
