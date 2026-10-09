@@ -383,6 +383,112 @@ class BudgetActivationInterleavingTest extends AbstractRedisStrategyTest {
         assertThat(raw.opsForValue().get(costKey())).as("the adopted 0.30 kept, plus two spends").isEqualTo("500000");
     }
 
+    // ── batch 55, review 54 F4: the ATTESTATION's activation interval ─────────────────────────────────────────────
+    //
+    // An operator attestation commits generation N+1 with explicit balances, then activates it through the same
+    // protocol. Between the commit and step A4 the old generation's counter still holds the OLD balance in Redis. These
+    // probes are sent by other replicas - one with a warm cache of the old generation, one fresh - at the commit and at
+    // every pause point of the attestation's activation, against a balance the OLD state would admit and the attested
+    // state forbids. None may be admitted against the old balance; after activation the attested balance alone governs.
+    // The permissive twin shows the same probes CAN admit once the attested balance allows it, so the forbidding case
+    // is not passing because every probe is refused for an unrelated reason.
+
+    private record RaceResult(List<String> duringActivation, String afterActivation, String finalCounter) { }
+
+    private RaceResult attestUnderProbes(long attestedMicros, boolean probeBeforeTheAttestationActivates) {
+        Replica x = replica();
+        Replica y = replica();
+        Replica z = replica();
+        for (int i = 0; i < 5; i++) {
+            assertThat(spend(x, "0.1").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        }
+        assertThat(spend(y, "0.1").costVerdict()).as("Y caches generation 1").isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(raw.opsForValue().get(costKey())).isEqualTo("600000");
+        // the fence, as BudgetAttestationService.fence does it: durable FENCED, then the epoch made inactive
+        jdbc.update("update budget_trust set state = 'FENCED', fence_reason = 'operator' where tag = ?", tag);
+        executor.evalLong(executor.longScript("lua/budget_epoch_fence.lua"), List.of(LimitRuleEngine.epochKey(tag)), "1");
+        assertThat(spend(y, "0.1").costVerdict()).as("fenced: the warm cache is refused").isNotEqualTo(RuleCostVerdict.ADMIT);
+        // the attestation's transaction: generation 2 TRUSTED, not activated, with its explicit balance
+        jdbc.update("update budget_trust set generation = 2, state = 'TRUSTED', fence_reason = null, activation_state = 'NONE', "
+                + "activation_id = null, activation_started_at = null, trusted_at = current_timestamp where tag = ?", tag);
+        jdbc.update("insert into budget_counter_init (counter_key, generation, tag, bucket_id, initial_micros, basis, "
+                + "evidence_ref, created_at) values (?, 2, ?, 'b', ?, 'ATTESTED', 'race test', current_timestamp)",
+                costKey(), tag, attestedMicros);
+        List<String> during = new java.util.ArrayList<>();
+        java.util.function.Consumer<String> probe = point -> {
+            for (Replica r : List.of(y, z)) {
+                LimitRuleEngine.Count c = spend(r, "0.1");
+                during.add(point + ":" + (r == y ? "warm" : "fresh") + ":" + c.costVerdict()
+                        + ":counter=" + raw.opsForValue().get(costKey()));
+            }
+        };
+        if (probeBeforeTheAttestationActivates) {
+            probe.accept("after_commit");   // these replicas may themselves run the activation
+        }
+        BudgetEpochActivator attestation = new BudgetEpochActivator(x.store(), new SimpleMeterRegistry(), Clock.systemUTC());
+        attestation.pauses(new BudgetEpochActivator.Pauses() {
+            @Override public void afterClaim(String t) { probe.accept("after_claim"); }
+            @Override public void afterEpochWritten(String t) { probe.accept("after_epoch_written"); }
+            @Override public void afterAcknowledged(String t) { probe.accept("after_acknowledged"); }
+        });
+        x.store().invalidate(tag);
+        BudgetEpochActivator.Outcome outcome = attestation.activate(executor, tag, List.of());
+        assertThat(outcome).isIn(BudgetEpochActivator.Outcome.ACTIVE, BudgetEpochActivator.Outcome.IN_PROGRESS);
+        assertThat(row().get("activation_state")).isEqualTo("ACTIVE");
+        String after = spend(y, "0.1").costVerdict() + "/" + spend(z, "0.1").costVerdict();
+        return new RaceResult(during, after, raw.opsForValue().get(costKey()));
+    }
+
+    private boolean inNewCounterSet() {
+        return Boolean.TRUE.equals(raw.opsForSet().isMember(LimitRuleEngine.countersKey(tag), costKey()));
+    }
+
+    @Test
+    @DisplayName("ATTESTATION RACE: a balance the attestation forbids is never spent against the old balance at any step")
+    void anAttestedForbiddingBalanceIsNeverSpentAgainstTheOldOneDuringActivation() {
+        RaceResult r = attestUnderProbes(950_000, false);   // old 0.60 + 0.10 fits under 1.00; attested 0.95 + 0.10 does not
+
+        assertThat(r.duringActivation()).hasSize(6)
+                .allSatisfy(p -> assertThat(p).as("never admitted, counter untouched")
+                        .doesNotContain(":ADMIT:").endsWith("counter=600000"));
+        assertThat(r.duringActivation()).as("claim and epoch write: refused as in progress")
+                .filteredOn(p -> !p.startsWith("after_acknowledged")).allMatch(p -> p.contains(":FENCED:"));
+        assertThat(r.duringActivation()).as("after the durable ACTIVE the probes complete A4 and the ATTESTED balance refuses")
+                .filteredOn(p -> p.startsWith("after_acknowledged")).allMatch(p -> p.contains(":REFUSE:"));
+        assertThat(r.afterActivation()).as("the attested balance governs both replicas").isEqualTo("REFUSE/REFUSE");
+        assertThat(r.finalCounter()).as("a refusal installs nothing: the old value is dead data").isEqualTo("600000");
+        assertThat(inNewCounterSet()).as("...outside the new generation's counter set").isFalse();
+        assertThat(spend(replica(), "0.04").costVerdict()).as("quiescent: one request that fits").isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(raw.opsForValue().get(costKey())).as("attested + exactly one charge").isEqualTo("990000");
+        assertThat(inNewCounterSet()).isTrue();
+    }
+
+    @Test
+    @DisplayName("ATTESTATION RACE: probes arriving between the commit and the attestation's own activation activate it, then obey it")
+    void probesBetweenTheCommitAndTheActivationObeyTheAttestedBalance() {
+        RaceResult r = attestUnderProbes(950_000, true);
+
+        assertThat(r.duringActivation()).isNotEmpty().noneMatch(p -> p.contains(":ADMIT:"))
+                .allMatch(p -> p.endsWith("counter=600000"));
+        assertThat(r.afterActivation()).isEqualTo("REFUSE/REFUSE");
+        assertThat(r.finalCounter()).isEqualTo("600000");
+        assertThat(spend(replica(), "0.04").costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(raw.opsForValue().get(costKey())).as("attested + exactly one charge").isEqualTo("990000");
+    }
+
+    @Test
+    @DisplayName("ATTESTATION RACE, positive control: the same probes admit a permissive attested balance - and only after durable ACTIVE")
+    void theSameProbesAdmitAgainstAPermissiveAttestedBalanceOnlyAfterDurableActivation() {
+        RaceResult r = attestUnderProbes(600_000, false);
+
+        assertThat(r.duringActivation()).filteredOn(p -> !p.startsWith("after_acknowledged"))
+                .hasSize(4).allMatch(p -> p.contains(":FENCED:") && p.endsWith("counter=600000"));
+        assertThat(r.duringActivation()).filteredOn(p -> p.startsWith("after_acknowledged"))
+                .containsExactly("after_acknowledged:warm:ADMIT:counter=700000", "after_acknowledged:fresh:ADMIT:counter=800000");
+        assertThat(r.afterActivation()).isEqualTo("ADMIT/ADMIT");
+        assertThat(r.finalCounter()).as("attested 0.60 plus four admitted 0.10 charges").isEqualTo("1000000");
+    }
+
     /**
      * Bounded, so a broken protocol fails the test instead of hanging it: a mutation that stops one replica reaching its
      * pause point would otherwise leave the other parked forever (the mutation run of 15 September stalled exactly so).
