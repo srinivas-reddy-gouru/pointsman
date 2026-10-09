@@ -33,7 +33,9 @@ import java.util.TreeMap;
  *       49, F4): read-only from the journal's archive, when a restore to before their attestation lost the inclusion;
  *       a corrupt or conflicting archive is reported ({@code archiveProblems}) and refuses attestation. The V64
  *       comment's "the record counts again" holds only while the archive stays on the journal volume.</li>
- *   <li>{@code outstanding}: ADMITTED reservations of G (reserved, not yet settled).</li>
+ *   <li>{@code outstanding}: ADMITTED reservations of G (reserved, not yet settled) - including a crash-orphaned one
+ *       the resolver marked {@code reserve_unresolved:interrupted_*}: its hold stays in the floor, and the report lists
+ *       it individually ({@link Unresolved}, with every other unresolved row of the tag).</li>
  *   <li>{@code uncertain}: PREPARED or UNKNOWN reservations of G, and RELEASED ones whose release is pending or
  *       unresolved: the reserve may or may not hold on the counter.</li>
  *   <li>{@code deferred}: SETTLED rows whose Redis adjustment is OWED, APPLYING or PRESERVED. Informational: the actual is
@@ -68,7 +70,29 @@ public class BudgetEvidenceService {
      *  the evidence is not complete and an attestation is refused. */
     public record Report(String tag, long generation, String state, String fenceReason, String trustedAt,
                          boolean manifestEnabled, boolean journalEnabled, int openBoundaries, String backupGap,
-                         List<Counter> counters, List<String> archiveProblems) { }
+                         List<Counter> counters, List<String> archiveProblems, Unresolved unresolvedReservations) { }
+
+    /** At most this many unresolved reservations are listed per report; {@link Unresolved#total} counts them all. */
+    public static final int UNRESOLVED_LIST_LIMIT = 100;
+
+    /**
+     * The tag's unresolved reservation rows (crash-orphaned ADMITTED holds, lost-reply UNKNOWN/PREPARED rows, releases
+     * whose outcome is unknown): marked {@code reserve_unresolved:*} by the resolver and not superseded by an
+     * attestation (generation at or above the current one) - exactly what {@code pointsman_budget_reservation_unresolved}
+     * counts for this tag. {@code total} is the full count, {@code items} the oldest {@code limit} of them.
+     */
+    public record Unresolved(long total, int limit, List<UnresolvedReservation> items) { }
+
+    /**
+     * One unresolved reservation, per counter. {@code reservedMicros} is what the reserve HOLDS on the counter, not a
+     * maximum of what the provider may have billed. {@code reason} is the resolver's word ({@code interrupted_dispatched},
+     * {@code interrupted_no_dispatch_record}, {@code dispatched}, {@code marker_expired}, ...). {@code dispatches} and
+     * {@code dispatchOutcomes} are read now from provider_dispatches (OBSERVED, ESTIMATED, ERROR_RESPONSE, UNKNOWN):
+     * zero dispatches is missing evidence, not proof nothing was sent.
+     */
+    public record UnresolvedReservation(String requestId, String counterKey, long generation, String state,
+                                        long reservedMicros, String reason, String createdAt, int dispatches,
+                                        List<String> dispatchOutcomes) { }
 
     private final JdbcTemplate jdbc;
     private final ObjectProvider<ReservationManifest> manifest;
@@ -292,7 +316,33 @@ public class BudgetEvidenceService {
                 + "(a retained counter store, the journal, provider usage); a lower bound here is a floor, never complete"
                 : "none recorded: no open recovery boundary";
         return new Report(tag, generation, state, fenceReason, trustedAtText, manifestOn, journalOn, open, gap, out,
-                List.copyOf(problems));
+                List.copyOf(problems), manifestOn && readRedis ? unresolved(prefix, generation) : null);
+    }
+
+    private static final String UNRESOLVED_WHERE = " from counter_reservation cr where left(cr.counter_key, ?) = ?"
+            + " and cr.apply_status like 'reserve_unresolved:%' and cr.state in ('UNKNOWN', 'PREPARED', 'RELEASED', 'ADMITTED')"
+            + " and cr.generation >= ?";
+
+    /** The report's list of unresolved reservations (the attestation's floor check does not need it). */
+    private Unresolved unresolved(String prefix, long generation) {
+        Long total = jdbc.queryForObject("select count(*)" + UNRESOLVED_WHERE, Long.class, prefix.length(), prefix, generation);
+        List<UnresolvedReservation> items = new ArrayList<>();
+        for (Map<String, Object> r : jdbc.queryForList("select cr.request_id, cr.counter_key, cr.generation, cr.state,"
+                + " cr.reserved_micros, cr.apply_status, cr.created_at,"
+                + " (select count(*) from provider_dispatches d where d.request_id = cr.request_id) as dispatches,"
+                + " (select string_agg(distinct d.outcome, ',' order by d.outcome) from provider_dispatches d"
+                + " where d.request_id = cr.request_id) as outcomes"
+                + UNRESOLVED_WHERE + " order by cr.created_at, cr.counter_reservation_id limit ?",
+                prefix.length(), prefix, generation, UNRESOLVED_LIST_LIMIT)) {
+            String status = (String) r.get("apply_status");
+            String outcomes = (String) r.get("outcomes");
+            items.add(new UnresolvedReservation(String.valueOf(r.get("request_id")), (String) r.get("counter_key"),
+                    ((Number) r.get("generation")).longValue(), (String) r.get("state"),
+                    ((Number) r.get("reserved_micros")).longValue(), status.substring("reserve_unresolved:".length()),
+                    java.time.Instant.ofEpochMilli(JdbcBudgetTrustStore.millis(r.get("created_at"), 0L)).toString(),
+                    ((Number) r.get("dispatches")).intValue(), outcomes == null ? List.of() : List.of(outcomes.split(","))));
+        }
+        return new Unresolved(total == null ? 0 : total, UNRESOLVED_LIST_LIMIT, List.copyOf(items));
     }
 
     // ── B4 (P3): held evidence, listed and archived ──────────────────────────────────────────────────────────────

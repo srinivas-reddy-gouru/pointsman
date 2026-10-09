@@ -244,7 +244,7 @@ groups:
           severity: warning
         annotations:
           summary: "Budget reservations stayed unresolved for 15 minutes"
-          description: "Reservations whose request outcome cannot be established are held as uncertain (reserve_unresolved). They count in the evidence report's upper bound until resolved by the operator."
+          description: "Reservations whose request outcome cannot be established (a lost reserve reply, or a request in flight when a gateway process died) stay held and are marked reserve_unresolved; nothing is refunded automatically. The evidence report lists them; they count until an attestation supersedes their generation."
           runbook: "docs/operating-notes.md#budget-recovery"
       - alert: BudgetStoreChecksFailing
         expr: pointsman_budget_store_checks_failing != 0 or pointsman_budget_store_checks_stale != 0
