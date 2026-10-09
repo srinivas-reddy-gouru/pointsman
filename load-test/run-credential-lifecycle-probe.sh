@@ -17,6 +17,12 @@
 #            A is DELETEd. The in-flight request on A must finish 200 (the client drains, as rotation documents) with
 #            exactly one ledger row and one dispatch attributed to A. Then 10 pool requests: none may reach A.
 #   after    20 pool requests: all on B, all 200.
+#   cool     (batch 55, review 54 F3) one marked request is answered 429 Retry-After 20 by WireMock on B, the only live
+#            key, so B cools; then N_COOL requests inside the window: the pool has NO usable key, and none may reach the
+#            provider (no default or cooling key substituted), each gets 503 all_allowed_models_unavailable with no
+#            dispatch row and no charge, and the router counts each refusal (gateway_routing_credential_pool_unavailable).
+#            After the window B serves again. This probe's primary never resolves, so an adapter fallback would refuse
+#            too; the discriminating facts are the absent NOT_SENT dispatch rows and the router's own counter.
 #   refuse   DELETE B while the provider is enabled: 409 (refuseIfItEmptiesThePool), B keeps serving (3 requests).
 #            Then the operator path the refusal names: disable the provider, delete B (204), re-enable it. The pool now
 #            has no live member, the attempt's client cannot be built (the primary's env var is unset) and the ladder has
@@ -33,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; HERE="$ROOT/load-test"
 PROJECT="${PROBE_PROJECT:-pointsman-credential-probe}"
 GATEWAY_PORT="${PROBE_GATEWAY_PORT:-28100}"; POSTGRES_PORT="${PROBE_POSTGRES_PORT:-25446}"
 REDIS_PORT="${PROBE_REDIS_PORT:-26392}"; WIREMOCK_PORT="${PROBE_WIREMOCK_PORT:-28101}"
-N_BEFORE=20; N_DURING=10; N_AFTER=20; N_POST409=3; N_REFUSED=5; N_CTL=5; SLOW_MS=8000
+N_BEFORE=20; N_DURING=10; N_AFTER=20; N_POST409=3; N_REFUSED=5; N_CTL=5; SLOW_MS=8000; N_COOL=5; N_COOLED=3; COOL_S=20
 EVIDENCE="${EVIDENCE:?set EVIDENCE to an empty evidence directory}"
 for c in docker curl jq python3 sha256sum; do command -v "$c" >/dev/null || { echo "missing $c" >&2; exit 2; }; done
 [ ! -d "$EVIDENCE" ] || [ -z "$(ls -A "$EVIDENCE")" ] || { echo "evidence directory must be empty" >&2; exit 2; }
@@ -44,7 +50,7 @@ rand() { head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 ADMIN_USER=credadmin; ADMIN_PASSWORD="cred-admin-$(rand)"
 export PROBE_POOL_KEY_A="probe-pool-a-$(rand)" PROBE_POOL_KEY_B="probe-pool-b-$(rand)"
 CTL_SECRET=sk-journal-recovery-dummy   # OPENAI_API_KEY of journal-recovery.compose.yml: the control's outbound key
-RUN="cp$(date -u +%s)"; SLOWMARK="SLOWMARK-$RUN"; CALL_COST="0.000035"
+RUN="cp$(date -u +%s)"; SLOWMARK="SLOWMARK-$RUN"; COOLMARK="COOLMARK-$RUN"; CALL_COST="0.000035"
 V="$EVIDENCE/verdicts.tsv"; : > "$V"
 stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$EVIDENCE/status"; }
@@ -188,6 +194,24 @@ pool during "$N_DURING"; ctl during
 wait "$SLOW1" "$SLOW2" || true
 step AFTER
 pool after "$N_AFTER"; ctl after
+step COOL
+pool_unavailable_total() {   # the router's refusal counter, scraped to a file first (never curl | awk under pipefail)
+  curl -fsS -m 5 "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" > "$EVIDENCE/prom-$1.txt" 2>/dev/null || { echo null; return; }
+  awk '/^gateway_routing_credential_pool_unavailable_total/{v += $NF} END {print v + 0}' "$EVIDENCE/prom-$1.txt"
+}
+wm --data "$(jq -nc --arg mk "$COOLMARK" --argjson ra "$COOL_S" '{priority:1,request:{method:"POST",urlPath:"/v1/chat/completions",
+  bodyPatterns:[{contains:$mk}]},response:{status:429,headers:{"Content-Type":"application/json","Retry-After":($ra|tostring)},
+  jsonBody:{error:{message:"probe rate limit",type:"rate_limit_error",code:"rate_limit_exceeded"}}}}')" \
+  "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" > "$EVIDENCE/cool-stub.json"
+pu0="$(pool_unavailable_total before-cool)"
+req pool cooltrigger "$KP" gpt-pool cp-cooltrigger-1 "$COOLMARK"; cts="$LAST_STATUS"; cool_at=$(now_ms)
+pool cooling "$N_COOL"; ctl cooling
+pu1="$(pool_unavailable_total after-cool)"
+sleep $(( COOL_S + 3 ))
+pool cooled "$N_COOLED"
+echo "cool: trigger status $cts at $cool_at; refusal counter $pu0 -> $pu1" | tee -a "$EVIDENCE/facts.txt"
+observed cool.trigger_status "$cts"
+check cool.router_counted_each_pool_refusal "$N_COOL" "$( [ "$pu0" != null ] && [ "$pu1" != null ] && echo $(( ${pu1%.*} - ${pu0%.*} )) || echo unscraped)"
 step REFUSE
 b1s=$(now_ms); bcode="$(admin DELETE "/admin/registry/providers/$PID/credentials/$B_ID" "$EVIDENCE/delete-b-enabled.json")"; b1e=$(now_ms)
 admin GET "/admin/registry/providers/$PID/credentials" "$EVIDENCE/credentials-after-409.json" > /dev/null
@@ -296,6 +320,19 @@ check("after_delete.all_200", 0, sum(c["status"] != "200" for c in post))
 check("after_delete.ledger_attributes_every_row_to_b", 0,
       sum(len(u_by.get(c["id"], [])) != 1 or u_by[c["id"]][0]["provider_credential_id"] != B_ID for c in post))
 
+# cool (review 54 F3): the only live key cooling. Nothing may be sent with any key, and nothing may be recorded as sent.
+cooling = phase("cooling")
+check("cool.trigger_reached_the_provider_on_b", 1, int(hashes(phase("cooltrigger")) == [HB]))
+check("cool.pool_status_503", 0, sum(c["status"] != "503" for c in cooling))
+check("cool.pool_code_all_allowed_models_unavailable", 0, sum(c["code"] != "all_allowed_models_unavailable" for c in cooling))
+check("cool.no_provider_request_with_any_key", 0, len(hashes(cooling)))
+check("cool.one_ledger_row_each", 0, sum(len(u_by.get(c["id"], [])) != 1 for c in cooling))
+check("cool.no_charge", 0, int(sum(Decimal(u["cost_usd"] or "0") for c in cooling for u in u_by.get(c["id"], [])) != 0))
+check("cool.every_refusal_names_its_gateway_request", 0, sum(c["gid"] in ("", "none") for c in cooling))
+check("cool.no_dispatch_row_at_all", 0, sum(len(d_by.get(c["gid"], [])) for c in cooling))
+check("cool.positive_control_served", 0, sum(c["status"] != "200" for c in phase("cooling", ctl)))
+check("cool.b_serves_again_after_the_window", 0, sum(c["status"] != "200" or hashes([c]) != [HB] for c in phase("cooled")))
+
 # refused: no live member, the provider re-enabled
 ref = phase("refused")
 check("refused.pool_status_503", 0, sum(c["status"] != "503" for c in ref))
@@ -312,7 +349,7 @@ check("refused.positive_control_served", 0, sum(c["status"] != "200" for c in ph
 check("control.all_200", 0, sum(c["status"] != "200" for c in ctl if c["phase"] != "warm"))
 # no 5xx anywhere outside the refused phase and the documented first-use budget_recovering
 check("traffic.no_unexpected_5xx_or_transport_failure", 0, sum(
-    (int(c["status"]) >= 500 or c["status"] == "000") and c["phase"] != "refused"
+    (int(c["status"]) >= 500 or c["status"] == "000") and c["phase"] not in ("refused", "cooling", "cooltrigger")
     and not (c["phase"] == "warm" and c["code"] == "budget_recovering") for c in clients))
 
 # accounting
@@ -320,7 +357,8 @@ provider = int(open(os.path.join(ev, "provider-count.txt")).read().strip())
 served = [c for c in clients if c["status"] == "200"]
 claims = [d for d in disp if d["outcome"] != "NOT_SENT"]
 check("accounting.provider_count_equals_journal_projection", provider, len(journal))
-check("accounting.provider_count_equals_200s", len(served), provider)
+trig = phase("cooltrigger")   # the one deliberate 429: it reached the provider and was not served
+check("accounting.provider_count_equals_200s_plus_the_cool_trigger", len(served) + len(trig), provider)
 check("accounting.provider_count_equals_dispatch_rows_claiming_a_send", provider, len(claims))
 for name, h, cid in (("a", HA, A_ID), ("b", HB, B_ID)):
     check("accounting.member_%s_journal_equals_its_dispatch_rows" % name, sum(j["auth_hash"] == h for j in journal),
@@ -334,8 +372,9 @@ check("accounting.no_charge_for_a_request_not_served", 0,
 observed("population", "client=%d served=%d provider=%d" % (len(clients), len(served), provider))
 PY
 
-# the last-member WARN fires once, on the transition to one live key (provider-credential-pools.md)
-check pool.last_member_warning_once 1 "$(grep -c 'is down to its LAST live key' "$EVIDENCE/pool-log-lines.txt" || true)"
+# the last-member WARN fires once per transition to one live key (provider-credential-pools.md): A's delete, and B's
+# return from the COOL window (B cooling took the pool to zero live keys, which re-arms it)
+check pool.last_member_warning_per_transition 2 "$(grep -c 'is down to its LAST live key' "$EVIDENCE/pool-log-lines.txt" || true)"
 observed pool.log_lines "$(cut -c1-240 "$EVIDENCE/pool-log-lines.txt" | tr '\n' '|')"
 for k in "$KP_ID" "$KC_ID"; do
   ledger="$(python3 - "$EVIDENCE/usage-events.csv" "$k" <<'PY'

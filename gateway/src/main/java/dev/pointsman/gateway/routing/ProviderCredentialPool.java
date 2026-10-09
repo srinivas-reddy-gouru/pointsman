@@ -160,6 +160,20 @@ public class ProviderCredentialPool {
     public record Unavailable() implements Selection {
     }
 
+    /** Whether this deployment's provider expresses a credential pool (one or more member rows). */
+    public boolean pooled(RouteCandidate candidate) {
+        return !poolOf(candidate.providerName()).isEmpty();
+    }
+
+    /**
+     * Whether the pool has any member that COULD serve once its cooldown ends (enabled and its secret present). False
+     * means no key can serve at all - a configuration state, not a capacity one: the attempt is refused NOT_SENT
+     * (review 54 F3), never handed to the adapter's default client.
+     */
+    public boolean hasUsableMember(RouteCandidate candidate) {
+        return poolOf(candidate.providerName()).stream().anyMatch(m -> m.enabled() && m.present());
+    }
+
     public Selection choose(RouteCandidate candidate, int estimatedTokens) {
         List<RegistrySnapshot.ProviderCredential> pool = poolOf(candidate.providerName());
         if (pool.isEmpty()) {

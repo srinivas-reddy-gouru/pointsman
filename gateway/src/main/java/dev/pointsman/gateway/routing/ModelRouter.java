@@ -502,28 +502,46 @@ public class ModelRouter {
                 attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
                 continue;
             }
+            // Arc G + review 54 F3: ONE observation of the pool decides both whether this attempt may send and with
+            // which key. Two observations (available() here, select() at the call) left a window in which the last
+            // live member cooled and the adapter fell back to its default key.
+            ProviderCredentialPool.Selection selection = credentialPool.choose(candidate, estimatedTokens(request));
+            boolean poolExhausted = selection instanceof ProviderCredentialPool.Unavailable && credentialPool.pooled(candidate);
+            // capacity (usable keys, all cooling) is skipped like a cooling deployment; configuration (no enabled key
+            // with its secret present) enters dispatch and is refused there NOT_SENT, the A6 record for an unbuildable
+            // client - in neither case does the adapter's default key stand in
+            boolean poolCooling = poolExhausted && credentialPool.hasUsableMember(candidate);
             // Q04.13 (v1 qualification gate 4): a deployment still cooling from a provider's 429 is not sent to when
-            // the ladder has a healthy alternative - see ProviderCallOutcome.CoolingDown. Without an alternative the
-            // attempt below is the probe, exactly as before (the cooldown is advisory); a consistency-pinned request
-            // always probes its model.
-            if (!credentialPool.available(candidate) && (dirs == null || !dirs.consistency())) {
+            // the ladder has a healthy alternative - see ProviderCallOutcome.CoolingDown. Without an alternative an
+            // UNPOOLED deployment's attempt below is the probe, exactly as before (the cooldown is advisory), and a
+            // consistency-pinned request always probes its model. A POOLED deployment with no usable key is never
+            // probed: there is no key to probe with that is not cooling, disabled or gone, and the adapter's default
+            // client would be one of those, sent silently (review 54 F3). Nothing is sent; the ladder walks on or ends.
+            if (selection instanceof ProviderCredentialPool.Unavailable
+                    && (poolExhausted || dirs == null || !dirs.consistency())) {
                 ProviderCallOutcome coc = new ProviderCallOutcome.CoolingDown(candidate.id());
                 Optional<RouteCandidate> coolHop = fallbackLadder.next(ladder, coc);
-                if (coolHop.isPresent()) {
+                if (coolHop.isPresent() || poolCooling) {
                     budgetAttempt.release();
                     attempt.tag("pointsman.outcome", coc.label());
                     attemptBookkeeping(coc, candidate, decided, outcome);
-                    meters.counter("gateway.routing.cooling_skipped").increment();
+                    meters.counter(poolExhausted ? "gateway.routing.credential_pool_unavailable"
+                            : "gateway.routing.cooling_skipped").increment();
+                    if (coolHop.isEmpty()) {
+                        clearCredential(outcome);
+                        throw terminalError(ladder, dirs, lastFailure, budgetGate);
+                    }
                     candidate = coolHop.get();
                     attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
                     continue;
                 }
             }
             LlmProvider provider = providerByName(candidate.providerName());
-            // Arc G: pick the outbound key for THIS attempt, before the call, on the request
-            // thread where MDC is populated. The adapter reads it to choose its client and the
-            // bookkeeping below reads it to cool the key that actually served.
-            selectCredential(candidate, request, outcome);
+            // Arc G: the outbound key for THIS attempt, from the one observation above, on the request thread where
+            // MDC is populated. The adapter reads it to choose its client and the bookkeeping below reads it to cool
+            // the key that actually served.
+            applyCredential(selection, outcome);
+            String refusedUnsent = poolExhausted ? "no_live_credential" : null;
             ProviderCallOutcome callOutcome;
             if (provider == null) {
                 budgetAttempt.release();
@@ -543,7 +561,7 @@ public class ModelRouter {
                     java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> servingDispatch =
                             new java.util.concurrent.atomic.AtomicReference<>();
                     ChatCompletionResponse response = resilientComplete(provider, effective, pipeline, candidate,
-                            outcome, ladder.attempts(), servingDispatch);
+                            outcome, ladder.attempts(), servingDispatch, refusedUnsent);
                     boolean usageReported = response.usage() != null && !Boolean.TRUE.equals(response.usage().estimated());
                     if (response.usage() == null) {
                         response = response.withUsage(dev.pointsman.gateway.ratelimit.TokenEstimator.estimateUsage(
@@ -838,15 +856,25 @@ public class ModelRouter {
                     candidate, decided, outcome, pipeline, dirs, ladder, firstChunkEmitted,
                     previousFailure, budgetGate);
         }
-        // Q04.13: the streaming twin of the sync skip - a cooling deployment is not sent to when the ladder has a
-        // healthy alternative (ProviderCallOutcome.CoolingDown); otherwise the attempt is the probe.
-        if (!credentialPool.available(candidate) && (dirs == null || !dirs.consistency())) {
+        // Q04.13 + review 54 F3: the streaming twin of the sync skip, from the same ONE observation of the pool. A
+        // cooling deployment is not sent to when the ladder has a healthy alternative (CoolingDown); otherwise an
+        // unpooled attempt is the probe, and a pooled deployment with no usable key is never sent to at all.
+        ProviderCredentialPool.Selection selection = credentialPool.choose(candidate, estimatedTokens(request));
+        boolean poolExhausted = selection instanceof ProviderCredentialPool.Unavailable && credentialPool.pooled(candidate);
+        boolean poolCooling = poolExhausted && credentialPool.hasUsableMember(candidate);   // see the sync twin
+        if (selection instanceof ProviderCredentialPool.Unavailable
+                && (poolExhausted || dirs == null || !dirs.consistency())) {
             ProviderCallOutcome coc = new ProviderCallOutcome.CoolingDown(candidate.id());
             Optional<RouteCandidate> coolHop = fallbackLadder.next(ladder, coc);
-            if (coolHop.isPresent()) {
+            if (coolHop.isPresent() || poolCooling) {
                 budgetAttempt.release();
                 attemptBookkeeping(coc, candidate, decided, outcome);
-                meters.counter("gateway.routing.cooling_skipped").increment();
+                meters.counter(poolExhausted ? "gateway.routing.credential_pool_unavailable"
+                        : "gateway.routing.cooling_skipped").increment();
+                if (coolHop.isEmpty()) {
+                    clearCredential(outcome);
+                    return Flux.error(terminalError(ladder, dirs, previousFailure, budgetGate));
+                }
                 tracing.eventCurrent("fallback.hop",
                         "pointsman.fallback.from", candidate.id(),
                         "pointsman.fallback.to", coolHop.get().id(),
@@ -859,7 +887,8 @@ public class ModelRouter {
         // Arc G, the STREAMING half of the same selection. It has to happen here too: the adapter
         // resolves its entry on the request thread during Flux construction (the reasoning-quirk
         // comment there says so), and a 429 on a streamed attempt must cool the same key.
-        selectCredential(candidate, request, outcome);
+        applyCredential(selection, outcome);
+        String refusedUnsent = poolExhausted ? "no_live_credential" : null;
         if (provider == null) {
             budgetAttempt.release();
             ProviderCallOutcome oc = ProviderCallOutcome.classify(
@@ -890,6 +919,11 @@ public class ModelRouter {
                     beginRequestAccounting(pipeline, attempt, outcome);
                     attemptDispatch.set(beginDispatch(pipeline, attempt, outcome, ladder.attempts(), 1, true));
                     dispatchStarted.set(true);
+                    if (refusedUnsent != null) {
+                        // review 54 F3, the streaming twin: refused NOT_SENT before the provider's Flux exists
+                        return Flux.<ChatChunk>error(new dev.pointsman.gateway.exception.ProviderUnavailableException(
+                                provider.name(), attempt.model(), new SingleAttemptDispatch.NotDispatchedException(refusedUnsent)));
+                    }
                     // Phase B: written on the provider's own Flux, so only this send's exchange carries it.
                     return dev.pointsman.gateway.proxy.DispatchHeader.withStream(wireDispatchId(outcome),
                             provider.stream(effectiveRequest(request, attempt, pipeline)));
@@ -1265,33 +1299,37 @@ public class ModelRouter {
     }
 
     /**
-     * The member selected for the attempt about to run, recorded in MDC so the adapter builds its
-     * client from that key and {@code attemptBookkeeping} cools that key. Empty when the provider
-     * expresses no credentials, which is the deployment-cooldown path.
+     * The member chosen for the attempt about to run (one {@link ProviderCredentialPool#choose} observation),
+     * recorded in MDC so the adapter builds its client from that key and {@code attemptBookkeeping} cools that key.
+     * Cleared for an unpooled provider, which is the deployment-cooldown path. A pooled deployment with no usable
+     * member never reaches here: the caller skipped it or ended the ladder (review 54 F3).
      */
-    private void selectCredential(RouteCandidate candidate, ChatCompletionRequest request,
-                                  RoutingOutcome.Capture outcome) {
-        int estimatedTokens = request == null ? 1
-                : RequestProfile.of(request).estimatedTokens();
-        credentialPool.select(candidate, estimatedTokens).ifPresentOrElse(
-                member -> {
-                    MDC.put(PROVIDER_CREDENTIAL, member.id().toString());
-                    // Arc G phase 4: MDC is for the adapter, on this thread. The Capture is for the
-                    // LEDGER, which writes from a Reactor thread on the streaming path where the
-                    // ThreadLocal is gone. Both, because they are read from different places.
-                    if (outcome != null) {
-                        outcome.servedProviderCredential(member.id());
-                    }
-                },
-                () -> {
-                    MDC.remove(PROVIDER_CREDENTIAL);
-                    if (outcome != null) {
-                        outcome.servedProviderCredential(null);
-                    }
-                });
+    private void applyCredential(ProviderCredentialPool.Selection selection, RoutingOutcome.Capture outcome) {
+        if (selection instanceof ProviderCredentialPool.Selected chosen) {
+            MDC.put(PROVIDER_CREDENTIAL, chosen.member().id().toString());
+            // Arc G phase 4: MDC is for the adapter, on this thread. The Capture is for the
+            // LEDGER, which writes from a Reactor thread on the streaming path where the
+            // ThreadLocal is gone. Both, because they are read from different places.
+            if (outcome != null) {
+                outcome.servedProviderCredential(chosen.member().id());
+            }
+        } else {
+            clearCredential(outcome);
+        }
     }
 
-    /** The member recorded by {@link #selectCredential} for this attempt, or null. */
+    private static void clearCredential(RoutingOutcome.Capture outcome) {
+        MDC.remove(PROVIDER_CREDENTIAL);
+        if (outcome != null) {
+            outcome.servedProviderCredential(null);
+        }
+    }
+
+    private static int estimatedTokens(ChatCompletionRequest request) {
+        return request == null ? 1 : RequestProfile.of(request).estimatedTokens();
+    }
+
+    /** The member recorded by {@link #applyCredential} for this attempt, or null. */
     private dev.pointsman.gateway.registry.RegistrySnapshot.ProviderCredential selectedCredential(
             RouteCandidate candidate) {
         String id = MDC.get(PROVIDER_CREDENTIAL);
@@ -1567,7 +1605,8 @@ public class ModelRouter {
     private ChatCompletionResponse resilientComplete(LlmProvider provider, ChatCompletionRequest req,
                                                      PipelineContext pipeline, RouteCandidate candidate,
                                                      RoutingOutcome.Capture capture, int rung,
-                                                     java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> serving) {
+                                                     java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> serving,
+                                                     String refusedUnsent) {
         CircuitBreaker cb    = breakerFor(provider.name());
         Retry          retry = connectOnlyRetry(provider.name());
         java.util.concurrent.atomic.AtomicInteger tries = new java.util.concurrent.atomic.AtomicInteger();
@@ -1576,6 +1615,11 @@ public class ModelRouter {
             dev.pointsman.gateway.tenancy.ProviderDispatch dispatch =
                     beginDispatch(pipeline, candidate, capture, rung, tries.incrementAndGet(), false);
             try {
+                if (refusedUnsent != null) {
+                    // review 54 F3: a pool with no usable key - refused here, recorded NOT_SENT, never sent with a default
+                    throw new dev.pointsman.gateway.exception.ProviderUnavailableException(provider.name(), candidate.model(),
+                            new SingleAttemptDispatch.NotDispatchedException(refusedUnsent));
+                }
                 // Phase B: this try's own dispatch id rides the wire (beginDispatch just minted it on the capture).
                 ChatCompletionResponse response =
                         dev.pointsman.gateway.proxy.DispatchHeader.withSync(wireDispatchId(capture), () -> provider.complete(req));
