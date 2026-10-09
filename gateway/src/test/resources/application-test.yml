@@ -35,6 +35,10 @@ spring:
       api-key: test-key
 
 pointsman:
+  # Test providers are WireMock on this machine: loopback is listed explicitly, exactly as a deployment would list a
+  # self-hosted provider. EgressPolicyTest proves the default refuses it.
+  egress:
+    allowed-private: "localhost,127.0.0.1,::1"
   # The spend-rollup @Scheduled job is idle in the fast suite: a 1h interval (with matching initial delay)
   # means it never fires mid-test, so the H2 contexts (which have no budget_rollup table) never hit it.
   # BudgetRollupServiceTest runs on a real Postgres and drives rebuild() directly.

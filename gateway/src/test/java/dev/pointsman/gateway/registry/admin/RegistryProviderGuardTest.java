@@ -75,6 +75,27 @@ class RegistryProviderGuardTest {
         }
     }
 
+    /** Batch 55, Q10.09: even the ADMIN cannot point a provider row at metadata, link-local or an unlisted internal host;
+     *  the test profile lists loopback (WireMock), exactly as a deployment lists a self-hosted provider. No request is
+     *  made to any of these addresses: the refusal happens at the write. */
+    @Test
+    void anAdminSetDestinationIsJudgedAtTheWrite() {
+        for (String url : new String[] {"http://169.254.169.254/latest", "http://[fd00:ec2::254]/", "http://10.20.30.40:8080",
+                "http://192.168.1.10", "https://user:pw@api.example.com"}) {
+            ResponseEntity<String> r = rest.withBasicAuth("root", "pw").postForEntity(url(), Map.of("name", "dest-probe",
+                    "adapter_type", "openai_compatible", "base_url", url, "credential_ref", "env:HOME", "enabled", false), String.class);
+            assertThat(r.getStatusCode()).as(url + " -> " + r.getBody()).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        ResponseEntity<String> listed = rest.withBasicAuth("root", "pw").postForEntity(url(), Map.of("name", "dest-loopback",
+                "adapter_type", "openai_compatible", "base_url", "http://127.0.0.1:9", "credential_ref", "env:HOME", "enabled", false),
+                String.class);
+        assertThat(listed.getStatusCode().is2xxSuccessful()).as("a listed self-hosted address: " + listed.getBody()).isTrue();
+        ResponseEntity<String> host = rest.withBasicAuth("root", "pw").postForEntity(url(), Map.of("name", "dest-host",
+                "adapter_type", "openai_compatible", "base_url", "http://127.0.0.1:9", "credential_ref", "env:HOME",
+                "extra_headers", Map.of("Host", "internal.example"), "enabled", false), String.class);
+        assertThat(host.getStatusCode()).as("Host is a reserved header: " + host.getBody()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     @Test
     void globalAdminStillOperatesTheRegistry() {
         assertThat(rest.withBasicAuth("root", "pw").getForEntity(url(), String.class).getStatusCode())

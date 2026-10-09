@@ -150,6 +150,11 @@ public class GuardrailSettingsService {
                     if (!(v instanceof String s) || !s.startsWith("https://")) {
                         throw AdminException.badRequest("'" + d.name() + "' must use https");
                     }
+                    try {
+                        dev.pointsman.gateway.registry.EgressPolicy.checkIfActive(s);   // Q10.09
+                    } catch (dev.pointsman.gateway.registry.EgressPolicy.DestinationRefused refused) {
+                        throw AdminException.badRequest("'" + d.name() + "': " + refused.getMessage());
+                    }
                 }
                 case STRING -> {
                     if (!(v instanceof String)) {

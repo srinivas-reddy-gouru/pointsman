@@ -49,6 +49,7 @@ public class RegistryProviderAdminService {
             Set.of("openai_compatible", "openai", "anthropic", "ollama");
     /** Headers the gateway owns; a row must not fight the client construction for them. */
     private static final Set<String> RESERVED_HEADERS = Set.of("authorization", "content-type",
+            "host",   // batch 55 (Q10.09): a row must not steer virtual-host routing on the streaming client
             dev.pointsman.gateway.proxy.DispatchHeader.NAME.toLowerCase(java.util.Locale.ROOT));   // Phase B3
     /**
      * Credential-SHAPED header names — a DIFFERENT ruling than {@link #RESERVED_HEADERS}, kept as
@@ -239,6 +240,12 @@ public class RegistryProviderAdminService {
                     || req.baseUrl().startsWith("https://"))) {
                 throw AdminException.badRequest("openai_compatible providers need a base_url "
                         + "(http[s]://…), got '" + req.baseUrl() + "'");
+            }
+            try {
+                // Q10.09: where an admin-set destination may point (link-local/metadata refused; private only listed)
+                dev.pointsman.gateway.registry.EgressPolicy.checkIfActive(req.baseUrl());
+            } catch (dev.pointsman.gateway.registry.EgressPolicy.DestinationRefused refused) {
+                throw AdminException.badRequest(refused.getMessage());
             }
             if (req.credentialRef() == null || !req.credentialRef().matches("^env:[A-Za-z_][A-Za-z0-9_]*$")) {
                 throw AdminException.badRequest("credential_ref must be an env reference "

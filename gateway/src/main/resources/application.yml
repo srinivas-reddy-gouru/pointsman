@@ -24,6 +24,13 @@
 #    or in neither.
 # ---------------------------------------------------------------------------
 spring:
+  # Q10.09 (batch 55): the Boot-built HTTP clients (code-backed providers, the learner client) do not follow redirects.
+  # The hand-built provider clients never did; a 3xx from an upstream is an answer, not an instruction to go elsewhere.
+  http:
+    client:
+      redirects: dont-follow
+    reactiveclient:
+      redirects: dont-follow
   lifecycle:
     timeout-per-shutdown-phase: 30s
   application:
@@ -257,6 +264,14 @@ logging:
 
 # Policy service configuration
 pointsman:
+  # Where an ADMIN-SET destination may point (registry provider base_url, external guardrail URLs): EgressPolicy,
+  # docs/security.md#outbound-destinations. Link-local/metadata refused; loopback/private/CGNAT only when listed here
+  # (host names, IP literals or CIDRs, comma-separated) - the explicit, reviewed way to reach a self-hosted provider.
+  # Application-level only: not egress isolation (DNS can change after the check); the network is the guarantee.
+  egress:
+    enforce: true
+    allowed-private: ""
+    allow-link-local: false
   policy:
     base-url: ${POLICY_SERVICE_URL:http://localhost:8081}
     timeout-ms: 50

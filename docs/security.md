@@ -244,6 +244,58 @@ the setting is filed in `docs/project/process/findings.md`.
 Not publishing a port is a default that stops an accident; it is not a substitute for a
 credential, and this section is the list of the credentials it is not substituting for.
 
+## Outbound destinations
+
+**The boundary.** No client request field chooses where the gateway connects: unknown request fields are dropped, tools
+are forwarded and never run, `image_url` parts are passed to the provider unfetched, and routing headers only choose
+among providers already in the registry. The destinations are set by two parties:
+
+- the **operator at deploy time** (environment and `application.yml`): `OPENAI_BASE_URL`, the code-backed Anthropic and
+  Ollama base URLs, the policy service, Jev, the hosted embedder, Presidio, Prometheus, OpenTelemetry. These are the
+  operator's own configuration and are trusted as such;
+- a **platform ADMIN through the API** while the gateway runs: registry provider rows' `base_url` (and the probe that
+  calls it at once, returning part of any error) and the external guardrail URLs (OpenAI/Mistral moderation, Azure
+  Content Safety, the webhook). TENANT_ADMIN and WORKSPACE_ADMIN cannot set either: their guardrail overrides are stored
+  but never read for a destination.
+
+The second set is where server-side request forgery lives: an ADMIN credential (or a session riding it) that can point a
+provider at `169.254.169.254` gets the gateway to call the cloud metadata service with every tenant's traffic, or to scan
+the internal network through the probe.
+
+**What the gateway enforces** (`EgressPolicy`, `pointsman.egress.*`), for every admin-set destination, when it is
+written or imported AND when a provider's client is built (so a row written before the rule, or behind the API, is
+caught too; a refusal there is an unbuildable adapter, recorded NOT_SENT):
+
+| Destination resolves to | Default | To permit |
+|---|---|---|
+| a public address | allowed | - |
+| link-local or cloud metadata (169.254.0.0/16, fe80::/10, 100.100.100.200, fd00:ec2::254, 192.0.0.192) | **refused** | `pointsman.egress.allow-link-local=true` (never needed for a provider) |
+| loopback, private, CGNAT, unspecified, multicast | **refused** | list the host name, address or CIDR in `pointsman.egress.allowed-private` |
+| nothing (does not resolve) | not judged: it cannot be connected to; judged again whenever a client is built | - |
+
+Every address a host resolves to is judged; one internal answer refuses it. URLs need `http(s)`, a host and no
+user-info; `Host` is a reserved `extra_headers` name. The hand-built provider clients never followed redirects, and the
+Boot-built ones (code-backed providers, the learner client) no longer do (`spring.http.client.redirects`,
+`spring.http.reactiveclient.redirects` = `dont-follow`); a 3xx from a row-built provider is an upstream error, not an
+empty completion (before batch 55 a 302 was served as one). The evaluation stack lists its `demo-arms`; the v1 profile
+lists nothing; the load-test probes list their `wiremock`.
+
+**What it is NOT: egress isolation.** The check runs at write and at client build; the HTTP clients resolve the name
+again when they connect. A name whose DNS answer changes in between (rebinding), or a provider host that later moves,
+is not caught by the application. The operator-set destinations are not judged at all. A deployment that must guarantee
+the gateway cannot reach internal addresses enforces it in the network:
+
+- run the gateway on a network whose only route out is an egress proxy or firewall that allows the provider hosts and
+  nothing else (cloud: a security group or network policy denying 169.254.169.254 and the VPC ranges from the gateway;
+  Kubernetes: a NetworkPolicy with explicit egress; Docker: an `internal: true` network for the gateway plus a proxy
+  container joined to both networks);
+- on cloud hosts, require IMDSv2 / hop-limit 1 so a container cannot reach the metadata service even if asked to.
+
+That network recipe is **not validated by this repository** (batch 55): it is the documented boundary, and Q10.09 stays
+open for an operator-validated deployment. The application rule is validated by `EgressPolicyTest` (a controlled DNS
+fixture: no real metadata endpoint is contacted), `OpenAiCompatibleProviderTest` (build-time refusal, redirects sync and
+streaming) and `RegistryProviderGuardTest` (refusal at the admin write).
+
 ## The supply-chain question, briefly
 
 The gateway is a Maven artifact on a JVM. A Maven dependency has no install-time code execution,

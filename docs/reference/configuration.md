@@ -124,6 +124,12 @@ The container's memory as the kernel accounts it (cgroup v2 working set and limi
 - `POINTSMAN_OBSERVABILITY_CGROUP_MEMORY_PATH` - defaults to `/sys/fs/cgroup`.
 - `POINTSMAN_OBSERVABILITY_CGROUP_MEMORY_MIN_INTERVAL_MS` - defaults to `5000`.
 
+Where an admin-set destination (registry provider base_url, guardrail URLs) may point; docs/security.md#outbound-destinations. Link-local/metadata are refused; loopback/private only when listed (host names, IPs or CIDRs). Not egress isolation.
+
+- `POINTSMAN_EGRESS_ENFORCE` - defaults to `true`.
+- `POINTSMAN_EGRESS_ALLOWED_PRIVATE` - defaults to empty.
+- `POINTSMAN_EGRESS_ALLOW_LINK_LOCAL` - defaults to `false`.
+
 Tracing exports default OFF. Without the collector (the opt-in tracing profile) the exporter dials an absent localhost:4318 and fills the logs with export errors; a fresh install's first `docker logs` should not read as broken. Set true alongside --profile tracing.
 
 - `POINTSMAN_OTEL_ENABLED` - defaults to `false`.

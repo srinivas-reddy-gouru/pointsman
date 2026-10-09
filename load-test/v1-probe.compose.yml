@@ -7,5 +7,7 @@ services:
     environment:
       POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "10000"
       POINTSMAN_BANDIT_ENABLED: "true"
+      # the probes' registry rows point at the fake provider on the compose network: listed, as a self-hosted one would be
+      POINTSMAN_EGRESS_ALLOWED_PRIVATE: wiremock
   wiremock:
     command: ["--container-threads", "600", "--async-response-enabled", "true", "--async-response-threads", "400"]

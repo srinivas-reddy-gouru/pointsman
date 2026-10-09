@@ -94,6 +94,8 @@ services:
       # Canonical environment form of pointsman.cache.l2.ttl-hours (dash removed); pinned by CachePropertiesTest.
       POINTSMAN_CACHE_L2_TTLHOURS: "1"
       POINTSMAN_CACHE_EMBEDDER: minilm
+      # No private provider destination unless the operator lists one (EgressPolicy; the demo arms are not v1)
+      POINTSMAN_EGRESS_ALLOWED_PRIVATE: ${POINTSMAN_EGRESS_ALLOWED_PRIVATE:-}
       POINTSMAN_CACHE_REQUIRE_SEMANTIC: "true"
       POINTSMAN_TOKENS_MODE: tokenizer
       POINTSMAN_OBSERVABILITY_OTEL_ENABLED: "false"

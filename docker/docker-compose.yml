@@ -155,6 +155,9 @@ services:
       - path: .env
         required: false
     environment:
+      # Admin-set provider/guardrail destinations (EgressPolicy, docs/security.md#outbound-destinations): the evaluation
+      # stack lists its demo arms; nothing else private is reachable through the registry.
+      POINTSMAN_EGRESS_ALLOWED_PRIVATE: ${POINTSMAN_EGRESS_ALLOWED_PRIVATE:-demo-arms}
       POINTSMAN_USAGE_JOURNAL_DIRECTORY: ${POINTSMAN_USAGE_JOURNAL_DIRECTORY:-}
       POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: ${POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES:-10000}
       POINTSMAN_USAGE_JOURNAL_EPOCH_IDENTITIES: ${POINTSMAN_USAGE_JOURNAL_EPOCH_IDENTITIES:-1024}

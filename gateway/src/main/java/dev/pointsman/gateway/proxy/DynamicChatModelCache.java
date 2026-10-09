@@ -334,11 +334,33 @@ public class DynamicChatModelCache {
     private static final org.springframework.retry.support.RetryTemplate NO_INNER_RETRY =
             org.springframework.retry.support.RetryTemplate.builder().maxAttempts(1).build();
 
+    /** A 3xx from an upstream is an error answer (never followed, never a completion). */
+    static org.springframework.http.client.ClientHttpResponse refuseRedirect(
+            org.springframework.http.client.ClientHttpResponse response) throws java.io.IOException {
+        if (response.getStatusCode().is3xxRedirection()) {
+            int status = response.getStatusCode().value();
+            org.springframework.http.HttpHeaders headers = response.getHeaders();
+            response.close();
+            throw redirectError(status, headers);
+        }
+        return response;
+    }
+
+    static org.springframework.web.client.RestClientResponseException redirectError(int status,
+            org.springframework.http.HttpHeaders headers) {
+        // the Location is the upstream's text: it is not echoed (the log and client paths summarize statuses only)
+        return new org.springframework.web.client.RestClientResponseException(
+                "upstream answered " + status + " (redirect not followed)", status, "redirect", null, null, null);
+    }
+
     private Entry build(RegistrySnapshot.ProviderEntry provider,
                         RegistrySnapshot.ProviderCredential credential, String fingerprint) {
         // Quirks parse FIRST: a row with an unknown quirk key/value must refuse before any
         // infrastructure is built (closed-set contract — same failure surface as a bad credential).
         QuirkSet quirks = QuirkSet.parse(provider.quirks());
+        // Q10.09: a row stored before the destination rule existed (or written behind the API) is judged here too; a
+        // refusal is an unbuildable adapter - typed, NOT_SENT, chain-advancing - never a call to that address.
+        dev.pointsman.gateway.registry.EgressPolicy.checkIfActive(provider.baseUrl());
         String apiKey = resolveCredential(provider, credential);
         Duration timeout = readTimeoutFor(provider);
 
@@ -368,6 +390,10 @@ public class DynamicChatModelCache {
         provider.extraHeaders().forEach((k, v) -> headers.add(k, String.valueOf(v)));
 
         RestClient.Builder restBuilder = RestClient.builder().requestFactory(requestFactory)
+                // Q10.09 (batch 55): the clients never follow a redirect, and a 3xx must not then read as success. Spring
+                // AI's error handler flags only 4xx/5xx, so an empty-bodied 302 became an empty "completion", served
+                // and settled. A 3xx is now an upstream error, typed by the strategies like any unexpected status.
+                .requestInterceptor((request, body, execution) -> refuseRedirect(execution.execute(request, body)))
                 // A 429 keeps its headers on the way to the strategy (the provider's Retry-After
                 // is read there); installed here BY NAME rather than inherited from the Boot
                 // builders, which these hand-built clients never see.
@@ -377,6 +403,10 @@ public class DynamicChatModelCache {
                 .requestInterceptor(DispatchHeader.restInterceptor());
         WebClient.Builder webBuilder = WebClient.builder()
                 .clientConnector(new ReactorClientHttpConnector(nettyClient))
+                .filter((request, next) -> next.exchange(request).flatMap(response -> response.statusCode().is3xxRedirection()
+                        ? response.releaseBody().then(reactor.core.publisher.Mono.error(redirectError(
+                                response.statusCode().value(), response.headers().asHttpHeaders())))
+                        : reactor.core.publisher.Mono.just(response)))
                 .filter(UpstreamRateLimitCapture.webFilter())
                 .filter(DispatchHeader.webFilter());
         if (quirks.reasoningField() == QuirkSet.ReasoningField.REASONING_CONTENT) {

@@ -41,6 +41,7 @@ class OpenAiCompatibleProviderTest {
     private static HttpServer stub;
     private static String baseUrl;
     private static final AtomicReference<Map<String, List<String>>> seenHeaders = new AtomicReference<>();
+    private static final java.util.concurrent.atomic.AtomicInteger redirectTargetHits = new java.util.concurrent.atomic.AtomicInteger();
 
     private final DynamicChatModelCache cache = new DynamicChatModelCache(new SimpleMeterRegistry());
     private final ModelRegistry registry = mock(ModelRegistry.class);
@@ -63,6 +64,18 @@ class OpenAiCompatibleProviderTest {
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        // batch 55, Q10.09: a redirecting upstream, and the target it points at (counted, never answered)
+        stub.createContext("/redir/v1/chat/completions", exchange -> {
+            exchange.getResponseHeaders().add("Location",
+                    "http://127.0.0.1:" + stub.getAddress().getPort() + "/redirect-target/v1/chat/completions");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        stub.createContext("/redirect-target", exchange -> {
+            redirectTargetHits.incrementAndGet();
+            exchange.sendResponseHeaders(500, -1);
             exchange.close();
         });
         stub.start();
@@ -112,6 +125,63 @@ class OpenAiCompatibleProviderTest {
         assertThat(provider.supports("stub-model")).isTrue();
         assertThat(provider.supports("gpt-4o")).isFalse();      // bound elsewhere / unknown
         assertThat(provider.supports(null)).isFalse();
+    }
+
+    // ── Q10.09 (batch 55): the destination rule at build time, and no redirect following ─────────
+
+    @Test
+    void aRedirectFromTheUpstreamIsAnAnswerNeverAnInstructionToGoElsewhere() {
+        RegistrySnapshot.ProviderEntry row = new RegistrySnapshot.ProviderEntry(
+                "stub-vendor", "openai_compatible", baseUrl + "/redir",
+                Map.of(), Map.of(), 10_000, true, "env:HOME", true);
+        when(registry.snapshot()).thenReturn(snapshotWith(row, modelBoundTo("stub-model", "stub-vendor")));
+        int before = redirectTargetHits.get();
+
+        Object outcome;
+        try {
+            outcome = provider.complete(request("stub-model"));
+        } catch (RuntimeException e) {
+            outcome = e;
+        }
+        System.out.println("B55REDIRECT outcome=" + outcome + " hits=" + (redirectTargetHits.get() - before));
+        assertThat(redirectTargetHits.get()).as("the Location was never followed").isEqualTo(before);
+        assertThat(outcome).as("a 3xx is not a completion").isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void aStreamedRedirectIsAnErrorAndNeverFollowed() {
+        RegistrySnapshot.ProviderEntry row = new RegistrySnapshot.ProviderEntry(
+                "stub-vendor", "openai_compatible", baseUrl + "/redir",
+                Map.of(), Map.of(), 10_000, true, "env:HOME", true);
+        when(registry.snapshot()).thenReturn(snapshotWith(row, modelBoundTo("stub-model", "stub-vendor")));
+        int before = redirectTargetHits.get();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> provider.stream(request("stub-model")).collectList().block());
+        assertThat(redirectTargetHits.get()).as("the Location was never followed").isEqualTo(before);
+    }
+
+    @Test
+    void aRowPointingAtAnUnlistedInternalAddressIsRefusedUnsentWhenItsClientIsBuilt() throws Exception {
+        java.lang.reflect.Field active = dev.pointsman.gateway.registry.EgressPolicy.class.getDeclaredField("active");
+        active.setAccessible(true);
+        Object previous = active.get(null);
+        active.set(null, new dev.pointsman.gateway.registry.EgressPolicy(true, "", false));   // the shipped default
+        try {
+            RegistrySnapshot.ProviderEntry row = new RegistrySnapshot.ProviderEntry(
+                    "stub-vendor", "openai_compatible", baseUrl,
+                    Map.of(), Map.of(), 10_000, true, "env:HOME", true);
+            when(registry.snapshot()).thenReturn(snapshotWith(row, modelBoundTo("stub-model", "stub-vendor")));
+            seenHeaders.set(null);
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> provider.complete(request("stub-model")))
+                    .isInstanceOf(dev.pointsman.gateway.exception.ProviderUnavailableException.class)
+                    .hasRootCauseInstanceOf(dev.pointsman.gateway.registry.EgressPolicy.DestinationRefused.class)
+                    .satisfies(e -> assertThat(dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(e))
+                            .as("recorded NOT_SENT, never a send").isTrue());
+            assertThat(seenHeaders.get()).as("nothing reached the loopback stub").isNull();
+        } finally {
+            active.set(null, previous);
+        }
     }
 
     // ── Observation parity (the audit after the retry find) ──────────────────
