@@ -151,6 +151,9 @@ public class TokenEstimator {
      * request cannot be counted and is refused, as before.
      */
     private java.util.Set<String> encodingsFor(String model) {
+        // An omitted model names no row and no group: the defined refusal below, not RegistrySnapshot.entry(null), whose
+        // immutable map throws on a null key (Step 4 contract fixture, 9 Oct 2026: a 502 for a client's omission).
+        if (model == null) return java.util.Set.of();
         var snapshot = registry.getObject().snapshot();
         String own = declaredEncoding(snapshot.entry(model));
         if (own != null) return java.util.Set.of(own);
