@@ -14,8 +14,7 @@
 #             from the counter reset (Q10.13 counter reset and recovery).
 #   database  PostgreSQL stopped for DB_FAULT_S with a trickle of requests: the client statuses and every alert that
 #             fires are OBSERVED; restarted: the gateway serves again and nothing stays firing (Q10.14 DB fault).
-#   lowspace  the gateway recreated on a 512 MiB tmpfs journal volume: JournalVolumeLowSpace (usable < 1 GiB for 5m)
-#             must FIRE AT THE SINK; recreated on its normal volume, it must RESOLVE AT THE SINK (Q10.14, J8 gauge).
+#   lowspace  NOT RUN live (see the phase): the J8 gauge's presence only.
 #   override  the deployment-time threshold path: alert-policy.env copied with JEV_TARGET_DOWN_FOR=1m, rendered by the
 #             shipped scripts/render-alert-rules.sh into a copy, loaded by the running Prometheus, and the loaded rule's
 #             duration read back from /api/v1/rules (Q10.16). The shipped policy file governs only the Jev group.
@@ -34,7 +33,7 @@ for c in docker curl jq python3; do command -v "$c" >/dev/null || { echo "missin
 [ ! -d "$EVIDENCE" ] || [ -z "$(ls -A "$EVIDENCE")" ] || { echo "evidence directory must be empty" >&2; exit 2; }
 [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ] || { echo "project $PROJECT is occupied" >&2; exit 2; }
 mkdir -p "$EVIDENCE"; chmod 700 "$EVIDENCE"
-V="$EVIDENCE/verdicts.tsv"; : > "$V"; REQUESTS=0; FAILED=0
+V="$EVIDENCE/verdicts.tsv"; : > "$V"; FAILED=0; SENT="$EVIDENCE/requests-sent"; : > "$SENT"
 stamp() { date -u +%FT%TZ; }
 step() { echo "$1 $(stamp)" | tee -a "$EVIDENCE/status"; }
 check() { local r=FAIL; [ "$2" = "$3" ] && r=PASS; [ $r = PASS ] || FAILED=$((FAILED + 1)); printf '%s\t%s\texpected=%s\tactual=%s\n' "$r" "$1" "$2" "$3" | tee -a "$V"; }
@@ -45,24 +44,21 @@ if [ -n "${PROBE_SUBNET:-}" ]; then
   printf 'networks:\n  default:\n    ipam:\n      config:\n        - subnet: %s\n' "$PROBE_SUBNET" > "$EVIDENCE/subnet.compose.yml"
   SUBNET_OVERLAY=(-f "$EVIDENCE/subnet.compose.yml")
 fi
-# lowspace phase: the journal on a small tmpfs-backed volume (a volume, so require-volume still holds)
-printf 'services:\n  gateway:\n    volumes:\n      - journal_small:/data/usage\nvolumes:\n  journal_small:\n    driver_opts:\n      type: tmpfs\n      device: tmpfs\n      o: size=512m\n' > "$EVIDENCE/lowspace.compose.yml"
-LOWSPACE=()
 compose() {
   JOURNAL_GATEWAY_PORT="$GATEWAY_PORT" JOURNAL_POSTGRES_PORT="$POSTGRES_PORT" JOURNAL_REDIS_PORT="$REDIS_PORT" \
   JOURNAL_WIREMOCK_PORT="$WIREMOCK_PORT" JOURNAL_WIREMOCK_DIR="$HERE/wiremock" DRILL_MANIFEST=true \
   POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test POSTGRES_PASSWORD=postgres \
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" -f "$HERE/journal-recovery.compose.yml" \
-    -f "$ROOT/docker/docker-compose.v1.yml" -f "$HERE/recovery-alerts.compose.yml" "${SUBNET_OVERLAY[@]}" "${LOWSPACE[@]}" "$@"
+    -f "$ROOT/docker/docker-compose.v1.yml" -f "$HERE/recovery-alerts.compose.yml" "${SUBNET_OVERLAY[@]}" "$@"
 }
 finish() {
   local rc=$?
   compose logs --no-color --timestamps > "$EVIDENCE/compose-logs.txt" 2>&1 || true
   compose exec -T alert-sink cat /records/alerts.jsonl > "$EVIDENCE/sink-alerts.jsonl" 2>/dev/null || true
   compose ps -a > "$EVIDENCE/ps-final.txt" 2>&1 || true
-  [ -n "${S4_RUN_DIR:-}" ] && echo "$REQUESTS" > "$S4_RUN_DIR/requests-actual"
-  echo "requests sent: $REQUESTS" >> "$EVIDENCE/facts.txt"
+  [ -n "${S4_RUN_DIR:-}" ] && wc -l < "$SENT" | tr -d ' ' > "$S4_RUN_DIR/requests-actual"
+  echo "requests sent: $(wc -l < "$SENT" | tr -d ' ')" >> "$EVIDENCE/facts.txt"
   if [ "$rc" = 0 ] && [ "$FAILED" = 0 ]; then
     echo "TERMINAL PASS $(grep -c ^PASS "$V") checks, $(grep -c ^OBSERVED "$V") observations $(stamp)" | tee -a "$EVIDENCE/status"
   else
@@ -87,7 +83,7 @@ wait_sink() { local i; for i in $(seq 1 "$4"); do [ "$(sink_has "$1" "$2" "$3")"
 wait_ready() { for _ in $(seq 1 150); do curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/health/readiness" 2>/dev/null | grep -q '"status":"UP"' && return 0; sleep 2; done; return 1; }
 post_admin() { curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' --data "$2" "http://127.0.0.1:$GATEWAY_PORT$1"; }
 chat() {   # chat <tag> -> HTTP status
-  REQUESTS=$((REQUESTS + 1))
+  echo x >> "$SENT"   # a file, not a variable: chat runs inside $(...) and a subshell's counter is lost (run alerts-1 charged 0)
   curl -sS -o /dev/null -w '%{http_code}' -m 20 -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
     --data "$(jq -nc --arg c "alert probe $1" '{model:"gpt-load",messages:[{role:"user",content:$c}],max_tokens:16}')" \
     "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" 2>/dev/null || echo 000
@@ -193,16 +189,11 @@ check override.shipped_rule_duration_seconds 300 "$(jq -r '[.data.groups[].rules
 check override.shipped_file_untouched "$(awk '/rules sha256/ {print $3}' "$EVIDENCE/facts.txt")" "$(sha256sum "$ROOT/docker/grafana/alert-rules.yml" | cut -d' ' -f1)"
 
 # ---------------------------------------------------------------------------------------------------------- lowspace
-step LOWSPACE
-LOWSPACE=(-f "$EVIDENCE/lowspace.compose.yml")
-t="$(date +%s)"; compose up --detach --no-deps --force-recreate gateway > "$EVIDENCE/lowspace-up.log" 2>&1
-wait_ready || { echo "gateway on the small journal never ready" >&2; exit 3; }
-curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/prometheus" | grep '^gateway_usage_journal_volume_usable_bytes' > "$EVIDENCE/lowspace-gauge.txt" || true
-check lowspace.gauge_below_1gib yes "$(awk '{ if ($2 + 0 < 1073741824 && $2 + 0 > 0) print "yes"; else print "no" }' "$EVIDENCE/lowspace-gauge.txt" | head -1)"
-check lowspace.journal_volume_low_space_fired_at_sink yes "$(wait_sink JournalVolumeLowSpace firing "$t" "$LOWSPACE_WAIT_S")"
-LOWSPACE=()
-t="$(date +%s)"; compose up --detach --no-deps --force-recreate gateway > "$EVIDENCE/lowspace-restore.log" 2>&1
-wait_ready || { echo "gateway on its normal journal never ready" >&2; exit 3; }
-check lowspace.journal_volume_low_space_resolved_at_sink yes "$(wait_sink JournalVolumeLowSpace resolved "$t" 180)"
+# NOT RUN by design (9 Oct 2026, run alerts-1): JournalVolumeLowSpace needs usable < 1 GiB on a PERSISTENT volume. A
+# tmpfs volume is refused at boot by JournalVolumeCheck ("not on a persistent volume of its own") - the guard working -
+# and a small persistent filesystem needs a host loop mount, a host-level change the overnight permit forbids. The rule
+# is covered by promtool (alert-rules.test.yml) and the gauge's presence in the scrape is recorded here.
+check lowspace.usable_bytes_gauge_exported yes "$(grep -q '^gateway_usage_journal_volume_usable_bytes' "$EVIDENCE/scrape-idle.txt" && echo yes || echo no)"
+observed lowspace.live_firing "NOT RUN: needs a small persistent filesystem (loop mount) - outside the permit"
 
 step DONE
