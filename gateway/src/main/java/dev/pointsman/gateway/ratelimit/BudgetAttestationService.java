@@ -36,11 +36,14 @@ public class BudgetAttestationService {
     private final ObjectProvider<RedisScriptExecutor> redis;
     private final ObjectProvider<BudgetTrustStore> trustStores;
     private final io.micrometer.core.instrument.MeterRegistry meters;
+    private final ObjectProvider<BudgetEvidenceService> evidence;
 
     public BudgetAttestationService(JdbcTemplate jdbc, TransactionTemplate tx, AdminAuditor auditor,
                                     ObjectProvider<RedisScriptExecutor> redis,
                                     ObjectProvider<BudgetTrustStore> trustStores,
-                                    io.micrometer.core.instrument.MeterRegistry meters) {
+                                    io.micrometer.core.instrument.MeterRegistry meters,
+                                    ObjectProvider<BudgetEvidenceService> evidence) {
+        this.evidence = evidence;
         this.meters = meters;
         this.trustStores = trustStores;
         this.jdbc = jdbc;
@@ -57,6 +60,11 @@ public class BudgetAttestationService {
     public record Fenced(String tag, long generation, boolean changed, Long epoch) { }
 
     public record Attested(String tag, long generation, UUID recoveryId, int counters) { }
+
+    /** Step 3, B3 (P4): an attested balance below what the gateway's own durable evidence proves the counter holds. */
+    public static final class BelowEvidenceFloor extends IllegalStateException {
+        BelowEvidenceFloor(String message) { super(message); }
+    }
 
     public List<TrustRow> list() {
         return jdbc.query("select tag, generation, state, activation_state, fence_reason from budget_trust "
@@ -84,7 +92,7 @@ public class BudgetAttestationService {
         UUID recoveryId = UUID.randomUUID();
         Attested attested = tx.execute(status -> {
             List<Map<String, Object>> rows = jdbc.queryForList(
-                    "select generation, state from budget_trust where tag = ? for update", tag);
+                    "select generation, state, trusted_at from budget_trust where tag = ? for update", tag);
             if (rows.isEmpty()) {
                 throw new java.util.NoSuchElementException("no budget trust for tag " + tag);
             }
@@ -99,6 +107,35 @@ public class BudgetAttestationService {
             if (!"FENCED".equals(state) && !"RECOVERING".equals(state)) {
                 throw new IllegalStateException("tag " + tag + " is " + state + "; only a fenced tag is attested");
             }
+            // Step 3, B3 (P4): the floor. Never below what the gateway's own durable evidence establishes for the generation
+            // being closed; a counter whose init is UNKNOWN is held to its known terms and its status audited. Passing
+            // proves only that nothing the gateway recorded was dropped - never that the backup gap was included.
+            String evidenceStatus = "not_computed";
+            Map<String, BudgetEvidenceService.Counter> floor = Map.of();
+            BudgetEvidenceService report = evidence == null ? null : evidence.getIfAvailable();
+            if (report != null) {
+                Map<String, BudgetEvidenceService.Counter> counters = report.countersFor(tag, currentGeneration,
+                        JdbcBudgetTrustStore.millis(rows.get(0).get("trusted_at"), Long.MAX_VALUE));
+                Map<String, Integer> census = new java.util.TreeMap<>();
+                for (Map.Entry<String, Long> balance : balances.entrySet()) {
+                    BudgetEvidenceService.Counter c = counters.get(balance.getKey());
+                    census.merge(c == null ? "NO_EVIDENCE" : c.status().name(), 1, Integer::sum);
+                    // the full lower bound when init is known; otherwise settled + held + outstanding, which init (never
+                    // negative) can only raise - so every held record counted here is provably inside an accepted balance
+                    if (c != null && balance.getValue() < c.attestationFloor()) {
+                        meters.counter("pointsman.budget.attest_below_floor").increment();
+                        throw new BelowEvidenceFloor("balance " + balance.getValue() + " for " + balance.getKey()
+                                + " is below its evidence floor " + c.attestationFloor() + " (init "
+                                + (c.init() == null ? "UNKNOWN, not counted" : c.init()) + " + settled " + c.settled()
+                                + " + held " + c.held() + " + outstanding " + c.outstanding()
+                                + "); read GET /admin/budget/trust/" + tag + "/evidence");
+                    }
+                }
+                long omitted = counters.values().stream().filter(c -> !balances.containsKey(c.counterKey())).count();
+                if (omitted > 0) census.put("OMITTED_FENCES_IF_USED", (int) omitted);
+                evidenceStatus = census.toString();
+                floor = counters;
+            }
             long generation = Math.addExact(currentGeneration, 1);
             for (Map.Entry<String, Long> balance : balances.entrySet()) {
                 String key = balance.getKey();
@@ -106,6 +143,20 @@ public class BudgetAttestationService {
                                 + "initial_micros, basis, evidence_ref, created_at) values (?, ?, ?, ?, ?, ?, 'ATTESTED', ?, current_timestamp)",
                         key, generation, tag, key.substring(key.lastIndexOf(':') + 1), recoveryId, balance.getValue(),
                         evidenceRef);
+            }
+            // Step 3, B3/B4: every held record the floor counted for an attested counter is now IN that balance - recorded
+            // per (record, counter) in this transaction, so the evidence report stops counting it there and the record
+            // becomes archivable once every counter it names is included.
+            int inclusions = 0;
+            for (Map.Entry<String, Long> balance : balances.entrySet()) {
+                BudgetEvidenceService.Counter c = floor.get(balance.getKey());
+                if (c == null) continue;
+                for (BudgetEvidenceService.HeldRef h : c.heldRecords()) {
+                    inclusions += jdbc.update("insert into budget_held_inclusion (event_id, counter_key, recovery_id, tag,"
+                            + " generation, cost_micros, sha256, included_at) values (?, ?, ?, ?, ?, ?, ?, current_timestamp)",
+                            UUID.fromString(h.eventId()),
+                            balance.getKey(), recoveryId, tag, generation, h.costMicros(), h.sha256());
+                }
             }
             jdbc.update("update budget_trust set generation = ?, state = 'TRUSTED', recovery_id = ?, trusted_at = current_timestamp, "
                     + "activation_state = 'NONE', activation_id = null, activation_started_at = null, fence_reason = null, "
@@ -118,7 +169,8 @@ public class BudgetAttestationService {
                     "generation", generation, "previous_generation", currentGeneration,
                     "counters", balances.size(), "evidence_ref", evidenceRef,
                     "recovery_id", recoveryId.toString(), "inclusions", 0,
-                    "owed_older_generation", "preserved: an attestation covers no reservation"));
+                    "owed_older_generation", "preserved: an attestation covers no reservation",
+                    "evidence_status", evidenceStatus, "held_inclusions", inclusions));
             return new Attested(tag, generation, recoveryId, balances.size());
         });
         activate(tag);

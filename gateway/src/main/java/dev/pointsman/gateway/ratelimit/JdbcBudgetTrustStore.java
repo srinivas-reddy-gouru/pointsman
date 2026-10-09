@@ -204,7 +204,9 @@ public class JdbcBudgetTrustStore implements BudgetTrustStore {
                 + "activation_started_at from budget_trust where tag = ?", tag);
     }
 
-    private static long millis(Object value, long otherwise) {
+    /** A timestamptz as returned by either JDBC mapping in use (Timestamp from a plain driver, OffsetDateTime from the
+     *  application's): one conversion, shared by the trust store and the evidence report. */
+    static long millis(Object value, long otherwise) {
         return value instanceof Timestamp ts ? ts.getTime()
                 : value instanceof java.time.OffsetDateTime odt ? odt.toInstant().toEpochMilli()
                 : otherwise;

@@ -12,7 +12,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * The V54 (and V61) budget fence tables as mappings, for two readers only: {@code ddl-auto: validate}, which proves at every
+ * The V54 (and V61, V64) budget fence tables as mappings, for two readers only: {@code ddl-auto: validate}, which proves at every
  * boot that the migration and the code agree, and the H2 suite's create-drop schema. Reads and writes go through
  * {@link JdbcBudgetTrustStore}, {@link BudgetFenceInstallation} and the attestation service in plain SQL; nothing
  * loads these entities.
@@ -121,6 +121,62 @@ final class BudgetTrustTables {
             @Override
             public int hashCode() {
                 return Objects.hash(counterKey, generation);
+            }
+        }
+    }
+
+    /** V64 (Step 3, B3/B4): the held records an attestation included, per counter. */
+    @Entity
+    @Table(name = "budget_held_inclusion")
+    @IdClass(HeldInclusion.Key.class)
+    static class HeldInclusion {
+        @Id
+        @Column(name = "event_id", nullable = false)
+        private UUID eventId;
+
+        @Id
+        @Column(name = "counter_key", nullable = false)
+        private String counterKey;
+
+        @Id
+        @Column(name = "recovery_id", nullable = false)
+        private UUID recoveryId;
+
+        @Column(nullable = false)
+        private String tag;
+
+        @Column(nullable = false)
+        private Long generation;
+
+        @Column(name = "cost_micros", nullable = false)
+        private Long costMicros;
+
+        @Column(nullable = false)
+        private String sha256;
+
+        @Column(name = "included_at", nullable = false)
+        private Instant includedAt;
+
+        protected HeldInclusion() {
+        }
+
+        static class Key implements Serializable {
+            private UUID eventId;
+            private String counterKey;
+            private UUID recoveryId;
+
+            protected Key() {
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                return o instanceof Key k && Objects.equals(eventId, k.eventId) && Objects.equals(counterKey, k.counterKey)
+                        && Objects.equals(recoveryId, k.recoveryId);
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(eventId, counterKey, recoveryId);
             }
         }
     }

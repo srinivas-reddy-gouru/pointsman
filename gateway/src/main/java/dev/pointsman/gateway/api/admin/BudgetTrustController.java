@@ -27,10 +27,13 @@ import java.util.Map;
 public class BudgetTrustController {
 
     private final BudgetAttestationService attestation;
+    private final dev.pointsman.gateway.ratelimit.BudgetEvidenceService evidence;
     private final ControlPlaneAuthz authz;
 
-    public BudgetTrustController(BudgetAttestationService attestation, ControlPlaneAuthz authz) {
+    public BudgetTrustController(BudgetAttestationService attestation,
+                                 dev.pointsman.gateway.ratelimit.BudgetEvidenceService evidence, ControlPlaneAuthz authz) {
         this.attestation = attestation;
+        this.evidence = evidence;
         this.authz = authz;
     }
 
@@ -48,6 +51,17 @@ public class BudgetTrustController {
     public List<BudgetAttestationService.TrustRow> list() {
         authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return attestation.list();
+    }
+
+    /** Step 3, B3: what the gateway's own durable evidence says each counter of the tag should hold (read-only). */
+    @GetMapping("/{tag}/evidence")
+    public dev.pointsman.gateway.ratelimit.BudgetEvidenceService.Report evidence(@PathVariable String tag) {
+        authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        try {
+            return evidence.report(tag);
+        } catch (java.util.NoSuchElementException unknown) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, unknown.getMessage());
+        }
     }
 
     /** Fence a TRUSTED tag so it can be corrected by attestation; idempotent on a tag already fenced. */

@@ -736,6 +736,49 @@ class UsageJournalTest {
         assertThat(journal.pending()).isZero();
     }
 
+    /** Step 3, B4 (P3): a held record is listed by name with its settlement, survives a restart as held, and is
+     *  archived intact - out of replay, out of its epoch, bytes unchanged under a name carrying their sha256. */
+    @Test
+    void aHeldRecordIsListedSurvivesARestartAndArchivesIntact() throws Exception {
+        UsageJournal journal = open(10);
+        FakeDelivery delivery = new FakeDelivery();
+        delivery.result = SettlementDelivery.Result.EVIDENCE_HELD;
+        journal.setSettlementDelivery(delivery);
+        UUID held = UUID.randomUUID();
+        journal.append(settling(held));
+        byte[] original = Files.readAllBytes(record(held + ".json"));
+        assertThat(journal.heldRecords()).as("nothing is held before a delivery said so").isEmpty();
+        journal.replay();
+        assertThat(journal.heldRecords()).singleElement().satisfies(h -> {
+            assertThat(h.eventId()).isEqualTo(held);
+            assertThat(h.settlement().tag).isEqualTo("t1");
+            assertThat(h.sha256()).hasSize(64);
+        });
+        journal.close();
+
+        UsageJournal reopened = open(10);   // a restart: the hold is re-established by the first replay pass
+        FakeDelivery again = new FakeDelivery();
+        again.result = SettlementDelivery.Result.EVIDENCE_HELD;
+        reopened.setSettlementDelivery(again);
+        reopened.replay();
+        assertThat(reopened.heldRecords()).extracting(UsageJournal.HeldRecord::eventId).containsExactly(held);
+        String sha = reopened.heldRecords().get(0).sha256();
+
+        assertThat(reopened.archiveHeld(UUID.randomUUID())).as("not held: refused").isEqualTo(UsageJournal.Archive.NOT_HELD);
+        assertThat(reopened.archiveHeld(held)).isEqualTo(UsageJournal.Archive.ARCHIVED);
+        Path archived = directory.resolve("a").resolve(held + "." + sha + ".held.json");
+        assertThat(Files.readAllBytes(archived)).as("archived intact, never rewritten").isEqualTo(original);
+        assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(Files.readAllBytes(archived)))).isEqualTo(sha);
+        assertThat(reopened.heldRecords()).isEmpty();
+        assertThat(reopened.pending()).as("out of replay").isZero();
+        assertThat(reopened.archiveHeld(held)).as("a repeat is a no-op").isEqualTo(UsageJournal.Archive.ALREADY_ARCHIVED);
+        assertThat(meters.counter("gateway.usage.journal.held_archived").count()).isEqualTo(1);
+        reopened.replay();
+        assertThat(again.delivered).as("an archived record is never delivered again").hasSize(1);
+        reopened.close();
+    }
+
     @Test
     void aRetiredRecordIsDoneAndCounted() throws Exception {
         UsageJournal journal = open(10);

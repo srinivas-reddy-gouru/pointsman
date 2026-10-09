@@ -77,6 +77,7 @@ public class UsageJournal implements AutoCloseable {
     /** Slice S3: settlement records HELD because their reservation rows are gone without retention explaining it:
      *  the record is the recovery evidence and stays until resolved. */
     private final io.micrometer.core.instrument.Counter settlementsHeld;
+    private final io.micrometer.core.instrument.Counter archivedHeld;
     /** Held records are retried, not on every pass: the next attempt time per event id. */
     private final java.util.concurrent.ConcurrentHashMap<String, Long> heldUntil = new java.util.concurrent.ConcurrentHashMap<>();
     /** The held record's retry backoff; a test seam, one minute in production. */
@@ -181,6 +182,7 @@ public class UsageJournal implements AutoCloseable {
         this.settlementsRetired = meters.counter("gateway.usage.journal.settlements_retired");
         this.settlementsHeld = meters.counter("gateway.usage.journal.settlements_held");
         meters.gauge("gateway.usage.journal.held", heldUntil, java.util.Map::size);
+        this.archivedHeld = meters.counter("gateway.usage.journal.held_archived");
         if (maxEntries < 1) throw new IllegalArgumentException("journal max entries must be positive");
         this.maxEntries = maxEntries;
         this.directory = directory.isBlank() ? null : Path.of(directory).toAbsolutePath();
@@ -405,18 +407,108 @@ public class UsageJournal implements AutoCloseable {
     }
 
     /** What a delivery result means for the record: done (remove it), or held (keep it, retry later). */
-    private boolean recordDone(UUID eventId, SettlementDelivery.Result result) {
+    private boolean recordDone(UsageEvent event, SettlementDelivery.Result result) {
+        UUID eventId = event.getEventId();
         switch (result) {
             case RETIRED -> settlementsRetired.increment();
             case EVIDENCE_HELD -> {
                 settlementsHeld.increment();
-                heldUntil.put(eventId.toString(), System.currentTimeMillis() + heldRetryMs);
+                if (heldUntil.put(eventId.toString(), System.currentTimeMillis() + heldRetryMs) == null) {
+                    // Step 3, B4 (P3): a held record used to be visible only as a gauge. Say once, by name, what is
+                    // held and on which tag (rate-limited for a burst after a restore); the record itself is kept.
+                    String suffix = HELD_LOG.allow("held");
+                    if (suffix != null) {
+                        log.warn("usage journal record {} is EVIDENCE_HELD: its settlement rows are absent from the database "
+                                + "(a restore to before its PREPARE), so it is kept as the only evidence of tag {}'s charge; "
+                                + "attest the tag including it, then archive it (POST /admin/budget/held/{}/archive){}",
+                                eventId, event.getSettlement() == null ? "?" : event.getSettlement().tag, eventId, suffix);
+                    }
+                }
                 return false;
             }
             default -> { }
         }
         heldUntil.remove(eventId.toString());
         return true;
+    }
+
+    private static final dev.pointsman.gateway.observability.RateLimitedLog HELD_LOG =
+            new dev.pointsman.gateway.observability.RateLimitedLog(60_000);
+
+    /** One record the journal holds as the only evidence of a settlement (Step 3, B3/B4). */
+    public record HeldRecord(UUID eventId, String fileName, SettlementReservation settlement, long costMicros,
+                             String sha256) { }
+
+    /** The outcome of an archive request. */
+    public enum Archive { ARCHIVED, ALREADY_ARCHIVED, NOT_HELD }
+
+    /**
+     * Every record currently HELD, parsed (a record that cannot be read here is skipped: quarantine owns those). Read-only;
+     * it lists what this process holds - in the supported single-replica topology, the deployment's held evidence.
+     */
+    public java.util.List<HeldRecord> heldRecords() {
+        java.util.List<HeldRecord> out = new java.util.ArrayList<>();
+        if (!enabled() || heldUntil.isEmpty()) return out;
+        try {
+            for (var ref : store.records()) {
+                String name = ref.path().getFileName().toString();
+                if (!heldUntil.containsKey(identityOf(name))) continue;
+                try {
+                    byte[] bytes = Files.readAllBytes(ref.path());
+                    UsageEvent event = mapper.readValue(bytes, UsageEvent.class);
+                    if (event.getSettlement() == null) continue;
+                    out.add(new HeldRecord(event.getEventId(), name, event.getSettlement(),
+                            SettlementReservation.micros(event.getCostUsd()), sha256(bytes)));
+                } catch (java.nio.file.NoSuchFileException | com.fasterxml.jackson.core.JacksonException gone) {
+                    // delivered or set aside meanwhile
+                }
+            }
+        } catch (IOException e) {
+            throw unavailable(e);
+        }
+        return out;
+    }
+
+    /**
+     * Step 3, B4: archive one HELD record after the operator reviewed it and attested its tag including it. The record
+     * moves intact into the journal's archive area under a name carrying its sha256, stops being retried or replayed,
+     * and releases the epoch slot it pinned. A repeat after it was archived is a no-op; a record that is not held is
+     * refused. The caller checks the attestation; this checks only that the record is held and moves it durably.
+     */
+    public Archive archiveHeld(UUID eventId) {
+        if (!enabled()) return Archive.NOT_HELD;
+        String id = eventId.toString();
+        try {
+            if (!heldUntil.containsKey(id)) {
+                return store.archivedHeld(id).isPresent() ? Archive.ALREADY_ARCHIVED : Archive.NOT_HELD;
+            }
+            for (var ref : store.records()) {
+                String name = ref.path().getFileName().toString();
+                if (!identityOf(name).equals(id)) continue;
+                try (var lease = store.acquire(ref)) {   // the replay pass's own lease: never concurrent with a delivery
+                    if (lease == null) throw new IOException("held record " + id + " is in use; retry");
+                    byte[] bytes;
+                    try (var permit = lease.io(JournalIoLimiter.Kind.REPLAY_READ)) { bytes = Files.readAllBytes(ref.path()); }
+                    lease.archive(name, id + "." + sha256(bytes) + ".held.json");
+                }
+                heldUntil.remove(id);
+                archivedHeld.increment();
+                log.warn("usage journal record {} ARCHIVED from held evidence ({}): no longer retried or replayed", id, name);
+                return Archive.ARCHIVED;
+            }
+            heldUntil.remove(id);
+            return store.archivedHeld(id).isPresent() ? Archive.ALREADY_ARCHIVED : Archive.NOT_HELD;
+        } catch (IOException e) {
+            throw unavailable(e);
+        }
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private static String identityOf(String name) {
@@ -543,7 +635,7 @@ public class UsageJournal implements AutoCloseable {
                         // row restored if a restored database lost it); listed only with the manifest on.
                         UsageEvent event = parse(path, name, bytes, UsageEvent.class);
                         if (event == null) continue;
-                        if (!recordDone(event.getEventId(), deliver.deliver(event, repository))) continue;
+                        if (!recordDone(event, deliver.deliver(event, repository))) continue;
                     } else if (name.endsWith(DISPATCH_SETTLED)) {
                         // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
                         ProviderDispatchRepository dispatches = dispatchRepository;
@@ -557,7 +649,7 @@ public class UsageJournal implements AutoCloseable {
                         if (event.getSettlement() != null && manifestOn) {
                             // Slice S3's S1 from the journal: the row, the charges and SETTLED in one transaction,
                             // idempotent on the event id - a rolled-back or unacknowledged delivery lands here once.
-                            if (!recordDone(event.getEventId(), deliver.deliver(event, repository))) continue;
+                            if (!recordDone(event, deliver.deliver(event, repository))) continue;
                         } else {
                             if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
                             if (event.getSettlement() != null) {

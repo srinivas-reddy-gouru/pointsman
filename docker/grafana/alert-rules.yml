@@ -168,3 +168,62 @@ groups:
           summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
           description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
           runbook: "docs/operations/journal-epochs.md"
+
+  # Step 3, B4 (P5): budget recovery evidence. Each fires on a gauge that stays up until the condition is RESOLVED
+  # (attested, archived, applied), never on a timer; each names the action in docs/operating-notes.md.
+  - name: budget-recovery
+    rules:
+      - alert: BudgetTagFenced
+        expr: pointsman_budget_tags_not_trusted != 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Budget tags are fenced or recovering: their budgeted requests refuse 503 budget_recovering"
+          description: "Read GET /admin/budget/trust and each tag's /evidence report, then attest the balance (exact with the evidence, or the cap). -1 means the trust rows could not be read."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetReconcilePreserved
+        expr: pointsman_budget_reconcile_preserved > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Owed budget adjustments were PRESERVED instead of applied"
+          description: "A settled request's counter adjustment could not be applied (too late, unknown counter, older generation); the tag's counter is not provably complete. Review the evidence report and attest the tag."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetReservationUnresolved
+        expr: pointsman_budget_reservation_unresolved > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Budget reservations stayed unresolved for 15 minutes"
+          description: "Reservations whose request outcome cannot be established are held as uncertain (reserve_unresolved). They count in the evidence report's upper bound until resolved by the operator."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetStoreChecksFailing
+        expr: pointsman_budget_store_checks_failing != 0 or pointsman_budget_store_checks_stale != 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The budget counter store checks are failing or have stopped running"
+          description: "The fence's ACL and noeviction checks failed, or no check ran for three intervals. Budget correctness depends on them; fix the counter store configuration."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetEvidenceHeld
+        expr: gateway_usage_journal_held > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The usage journal holds settlements whose database rows are gone"
+          description: "A restored database lost these settlements; the journal record is the only evidence of the spend. List them (GET /admin/budget/held), attest each tag including them, then archive them. Never delete the journal."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: RetentionRetainingUnresolved
+        expr: max without (table) (gateway_retention_retained_unresolved) > 0 or pointsman_budget_manifest_retention_unresolved_past_horizon > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Retention is keeping rows past their horizon because a reservation is unresolved"
+          description: "Billing or manifest rows past retention are kept because they still describe an unresolved hold. Resolve the reservation; retention then removes them on its next run."
+          runbook: "docs/operating-notes.md#budget-recovery"

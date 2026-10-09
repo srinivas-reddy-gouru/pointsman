@@ -149,6 +149,12 @@ public class RedisScriptExecutor {
         return Boolean.TRUE.equals(redis.hasKey(key));
     }
 
+    /** The members of a set: the budget evidence report (Step 3, B3) reads a tag's fence counter registry this way. */
+    public java.util.Set<String> members(String key) {
+        java.util.Set<String> m = redis.opsForSet().members(key);
+        return m == null ? java.util.Set.of() : m;
+    }
+
     /** A plain GET, for the installation's evidence rows. */
     public String get(String key) {
         return redis.opsForValue().get(key);

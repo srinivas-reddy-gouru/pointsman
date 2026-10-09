@@ -140,6 +140,23 @@ final class JournalEpochStore implements AutoCloseable {
     long volumeUsableBytes() {
         try { return Files.getFileStore(root).getUsableSpace(); } catch (IOException | RuntimeException e) { return -1; }
     }
+    /** Records archived from held evidence (Step 3, B4), in {@code a/}; -1 when the directory cannot be read. */
+    long archivedHeldCount() {
+        Path a = root.resolve("a");
+        if (!Files.isDirectory(a)) return 0;
+        try (var paths = Files.list(a)) {
+            return paths.filter(p -> p.getFileName().toString().endsWith(".held.json")).count();
+        } catch (IOException e) { return -1; }
+    }
+    /** Whether an archived copy of the record with this identity exists in {@code a/} (an archive repeat is a no-op). */
+    java.util.Optional<Path> archivedHeld(String identity) {
+        Path a = root.resolve("a");
+        if (!Files.isDirectory(a)) return java.util.Optional.empty();
+        try (var paths = Files.list(a)) {
+            return paths.filter(p -> p.getFileName().toString().startsWith(identity + ".")
+                    && p.getFileName().toString().endsWith(".held.json")).findFirst();
+        } catch (IOException e) { return java.util.Optional.empty(); }
+    }
     long quarantineCount() {
         long legacyCount;
         try (var paths = Files.list(root)) {
@@ -458,6 +475,27 @@ final class JournalEpochStore implements AutoCloseable {
                 node.uncertainQuarantine = true;
                 gate.at("afterQuarantineRename", target);
                 force(q); force(directory());
+                node.uncertainQuarantine = false;
+                index.lock(); try { node.names.remove(name); } finally { index.unlock(); }
+            }
+        }
+        /**
+         * Step 3, B4: archive a REVIEWED held record - the same durable move as {@link #quarantine}, into {@code a/}, under
+         * a name that carries the record's sha256 (the archive's manifest is its file names). Moving it out of its epoch
+         * releases the epoch slot it pinned; it is never deleted. The caller has already verified the record is held
+         * and that its tag was attested since.
+         */
+        void archive(String name, String targetName) throws IOException {
+            Path source = present(name);
+            if (source == null) return;
+            Path a = root.resolve("a");
+            try (var permit = io(JournalIoLimiter.Kind.QUARANTINE)) {
+                if (Files.isSymbolicLink(a)) throw new IOException("Symlink archive directory");
+                Files.createDirectories(a); force(root);
+                Path target = a.resolve(targetName);
+                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+                node.uncertainQuarantine = true;   // keep the identity/pin if either fsync fails, as for quarantine
+                force(a); force(directory());
                 node.uncertainQuarantine = false;
                 index.lock(); try { node.names.remove(name); } finally { index.unlock(); }
             }

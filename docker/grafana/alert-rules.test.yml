@@ -272,3 +272,192 @@ tests:
               summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
               description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
               runbook: "docs/operations/journal-epochs.md"
+
+  # 12-19. Step 3, B4 (P5): the budget recovery alerts. Each fires on its gauge and RESOLVES when the gauge returns to
+  #     zero (attested, archived, applied); a healthy instance stays quiet; for-durations are honoured.
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_tags_not_trusted{instance="a",job="gateway"}
+      values: 0 0 2 2 2 1 0 0 0 0
+    - series: pointsman_budget_tags_not_trusted{instance="b",job="gateway"}
+      values: '0x9'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetTagFenced
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetTagFenced
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetTagFenced
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations: &id001
+          summary: 'Budget tags are fenced or recovering: their budgeted requests refuse 503 budget_recovering'
+          description: Read GET /admin/budget/trust and each tag's /evidence report, then attest the balance (exact with the evidence, or the cap). -1 means the trust rows could not be read.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 8m
+      alertname: BudgetTagFenced
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_reconcile_preserved{instance="a",job="gateway"}
+      values: 0 0 3 3 3 0 0 0 0 0
+    - series: pointsman_budget_reconcile_preserved{instance="b",job="gateway"}
+      values: '0x9'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetReconcilePreserved
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetReconcilePreserved
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetReconcilePreserved
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations:
+          summary: Owed budget adjustments were PRESERVED instead of applied
+          description: A settled request's counter adjustment could not be applied (too late, unknown counter, older generation); the tag's counter is not provably complete. Review the evidence report and attest the tag.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 7m
+      alertname: BudgetReconcilePreserved
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: gateway_usage_journal_held{instance="a",job="gateway"}
+      values: 0 0 1 1 1 0 0 0 0 0
+    - series: gateway_usage_journal_held{instance="b",job="gateway"}
+      values: '0x9'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetEvidenceHeld
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetEvidenceHeld
+          instance: a
+          job: gateway
+          severity: critical
+        exp_annotations:
+          summary: The usage journal holds settlements whose database rows are gone
+          description: A restored database lost these settlements; the journal record is the only evidence of the spend. List them (GET /admin/budget/held), attest each tag including them, then archive them. Never delete the journal.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 7m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_tags_not_trusted{instance="a",job="gateway"}
+      values: -1x5
+    alert_rule_test:
+    - eval_time: 2m
+      alertname: BudgetTagFenced
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetTagFenced
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations: *id001
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_reservation_unresolved{instance="a",job="gateway"}
+      values: 0 1x25 0x5
+    - series: pointsman_budget_reservation_unresolved{instance="b",job="gateway"}
+      values: 0 1x5 0x25
+    alert_rule_test:
+    - eval_time: 10m
+      alertname: BudgetReservationUnresolved
+      exp_alerts: []
+    - eval_time: 20m
+      alertname: BudgetReservationUnresolved
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetReservationUnresolved
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations:
+          summary: Budget reservations stayed unresolved for 15 minutes
+          description: Reservations whose request outcome cannot be established are held as uncertain (reserve_unresolved). They count in the evidence report's upper bound until resolved by the operator.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 29m
+      alertname: BudgetReservationUnresolved
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_store_checks_failing{instance="a",job="gateway"}
+      values: 0 1x10 0x5
+    - series: pointsman_budget_store_checks_stale{instance="a",job="gateway"}
+      values: '0x16'
+    - series: pointsman_budget_store_checks_failing{instance="b",job="gateway"}
+      values: '0x16'
+    - series: pointsman_budget_store_checks_stale{instance="b",job="gateway"}
+      values: 0 0 1x10 0x4
+    - series: pointsman_budget_store_checks_failing{instance="c",job="gateway"}
+      values: 0 1 1 0x13
+    - series: pointsman_budget_store_checks_stale{instance="c",job="gateway"}
+      values: '0x16'
+    alert_rule_test:
+    - eval_time: 3m
+      alertname: BudgetStoreChecksFailing
+      exp_alerts: []
+    - eval_time: 9m
+      alertname: BudgetStoreChecksFailing
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetStoreChecksFailing
+          instance: a
+          job: gateway
+          severity: critical
+        exp_annotations: &id002
+          summary: The budget counter store checks are failing or have stopped running
+          description: The fence's ACL and noeviction checks failed, or no check ran for three intervals. Budget correctness depends on them; fix the counter store configuration.
+          runbook: docs/operating-notes.md#budget-recovery
+      - exp_labels:
+          alertname: BudgetStoreChecksFailing
+          instance: b
+          job: gateway
+          severity: critical
+        exp_annotations: *id002
+    - eval_time: 15m
+      alertname: BudgetStoreChecksFailing
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: gateway_retention_retained_unresolved{instance="a",job="gateway",table="usage_events"}
+      values: 0 0 4 4 0 0
+    - series: gateway_retention_retained_unresolved{instance="a",job="gateway",table="provider_dispatches"}
+      values: '0x5'
+    - series: pointsman_budget_manifest_retention_unresolved_past_horizon{instance="b",job="gateway"}
+      values: 0 0 2 2 0 0
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: RetentionRetainingUnresolved
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: RetentionRetainingUnresolved
+      exp_alerts:
+      - exp_labels:
+          alertname: RetentionRetainingUnresolved
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations: &id003
+          summary: Retention is keeping rows past their horizon because a reservation is unresolved
+          description: Billing or manifest rows past retention are kept because they still describe an unresolved hold. Resolve the reservation; retention then removes them on its next run.
+          runbook: docs/operating-notes.md#budget-recovery
+      - exp_labels:
+          alertname: RetentionRetainingUnresolved
+          instance: b
+          job: gateway
+          severity: warning
+        exp_annotations: *id003
+    - eval_time: 5m
+      alertname: RetentionRetainingUnresolved
+      exp_alerts: []

@@ -153,7 +153,8 @@ class BudgetRestoreRecoveryTest extends AbstractRedisStrategyTest {
         when(redis.getIfAvailable()).thenReturn(executor);
         ObjectProvider<BudgetTrustStore> stores = mock(ObjectProvider.class);
         when(stores.getIfAvailable()).thenReturn(r.store());
-        return new BudgetAttestationService(jdbc, tx, mock(AdminAuditor.class), redis, stores, new SimpleMeterRegistry());
+        return new BudgetAttestationService(jdbc, tx, mock(AdminAuditor.class), redis, stores, new SimpleMeterRegistry(),
+                mock(ObjectProvider.class));
     }
 
     private static Instant daysAgo(int days) {

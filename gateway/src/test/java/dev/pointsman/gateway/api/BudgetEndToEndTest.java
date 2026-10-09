@@ -622,6 +622,17 @@ class BudgetEndToEndTest {
                     new org.springframework.data.redis.core.StringRedisTemplate(f);
             redis.afterPropertiesSet();
             String counterKey = redis.keys("{" + tag + "}:limitrule:*").iterator().next();
+            // B3/B4 through the real context and JDBC mapping: the evidence report and the held list are readable by
+            // the operator only
+            ResponseEntity<String> report = admin.getForEntity(base + "/evidence", String.class);
+            assertThat(report.getStatusCode()).as(report.getBody()).isEqualTo(HttpStatus.OK);
+            assertThat(report.getBody()).contains(counterKey).contains("\"generation\":1").contains("\"status\":");
+            assertThat(rest.getForEntity(base + "/evidence", String.class).getStatusCode())
+                    .isIn(HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN);
+            assertThat(admin.getForEntity("http://localhost:" + port + "/admin/budget/trust/no-such-tag/evidence",
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+            assertThat(admin.getForEntity("http://localhost:" + port + "/admin/budget/held", String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.OK);
             ResponseEntity<String> attested = admin.postForEntity(base + "/attest", java.util.Map.of(
                     "expected_generation", 1, "evidence_ref", "invoice shows 0.20 spent",
                     "balances", java.util.Map.of(counterKey, 200_000L)), String.class);

@@ -498,6 +498,16 @@ Rows per delete batch. Must be positive: a batch of zero would loop the nightly 
 
 - `POINTSMAN_RETENTION_BATCH_SIZE` - defaults to `10000`.
 
+Quality evidence (quality-guarded routing). OFF by default: nothing is deleted until an owner chooses lifetimes (decision D3-2); the row-count gauge pointsman_quality_retention_rows shows growth either way. When on, events of a decision an audit job selected and unresolved auxiliary attempts (RESERVED, UNKNOWN) are never deleted. A run deletes at most max-batches x batch-size rows per table.
+
+- `POINTSMAN_QUALITY_RETENTION_ENABLED` - defaults to `false`.
+- `POINTSMAN_QUALITY_RETENTION_EVENTS_DAYS` - defaults to `365`.
+- `POINTSMAN_QUALITY_RETENTION_AUX_ATTEMPTS_DAYS` - defaults to `730`.
+- `POINTSMAN_QUALITY_RETENTION_AUDIT_DROPS_DAYS` - defaults to `90`.
+- `POINTSMAN_QUALITY_RETENTION_BATCH_SIZE` - defaults to `1000`.
+- `POINTSMAN_QUALITY_RETENTION_MAX_BATCHES` - defaults to `100`.
+- `POINTSMAN_QUALITY_RETENTION_CRON` - defaults to `0 20 4 * * *`.
+
 ## AUTHENTICATION AND KEYS
 
 Whether /v1 requires a virtual key. Off is for local experiments only.
