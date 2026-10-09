@@ -69,12 +69,20 @@ public record PipelineContext(
         // which reaches dispatch through this predicate and never through the filter chain -
         // could hop onto a smaller model carrying a request the filter had already sized against
         // a larger one, and the provider refused what the gateway had admitted.
-        String contextGap = ContextFit.violation(requirements.contextFloor(),
+        return contextViolation(entry);
+    }
+
+    /** True when {@code modelId} fails Gate 2 on the context leg ALONE: every other leg passes. The E(r) filter
+     *  uses it to answer an emptied set with the documented context refusal rather than a capability one. */
+    public boolean failsOnlyOnContext(String modelId) {
+        String verdict = violation(modelId);
+        RegistrySnapshot.ModelEntry entry = snapshot.models().get(modelId);
+        return verdict != null && entry != null && verdict.equals(contextViolation(entry));
+    }
+
+    private String contextViolation(RegistrySnapshot.ModelEntry entry) {
+        return ContextFit.violation(requirements.contextFloor(),
                 requirements.outputFloor(), assumedOutputTokens, entry.contextWindow(),
                 entry.maxInput(), entry.contextOverflow(), admissionPolicy);
-        if (contextGap != null) {
-            return contextGap;
-        }
-        return null;
     }
 }
