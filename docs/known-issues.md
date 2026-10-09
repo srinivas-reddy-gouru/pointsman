@@ -378,9 +378,12 @@ receives the 503 `budget_unverifiable`, no longer the 402. ALLOW's ledger reads 
 
 *19 September, slice S5 in the manual-recovery scope: an attestation records that it covers NO reservation, and an
 owed adjustment of a generation older than the attested one is PRESERVED by the applier with its tag fenced - never
-re-applied, never voided on the strength of an attested number. Reopening by attestation therefore cannot regrant
-spent budget through the manifest's operations; the derived recovery of the design's section 4.7, which would
-retire such operations through inclusions, is not implemented.*
+re-applied, never voided on the strength of an attested number. That closes one regrant path only: the manifest's
+own operations. The ATTESTED NUMBER still regrants whatever it omits - an attestation below the true spend reopens
+that difference (corrected 8 October 2026, Step 3 M3). Since Step 3 B3 the gateway refuses an attestation below what
+its own durable evidence proves (`GET /admin/budget/trust/{tag}/evidence`, the attestation floor), but spend after the
+restored backup is invisible to it: the floor is never a completeness proof. The derived recovery of the design's
+section 4.7, which would retire such operations through inclusions, is not implemented.*
 
 **Symptom.** After any counter-store restart, failover, reload or data loss, requests governed by an enforcing cost
 rule (block, degrade, throttle) are refused with **503** `budget_recovering`, including after a clean restart that

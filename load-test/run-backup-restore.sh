@@ -57,7 +57,18 @@ if [ "${RESTORE_V1:-false}" = true ]; then
   MODEL_CAPABILITIES='{"token_encoding":"cl100k_base"}'
 fi
 
-for command in docker curl jq sha256sum awk comm; do
+# RESTORE_ACCEPTANCE=true (Step 3, B5): the recovery ACCEPTANCE matrix R1-R10 on top of the v1 drill - independent
+# fixture ground truth, every tag held then attested from it, held evidence archived, alerts at a local sink
+# (load-test/recovery-acceptance.sh, STEP-03-RECOVERY-CONTRACT.md section 4). Off = the drill as it was.
+ACCEPTANCE="${RESTORE_ACCEPTANCE:-false}"
+[[ "$ACCEPTANCE" = true || "$ACCEPTANCE" = false ]] || { echo "RESTORE_ACCEPTANCE must be true or false" >&2; exit 2; }
+if [ "$ACCEPTANCE" = true ] && [ "${RESTORE_V1:-false}" != true ]; then
+  echo "RESTORE_ACCEPTANCE=true requires RESTORE_V1=true: it accepts the manifest, journal and applier recovery" >&2; exit 2
+fi
+ALERT_OVERLAY=()
+REQUIRED_COMMANDS="docker curl jq sha256sum awk comm"
+[ "$ACCEPTANCE" != true ] || REQUIRED_COMMANDS="$REQUIRED_COMMANDS python3"
+for command in $REQUIRED_COMMANDS; do
   command -v "$command" >/dev/null || { echo "missing required command: $command" >&2; exit 2; }
 done
 # A reused project can contain somebody else's retained failure state. Never erase it
@@ -81,6 +92,10 @@ fi
 : >"$EVIDENCE_DIR/verdicts.tsv"
 failures=0
 completed=0
+if [ "$ACCEPTANCE" = true ]; then
+  # shellcheck source=recovery-acceptance.sh
+  source "$ROOT/load-test/recovery-acceptance.sh"
+fi
 
 compose() {
   RESTORE_PG_VOLUME="$PG_VOLUME" RESTORE_REDIS_VOLUME="$REDIS_VOLUME" RESTORE_COUNTER_VOLUME="$COUNTER_VOLUME" RESTORE_WIREMOCK_PORT="$WIREMOCK_PORT" \
@@ -89,7 +104,7 @@ compose() {
   POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
   POINTSMAN_BUDGET_RECOVERY_RESTORE_ID="${DECLARED_RESTORE_ID:-}" \
   docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
-    -f "$ROOT/load-test/backup-restore.compose.yml" "${V1_OVERLAY[@]}" "${SUBNET_OVERLAY[@]}" "$@"
+    -f "$ROOT/load-test/backup-restore.compose.yml" "${V1_OVERLAY[@]}" "${ALERT_OVERLAY[@]}" "${SUBNET_OVERLAY[@]}" "$@"
 }
 
 cleanup() {
@@ -169,13 +184,15 @@ post_admin() {
 # chat <api-key> <model> <label>: prints the HTTP status; the body lands in the evidence directory.
 # Callers capture the status with $(...), a subshell, so the request id cannot be a shell counter.
 chat() {
-  local body request_id
+  local body request_id status
   request_id="$(date -u +%H%M%S%N)"
   body="$(jq -nc --arg model "$2" --arg content "$MARKER-$3-$request_id" \
     '{model:$model,temperature:0,max_tokens:50,messages:[{role:"user",content:$content}]}')"
-  curl -sS --max-time 30 -o "$EVIDENCE_DIR/responses/$request_id-$3.json" -w '%{http_code}' \
+  status="$(curl -sS --max-time 30 -o "$EVIDENCE_DIR/responses/$request_id-$3.json" -w '%{http_code}' \
     -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
-    --data "$body" "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" || true
+    --data "$body" "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" || true)"
+  [ "$ACCEPTANCE" != true ] || acc_log_chat "$1" "$3" "$status"   # the fixture log: the oracle's only input
+  printf '%s' "$status"
 }
 
 provider_count() {
@@ -343,17 +360,31 @@ restore_into() {
 # attest_from_snapshot <label>: reopen every fenced budget slot at the balances the backup-time Redis snapshot held.
 # The evidence is the snapshot taken with the gateway stopped at backup; spend after the backup is the RPO window,
 # recorded separately. A slot whose snapshot holds no cost counter is attested with none.
-attest_from_snapshot() {
-  local label="$1" tags tag generation balances status evidence attested=0
+attest_from_snapshot() { attest_from_counters "$1" snapshot-redis-counters.tsv; }
+
+# attest_from_counters <label> <counters.tsv>: reopen every fenced slot at the balances that capture holds.
+attest_from_counters() {
+  local label="$1" source="$2" tags tag generation balances status evidence attested=0 before after
   curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust" \
     >"$EVIDENCE_DIR/$label-trust-before-attest.json"
   tags="$(jq -r '.[] | select(.state == "FENCED") | .tag' "$EVIDENCE_DIR/$label-trust-before-attest.json")"
   check "$label.fenced_budget_slots" 2 "$(printf '%s\n' "$tags" | grep -c . || true)"
-  evidence="snapshot-redis-counters.tsv sha256 $(sha256sum <"$EVIDENCE_DIR/snapshot-redis-counters.tsv" | cut -d' ' -f1)"
+  evidence="$source sha256 $(sha256sum <"$EVIDENCE_DIR/$source" | cut -d' ' -f1)"
   for tag in $tags; do
     generation="$(jq -er --arg tag "$tag" '.[] | select(.tag == $tag) | .generation' "$EVIDENCE_DIR/$label-trust-before-attest.json")"
     balances="$(awk -F '\t' -v prefix="{$tag}:limitrule:" 'index($1, prefix) == 1 && $2 == "string" { print $1 "\t" $4 }' \
-      "$EVIDENCE_DIR/snapshot-redis-counters.tsv" | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}')"
+      "$EVIDENCE_DIR/$source" | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}')"
+    # Step 3, B3 (P4): the gateway refuses a balance below what its own durable evidence proves (a held settlement,
+    # say). A counter below that floor is raised to it, and the raise is recorded: the submitted balances are the input.
+    curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust/$tag/evidence" \
+      >"$EVIDENCE_DIR/$label-evidence-$tag.json"
+    record "$label.counters_raised_to_evidence_floor.$tag" "$(jq -c --argjson b "$balances" \
+      '[.counters[] | select(($b[.counterKey] // null) != null and $b[.counterKey] < .attestationFloor)
+        | {(.counterKey): {from: $b[.counterKey], to: .attestationFloor}}] | add // {}' "$EVIDENCE_DIR/$label-evidence-$tag.json")"
+    balances="$(jq -c --argjson b "$balances" \
+      '$b + ([.counters[] | select(($b[.counterKey] // null) != null and $b[.counterKey] < .attestationFloor)
+        | {(.counterKey): .attestationFloor}] | add // {})' "$EVIDENCE_DIR/$label-evidence-$tag.json")"
+    jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$balances" >>"$EVIDENCE_DIR/$label-attest-input.tsv"
     # Q05.09 (v1 qualification gate 5): a stale or wrong generation is refused WITHOUT MUTATION - the trust row and its
     # attested-balance rows are fingerprinted before and after - and the reviewed generation then succeeds exactly once
     # (the same submission again is refused and writes nothing).
@@ -408,9 +439,15 @@ attested_matches_snapshot() {
   psql_q "select counter_key || E'\t' || initial_micros from budget_counter_init where basis = 'ATTESTED'" \
     | sort >"$EVIDENCE_DIR/$label-attested-balances.tsv"
   cost_counters snapshot-redis-counters.tsv >"$EVIDENCE_DIR/snapshot-cost-counters.tsv"
-  check "$label.recovery.attested_balances_equal_backup_snapshot" \
-    "$(sha256sum <"$EVIDENCE_DIR/snapshot-cost-counters.tsv" | cut -d' ' -f1)" \
+  # what attestation persisted is exactly what was submitted; the submission is the snapshot except where the evidence
+  # floor raised a counter (recorded per tag as counters_raised_to_evidence_floor)
+  sort "$EVIDENCE_DIR/$label-attest-input.tsv" >"$EVIDENCE_DIR/$label-attest-input.sorted.tsv"
+  check "$label.recovery.attested_balances_equal_submitted" \
+    "$(sha256sum <"$EVIDENCE_DIR/$label-attest-input.sorted.tsv" | cut -d' ' -f1)" \
     "$(sha256sum <"$EVIDENCE_DIR/$label-attested-balances.tsv" | cut -d' ' -f1)"
+  record "$label.recovery.attested_differs_from_backup_snapshot_on" \
+    "$(join -t "$(printf '\t')" "$EVIDENCE_DIR/snapshot-cost-counters.tsv" "$EVIDENCE_DIR/$label-attest-input.sorted.tsv" \
+       | awk -F '\t' '$2 != $3' | wc -l | tr -d ' ') counters"
 }
 
 # verify_restored <label> [fenced]: boot the gateway on the restored database and check authorization. "fenced" is
@@ -423,8 +460,13 @@ verify_restored() {
   check "$label.journal_before_boot_matches_failure_copy" \
     "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)" \
     "$(sha256sum <"$EVIDENCE_DIR/$label-journal-before-boot.sha256" | cut -d' ' -f1)"
-  check "$label.journal_request_entries_before_boot" 1 "$(journal_request_entries)"
-  check "$label.journal_dispatch_entries_before_boot" 1 "$(journal_dispatch_entries)"
+  if [ "$ACCEPTANCE" = true ]; then
+    check "$label.journal_held_settlements_before_boot" 2 "$(journal_scan "$JOURNAL_DIR" count --selector request-settled)"
+    record "$label.journal_entries_before_boot" "request=$(journal_request_entries) dispatch=$(journal_dispatch_entries)"
+  else
+    check "$label.journal_request_entries_before_boot" 1 "$(journal_request_entries)"
+    check "$label.journal_dispatch_entries_before_boot" 1 "$(journal_dispatch_entries)"
+  fi
   if [ "${RESTORE_V1:-false}" = true ] && [ "$label" = restore-a ]; then
     # Q05.08: a truncated journal record (the first half of the held record, under a fresh name) must be set aside
     # intact and named, and must not stop the rest of the journal.
@@ -439,11 +481,24 @@ verify_restored() {
   # declares it, so a tenant first budgeted after the backup can never start again at zero. The boundary must exist
   # before traffic; tags it holds are recorded (both drill tenants spent before the backup, so none is expected).
   DECLARED_RESTORE_ID="drill-$MARKER-$label"
+  ACC_SCENARIO_STARTED="$(date -u +%s)"   # alerts fired from this boot on count (the acceptance mode's sink checks)
   compose up --detach --no-deps gateway >"$EVIDENCE_DIR/$label-gateway-up.log" 2>&1
   wait_for_ready
   GATEWAY_READY_AT="$(now)"
   check "$label.recovery_boundary_declared_before_traffic" 1 "$(psql_q "select count(*) from budget_recovery_boundary \
     where source = 'DECLARED_RESTORE' and source_ref = '$DECLARED_RESTORE_ID' and closed_at is null")"
+  if [ "$ACCEPTANCE" = true ]; then
+    acc_reopen "$label" "$([ "${2:-}" = fenced ] && echo lost || echo retained)"
+    return
+  fi
+  if [ "${2:-}" != fenced ]; then
+    # Step 3, B2: a declared restore now holds every tag that was TRUSTED in the restored database (FENCED
+    # declared_restore): a retained counter is not proof of a complete balance. This legacy scenario reopens them at the
+    # retained counters' own values - what it used to serve from without attesting - so its arithmetic below is
+    # unchanged. The acceptance mode attests from independent ground truth instead.
+    redis_counters "$label-retained-counters.tsv"
+    attest_from_counters "$label" "$label-retained-counters.tsv"
+  fi
   if [ "${2:-}" = fenced ]; then
     # The re-grant check (run 7 failed it 51/52): with Redis lost, no budgeted key may be admitted against a counter
     # that reads as zero.
@@ -539,6 +594,7 @@ BUDGET_KEY="$(jq -er '.key' <<<"$budget")"; BUDGET_KEY_ID="$(jq -er '.id' <<<"$b
 tenant_b="$(issue "$ORG_B_ID" restore-tenant-b gpt-restore-other 5)"
 TENANT_B_KEY="$(jq -er '.key' <<<"$tenant_b")"
 TENANT_B_KEY_ID="$(jq -er '.id' <<<"$tenant_b")"
+[ "$ACCEPTANCE" != true ] || acc_seed_keys
 curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "http://127.0.0.1:$GATEWAY_PORT/admin/keys/$REVOKED_KEY_ID" \
   -o "$EVIDENCE_DIR/seed-revoke.json" -w '%{http_code}\n' >"$EVIDENCE_DIR/seed-revoke-status.txt"
 curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -X PUT -H 'Content-Type: application/json' \
@@ -561,6 +617,7 @@ SNAPSHOT_RESTRICTED_STATUS="$(chat "$ACTIVE_KEY" gpt-restore-other seed-restrict
 record seed.restricted_model_status "$SNAPSHOT_RESTRICTED_STATUS"
 test "$SNAPSHOT_RESTRICTED_STATUS" != 200 || check seed.restricted_model_refused non-200 200
 wait_journal_drained
+if [ "$ACCEPTANCE" = true ]; then acc_seed_traffic; wait_journal_drained; acc_seed_calibration; fi
 
 # ---- 2. Stopped-write consistent backup ---------------------------------------------------------
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/backup-gateway-stop.log" 2>&1
@@ -650,13 +707,17 @@ record backup.schema_version "$SNAPSHOT_SCHEMA"
 compose start gateway >"$EVIDENCE_DIR/post-backup-gateway-start.log" 2>&1
 wait_for_ready
 for i in $(seq 1 "$POST_BACKUP_REQUESTS"); do check "window.acknowledged_request_$i" 200 "$(chat "$ACTIVE_KEY" gpt-restore window)"; done
+[ "$ACCEPTANCE" != true ] || acc_window_traffic
 wait_journal_drained
 sleep 1
 psql_q "select event_id from usage_events where created_at > to_timestamp($BACKUP_EPOCH) order by 1" >"$EVIDENCE_DIR/window-acknowledged-event-ids.txt"
-check window.acknowledged_rows_after_backup "$POST_BACKUP_REQUESTS" "$(sed '/^$/d' "$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | wc -l | tr -d ' ')"
+check window.acknowledged_rows_after_backup "$((POST_BACKUP_REQUESTS + ${ACC_WINDOW_EXTRA:-0}))" "$(sed '/^$/d' "$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | wc -l | tr -d ' ')"
 WINDOW_LOST_MICROS="$(psql_q "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where created_at > to_timestamp($BACKUP_EPOCH)")"
 diag window-drained
 
+if [ "$ACCEPTANCE" = true ]; then
+  acc_held_window   # two held settlements (+/- delta) and one request still at the provider
+else
 held_marker="$MARKER-held"
 curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" --data "$(jq -nc --arg m "$held_marker" '
   {priority:1,request:{method:"POST",urlPath:"/v1/chat/completions",
@@ -723,6 +784,7 @@ check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_
 HELD_DISPATCH_ID="$(jq -er '.attemptId' "$held_file")"
 check window.held_dispatch_entry_present yes \
   "$([ "$(journal_scan "$JOURNAL_DIR" count --name "$HELD_EVENT_ID.$HELD_DISPATCH_ID.dispatch.json")" = 1 ] && echo yes || echo no)"
+fi
 
 # D-2 (review 38): the analyzer's EXPECTED population is the drill's own known facts, never inferred from the charges
 # it finds - the organisation and active key, the acknowledged window requests, the held request and its journalled cost.
@@ -735,10 +797,20 @@ if [ "${RESTORE_DIAG:-false}" = true ]; then
 fi
 diag held-journaled
 # The failure point: gateway stops with the held entry still on its journal volume.
-compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
+if [ "$ACCEPTANCE" = true ]; then
+  # a crash, not a drain: a graceful stop could cancel and settle the in-flight request, which R6 needs unresolved
+  compose kill gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
+else
+  compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
+fi
 FAILURE_AT="$(now)"
-check failure.journal_request_entries 1 "$(journal_request_entries)"
-check failure.journal_dispatch_entries 1 "$(journal_dispatch_entries)"
+if [ "$ACCEPTANCE" = true ]; then
+  check failure.journal_held_settlements 2 "$(journal_scan "$JOURNAL_DIR" count --selector request-settled)"
+  record failure.journal_entries "request=$(journal_request_entries) dispatch=$(journal_dispatch_entries)"
+else
+  check failure.journal_request_entries 1 "$(journal_request_entries)"
+  check failure.journal_dispatch_entries 1 "$(journal_dispatch_entries)"
+fi
 # Independent copy of the failure-point journal: a replay deletes delivered files, so each restore
 # scenario must start from this copy rather than from whatever an earlier scenario left behind.
 JOURNAL_FAILURE_COPY="$EVIDENCE_DIR/journal-at-failure"
@@ -755,6 +827,7 @@ psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/source-eve
 # review 42: the held request's reservations as the SOURCE database holds them, read before it is torn down
 psql_q "select counter_reservation_id, counter_key, reserved_micros, state, coalesce(settled_micros::text, '')
         from counter_reservation where request_id = '$HELD_EVENT_ID' order by 1" >"$EVIDENCE_DIR/failure-held-reservations.psv"
+[ "$ACCEPTANCE" != true ] || acc_failure_capture   # the in-flight reservation, then the ground truth is fixed
 diag failure-source-db
 if [ -s "$EVIDENCE_DIR/backup-owed.tsv" ]; then
   # The arithmetic's premise, checked rather than assumed: every correction owed at backup was applied by the failure.
@@ -768,6 +841,9 @@ compose stop --timeout 30 postgres >>"$EVIDENCE_DIR/failure-source-postgres-read
 RESTORE_A_STARTED_AT="$(now)"
 restore_into postgres_restored_a restore-a
 verify_restored restore-a
+if [ "$ACCEPTANCE" = true ]; then
+  acc_after_restore restore-a
+else
 for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
 if [ "${RESTORE_V1:-false}" = true ]; then
   # v1: the restored database predates the held request's PREPARE rows, so its settled record is the only evidence of
@@ -814,6 +890,7 @@ if [[ "$HELD_ON_ORG_CAP" =~ ^[0-9]+$ ]]; then
     "$(( $(head -1 "$EVIDENCE_DIR/restore-a-org-a-counter.txt") - RESTORE_A_LEDGER_MICROS ))"
 fi
 diag restore-a-end
+fi
 record restore-a.rto_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-a.postgres_ready_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$RESTORE_PG_READY_AT")"
 record restore-a.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"
@@ -828,7 +905,12 @@ COUNTER_VOLUME=counter_fresh
 compose up --detach --no-deps --force-recreate "$COUNTER_SERVICE" >"$EVIDENCE_DIR/restore-b-redis-up.log" 2>&1
 for _ in $(seq 1 60); do compose exec -T "$COUNTER_SERVICE" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
 restore_into postgres_restored_b restore-b
+[ "$ACCEPTANCE" != true ] || ACC_INTERRUPT_TAG="$(jq -r --arg k "$TENANT_B_KEY_ID" '.tag_of_key[$k]' "$EVIDENCE_DIR/truth.json")"
 verify_restored restore-b fenced
+if [ "$ACCEPTANCE" = true ]; then
+  acc_after_restore restore-b
+  acc_summary
+else
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/restore-b-event-ids.txt"
 comm -23 "$EVIDENCE_DIR/source-event-ids.txt" "$EVIDENCE_DIR/restore-b-event-ids.txt" >"$EVIDENCE_DIR/restore-b-lost-event-ids.txt"
 check restore-b.lost_rows_are_exactly_the_acknowledged_window \
@@ -908,6 +990,7 @@ if [ "$unrecovered_total" = 0 ]; then
   record acceptance.complete_spend_recovery "established: no spend outside the attested balances"
 else
   record acceptance.complete_spend_recovery "not established: $unrecovered_total micros of counter increase on $unrecovered_counters counters after the backup are not in the attested balances; actual post-backup usage per scoped counter is acknowledged $WINDOW_LOST_MICROS + held $HELD_COST_MICROS, and any deferred adjustment of the held request is preserved in its journal record, not applied (see restore-b.recovery.accounting.*)"
+fi
 fi
 record restore-b.rto_seconds "$(elapsed "$RESTORE_B_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-b.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"

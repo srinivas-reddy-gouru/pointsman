@@ -28,8 +28,10 @@ public interface SettlementDelivery {
         RETIRED,
         /** The ledger row is in place and the reservation rows no longer exist WITHOUT retention explaining it (a
          *  database restored to before PREPARE, or anything else): the record is the only recovery evidence for those
-         *  counters - their identities, amounts and generations - and the caller KEEPS it, retrying later, until a
-         *  person or a recovery resolves it. Never acknowledged, never deleted. */
+         *  counters - their identities, amounts and generations - and the caller KEEPS it, retrying later. Resolved by
+         *  a person (Step 3, B4): the evidence report counts it in its counters' floor, an attestation that includes it
+         *  records that (V64), and only then {@code POST /admin/budget/held/{event}/archive} moves it intact into the
+         *  journal's archive area. Never acknowledged, never deleted. */
         EVIDENCE_HELD
     }
 

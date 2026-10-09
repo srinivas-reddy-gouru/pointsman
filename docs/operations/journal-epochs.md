@@ -132,6 +132,14 @@ never automatically erased. Keep the volume and reconcile it against the ledger 
 A zero pending gauge only means no replayable records; it does not resolve quarantine. Unknown files and
 unreadable inventories must not be interpreted as an empty journal.
 
+Held settlement records (EVIDENCE_HELD: a restored database lost their rows) stay in their epoch, retried every
+minute, counted by `gateway_usage_journal_held` and alerted by BudgetEvidenceHeld, until an attestation includes them
+and an operator archives them (`POST /admin/budget/held/{event_id}/archive`; `docs/operating-notes.md`). An archived
+record moves intact to `a/` as `<event>.<sha256>.held.json`: never replayed, never deleted by the gateway, and its
+epoch slot is released. The gateway and `journal-records.py` (selector `archived`) accept `a/`; a drain refuses it
+like quarantine - move the archive to the incident record before a downgrade, since an older reader refuses the
+unknown directory.
+
 Downgrading to a root-only reader is safe only after stopping the gateway and verifying a drained volume:
 
 ```bash
@@ -139,7 +147,8 @@ bash load-test/journal-drain-check.sh /absolute/path/to/stopped-journal
 ```
 
 This uses a nonblocking POSIX record lock compatible with Java FileChannel (not `flock`). It refuses a live
-owner, missing lock, symlink, unknown entry, temporary record, carried reservation or quarantine evidence.
+owner, missing lock, symlink, unknown entry, temporary record, carried reservation, quarantine or archived held
+evidence.
 Keep the gateway stopped between this check and the downgrade. Empty known epoch directories can remain.
 If any obligation remains, use the newer reader to reconcile/drain it; do not flatten or delete the volume.
 

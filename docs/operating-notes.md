@@ -268,9 +268,11 @@ both bounded:
 
 - **Rate counters reset.** They are all TTL'd within a minute, so the worst case is one window in
   which rate limits are looser than configured. No action needed.
-- **Cost counters rebuild rather than reset.** Calendar budget counters re-seed from
-  `usage_events`, which is the durable ledger and remains authoritative for spend. Budgets are not
-  lost and no tenant gets a free day.
+- **Cost counters do NOT rebuild themselves** *(corrected 8 October 2026, Step 3 M2: no re-seed from
+  `usage_events` exists)*. A renamed cost counter is a counter the budget fence has not seen: a tag at generation 1
+  starts it at zero, and in a later generation it fences (`503 budget_recovering`) until attested. Redis Cluster is
+  outside the v1 profile and the reconcile applier refuses it; do not rely on this section for budget correctness.
+  Reopen affected tags through the attestation procedure below, reading `GET /admin/budget/trust/{tag}/evidence`.
 
 There is no migration to run and no downtime beyond the restart itself.
 
@@ -290,6 +292,20 @@ It is not automatic spend reconstruction, and the small retained restore drill d
 not establish a production-volume RTO/RPO. Rehearse on disposable restored stores
 before using it in an incident.
 
+**What is supported, and what is not** (Step 3, 8 October 2026):
+
+- **RPO.** The ledger's recovery point is the last supported **stopped-write PostgreSQL backup**. No point-in-time
+  recovery is provided or tested. Spend acknowledged after that backup exists in the gateway only where a surviving
+  store still holds it - a retained counter Redis, the journal (held records, pending records, quarantine) - and
+  otherwise only in provider usage and billing records.
+- **Recovery is manual and evidence-based.** The gateway refuses budgeted traffic for every tag it cannot prove; an
+  operator reopens each tag by attesting its balances. Where the backup gap cannot be reconstructed, attest
+  **conservative exhaustion** (the counter's cap): the period's remaining allowance is zero until it rolls over.
+- **The gateway checks a floor, not completeness.** An attestation below what the gateway's own durable evidence
+  proves is refused (409). Spend after the restored backup is invisible to it, so passing the floor never proves the
+  backup gap was included.
+- **Not promised:** automatic reconstruction, point-in-time recovery, or a hard cap matched to provider invoices.
+
 1. Pause new ingress for the affected deployment and preserve incident evidence.
    Drain what can finish; retain the database backup/WAL, counter-store persistence,
    each replica's own durable journal, and provider request/usage records. Capture
@@ -303,10 +319,16 @@ before using it in an incident.
    file before treating the restore as complete. Verify the
    enforcing counter/cache store checks and retained generation/fence state before
    reopening traffic. Do not delete trust rows or disable the fence to suppress 503s.
+   *(Step 3 M6, 8 October 2026: with the restore DECLARED as below, the gateway enforces this itself - it holds every
+   budget tag at boot. Without the declaration a retained counter store reopens every tag at once, so the declaration
+   is mandatory, not advisory.)*
 
    **After a PostgreSQL restore, declare it before any traffic.** Start every gateway
    instance with `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID=<restore or backup id>` and confirm
-   the boundary in `GET /admin/budget/recovery`. The restored database has no trust row for
+   the boundary in `GET /admin/budget/recovery`. **Every tag the restored database holds `TRUSTED` is fenced at boot**
+   (`FENCED`, `fenceReason` `declared_restore`; Step 3, B2): a retained counter store is not proof of a complete
+   balance - a settlement whose counter adjustment was still deferred, or lost, leaves the counter below the recorded
+   usage. The restored database has no trust row for
    a tenant whose first budgeted request came after the backup, and it cannot tell that
    tenant from one that never spent; without the declaration such a tenant would start
    again at zero and its post-backup spend would be granted twice. With it, a tenant first
@@ -328,11 +350,16 @@ before using it in an incident.
    holding tags first seen later and never reopens a tag it already holds.
 3. Read the trust inventory with a root-admin identity. `FENCED` or `RECOVERING` tags
    require investigation (`RECOVERING` tags held by a recovery boundary appear here on their
-   first request after the restore, not before). A database ledger total alone cannot supply their balances:
-   identify every applicable counter, bucket/window and rule dimension, post-backup
-   acknowledged spend, outstanding reservations, unresolved provider outcomes, and
-   pending journal/reconcile work. A counter-minus-ledger difference does not identify
-   which requests are missing. If the balances cannot be justified, leave the tag fenced.
+   first request after the restore, not before). For each, read the **evidence report**,
+   `GET /admin/budget/trust/{tag}/evidence`: per cost counter of the current generation, the generation's starting
+   balance (`init`, or `UNKNOWN`), settled charges, **held** journal records (settlements whose rows the restore lost),
+   outstanding and uncertain reservations, deferred adjustments, the live counter value (information only), the
+   `lowerBound`/`upperBound`, a status (`EXACT`, `BOUNDED`, `UNKNOWN`) and the `attestationFloor`. Under an open
+   recovery boundary `backupGap` says spend after the backup is not observable. Then list the held records,
+   `GET /admin/budget/held`. A database ledger total alone cannot supply the balances:
+   add post-backup acknowledged spend from outside the gateway (provider usage), outstanding reservations and
+   unresolved provider outcomes. A counter-minus-ledger difference does not identify which requests are missing. If
+   the balances cannot be justified, leave the tag fenced or attest the cap.
 4. Prepare a reviewed attestation file containing `expected_generation`, `evidence_ref` and `balances`.
    Copy the generation from the trust inventory whose incident evidence you reviewed.
    A 409 generation mismatch requires a new review, not replacing the number and
@@ -342,17 +369,35 @@ before using it in an incident.
    tag. Do not copy a backup-time snapshot without accounting for the backup gap; the
    retained drill explicitly measured spend that such a snapshot failed to recover.
    An empty map is not evidence that spend was zero. Preserve the review, inputs and
-   checksums with the incident record.
+   checksums with the incident record. A balance below the counter's `attestationFloor` is refused 409 and writes
+   nothing: raise it to at least the floor (the floor is init + settled + held + outstanding, or without init when
+   that is `UNKNOWN`). A counter you omit from the map stays refused until it is attested or its period rolls over.
 5. Submit the attestation once, retain its returned generation/recovery ID, and re-read
    state if the response is uncertain before deciding whether to retry. The database
    transaction and Redis epoch installation are separate steps. A successful response
    is not a complete recovery test; confirm activation and all store checks on each replica.
+   The attestation records which held records its balances included. Once a held record is included for every
+   counter it names it is `archivable`: archive it with `POST /admin/budget/held/{event_id}/archive
+   {"evidence_ref": ...}`. The record moves intact into the journal's `a/` directory under its sha256
+   (`<event>.<sha256>.held.json`), stops being retried, and frees its journal slot; a repeat is a no-op; it is never
+   deleted. The archive stays on the journal volume (move it to the incident record when convenient; the gateway
+   never reads it again). `load-test/journal-records.py <journal> count --selector archived` lists it.
 6. Admit a small identified verification cohort, including an exhausted-budget key.
    Check that the exhausted key is refused without provider dispatch, admitted work
    reconciles by request/attempt identity, and journal/backlog counters drain without
    duplicates. Compare counters to the reviewed balances plus this cohort's charges.
    Reopen gradually only after those checks. Keep unresolved work visible; manual
    attestation does not create recovery inclusions for old owed operations.
+
+**Correcting a trusted tag without a restore.** When an operator knows a TRUSTED tag's counter is wrong (a lost
+correction, say), fence it: `POST /admin/budget/trust/{tag}/fence {"expected_generation", "evidence_ref", "reason"}`.
+PostgreSQL is marked first, then that generation's Redis epoch is deactivated so every replica refuses at once, then
+the local cache is dropped. Requests already admitted settle normally. Reopen by attestation as above.
+
+**Alerts** (`docker/grafana/alert-rules.yml`, group `budget-recovery`): BudgetTagFenced (a tag refuses until
+attested), BudgetReconcilePreserved, BudgetReservationUnresolved (15 minutes), BudgetStoreChecksFailing,
+BudgetEvidenceHeld (held settlement evidence exists: list, attest, archive) and RetentionRetainingUnresolved. Each
+fires on a gauge that returns to zero only when the condition is resolved.
 
 The current administrative endpoints are:
 
@@ -365,6 +410,12 @@ curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
 curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
   -H 'Content-Type: application/json' --data-binary @attestation-reviewed.json \
   "$ADMIN_URL/admin/budget/trust/$TAG_URI/attest" > attestation-result.json
+
+curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
+  "$ADMIN_URL/admin/budget/trust/$TAG_URI/evidence" > evidence-before-attest.json
+
+curl --fail-with-body --silent --show-error --config "$ADMIN_CURL_CONFIG" \
+  "$ADMIN_URL/admin/budget/held" > held-records.json
 ```
 
 The endpoint requires a positive matching `expected_generation`, a nonempty evidence

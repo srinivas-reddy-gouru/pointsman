@@ -137,6 +137,25 @@ class CompareTest(unittest.TestCase):
         self.assertIn("live_equals_attested_plus_sent." + cap(TB), [x[1] for x in v if x[0] == "FAIL"])
 
 
+class MembershipTest(unittest.TestCase):
+    def setUp(self):
+        self.t = oracle.truth(oracle.read_log(json.dumps(r) + "\n" for r in LOG), oracle.parse_counters(capture()))
+        self.upper = {k: v["upper"] for k, v in self.t["counters"].items()}
+
+    def test_a_counter_outside_its_epoch_set_is_skipped_not_passed(self):
+        live = dict(self.upper)
+        live[keycap(TA, KA2)] = 0   # a leftover value the gateway does not read
+        members = set(self.upper) - {keycap(TA, KA2)}
+        v = oracle.compare(self.t, oracle.counter_values(capture(live)), self.upper, {}, members)
+        self.assertEqual([x[0] for x in v if x[1].endswith(keycap(TA, KA2))], ["PASS", "SKIP"])
+        self.assertFalse([x for x in v if x[0] == "FAIL"])
+
+    def test_a_counter_sent_to_after_reopening_must_be_a_member(self):
+        members = set(self.upper) - {cap(TB)}
+        v = oracle.compare(self.t, oracle.counter_values(capture(self.upper)), self.upper, {cap(TB): 35}, members)
+        self.assertIn("sent_after_reopening_but_not_a_member." + cap(TB), [x[1] for x in v if x[0] == "FAIL"])
+
+
 class CliTest(unittest.TestCase):
     def test_truth_then_compare_through_the_command_line(self):
         with tempfile.TemporaryDirectory() as d:

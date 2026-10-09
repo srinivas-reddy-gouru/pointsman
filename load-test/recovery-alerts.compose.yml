@@ -1,0 +1,29 @@
+# Step 3, B5: the recovery acceptance drill's alert path (RESTORE_ACCEPTANCE=true in run-backup-restore.sh). Stacked
+# after backup-restore(.v1).compose.yml. Prometheus evaluates the SHIPPED docker/grafana/alert-rules.yml every 5 s and
+# routes to a drill-local Alertmanager whose only receiver is a recording sink in the same project network: no host
+# port, no external recipient (decision D3-5). Paths resolve against docker/, the first compose file's directory.
+services:
+  gateway:
+    environment:
+      # the not-trusted gauge and the store checks on a 5 s cadence, so BudgetTagFenced resolves within the drill
+      POINTSMAN_BUDGET_FENCE_STORE_CHECK_MS: "5000"
+  prometheus:
+    volumes:
+      - ../load-test/recovery-alerts/prometheus.yml:/etc/prometheus/recovery.yml:ro
+    command:
+      - "--config.file=/etc/prometheus/recovery.yml"
+      - "--storage.tsdb.retention.time=1d"
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ../load-test/recovery-alerts/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+  alert-sink:
+    image: python:3.12-alpine
+    command: ["python", "/sink/alert-sink.py", "/records/alerts.jsonl"]
+    volumes:
+      - ../load-test/recovery-alerts/alert-sink.py:/sink/alert-sink.py:ro
+      - alert_records:/records
+
+volumes:
+  alert_records:

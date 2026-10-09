@@ -34,6 +34,31 @@ class RestoreLifecycleTest(unittest.TestCase):
           if case=='existing-evidence':assert (e/'retained.txt').read_text()=='must survive'
           pass
 
+    def test_acceptance_mode_is_refused_without_the_v1_profile_before_touching_docker(self):
+        # Step 3, B5: the acceptance matrix accepts the manifest/journal/applier recovery, which only the v1 profile runs
+        repo = SCRIPT.parent.parent
+        for value, v1 in (('true', 'false'), ('yes', 'true')):
+            with tempfile.TemporaryDirectory(prefix='restore-acceptance-') as td:
+                root = pathlib.Path(td); bin = root / 'bin'; bin.mkdir(); calls = root / 'calls'
+                for tool in ('curl', 'jq', 'sha256sum', 'awk', 'comm', 'python3'):
+                    p = bin / tool; p.write_text('#!/bin/sh\nexit 0\n'); p.chmod(0o755)
+                p = bin / 'docker'; p.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'); p.chmod(0o755)
+                env = os.environ | {'PATH': str(bin) + ':/usr/bin:/bin', 'CALLS': str(calls), 'RESTORE_ACCEPTANCE': value,
+                                    'RESTORE_V1': v1, 'RESTORE_EVIDENCE_DIR': str(root / 'evidence')}
+                r = subprocess.run(['bash', str(repo / 'load-test/run-backup-restore.sh')], env=env, capture_output=True,
+                                   text=True, timeout=5)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertFalse(calls.exists(), 'refused before any docker call')
+
+    def test_every_acceptance_hook_is_defined_in_the_sourced_file(self):
+        import re
+        main = SCRIPT.read_text()
+        acc = SCRIPT.with_name('recovery-acceptance.sh').read_text()
+        called = set(re.findall(r'\b(acc_[a-z_]+)\b', main))
+        defined = set(re.findall(r'^(acc_[a-z_]+)\(\)', acc, re.M))
+        self.assertTrue(called, 'the main drill calls acceptance hooks')
+        self.assertEqual(called - defined, set())
+
     def test_terminal_verdict_follows_verified_cleanup(self):
         text = SCRIPT.read_text()
         fn = text[text.index("cleanup() {"):text.index("\nnow()")]

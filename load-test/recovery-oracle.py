@@ -18,11 +18,15 @@ error rather than a guess.
 
     recovery-oracle.py truth   --log fixture-log.jsonl --counters failure-counters.tsv > truth.json
     recovery-oracle.py compare --truth truth.json --counters after.tsv [--attested attested.tsv] [--plus key=micros ...]
+                               [--members members.txt]
 
-compare prints one TSV verdict per counter (PASS/FAIL, name, expected, actual) and exits 1 on any FAIL:
+compare prints one TSV verdict per counter (PASS/FAIL/SKIP, name, expected, actual) and exits 1 on any FAIL:
   * with --attested, every attested balance equals the truth's upper bound (what the drill attested), and
   * every live counter equals its attested balance plus the micros the drill sent after reopening (--plus), and is never
     below the truth's lower bound (no regrant).
+With --members (the tag epochs' counter sets), a counter that is NOT a member is SKIP for the live checks: an activation
+drops the set, so a counter not used since is not read - its first use initializes it from the attested balance - and
+its leftover value in the store is not the balance the gateway enforces.
 """
 import argparse
 import json
@@ -127,7 +131,7 @@ def truth(requests, names):
     return {"counters": out, "keys_without_counters": unmapped, "tag_of_key": tag_of_key}
 
 
-def compare(t, live, attested, plus):
+def compare(t, live, attested, plus, members=None):
     verdicts = []
 
     def check(name, expected, actual):
@@ -140,6 +144,12 @@ def compare(t, live, attested, plus):
         else:
             base = c["upper"]
         expected_live = None if base is None else base + plus.get(name, 0)
+        if members is not None and name not in members:
+            verdicts.append(("SKIP", f"live_checks.{name}", "not a member of its epoch's counter set",
+                             "initialized from the attested balance at first use"))
+            if plus.get(name):
+                verdicts.append(("FAIL", f"sent_after_reopening_but_not_a_member.{name}", "member", "absent"))
+            continue
         check(f"live_equals_attested_plus_sent.{name}", expected_live, live.get(name))
         actual = live.get(name)
         ok = actual is not None and actual >= c["lower"]
@@ -158,6 +168,7 @@ def main(argv=None):
     pc.add_argument("--counters", required=True)
     pc.add_argument("--attested")
     pc.add_argument("--plus", action="append", default=[], help="counter=micros sent after reopening")
+    pc.add_argument("--members", help="file: one counter name per line, the epochs' counter sets")
     a = p.parse_args(argv)
     try:
         if a.cmd == "truth":
@@ -184,7 +195,11 @@ def main(argv=None):
         for item in a.plus:
             k, v = item.rsplit("=", 1)
             plus[k] = plus.get(k, 0) + int(v)
-        verdicts = compare(t, live, attested, plus)
+        members = None
+        if a.members:
+            with open(a.members) as f:
+                members = {line.strip() for line in f if line.strip()}
+        verdicts = compare(t, live, attested, plus, members)
         for v in verdicts:
             print("\t".join(str(x) for x in v))
         return 1 if any(v[0] == "FAIL" for v in verdicts) else 0
