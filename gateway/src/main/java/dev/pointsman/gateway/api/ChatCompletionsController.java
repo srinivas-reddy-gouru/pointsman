@@ -1792,7 +1792,7 @@ public class ChatCompletionsController {
                         : exceptionMapper.map("gateway", request.model(), ex);
         try {
             emitter.send(SseEmitter.event().data(objectMapper.writeValueAsString(
-                    ErrorEnvelope.of(typed.getMessage(), typed.getErrorType(), null, typed.getCode()))));
+                    PublicError.envelope(typed))));
             emitter.complete();   // error event delivered → clean termination, WITHOUT [DONE]
         } catch (Exception writeFailed) {
             log.debug("Could not write the in-band SSE error event (client likely gone): {}",

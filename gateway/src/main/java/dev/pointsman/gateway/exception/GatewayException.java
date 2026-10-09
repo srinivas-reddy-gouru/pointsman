@@ -128,6 +128,18 @@ public abstract class GatewayException extends RuntimeException {
         return message;
     }
 
+    /**
+     * The message a CLIENT receives (batch 55, review 54 F2), rendered only by {@code api.PublicError} - the sync
+     * handler and the in-band SSE event both. It is the {@link #logSafeMessage()}: the subclasses whose message
+     * appends a cause's text (the provider's error body, a client's "400 Bad Request from POST http://host/...")
+     * return their fixed text there, and for every other subclass the gateway-authored message is kept with any
+     * cause message found in it withheld. {@link #getMessage()} still holds the full text for in-process diagnosis;
+     * it reaches neither a log nor a client.
+     */
+    public String publicMessage() {
+        return logSafeMessage();
+    }
+
     /** What replaces upstream text in a {@link #logSafeMessage()}. */
     public static final String WITHHELD = "<upstream detail withheld>";
 

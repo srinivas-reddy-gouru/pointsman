@@ -246,13 +246,10 @@ public class GatewayExceptionHandler {
             log.error("Non-retryable provider error [{}]: {}", ex.getClass().getSimpleName(),
                     dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex));
         }
-        ResponseEntity<Map<String, Object>> response = errorResponse(
-                HttpStatus.resolve(ex.getHttpStatus()),
-                ex.getMessage(),
-                ex.getErrorType(),
-                // R5: a refused control names its field where OpenAI's SDKs look for it
-                ex instanceof dev.pointsman.gateway.exception.UnsupportedRequestControlException u ? u.field() : null,
-                ex.getCode());   // each typed exception declares its own (ErrorCodes), possibly null
+        // THE public rendering (batch 55, review 54 F2): the same builder as the in-band SSE event
+        HttpStatus status = HttpStatus.resolve(ex.getHttpStatus());
+        ResponseEntity<Map<String, Object>> response = ResponseEntity.status(status != null ? status : HttpStatus.BAD_GATEWAY)
+                .body(PublicError.envelope(ex));
         // Base-type mechanism, header enrichment (V-8 amended): still the ONE handler entry —
         // subtype-specific response headers ride an instanceof, never a second @ExceptionHandler.
         if (ex instanceof dev.pointsman.gateway.exception.NoCapableModelException nc

@@ -226,6 +226,142 @@ class ProviderErrorBodyLogRedactionTest {
                 .contains("at dev.pointsman.gateway.security.ProviderErrorBodyLogRedactionTest");
     }
 
+    // ── (e) the CLIENT response (batch 55, review 54 F2) ─────────────────────────────────────────
+    //
+    // The same canaries, now in what a virtual-key holder RECEIVES. The log path above was fixed in
+    // batch 53; the client envelope still carried getMessage(), which three provider exceptions build by
+    // appending the provider's body. Every case also proves the request was settled (one ledger row with
+    // the status the client saw) and released its intake slot (in-flight back to zero): a safer message
+    // that leaked a slot or a row would not be a repair.
+
+    @Test
+    void aSyncProviderFourHundredReachesTheClientTypedButWithoutTheBody() {
+        everyUpstreamAnswers(aResponse().withStatus(400).withBody(plainBody()));
+
+        ClientSaw saw = call(false);
+
+        assertThat(saw.status).isEqualTo(400);
+        assertNoCanaryInResponse(saw.body);
+        assertThat(saw.body).contains("\"type\":\"invalid_request_error\"")
+                .contains("Invalid request to provider 'openai'")
+                .contains("\"upstream_status\":400");
+        assertThat(saw.requestIdHeader).isEqualTo(saw.requestId);
+        assertSettledAndReleased(saw, 400);
+    }
+
+    @Test
+    void aJsonProviderBodyIsNotEchoedEvenWhenItLooksLikeAnOpenAiError() {
+        everyUpstreamAnswers(aResponse().withStatus(400).withHeader("Content-Type", "application/json")
+                .withBody("{\"error\":{\"message\":\"" + head + " bad param " + tail
+                        + "\",\"type\":\"invalid_request_error\",\"param\":\"" + tail + "\"}}"));
+
+        ClientSaw saw = call(false);
+
+        assertThat(saw.status).isEqualTo(400);
+        assertNoCanaryInResponse(saw.body);
+        assertSettledAndReleased(saw, 400);
+    }
+
+    @Test
+    void aRetriedFiveHundredThatExhaustsTheLadderReachesTheClientWithoutTheBody() {
+        everyUpstreamAnswers(aResponse().withStatus(500).withBody(plainBody()));
+
+        ClientSaw saw = call(false);
+
+        assertThat(saw.status).isGreaterThanOrEqualTo(500);
+        assertNoCanaryInResponse(saw.body);
+        assertSettledAndReleased(saw, saw.status);
+    }
+
+    @Test
+    void aStreamThatFailsBeforeItsFirstByteSendsATypedEventWithoutTheBody() {
+        everyUpstreamAnswers(aResponse().withStatus(400).withBody(plainBody()));
+
+        ClientSaw saw = call(true);
+
+        assertThat(saw.status).isEqualTo(400);
+        assertNoCanaryInResponse(saw.body);
+        assertThat(saw.body).contains("\"type\":\"invalid_request_error\"").contains("\"upstream_status\":400");
+        assertSettledAndReleased(saw, 400);
+    }
+
+    @Test
+    void aStreamThatBreaksAfterItCommittedSendsAnEventWithoutTheUpstreamText() {
+        // one valid chunk (the response commits 200), then a frame that is not JSON: the parser's message quotes the
+        // offending token, and the raw throwable was mapped to a BadGatewayException that APPENDED that message
+        // Dribbled, so the valid frames reach the client (and commit the response) well before the broken one.
+        String frame = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                + "\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},"
+                + "\"finish_reason\":null}]}\n\n";
+        everyUpstreamAnswers(aResponse().withStatus(200).withHeader("Content-Type", "text/event-stream")
+                .withBody(frame.repeat(40) + "data: " + head + "garbage" + tail + "\n\n")
+                .withChunkedDribbleDelay(4, 1600));
+
+        ClientSaw saw = call(true);
+
+        assertThat(saw.status).isEqualTo(200);
+        assertThat(saw.body).contains("\"content\":\"hi\"").contains("\"error\"");
+        assertNoCanaryInResponse(saw.body);
+        assertSettledAndReleased(saw, null);
+    }
+
+    @Test
+    void theRendererWithholdsNestedCauseTextAtEveryDepthButKeepsTheTypedFields() {
+        IOException root = new IOException(head + " socket said " + tail);
+        TransientAiException ai = new TransientAiException("HTTP 503 - " + head + " body " + tail, root);
+        for (dev.pointsman.gateway.exception.GatewayException ex : List.of(
+                new BadGatewayException("openai", "gpt-4o-mini", ai),
+                new dev.pointsman.gateway.exception.ProviderUnavailableException("openai", "gpt-4o-mini", ai),
+                new dev.pointsman.gateway.exception.InvalidRequestException("openai", "gpt-4o-mini", ai),
+                new dev.pointsman.gateway.exception.RateLimitException("openai", "gpt-4o-mini", ai))) {
+            Map<String, Object> envelope = dev.pointsman.gateway.api.PublicError.envelope(ex);
+            String rendered = envelope.toString();
+            assertNoCanaryInResponse(rendered);
+            @SuppressWarnings("unchecked") Map<String, Object> error = (Map<String, Object>) envelope.get("error");
+            assertThat(error).containsEntry("type", ex.getErrorType()).containsEntry("code", ex.getCode());
+            assertThat(rendered).contains("upstream_status=503");
+        }
+    }
+
+    private record ClientSaw(int status, String body, String requestId, String requestIdHeader) { }
+
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    private ClientSaw call(boolean stream) {
+        String requestId = "b55-f2-" + UUID.randomUUID();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.add("X-Request-ID", requestId);
+        org.springframework.http.ResponseEntity<String> r = rest.postForEntity(
+                "http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>("""
+                        {"model":"gpt-4o-mini","stream":%s,"messages":[{"role":"user","content":"hello"}]}"""
+                        .formatted(stream), headers), String.class);
+        return new ClientSaw(r.getStatusCode().value(), String.valueOf(r.getBody()), requestId,
+                r.getHeaders().getFirst("X-Request-ID"));
+    }
+
+    private void assertNoCanaryInResponse(String body) {
+        assertThat(body).as("a response body was received").isNotBlank();
+        assertThat(body).as("the START of a provider error body reached the client").doesNotContain(head);
+        assertThat(body).as("the END of a provider error body reached the client").doesNotContain(tail);
+        assertThat(body).as("no credential fragment").doesNotContain("sk-live-abc");
+        assertThat(body).as("no internal provider address").doesNotContain(upstream.baseUrl())
+                .doesNotContain("localhost:" + upstream.getPort()).doesNotContain("/v1/chat/completions");
+    }
+
+    /** One ledger row for the request (with the client's status when one is given) and the intake slot free. */
+    private void assertSettledAndReleased(ClientSaw saw, Integer expectedStatus) {
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            List<Integer> statuses = jdbc.queryForList(
+                    "select status from usage_events where client_request_id = ?", Integer.class, saw.requestId);
+            assertThat(statuses).as("exactly one ledger row for " + saw.requestId).hasSize(1);
+            if (expectedStatus != null) assertThat(statuses.get(0)).isEqualTo(expectedStatus);
+            assertThat(meters.get("gateway.intake.in_flight").gauge().value()).as("intake slot released").isZero();
+        });
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────────────────────
 
     private String plainBody() {
