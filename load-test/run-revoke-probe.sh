@@ -147,6 +147,7 @@ sleep 5
 served="$(cat "$EVIDENCE/a.csv" "$EVIDENCE/b.csv" "$EVIDENCE/c.csv" | awk -F, '$3 == 200' | wc -l | tr -d ' ')"
 curl -fsS "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests?limit=100000" > "$EVIDENCE/provider-requests.json"
 check accounting.provider_requests_equal_steady_200s "$served" "$(jq '[.requests[] | select(.request.url == "/v1/chat/completions")] | length' "$EVIDENCE/provider-requests.json")"
+psql_db -c "\\copy (select client_request_id, api_key_id, status, origin, cost_usd from usage_events where api_key_id in ('$KA_ID','$KB_ID','$KC_ID')) to stdout with csv header" > "$EVIDENCE/usage-events.csv"
 python3 "$HERE/revoke-accounting.py" "$EVIDENCE" "$re" > "$EVIDENCE/rows.txt"
 read -r n_bad n_extra n_late < "$EVIDENCE/rows.txt"
 check accounting.every_steady_200_has_exactly_one_row 0 "$n_bad"
