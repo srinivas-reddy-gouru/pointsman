@@ -170,7 +170,7 @@ public class OllamaProvider implements LlmProvider {
         };
     }
 
-    private ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
+    static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
         Generation generation = aiResponse.getResult();
 
         var choice = new ChatChoice(0,
@@ -183,9 +183,15 @@ public class OllamaProvider implements LlmProvider {
             usage = usageOf(aiResponse.getMetadata().getUsage());
         }
 
+        // The provider's own model claim, for the X-Provider-Model disclosure (the same rule as OpenAiDtoMapper: a
+        // @JsonIgnore carrier, never the body). Campaign 61 found this path never set it, like the Anthropic one.
+        String providerModel = aiResponse.getMetadata() != null
+                && aiResponse.getMetadata().getModel() != null
+                && !aiResponse.getMetadata().getModel().isBlank()
+                ? aiResponse.getMetadata().getModel() : null;
         return new ChatCompletionResponse(
                 generateId(), "chat.completion", Instant.now().getEpochSecond(),
-                model, List.of(choice), usage);
+                model, List.of(choice), usage).withProviderModel(providerModel);
     }
 
     /** Ollama's eval counts as OpenAI-shaped usage; static package-private for the pin tests. */

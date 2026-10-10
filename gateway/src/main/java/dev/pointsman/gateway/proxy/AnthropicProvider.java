@@ -190,7 +190,7 @@ public class AnthropicProvider implements LlmProvider {
         };
     }
 
-    private ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
+    static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
         Generation generation = aiResponse.getResult();
 
         String content     = extractText(generation);
@@ -203,9 +203,16 @@ public class AnthropicProvider implements LlmProvider {
             usage = usageOf(aiResponse.getMetadata().getUsage());
         }
 
+        // The provider's own model claim, for the X-Provider-Model disclosure (the same rule as OpenAiDtoMapper: a
+        // @JsonIgnore carrier, never the body). Campaign 61 found this path never set it, so no Claude answer could be
+        // tied to the model that served it.
+        String providerModel = aiResponse.getMetadata() != null
+                && aiResponse.getMetadata().getModel() != null
+                && !aiResponse.getMetadata().getModel().isBlank()
+                ? aiResponse.getMetadata().getModel() : null;
         return new ChatCompletionResponse(
                 generateId(), "chat.completion", Instant.now().getEpochSecond(),
-                model, List.of(choice), usage);
+                model, List.of(choice), usage).withProviderModel(providerModel);
     }
 
 
