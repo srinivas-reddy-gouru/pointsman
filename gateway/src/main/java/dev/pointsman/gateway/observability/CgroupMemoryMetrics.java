@@ -15,16 +15,19 @@ import java.nio.file.Path;
 import java.util.function.LongSupplier;
 
 /**
- * THE CONTAINER'S MEMORY, AS THE KERNEL ACCOUNTS IT (batch 55, Phase D; Q10.14 memory pressure).
+ * THE CONTAINER'S MEMORY, AS THE KERNEL ACCOUNTS IT (batch 55, Phase D; Q10.14 memory pressure; wording corrected by
+ * review 56 F4).
  *
- * <p>The JVM heap is not the question. The v1 profile's resource policy bounds the gateway's UNRECLAIMABLE footprint at
- * 80 % of its container limit (docker-compose.v1.yml: Gate 3 measured about 1.5 GiB at 50 RPS), and the kernel keeps a
- * cgroup near its limit with reclaimable page cache, so neither heap usage nor raw memory usage says whether the
- * container is about to be OOM-killed. This reads the gateway's own cgroup v2 files - read-only, small, at most once per
+ * <p>The JVM heap is not the question: the heap is a quarter of the container limit and misses direct buffers, native
+ * memory and kernel memory. This reads the gateway's own cgroup v2 files - read-only, small, at most once per
  * {@code min-interval-ms} however often the registry is scraped - and exports:
  * <ul>
- *   <li>{@code gateway.cgroup.memory.working_set} (bytes): {@code memory.current - inactive_file}, the same "working set"
- *       cAdvisor and the kubelet report: memory the kernel cannot drop without writing it somewhere;</li>
+ *   <li>{@code gateway.cgroup.memory.working_set} (bytes): {@code memory.current - inactive_file}, the WORKING-SET
+ *       ESTIMATE cAdvisor and the kubelet report. It is NOT the unreclaimable footprint: it still contains active file
+ *       cache and reclaimable kernel memory ({@code slab_reclaimable}, e.g. the dentry cache this gateway has grown
+ *       before), which the kernel can drop under pressure. By construction it is at least anon + shmem + every kind of
+ *       kernel memory, so it reads AT OR ABOVE the v1 resource policy's footprint (anonymous + shared + unreclaimable
+ *       kernel memory, docs/how-to/deploy.md) - an early warning, never a later one, and not proof of an imminent OOM;</li>
  *   <li>{@code gateway.cgroup.memory.limit} (bytes): {@code memory.max};</li>
  *   <li>{@code gateway.cgroup.memory.limit_set}: 1 when a numeric limit is set, 0 when it is {@code max} or unreadable;</li>
  *   <li>{@code gateway.cgroup.memory.readable}: 1 when the files were read, 0 when they were not.</li>
@@ -34,7 +37,9 @@ import java.util.function.LongSupplier;
  * host, a gateway outside a container, or a container without a memory limit is unobservable here, by name, not healthy.
  *
  * <p>Alert rules: GatewayMemoryPressure and GatewayMemoryUnobservable in docker/grafana/alert-rules.yml, rendered from
- * docker/grafana/alert-policy.env (threshold 0.80, for 5m - the resource policy's bound, chosen before any test).
+ * docker/grafana/alert-policy.env (threshold 0.80, for 5m). The 0.80 is an OPERATIONAL warning level that reuses the
+ * policy's percentage because the working set is a superset of the policy footprint; it does not implement, measure
+ * or replace the frozen qualification resource policy, which keeps its own formula.
  */
 @Component
 public class CgroupMemoryMetrics {
@@ -72,7 +77,8 @@ public class CgroupMemoryMetrics {
             return;
         }
         Gauge.builder("gateway.cgroup.memory.working_set", this, m -> m.reading().workingSet()).baseUnit("bytes")
-                .description("cgroup v2 memory.current minus inactive_file: the unreclaimable footprint; NaN when unreadable")
+                .description("cgroup v2 memory.current minus inactive_file: a working-set estimate (still includes active file "
+                        + "cache and reclaimable slab); NaN when unreadable")
                 .register(meters);
         Gauge.builder("gateway.cgroup.memory.limit", this, m -> m.reading().limit()).baseUnit("bytes")
                 .description("cgroup v2 memory.max; NaN when unlimited or unreadable").register(meters);

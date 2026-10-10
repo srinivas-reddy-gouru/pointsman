@@ -674,8 +674,8 @@ tests:
         exp_alerts:
           - exp_labels: { alertname: GatewayMemoryPressure, instance: a, job: gateway, severity: warning, component: gateway }
             exp_annotations:
-              summary: "Gateway a unreclaimable memory above the resource policy"
-              description: "The gateway container's working set (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. This is the footprint the kernel cannot reclaim; near the limit the next growth is an OOM kill of the gateway. Check the request mix and in-flight load, the journal backlog and the cache tiers; the JVM heap alone does not explain it."
+              summary: "Gateway a memory working set above GATEWAY_MEMORY_RATIO of its limit"
+              description: "The gateway container's working-set estimate (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. It includes active file cache and reclaimable slab, so it reads at or above the unreclaimable footprint: an early warning, not proof of an imminent OOM. Read memory.stat (anon, shmem, slab_unreclaimable, slab_reclaimable, active_file) to see what is held, then the request mix, in-flight load, journal backlog and cache tiers; the JVM heap alone does not explain it."
               runbook: "docs/operating-notes.md#gateway-memory-alerts"
       - { eval_time: 30m, alertname: GatewayMemoryUnobservable, exp_alerts: [] }
 
@@ -715,8 +715,8 @@ tests:
         exp_alerts:
           - exp_labels: { alertname: GatewayMemoryPressure, instance: a, job: gateway, severity: warning, component: gateway }
             exp_annotations:
-              summary: "Gateway a unreclaimable memory above the resource policy"
-              description: "The gateway container's working set (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. This is the footprint the kernel cannot reclaim; near the limit the next growth is an OOM kill of the gateway. Check the request mix and in-flight load, the journal backlog and the cache tiers; the JVM heap alone does not explain it."
+              summary: "Gateway a memory working set above GATEWAY_MEMORY_RATIO of its limit"
+              description: "The gateway container's working-set estimate (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. It includes active file cache and reclaimable slab, so it reads at or above the unreclaimable footprint: an early warning, not proof of an imminent OOM. Read memory.stat (anon, shmem, slab_unreclaimable, slab_reclaimable, active_file) to see what is held, then the request mix, in-flight load, journal backlog and cache tiers; the JVM heap alone does not explain it."
               runbook: "docs/operating-notes.md#gateway-memory-alerts"
       - { eval_time: 23m, alertname: GatewayMemoryPressure, exp_alerts: [] }
 

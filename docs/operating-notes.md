@@ -231,7 +231,7 @@ once per `pointsman.observability.cgroup-memory.min-interval-ms` (5 s):
 
 | Metric | Meaning |
 |---|---|
-| `gateway_cgroup_memory_working_set_bytes` | `memory.current` minus `inactive_file`: what the kernel cannot reclaim. NaN when unreadable. |
+| `gateway_cgroup_memory_working_set_bytes` | `memory.current` minus `inactive_file`: the working-set ESTIMATE (as cAdvisor and the kubelet report it). It still includes active file cache and reclaimable slab. NaN when unreadable. |
 | `gateway_cgroup_memory_limit_bytes` | `memory.max`. NaN when the container has no limit, or the file is unreadable. |
 | `gateway_cgroup_memory_limit_set` | 1 when a numeric limit is set. |
 | `gateway_cgroup_memory_readable` | 1 when the files were read on the last sample. |
@@ -241,9 +241,16 @@ once per `pointsman.observability.cgroup-memory.min-interval-ms` (5 s):
 | `GatewayMemoryPressure` | working set / limit > `GATEWAY_MEMORY_RATIO` (0.80) for `GATEWAY_MEMORY_FOR` (5m), with a limit set | warning |
 | `GatewayMemoryUnobservable` | the files are unreadable, no limit is set, or the scrape succeeds without the series, for `GATEWAY_MEMORY_UNOBSERVABLE_FOR` (10m) | warning |
 
-The ratio is the v1 resource policy's bound on the unreclaimable footprint (80 % of the container limit; see
-`docker-compose.v1.yml`). The kernel keeps a cgroup near its limit with reclaimable page cache, so raw memory usage
-alerts constantly and means nothing; the heap is a quarter of the limit and misses direct buffers and native memory.
+**What the number is, and is not.** `memory.current - inactive_file` = anonymous + shared + active file cache + all
+kernel memory (reclaimable and unreclaimable slab, kernel stacks, page tables, sockets). It is therefore AT OR ABOVE the v1
+resource policy's footprint (anonymous + shared + unreclaimable kernel memory, 80 % of the limit; `docs/how-to/deploy.md`),
+so `GatewayMemoryPressure` warns early, never late, and can fire while the kernel could still reclaim part of what it
+counts - this gateway has grown the dentry cache (reclaimable slab) before. It is an early operational warning, not a
+measure of the policy footprint and not proof of an imminent OOM: on a page, read `memory.stat` (`anon`, `shmem`,
+`slab_unreclaimable`, `slab_reclaimable`, `active_file`) to see what is actually held. The 0.80 reuses the policy's
+percentage; the frozen qualification resource policy keeps its own formula and is not replaced by this alert. Raw memory
+usage alerts constantly (the kernel keeps the cgroup near its limit with page cache); the heap is a quarter of the limit
+and misses direct buffers, native and kernel memory.
 
 **What this covers, and what it does not.** The metric is the gateway process's own cgroup: on a cgroup v1 host, a
 gateway outside a container, or a container without a memory limit, it is unobservable and says so
