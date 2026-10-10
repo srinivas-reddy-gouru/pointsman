@@ -39,9 +39,9 @@ pointsman:
   # self-hosted provider. EgressPolicyTest proves the default refuses it.
   egress:
     allowed-private: "localhost,127.0.0.1,::1"
-    # review 56 F1: the suites' fake vendor hosts (*.example) get a deterministic documentation address, so activation
-    # reaches a real decision instead of passing because a name does not resolve
-    resolver: documentation-fixture
+    # review 56 F1 / review 57 F4: the suites' fake vendor hosts (*.example) get a deterministic documentation address
+    # from a TEST-ONLY Resolver bean (testsupport/DocumentationFixtureResolver, @Profile("test")) - not a property, so
+    # the shipped gateway has no setting that selects a synthetic address decision
   # The spend-rollup @Scheduled job is idle in the fast suite: a 1h interval (with matching initial delay)
   # means it never fires mid-test, so the H2 contexts (which have no budget_rollup table) never hit it.
   # BudgetRollupServiceTest runs on a real Postgres and drives rebuild() directly.

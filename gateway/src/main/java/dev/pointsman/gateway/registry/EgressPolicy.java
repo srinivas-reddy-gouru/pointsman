@@ -33,10 +33,18 @@ import java.util.Set;
  *       unspecified address and multicast are refused unless the host name, the address or a CIDR containing it is
  *       listed in {@code pointsman.egress.allowed-private} - the explicit, reviewed way to point at a self-hosted or
  *       test provider;</li>
- *   <li>a host that does not resolve is not judged - it cannot be connected to either - and is judged again whenever a
- *       client is built for it.</li>
  * </ul>
- * WHAT THIS IS NOT: egress isolation. The check runs when the destination is written and when the client is built; the
+ * TWO DECISIONS (review 56 F1, wording refreshed by review 57 F4): {@link #checkConfiguration} decides whether a
+ * destination may be STORED - it refuses one the rule forbids, but a host that does not resolve yet is stored UNVERIFIED,
+ * because storing sends nothing; {@link #requireActivation} decides whether a client may be BUILT or a call MADE - it
+ * needs a successful address decision, so a forbidden answer, a host that does not resolve and an empty answer are all
+ * refused (NOT_SENT at the dispatch seam).
+ *
+ * <p>Resolution is the platform's real resolver. The {@link Resolver} seam exists for tests only: a {@code Resolver} bean,
+ * when one is present, replaces it (the test profile registers a deterministic documentation-fixture resolver from TEST
+ * sources; the shipped gateway has no such bean and no property that selects one - EgressPolicyProductionWiringTest).
+ *
+ * <p>WHAT THIS IS NOT: egress isolation. The check runs when the destination is written and when the client is built; the
  * HTTP clients resolve again when they connect, so DNS that changes in between (rebinding) is not caught here. The
  * dynamic clients do not follow redirects, which closes the other bypass, but a deployment that needs a guarantee
  * enforces egress in the network (docs/security.md#outbound-destinations, the deployment recipe). {@code
@@ -70,38 +78,24 @@ public class EgressPolicy {
     public EgressPolicy(@Value("${pointsman.egress.enforce:true}") boolean enforce,
                         @Value("${pointsman.egress.allowed-private:}") String allowedPrivate,
                         @Value("${pointsman.egress.allow-link-local:false}") boolean allowLinkLocal,
-                        @Value("${pointsman.egress.resolver:system}") String resolverMode) {
-        this(enforce, allowedPrivate, allowLinkLocal, resolver(resolverMode));
+                        org.springframework.beans.factory.ObjectProvider<Resolver> injected) {
+        this(enforce, allowedPrivate, allowLinkLocal, injectedOrSystem(injected));
+    }
+
+    /** The injected test resolver if a bean exists (never in the shipped gateway), otherwise the platform resolver. */
+    private static Resolver injectedOrSystem(org.springframework.beans.factory.ObjectProvider<Resolver> injected) {
+        Resolver r = injected == null ? null : injected.getIfAvailable();
+        if (r == null) {
+            return InetAddress::getAllByName;
+        }
+        log.warn("EgressPolicy is using an INJECTED resolver ({}): destination decisions are not made from real DNS. "
+                + "The shipped gateway has no Resolver bean; this is a test context.", r.getClass().getName());
+        return r;
     }
 
     /** The shipped default and fixed-test convenience constructor: the platform resolver. */
     public EgressPolicy(boolean enforce, String allowedPrivate, boolean allowLinkLocal) {
         this(enforce, allowedPrivate, allowLinkLocal, InetAddress::getAllByName);
-    }
-
-    /**
-     * {@code system} (the default) or {@code documentation-fixture}: the test profile's DETERMINISTIC resolution, where
-     * RFC 2606 names ({@code *.example}, {@code example.com/net/org} and their subdomains) answer with an RFC 5737
-     * documentation address (192.0.2.10, judged public) and every other name goes to the platform resolver. The suites'
-     * fake vendor hosts then reach a real decision instead of passing because they do not resolve (review 56 F1).
-     * It changes the POLICY's answer only; no connection is ever made to those names.
-     */
-    static Resolver resolver(String mode) {
-        if ("documentation-fixture".equals(mode)) {
-            InetAddress documentation;
-            try {
-                documentation = InetAddress.getByAddress(new byte[] {(byte) 192, 0, 2, 10});
-            } catch (UnknownHostException impossible) {
-                throw new IllegalStateException(impossible);
-            }
-            InetAddress doc = documentation;
-            return host -> host.endsWith(".example") || host.matches("(.+\\.)?example\\.(com|net|org)")
-                    ? new InetAddress[] {doc} : InetAddress.getAllByName(host);
-        }
-        if (!"system".equals(mode)) {
-            throw new IllegalArgumentException("pointsman.egress.resolver must be system or documentation-fixture, got " + mode);
-        }
-        return InetAddress::getAllByName;
     }
 
     public EgressPolicy(boolean enforce, String allowedPrivate, boolean allowLinkLocal, Resolver resolver) {

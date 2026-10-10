@@ -149,12 +149,13 @@ class EgressPolicyTest {
     }
 
     @Test
-    void theDocumentationFixtureResolverAnswersOnlyRfc2606NamesWithADocumentationAddress() throws Exception {
-        EgressPolicy.Resolver r = EgressPolicy.resolver("documentation-fixture");
+    void theTestOnlyDocumentationFixtureResolverAnswersOnlyRfc2606NamesWithADocumentationAddress() throws Exception {
+        EgressPolicy.Resolver r = new dev.pointsman.gateway.testsupport.DocumentationFixtureResolver();
         assertThat(r.resolve("api.acme.example")[0].getHostAddress()).isEqualTo("192.0.2.10");
         assertThat(r.resolve("x.example.com")[0].getHostAddress()).isEqualTo("192.0.2.10");
         assertThat(r.resolve("127.0.0.1")[0].getHostAddress()).isEqualTo("127.0.0.1");
-        assertThatThrownBy(() -> EgressPolicy.resolver("bogus")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(dev.pointsman.gateway.testsupport.DocumentationFixtureResolver.documentationName("example.org.attacker"))
+                .as("only the RFC 2606 names, not a suffix trick").isFalse();
     }
 
     @Test

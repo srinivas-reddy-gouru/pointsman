@@ -130,10 +130,6 @@ Where an admin-set destination (registry provider base_url, guardrail URLs) may 
 - `POINTSMAN_EGRESS_ALLOWED_PRIVATE` - defaults to empty.
 - `POINTSMAN_EGRESS_ALLOW_LINK_LOCAL` - defaults to `false`.
 
-system (default). documentation-fixture is for test suites only: RFC 2606 names get an RFC 5737 address for the policy.
-
-- `POINTSMAN_EGRESS_RESOLVER` - defaults to `system`.
-
 Tracing exports default OFF. Without the collector (the opt-in tracing profile) the exporter dials an absent localhost:4318 and fills the logs with export errors; a fresh install's first `docker logs` should not read as broken. Set true alongside --profile tracing.
 
 - `POINTSMAN_OTEL_ENABLED` - defaults to `false`.

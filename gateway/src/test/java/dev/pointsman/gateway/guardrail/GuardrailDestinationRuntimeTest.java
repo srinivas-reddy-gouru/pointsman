@@ -51,9 +51,10 @@ class GuardrailDestinationRuntimeTest {
             ex.getResponseBody().write(b);
             ex.close();
         });
-        stub.createContext("/redir", ex -> {
+        stub.createContext("/redir", ex -> {   // /redir?<status>: a redirect with that status (default 302) to /target
+            String q = ex.getRequestURI().getQuery();
             ex.getResponseHeaders().add("Location", "http://127.0.0.1:" + stub.getAddress().getPort() + "/target");
-            ex.sendResponseHeaders(302, -1);
+            ex.sendResponseHeaders(q == null ? 302 : Integer.parseInt(q), -1);
             ex.close();
         });
         stub.createContext("/target", ex -> {
@@ -150,12 +151,14 @@ class GuardrailDestinationRuntimeTest {
         assertThat(hookHits.get()).isEqualTo(1);
     }
 
-    @Test
-    void theTransportItselfNeverFollowsARedirect() throws Exception {
+    /** Review 57: one 302 is not every redirect - each status the guardrail transport could be asked to follow. */
+    @org.junit.jupiter.params.ParameterizedTest(name = "status {0}")
+    @org.junit.jupiter.params.provider.ValueSource(ints = {301, 302, 303, 307, 308})
+    void theTransportItselfNeverFollowsARedirect(int status) throws Exception {
         policy(new EgressPolicy(true, "127.0.0.1", false));
-        WebhookGuardrail r = rule("https://hooks.example/boot", local("/redir"));
+        WebhookGuardrail r = rule("https://hooks.example/boot", local("/redir?" + status));
 
-        assertThatThrownBy(() -> r.inspect(ctx())).isInstanceOf(IllegalStateException.class);
-        assertThat(redirectTargetHits.get()).as("the Location was never followed").isZero();
+        assertThatThrownBy(() -> r.inspect(ctx())).as("status %d", status).isInstanceOf(IllegalStateException.class);
+        assertThat(redirectTargetHits.get()).as("the Location of a %d was never followed", status).isZero();
     }
 }
