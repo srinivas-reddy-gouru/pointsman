@@ -85,6 +85,13 @@ cost rules must be tenant-scoped: a cost rule at the root scope or a platform co
 because the reservation manifest cannot account for them. See the
 [readiness record](../production-readiness.md) for the tested recovery boundary.
 
+Outbound network restriction is the operator's prerequisite: the profile does not install
+any firewall or egress rule. The application refuses admin-set destinations that resolve to
+link-local, metadata or unlisted private addresses, but it cannot stop a connection-time DNS
+change. The one network control this repository has tested, its limits, and the pattern that is
+not supported (an internal Docker network with an HTTP egress proxy) are in
+[outbound destinations](../security.md#outbound-destinations).
+
 For literal text-request caching, set `pointsman.cache.modalities.text.enabled: false`
 in application configuration; L1 stays available. Semantic reuse is approximate even
 with its lexical verifier. `temperature-mode: exact-only` alone does not disable it at

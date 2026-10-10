@@ -288,19 +288,36 @@ lists nothing; the load-test probes list their `wiremock`.
 
 **What it is NOT: egress isolation.** The check runs at write and at client build; the HTTP clients resolve the name
 again when they connect. A name whose DNS answer changes in between (rebinding), or a provider host that later moves,
-is not caught by the application. The operator-set destinations are not judged at all. A deployment that must guarantee
-the gateway cannot reach internal addresses enforces it in the network:
+is not caught by the application - a live fixture showed exactly that: with no network rule, a cached provider client
+followed a changed DNS answer to a private address and was served. The operator-set destinations are not judged at all.
+IPv6 destinations are judged by the same rule, but no network control below was exercised over IPv6.
 
-- run the gateway on a network whose only route out is an egress proxy or firewall that allows the provider hosts and
-  nothing else (cloud: a security group or network policy denying 169.254.169.254 and the VPC ranges from the gateway;
-  Kubernetes: a NetworkPolicy with explicit egress; Docker: an `internal: true` network for the gateway plus a proxy
-  container joined to both networks);
-- on cloud hosts, require IMDSv2 / hop-limit 1 so a container cannot reach the metadata service even if asked to.
+**Network enforcement is the operator's prerequisite; Pointsman does not install it.** A deployment that must guarantee
+the gateway cannot reach internal addresses enforces it below the application. What this repository has tested is ONE
+control, in a disposable Docker fixture (batch 59, `d1-netfx`):
 
-That network recipe is **not validated by this repository** (batch 55): it is the documented boundary, and Q10.09 stays
-open for an operator-validated deployment. The application rule is validated by `EgressPolicyTest` (a controlled DNS
-fixture: no real metadata endpoint is contacted), `OpenAiCompatibleProviderTest` (build-time refusal, redirects sync and
-streaming) and `RegistryProviderGuardTest` (refusal at the admin write).
+- an IPv4 OUTPUT rule set in the **gateway container's own network namespace**: accept loopback, established replies,
+  the DNS resolver, the stores (Postgres, Redis, the policy service) and the allowed provider address; REJECT
+  169.254.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and 100.64.0.0/10. With it, the same DNS change was
+  rejected at connect time (the forbidden receiver got nothing, the request failed with a typed error, the rule's
+  counter rose) while the allowed provider was still served.
+
+Its limits, which are the limits of the claim: IPv4 only; one allowed-to-private rebinding direction; rules installed in
+an already running container (they do not survive a container re-creation unless the operator's own mechanism applies
+them before provider traffic - none is shipped); the default OUTPUT policy stays ACCEPT, so this is a deny-by-address
+list for internal ranges, not a default-deny allowlist of every destination. A cloud security group, a Kubernetes
+NetworkPolicy, IMDSv2 / hop-limit 1, and a real metadata service were **not** exercised and are not qualified here; they
+remain the operator's to choose and verify.
+
+**Not supported:** an `internal: true` Docker network with an HTTP egress proxy. The gateway's outbound clients are not
+configured to use a proxy (the row-built JDK client sets none and honours only JVM proxy system properties nobody sets;
+the streaming client does not read them), so on an internal network an allowed provider is unreachable. Do not use that
+pattern with this release.
+
+The application rule is validated by `EgressPolicyTest` and `EgressPolicyProductionWiringTest` (controlled DNS; the
+shipped gateway always resolves for real), `OpenAiCompatibleProviderTest` (build-time refusal, redirects sync and
+streaming), `RequestPathRefusalIntegrationTest` (a stored forbidden row is NOT_SENT, uncharged), `RegistryProviderGuardTest`
+(refusal at the admin write) and `GuardrailDestinationRuntimeTest` (guardrail URLs, redirects 301/302/303/307/308).
 
 ## The supply-chain question, briefly
 
