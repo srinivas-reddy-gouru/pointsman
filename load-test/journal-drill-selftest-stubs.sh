@@ -15,7 +15,8 @@ docker() {
     "volume ls") return 0 ;;
     "inspect --format")
       case "$3" in
-        *State.Status*) case "$stub_gateway_state" in
+        *State.Status*) [ -e "$EVIDENCE/.stopped" ] && { echo exited; return 0; }   # a verified `compose stop` (review 57 F1)
+                        case "$stub_gateway_state" in
                           paused) case "$3" in *Paused*) echo "running (paused)" ;; *) echo running ;; esac ;;
                           *) echo "$stub_gateway_state" ;; esac ;;
         *State.Paused*) [ "$stub_gateway_state" = paused ] && echo true || echo false ;;
@@ -37,6 +38,8 @@ compose() {
             printf 'PGDMP-stub'; return 0
           fi
           return 0 ;;
+    stop) echo STOP >> "$STATUS"   # crash-stopfail: the stop command fails and the gateway stays as it was
+          [ "${DRILL_SELFTEST_SCENARIO}" = crash-stopfail ] && return 1; touch "$EVIDENCE/.stopped"; return 0 ;;
     down) echo DOWN >> "$STATUS"; touch "$EVIDENCE/.down"; [ "${DRILL_SELFTEST_SCENARIO}" = down-fail ] && return 1; return 0 ;;
     *) return 0 ;;
   esac
@@ -62,7 +65,7 @@ drill_selftest_scenario() {
     capture-fail)                      # the capture is incomplete: preserve, ERROR 22, no down, no thaw
       drill_capture_quiescent "$stage" "stub" || true
       drill_set_verdict PASS 0 "all checks held (self-test)"; exit 0 ;;
-    crash)                             # an unhandled failure mid-run (set -e): no verdict recorded yet
+    crash|crash-stopfail)              # an unhandled failure mid-run (set -e): no verdict recorded yet
       drill_capture_quiescent "$stage" "stub" || true
       false ;;
     terminated)                        # SIGTERM from outside

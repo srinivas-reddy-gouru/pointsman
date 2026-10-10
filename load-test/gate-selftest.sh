@@ -338,7 +338,7 @@ run_drill() {   # run_drill <scenario> [gateway state] -> "rc=<n>|<STATUS lines 
 }
 terminal_lines() { printf '%s' "$1" | tr ';' '\n' | grep -c '^TERMINAL'; }
 r_ok="$(run_drill ok)"; r_cap="$(run_drill capture-fail)"; r_clean="$(run_drill cleanup-fail)"; r_down="$(run_drill down-fail)"
-r_crash="$(run_drill crash)"; r_term="$(run_drill terminated)"
+r_crash="$(run_drill crash)"; r_term="$(run_drill terminated)"; r_stopfail="$(run_drill crash-stopfail)"
 expect_match "drill process: a clean run exits 0 with TERMINAL PASS after DOWN"     "$r_ok"    "rc=0|"
 expect_match "drill process: a clean run publishes PASS after cleanup"             "$r_ok"    "DOWN;TERMINAL PASS rc=0"
 expect_match "drill process: an incomplete capture exits 22"                       "$r_cap"   "rc=22|"
@@ -354,9 +354,15 @@ expect_match "drill process: a crash before a verdict says so"                  
 # review 56: a crash (ERROR) with complete capture is a FAILED fixture - stopped and retained, never torn down
 expect_match "drill process: a crash with complete capture is stopped and retained" "$r_crash" "down=0|"
 expect_match "drill process: a retained crash says so in its status"              "$r_crash" "failed fixture retained"
+# review 57 F1: "stopped" is verified - a failed stop is a cleanup ERROR 15 carrying the drill's own verdict, never a
+# claim that the fixture stopped, and never a fallback teardown
+expect_match "drill process: a failed stop of a retained fixture exits 15"        "$r_stopfail" "rc=15|"
+expect_match "drill process: a failed stop is not reported as stopped"            "$r_stopfail" "failed fixture NOT verified stopped"
+expect_match "drill process: a failed stop keeps the drill's own verdict as context" "$r_stopfail" "drill verdict was: ERROR rc=1"
+expect_match "drill process: a failed stop runs no compose down"                  "$r_stopfail" "down=0|"
 expect_match "drill process: SIGTERM still publishes a verdict"                    "$r_term"  "TERMINAL ERROR rc=1 driver stopped before a verdict"
 expect_match "drill process: SIGTERM exits with the verdict's code"                "$r_term"  "rc=1|"
-for pair in "ok:$r_ok" "capture-fail:$r_cap" "cleanup-fail:$r_clean" "crash:$r_crash" "terminated:$r_term"; do
+for pair in "ok:$r_ok" "capture-fail:$r_cap" "cleanup-fail:$r_clean" "crash:$r_crash" "terminated:$r_term" "crash-stopfail:$r_stopfail"; do
   case "$(terminal_lines "${pair#*:}")" in 1) note "drill process: exactly one terminal line (${pair%%:*})" "ok" ;;
     *) note "drill process: exactly one terminal line (${pair%%:*})" "FAIL - $(terminal_lines "${pair#*:}") lines"; failures=$((failures + 1)) ;; esac
 done

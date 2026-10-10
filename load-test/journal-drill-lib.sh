@@ -102,13 +102,45 @@ drill_preserve() {
   echo "stores preserved for evidence recovery (project $PROJECT; gateway left $state) $(stamp)" >> "$STATUS"
 }
 
-# A failed drill with complete evidence: stop (never down) and keep containers and volumes for diagnosis.
+# A failed drill with complete evidence: stop (never down) and keep containers and volumes for diagnosis. "Stopped" is
+# VERIFIED, never assumed (review 57 F1: the first version suppressed a failed `compose stop` and wrote "stopped"
+# regardless): the stop's exit is kept, and every container the project owns is inspected afterwards - a failed stop, a
+# container still running/paused/restarting, a listing or inspection that failed or answered nothing, or a project with
+# no container left is a cleanup problem. Prints the problem (empty when verified), exactly as drill_teardown does, so
+# drill_finish reports it through the same ERROR 15 contract with the drill's own verdict kept as context. The fixture
+# is never torn down as a fallback: whatever state it is in is the evidence.
 drill_retain_failed() {
-  compose unpause gateway > /dev/null 2>&1 || true
-  compose logs --no-color gateway postgres > "$EVIDENCE/compose-logs-at-exit.txt" 2>&1 || true
-  compose stop -t 30 > "$EVIDENCE/cleanup.log" 2>&1 || true
-  echo "FAILED FIXTURE RETAINED: verdict $verdict_word; project $PROJECT stopped, containers and volumes kept (remove only after sealing: docker compose -p $PROJECT down --volumes)" >> "$EVIDENCE/facts.txt"
-  echo "failed fixture retained (project $PROJECT stopped) $(stamp)" >> "$STATUS"
+  local problem="" rc ids id state running="" unknown="" volumes
+  compose unpause gateway > /dev/null 2>&1 || true   # a frozen container cannot be stopped; unpausing one that is not frozen is harmless
+  compose logs --no-color gateway postgres > "$EVIDENCE/compose-logs-at-exit.txt" 2>&1 || problem="$problem logs-not-retained;"
+  compose stop -t 30 > "$EVIDENCE/cleanup.log" 2>&1; rc=$?
+  echo "compose stop exit $rc" >> "$EVIDENCE/cleanup.log"
+  [ "$rc" = 0 ] || problem="$problem stop-failed(rc=$rc);"
+  if ids="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>> "$EVIDENCE/cleanup.log")"; then
+    [ -n "$ids" ] || problem="$problem no-containers-retained;"
+    for id in $ids; do
+      state="$(docker inspect --format '{{.State.Status}}' "$id" 2>> "$EVIDENCE/cleanup.log")" || state=""
+      echo "container $id state ${state:-UNKNOWN}" >> "$EVIDENCE/cleanup.log"
+      case "$state" in
+        exited|created|dead) ;;
+        '') unknown="${unknown:+$unknown,}$id" ;;
+        *) running="${running:+$running,}$id" ;;
+      esac
+    done
+  else
+    problem="$problem state-unknown(list-failed);"
+  fi
+  [ -z "$running" ] || problem="$problem running-after-stop=$running;"
+  [ -z "$unknown" ] || problem="$problem state-unknown=$unknown;"
+  volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ -z "$problem" ]; then
+    echo "FAILED FIXTURE RETAINED: verdict $verdict_word; project $PROJECT verified stopped ($(echo $ids | wc -w | tr -d ' ') containers, $volumes volumes kept; remove only after sealing: docker compose -p $PROJECT down --volumes)" >> "$EVIDENCE/facts.txt"
+    echo "failed fixture retained (project $PROJECT stopped) $(stamp)" >> "$STATUS"
+  else
+    echo "FAILED FIXTURE RETENTION NOT VERIFIED: verdict $verdict_word; project $PROJECT:$problem containers and volumes ($volumes) left as found, NOT torn down" >> "$EVIDENCE/facts.txt"
+    echo "failed fixture NOT verified stopped (project $PROJECT:$problem) $(stamp)" >> "$STATUS"
+  fi
+  printf '%s' "$problem"
 }
 
 # THE ONE TERMINAL LINE, published last. Evidence outranks the drill's own verdict: an incomplete capture is ERROR 22
@@ -127,7 +159,7 @@ drill_finish() {
   if teardown_allowed && { [ "$verdict_word" = PASS ] || [ "${DRILL_TEARDOWN_ON_FAIL:-0}" = 1 ]; }; then
     problem="$(drill_teardown)"
   elif teardown_allowed; then
-    drill_retain_failed
+    problem="$(drill_retain_failed)"
   else
     drill_preserve
   fi
