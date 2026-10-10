@@ -71,10 +71,13 @@ the ones the launch vendors actually needed:
   invisible to your budget - a 41 percent cost undercount on that request.
 - `"streamUsage": "stream_options"` - several vendors (like OpenAI itself) send token counts on a
   stream only when `stream_options` asks for them. Without this quirk a streamed response carries no
-  usage: the client gets no usage chunk and the ledger records only the gateway's prompt estimate
-  with zero completion tokens (measured live on a row-built OpenAI stream: 14 prompt, 0 completion,
-  provenance ESTIMATED; with the quirk the same request recorded the provider's 14 / 1, OBSERVED).
-  That looks like a discount and is an accounting hole.
+  usage: the client gets no usage chunk, and the gateway settles the stream as an ESTIMATE, provenance
+  ESTIMATED - the admitted prompt estimate plus (streamed content characters + streamed tool-call
+  argument characters) divided by `pointsman.estimate.chars-per-token` (default 4), integer division.
+  A one-token reply therefore estimates ZERO output tokens: measured live on a row-built OpenAI stream,
+  14 prompt / 0 completion ESTIMATED without the quirk, 14 / 1 OBSERVED with it; a 403-character reply
+  estimates 100 and 239 characters of tool-call arguments estimate 59 (fake-provider fixture). The
+  estimate is not the provider's bill: set the quirk whenever the provider supports it.
 
 An unknown quirk key or value fails loudly: the admin door refuses the write with a 400, and a
 row that carries one anyway fails when its client is built, so the provider shows unavailable.
