@@ -69,8 +69,39 @@ public class EgressPolicy {
     @org.springframework.beans.factory.annotation.Autowired
     public EgressPolicy(@Value("${pointsman.egress.enforce:true}") boolean enforce,
                         @Value("${pointsman.egress.allowed-private:}") String allowedPrivate,
-                        @Value("${pointsman.egress.allow-link-local:false}") boolean allowLinkLocal) {
+                        @Value("${pointsman.egress.allow-link-local:false}") boolean allowLinkLocal,
+                        @Value("${pointsman.egress.resolver:system}") String resolverMode) {
+        this(enforce, allowedPrivate, allowLinkLocal, resolver(resolverMode));
+    }
+
+    /** The shipped default and fixed-test convenience constructor: the platform resolver. */
+    public EgressPolicy(boolean enforce, String allowedPrivate, boolean allowLinkLocal) {
         this(enforce, allowedPrivate, allowLinkLocal, InetAddress::getAllByName);
+    }
+
+    /**
+     * {@code system} (the default) or {@code documentation-fixture}: the test profile's DETERMINISTIC resolution, where
+     * RFC 2606 names ({@code *.example}, {@code example.com/net/org} and their subdomains) answer with an RFC 5737
+     * documentation address (192.0.2.10, judged public) and every other name goes to the platform resolver. The suites'
+     * fake vendor hosts then reach a real decision instead of passing because they do not resolve (review 56 F1).
+     * It changes the POLICY's answer only; no connection is ever made to those names.
+     */
+    static Resolver resolver(String mode) {
+        if ("documentation-fixture".equals(mode)) {
+            InetAddress documentation;
+            try {
+                documentation = InetAddress.getByAddress(new byte[] {(byte) 192, 0, 2, 10});
+            } catch (UnknownHostException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+            InetAddress doc = documentation;
+            return host -> host.endsWith(".example") || host.matches("(.+\\.)?example\\.(com|net|org)")
+                    ? new InetAddress[] {doc} : InetAddress.getAllByName(host);
+        }
+        if (!"system".equals(mode)) {
+            throw new IllegalArgumentException("pointsman.egress.resolver must be system or documentation-fixture, got " + mode);
+        }
+        return InetAddress::getAllByName;
     }
 
     public EgressPolicy(boolean enforce, String allowedPrivate, boolean allowLinkLocal, Resolver resolver) {
@@ -100,16 +131,42 @@ public class EgressPolicy {
         active = this;
     }
 
-    /** {@link #check} against the running policy; a no-op only where no Spring context built one (pure unit tests). */
-    public static void checkIfActive(String url) {
+    /** {@link #checkConfiguration} against the running policy; a no-op only where no Spring context built one. */
+    public static void checkConfigurationIfActive(String url) {
         EgressPolicy p = active;
         if (p != null) {
-            p.check(url);
+            p.checkConfiguration(url);
         }
     }
 
-    /** Refuses {@code url} with {@link DestinationRefused}, or returns. */
-    public void check(String url) {
+    /** {@link #requireActivation} against the running policy; a no-op only where no Spring context built one. */
+    public static void requireActivationIfActive(String url) {
+        EgressPolicy p = active;
+        if (p != null) {
+            p.requireActivation(url);
+        }
+    }
+
+    /**
+     * May this destination be STORED (an admin write or import)? Refuses a destination the rule forbids; a name that
+     * does not resolve yet may be stored, because storing it sends nothing - it is unverified, and cannot be activated
+     * until {@link #requireActivation} succeeds.
+     */
+    public void checkConfiguration(String url) {
+        judge(url, false);
+    }
+
+    /**
+     * May a client be BUILT or a call be MADE to this destination now (review 56 F1/F2)? Only with a successful address
+     * decision: a refused destination, a name that does not resolve and an empty resolution are all refused. Without
+     * this, a client built for an unresolved name would connect later - resolving it again, possibly to a forbidden
+     * address - without the policy ever having judged an address.
+     */
+    public void requireActivation(String url) {
+        judge(url, true);
+    }
+
+    private void judge(String url, boolean activation) {
         if (!enforce) {
             return;
         }
@@ -138,12 +195,15 @@ public class EgressPolicy {
         try {
             addresses = resolver.resolve(name);
         } catch (UnknownHostException e) {
-            // Nothing to judge: a name that does not resolve cannot be connected to either. It is judged again every
-            // time a client is built for it, and the connection-time gap is the documented limit (rebinding).
-            log.info("destination host {} does not resolve now; not judged until it does (checked again at client build)", host);
-            return;
+            addresses = null;
         }
         if (addresses == null || addresses.length == 0) {
+            if (activation) {
+                throw new DestinationRefused("destination host " + host + " has no address decision (it does not resolve); "
+                        + "an unverified destination is not activated");
+            }
+            log.info("destination host {} does not resolve now: stored UNVERIFIED, not activated until it resolves to a "
+                    + "permitted address", host);
             return;
         }
         boolean nameAllowed = allowedNames.contains(name);

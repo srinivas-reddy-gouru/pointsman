@@ -243,7 +243,7 @@ public class RegistryProviderAdminService {
             }
             try {
                 // Q10.09: where an admin-set destination may point (link-local/metadata refused; private only listed)
-                dev.pointsman.gateway.registry.EgressPolicy.checkIfActive(req.baseUrl());
+                dev.pointsman.gateway.registry.EgressPolicy.checkConfigurationIfActive(req.baseUrl());
             } catch (dev.pointsman.gateway.registry.EgressPolicy.DestinationRefused refused) {
                 throw AdminException.badRequest(refused.getMessage());
             }

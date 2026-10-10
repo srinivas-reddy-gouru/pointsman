@@ -45,7 +45,7 @@ class EgressPolicyTest {
 
     @Test
     void aPublicProviderIsAllowed() {
-        assertThatCode(() -> policy("").check("https://api.vendor.example/v1")).doesNotThrowAnyException();
+        assertThatCode(() -> policy("").requireActivation("https://api.vendor.example/v1")).doesNotThrowAnyException();
     }
 
     @Test
@@ -54,14 +54,14 @@ class EgressPolicyTest {
         for (String url : new String[] {"http://169.254.169.254/latest/meta-data", "http://metadata.attacker.example/",
                 "http://alibaba-meta.example/", "http://[fd00:ec2::254]/", "http://v6meta.example/", "http://mapped.example/",
                 "http://[fe80::1]/", "http://[::ffff:169.254.169.254]/"}) {
-            assertThatThrownBy(() -> p.check(url)).as(url).isInstanceOf(EgressPolicy.DestinationRefused.class)
+            assertThatThrownBy(() -> p.requireActivation(url)).as(url).isInstanceOf(EgressPolicy.DestinationRefused.class)
                     .hasMessageContaining("link-local/metadata");
         }
     }
 
     @Test
     void metadataStaysRefusedEvenWhenAnOperatorListsItsNameAsPrivate() {
-        assertThatThrownBy(() -> policy("metadata.attacker.example,169.254.0.0/16").check("http://metadata.attacker.example/"))
+        assertThatThrownBy(() -> policy("metadata.attacker.example,169.254.0.0/16").requireActivation("http://metadata.attacker.example/"))
                 .isInstanceOf(EgressPolicy.DestinationRefused.class);
     }
 
@@ -72,31 +72,89 @@ class EgressPolicyTest {
                 "http://ollama.internal:11434", "http://192.168.1.1", "http://172.16.0.1", "http://100.64.0.1", "http://0.0.0.0",
                 "http://[fc00::1]/", "http://wiremock:8080"}) {
             if (url.contains("localhost.")) continue;   // not in the fixture: unresolvable, covered below
-            assertThatThrownBy(() -> p.check(url)).as(url).isInstanceOf(EgressPolicy.DestinationRefused.class)
+            assertThatThrownBy(() -> p.requireActivation(url)).as(url).isInstanceOf(EgressPolicy.DestinationRefused.class)
                     .hasMessageContaining("internal address");
         }
     }
 
     @Test
     void anExplicitListPermitsASelfHostedProviderByNameAddressOrCidr() {
-        assertThatCode(() -> policy("ollama.internal").check("http://ollama.internal:11434")).doesNotThrowAnyException();
-        assertThatCode(() -> policy("10.1.2.3").check("http://ollama.internal:11434")).doesNotThrowAnyException();
-        assertThatCode(() -> policy("10.0.0.0/8").check("http://ollama.internal:11434")).doesNotThrowAnyException();
-        assertThatCode(() -> policy("wiremock").check("http://wiremock:8080")).doesNotThrowAnyException();
-        assertThatThrownBy(() -> policy("10.0.0.0/16").check("http://ollama.internal:11434"))
+        assertThatCode(() -> policy("ollama.internal").requireActivation("http://ollama.internal:11434")).doesNotThrowAnyException();
+        assertThatCode(() -> policy("10.1.2.3").requireActivation("http://ollama.internal:11434")).doesNotThrowAnyException();
+        assertThatCode(() -> policy("10.0.0.0/8").requireActivation("http://ollama.internal:11434")).doesNotThrowAnyException();
+        assertThatCode(() -> policy("wiremock").requireActivation("http://wiremock:8080")).doesNotThrowAnyException();
+        assertThatThrownBy(() -> policy("10.0.0.0/16").requireActivation("http://ollama.internal:11434"))
                 .as("a CIDR that does not contain it").isInstanceOf(EgressPolicy.DestinationRefused.class);
     }
 
     @Test
     void oneInternalAnswerAmongSeveralRefusesTheDestination() {
-        assertThatThrownBy(() -> policy("").check("https://mixed.attacker.example/"))
+        assertThatThrownBy(() -> policy("").requireActivation("https://mixed.attacker.example/"))
                 .isInstanceOf(EgressPolicy.DestinationRefused.class).hasMessageContaining("10.0.0.5");
     }
 
     @Test
-    void anUnresolvableNameIsNotJudgedUntilItResolves() {
-        // nothing to connect to; the build-time check judges it again when the client is built
-        assertThatCode(() -> policy("").check("http://nowhere.invalid/")).doesNotThrowAnyException();
+    void anUnresolvedNameMayBeStoredButNeverActivated() {
+        // review 56 F1: storing sends nothing; activation needs a successful address decision
+        assertThatCode(() -> policy("").checkConfiguration("http://nowhere.invalid/")).doesNotThrowAnyException();
+        assertThatThrownBy(() -> policy("").requireActivation("http://nowhere.invalid/"))
+                .isInstanceOf(EgressPolicy.DestinationRefused.class).hasMessageContaining("not activated");
+    }
+
+    @Test
+    void anEmptyResolutionIsNoDecision() {
+        EgressPolicy empty = new EgressPolicy(true, "", false, h -> new InetAddress[0]);
+        assertThatThrownBy(() -> empty.requireActivation("https://api.vendor.example/")).isInstanceOf(EgressPolicy.DestinationRefused.class);
+        EgressPolicy nul = new EgressPolicy(true, "", false, h -> null);
+        assertThatThrownBy(() -> nul.requireActivation("https://api.vendor.example/")).isInstanceOf(EgressPolicy.DestinationRefused.class);
+    }
+
+    /** Controlled DNS that changes between the write and the activation (no real name is ever looked up). */
+    private static EgressPolicy changing(java.util.concurrent.atomic.AtomicReference<InetAddress[]> answer, String allowed) {
+        return new EgressPolicy(true, allowed, false, h -> {
+            InetAddress[] a = answer.get();
+            if (a == null) throw new UnknownHostException(h);
+            return a;
+        });
+    }
+
+    @Test
+    void unresolvedAtTheWriteThenPrivateAtActivationIsRefused() {
+        var dns = new java.util.concurrent.atomic.AtomicReference<InetAddress[]>(null);
+        EgressPolicy p = changing(dns, "");
+        assertThatCode(() -> p.checkConfiguration("https://later.attacker.example/")).doesNotThrowAnyException();
+        dns.set(new InetAddress[] {ip("10.9.9.9")});
+        assertThatThrownBy(() -> p.requireActivation("https://later.attacker.example/"))
+                .isInstanceOf(EgressPolicy.DestinationRefused.class).hasMessageContaining("internal address");
+        dns.set(new InetAddress[] {ip("169.254.169.254")});
+        assertThatThrownBy(() -> p.requireActivation("https://later.attacker.example/"))
+                .isInstanceOf(EgressPolicy.DestinationRefused.class).hasMessageContaining("link-local/metadata");
+    }
+
+    @Test
+    void unresolvedAtTheWriteThenPublicAtActivationIsAllowed() {
+        var dns = new java.util.concurrent.atomic.AtomicReference<InetAddress[]>(null);
+        EgressPolicy p = changing(dns, "");
+        p.checkConfiguration("https://later.vendor.example/");
+        dns.set(new InetAddress[] {ip("93.184.216.34")});
+        assertThatCode(() -> p.requireActivation("https://later.vendor.example/")).doesNotThrowAnyException();
+    }
+
+    @Test
+    void theConfigurationCheckStillRefusesWhatTheRuleForbids() {
+        assertThatThrownBy(() -> policy("").checkConfiguration("http://169.254.169.254/"))
+                .isInstanceOf(EgressPolicy.DestinationRefused.class);
+        assertThatThrownBy(() -> policy("").checkConfiguration("https://mixed.attacker.example/"))
+                .isInstanceOf(EgressPolicy.DestinationRefused.class);
+    }
+
+    @Test
+    void theDocumentationFixtureResolverAnswersOnlyRfc2606NamesWithADocumentationAddress() throws Exception {
+        EgressPolicy.Resolver r = EgressPolicy.resolver("documentation-fixture");
+        assertThat(r.resolve("api.acme.example")[0].getHostAddress()).isEqualTo("192.0.2.10");
+        assertThat(r.resolve("x.example.com")[0].getHostAddress()).isEqualTo("192.0.2.10");
+        assertThat(r.resolve("127.0.0.1")[0].getHostAddress()).isEqualTo("127.0.0.1");
+        assertThatThrownBy(() -> EgressPolicy.resolver("bogus")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -104,7 +162,7 @@ class EgressPolicyTest {
         EgressPolicy p = policy("");
         for (String url : new String[] {"ftp://api.vendor.example/", "file:///etc/passwd",
                 "https://user:pw@api.vendor.example/", "api.vendor.example", "http:///nohost", "gopher://x/"}) {
-            assertThatThrownBy(() -> p.check(url)).as(url).isInstanceOf(EgressPolicy.DestinationRefused.class);
+            assertThatThrownBy(() -> p.requireActivation(url)).as(url).isInstanceOf(EgressPolicy.DestinationRefused.class);
         }
     }
 
@@ -112,13 +170,13 @@ class EgressPolicyTest {
     void theRealResolverParsesDecimalAndHexIpv4FormsToo() {
         // the platform resolver turns the 32-bit decimal form into 169.254.169.254 without a DNS query
         EgressPolicy real = new EgressPolicy(true, "", false);
-        assertThatThrownBy(() -> real.check("http://2852039166/")).isInstanceOf(EgressPolicy.DestinationRefused.class);
+        assertThatThrownBy(() -> real.requireActivation("http://2852039166/")).isInstanceOf(EgressPolicy.DestinationRefused.class);
     }
 
     @Test
     void enforcementCanBeTurnedOffOnlyExplicitly() {
         assertThatCode(() -> new EgressPolicy(false, "", false, h -> { throw new UnknownHostException(h); })
-                .check("http://169.254.169.254/")).doesNotThrowAnyException();
+                .requireActivation("http://169.254.169.254/")).doesNotThrowAnyException();
     }
 
     @Test

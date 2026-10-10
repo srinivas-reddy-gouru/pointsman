@@ -160,6 +160,32 @@ class OpenAiCompatibleProviderTest {
         assertThat(redirectTargetHits.get()).as("the Location was never followed").isEqualTo(before);
     }
 
+    /** Review 56 F1: a name the POLICY could not resolve must not activate a client - the connection would resolve it
+     *  again (here: to the loopback stub) with no successful address decision ever made. */
+    @Test
+    void aDestinationThePolicyCouldNotResolveIsNeverActivated() throws Exception {
+        java.lang.reflect.Field active = dev.pointsman.gateway.registry.EgressPolicy.class.getDeclaredField("active");
+        active.setAccessible(true);
+        Object previous = active.get(null);
+        active.set(null, new dev.pointsman.gateway.registry.EgressPolicy(true, "", false,
+                h -> { throw new java.net.UnknownHostException(h); }));   // the policy's DNS: unresolved
+        try {
+            RegistrySnapshot.ProviderEntry row = new RegistrySnapshot.ProviderEntry(
+                    "stub-vendor", "openai_compatible", "http://localhost:" + stub.getAddress().getPort(),
+                    Map.of(), Map.of(), 10_000, true, "env:HOME", true);
+            when(registry.snapshot()).thenReturn(snapshotWith(row, modelBoundTo("stub-model", "stub-vendor")));
+            seenHeaders.set(null);
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> provider.complete(request("stub-model")))
+                    .isInstanceOf(dev.pointsman.gateway.exception.ProviderUnavailableException.class)
+                    .hasRootCauseInstanceOf(dev.pointsman.gateway.registry.EgressPolicy.DestinationRefused.class)
+                    .satisfies(e -> assertThat(dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(e)).isTrue());
+            assertThat(seenHeaders.get()).as("no request without a successful address decision").isNull();
+        } finally {
+            active.set(null, previous);
+        }
+    }
+
     @Test
     void aRowPointingAtAnUnlistedInternalAddressIsRefusedUnsentWhenItsClientIsBuilt() throws Exception {
         java.lang.reflect.Field active = dev.pointsman.gateway.registry.EgressPolicy.class.getDeclaredField("active");

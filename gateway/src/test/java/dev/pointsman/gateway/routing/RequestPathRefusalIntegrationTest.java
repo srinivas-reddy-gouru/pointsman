@@ -171,6 +171,45 @@ class RequestPathRefusalIntegrationTest {
         assertThat(sends).extracting(ProviderDispatch::getHttpStatus).containsOnlyNulls();
     }
 
+    // ── Review 56 F1: a stored row whose destination the policy refuses is never activated ─────────
+
+    @Test
+    void aStoredRowPointingAtAForbiddenAddressIsRefusedUnsentAndUncharged() throws Exception {
+        String providerName = "forbidden-" + UUID.randomUUID().toString().substring(0, 8);
+        RegistryFixture.registry().model("m-other2").done().install(providerRepo, modelRepo, modelRegistry);
+        // written straight to the repository: a row stored before the destination rule existed (or behind the API)
+        RegistryProvider row = new RegistryProvider(providerName, "openai_compatible");
+        row.setBaseUrl("http://10.255.255.1:9");   // private, not listed in the test profile; nothing listens there
+        row.setCredentialRef("env:HOME");
+        row.setEnabled(true);
+        row = providerRepo.save(row);
+        RegistryModel model = new RegistryModel(row.getId(), "m-forbidden");
+        model.setEnabled(true);
+        model.setInputPer1k(BigDecimal.ONE);
+        model.setOutputPer1k(BigDecimal.ONE);
+        modelRepo.save(model);
+        modelRegistry.reload();
+        String key = ScopeChainFixture.chain().key("m-forbidden").issue(admin);
+
+        long t0 = System.nanoTime();
+        ResponseEntity<String> res = chat(key, "m-forbidden", "forbidden " + UUID.randomUUID(), 16);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+
+        assertThat(res.getStatusCode().is5xxServerError()).as("body: %s", res.getBody()).isTrue();
+        assertThat(ms).as("refused before any connection attempt, not after a connect timeout").isLessThan(5_000);
+        List<ProviderDispatch> sends = List.of();
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (sends.isEmpty() && System.currentTimeMillis() < deadline) {
+            sends = dispatchRows.findAll().stream().filter(d -> providerName.equals(d.getProvider())).toList();
+            if (sends.isEmpty()) Thread.sleep(200);
+        }
+        Thread.sleep(500);
+        sends = dispatchRows.findAll().stream().filter(d -> providerName.equals(d.getProvider())).toList();
+        assertThat(sends).as("recorded once, never retried").hasSize(1);
+        assertThat(sends).extracting(ProviderDispatch::getOutcome).containsOnly(ProviderDispatch.Outcome.NOT_SENT);
+        assertThat(sends).extracting(ProviderDispatch::getCostUsd).allSatisfy(c -> assertThat(c == null || c.signum() == 0).isTrue());
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────────
 
     private long promptEstimate(String model, String content) throws Exception {

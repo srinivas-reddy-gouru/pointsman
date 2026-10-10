@@ -272,6 +272,8 @@ pointsman:
     enforce: true
     allowed-private: ""
     allow-link-local: false
+    # system | documentation-fixture (test suites only: RFC 2606 names answer with an RFC 5737 address for the POLICY)
+    resolver: system
   policy:
     base-url: ${POLICY_SERVICE_URL:http://localhost:8081}
     timeout-ms: 50

@@ -360,7 +360,7 @@ public class DynamicChatModelCache {
         QuirkSet quirks = QuirkSet.parse(provider.quirks());
         // Q10.09: a row stored before the destination rule existed (or written behind the API) is judged here too; a
         // refusal is an unbuildable adapter - typed, NOT_SENT, chain-advancing - never a call to that address.
-        dev.pointsman.gateway.registry.EgressPolicy.checkIfActive(provider.baseUrl());
+        dev.pointsman.gateway.registry.EgressPolicy.requireActivationIfActive(provider.baseUrl());
         String apiKey = resolveCredential(provider, credential);
         Duration timeout = readTimeoutFor(provider);
 
