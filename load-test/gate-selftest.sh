@@ -351,7 +351,9 @@ expect_match "drill process: a cleanup that leaves containers is ERROR rc=15"   
 expect_match "drill process: a failed compose down exits 15, not 0"                "$r_down"  "rc=15|"
 expect_match "drill process: a crash before a verdict exits nonzero"               "$r_crash" "rc=1|"
 expect_match "drill process: a crash before a verdict says so"                     "$r_crash" "driver stopped before a verdict"
-expect_match "drill process: a crash with complete capture still cleans up"        "$r_crash" "down=1|"
+# review 56: a crash (ERROR) with complete capture is a FAILED fixture - stopped and retained, never torn down
+expect_match "drill process: a crash with complete capture is stopped and retained" "$r_crash" "down=0|"
+expect_match "drill process: a retained crash says so in its status"              "$r_crash" "failed fixture retained"
 expect_match "drill process: SIGTERM still publishes a verdict"                    "$r_term"  "TERMINAL ERROR rc=1 driver stopped before a verdict"
 expect_match "drill process: SIGTERM exits with the verdict's code"                "$r_term"  "rc=1|"
 for pair in "ok:$r_ok" "capture-fail:$r_cap" "cleanup-fail:$r_clean" "crash:$r_crash" "terminated:$r_term"; do

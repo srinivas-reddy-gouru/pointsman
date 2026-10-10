@@ -102,6 +102,15 @@ drill_preserve() {
   echo "stores preserved for evidence recovery (project $PROJECT; gateway left $state) $(stamp)" >> "$STATUS"
 }
 
+# A failed drill with complete evidence: stop (never down) and keep containers and volumes for diagnosis.
+drill_retain_failed() {
+  compose unpause gateway > /dev/null 2>&1 || true
+  compose logs --no-color gateway postgres > "$EVIDENCE/compose-logs-at-exit.txt" 2>&1 || true
+  compose stop -t 30 > "$EVIDENCE/cleanup.log" 2>&1 || true
+  echo "FAILED FIXTURE RETAINED: verdict $verdict_word; project $PROJECT stopped, containers and volumes kept (remove only after sealing: docker compose -p $PROJECT down --volumes)" >> "$EVIDENCE/facts.txt"
+  echo "failed fixture retained (project $PROJECT stopped) $(stamp)" >> "$STATUS"
+}
+
 # THE ONE TERMINAL LINE, published last. Evidence outranks the drill's own verdict: an incomplete capture is ERROR 22
 # with the stores preserved; a cleanup that could not be verified is ERROR 15; otherwise the drill's verdict stands.
 # The PROCESS EXIT must agree with it: install this as  trap 'drill_finish; exit "$verdict_rc"' EXIT  - an EXIT trap
@@ -111,8 +120,14 @@ drill_finish() {
   drill_finished=1
   [ -n "$verdict_word" ] || drill_set_verdict ERROR 1 "driver stopped before a verdict"
   local problem=""
-  if teardown_allowed; then
+  # Review 56 (batch 55, b55c2): a drill whose capture was complete but whose verdict was NOT a pass used to run compose
+  # down, so the failed fixture was lost and only its archive survived. A failed fixture is now STOPPED AND RETAINED
+  # (containers and volumes), as every host permit requires; only a PASS removes its stack. DRILL_TEARDOWN_ON_FAIL=1 is
+  # the explicit, recorded override for a fixture the caller has already sealed and decided to discard.
+  if teardown_allowed && { [ "$verdict_word" = PASS ] || [ "${DRILL_TEARDOWN_ON_FAIL:-0}" = 1 ]; }; then
     problem="$(drill_teardown)"
+  elif teardown_allowed; then
+    drill_retain_failed
   else
     drill_preserve
   fi
