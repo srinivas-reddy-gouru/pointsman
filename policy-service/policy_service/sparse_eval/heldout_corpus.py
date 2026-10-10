@@ -33,6 +33,10 @@ GSM_SUFFIX = ("\n\nSolve this step by step. End your reply with the final numeri
               "answer on its own last line, in exactly this form:\n#### <number>")
 MC_SUFFIX = "\n\nAnswer with a single letter (A, B, C, or D) and nothing else."
 STRATA = ("math", "knowledge", "commonsense")
+# Which source each stratum is drawn from. A spec may declare a SUBSET of strata ("strata": [...]); it then names
+# exactly those strata's sources and sizes, and nothing else is read (campaign 61: the math-only GSM8K evaluation;
+# MMLU's named source returned 404 and HellaSwag 451, and no substitute is used). Omitted = all three, as before.
+SOURCE_OF = {"math": "gsm8k_train", "knowledge": "mmlu_test_dir", "commonsense": "hellaswag_val"}
 # dev trains, calibration qualifies quality-guarded routing's policy, held_out validates: disjoint by construction
 SPLIT_ORDER = ("dev", "calibration", "held_out")
 
@@ -153,16 +157,24 @@ def _exact_keys(obj: Any, where: str, keys: set[str]) -> dict[str, Any]:
 
 
 def parse_spec(doc: Any) -> dict[str, Any]:
-    d = _exact_keys(doc, "spec", {"schema", "seed", "sources", "exclude", "sizes"})
+    if not isinstance(doc, dict):
+        raise BuildRefused("spec must be an object")
+    keys = {"schema", "seed", "sources", "exclude", "sizes"} | ({"strata"} if "strata" in doc else set())
+    d = _exact_keys(doc, "spec", keys)
     if d["schema"] != SPEC_SCHEMA:
         raise BuildRefused(f"spec schema must be {SPEC_SCHEMA}")
     if not isinstance(d["seed"], int):
         raise BuildRefused("seed must be an integer")
-    src = _exact_keys(d["sources"], "sources", {"gsm8k_train", "mmlu_test_dir", "hellaswag_val"})
+    strata = d.get("strata", list(STRATA))
+    if (not isinstance(strata, list) or not strata or len(set(strata)) != len(strata)
+            or any(st not in STRATA for st in strata)):
+        raise BuildRefused(f"strata must be a non-empty list of distinct names drawn from {STRATA}")
+    d["strata"] = [st for st in STRATA if st in strata]   # canonical order
+    src = _exact_keys(d["sources"], "sources", {SOURCE_OF[st] for st in d["strata"]})
     for k, v in src.items():
         _exact_keys(v, f"sources.{k}", {"path", "sha256"})
     _exact_keys(d["exclude"], "exclude", {"path", "sha256"})
-    sizes = _exact_keys(d["sizes"], "sizes", set(STRATA))
+    sizes = _exact_keys(d["sizes"], "sizes", set(d["strata"]))
     for st, s in sizes.items():
         s = _exact_keys(s, f"sizes.{st}", set(SPLIT_ORDER))
         if any(not isinstance(s[k], int) or s[k] < 0 for k in SPLIT_ORDER) or s["held_out"] == 0:
@@ -179,9 +191,9 @@ def build(spec_path: Path, out_corpus: Path, out_sidecar: Path, out_receipt: Pat
     spec = parse_spec(json.loads(raw_spec))
     src = spec["sources"]
     paths = {name: (base / src[name]["path"]).resolve() for name in src}
-    observed = {"gsm8k_train": sha256_file(paths["gsm8k_train"]),
-                "mmlu_test_dir": sha256_dir(paths["mmlu_test_dir"], "*_test.csv"),
-                "hellaswag_val": sha256_file(paths["hellaswag_val"])}
+    hashers = {"gsm8k_train": lambda p: sha256_file(p), "mmlu_test_dir": lambda p: sha256_dir(p, "*_test.csv"),
+               "hellaswag_val": lambda p: sha256_file(p)}
+    observed = {name: hashers[name](paths[name]) for name in src}
     for name, got in observed.items():
         if got != src[name]["sha256"]:
             raise BuildRefused(f"source {name} sha256 {got} does not match the spec's {src[name]['sha256']}")
@@ -190,14 +202,13 @@ def build(spec_path: Path, out_corpus: Path, out_sidecar: Path, out_receipt: Pat
         raise BuildRefused("exclusion corpus sha256 does not match the spec")
     excluded = exclusion_text(ex_path)
 
-    pools = {"math": load_gsm8k(paths["gsm8k_train"]),
-             "knowledge": load_mmlu(paths["mmlu_test_dir"]),
-             "commonsense": load_hellaswag(paths["hellaswag_val"])}
+    loaders = {"math": load_gsm8k, "knowledge": load_mmlu, "commonsense": load_hellaswag}
+    pools = {st: loaders[st](paths[SOURCE_OF[st]]) for st in spec["strata"]}
     rng = random.Random(spec["seed"])
     cases: list[dict[str, Any]] = []
     sidecar: list[dict[str, Any]] = []
     counts: dict[str, Any] = {}
-    for stratum in STRATA:
+    for stratum in spec["strata"]:
         seen: set[str] = set()
         usable: list[Item] = []
         dropped_excluded = dropped_repeat = 0
@@ -236,7 +247,7 @@ def build(spec_path: Path, out_corpus: Path, out_sidecar: Path, out_receipt: Pat
     receipt = {"schema": RECEIPT_SCHEMA, "spec_sha256": hashlib.sha256(raw_spec).hexdigest(),
                "corpus_sha256": hashlib.sha256(corpus_bytes).hexdigest(),
                "sidecar_sha256": hashlib.sha256(sidecar_bytes).hexdigest(),
-               "cases": len(cases), "strata": counts,
+               "cases": len(cases), "strata": counts, "declared_strata": spec["strata"],
                "sources": {k: v["sha256"] for k, v in src.items()}, "exclude_sha256": spec["exclude"]["sha256"]}
     out_receipt.write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n")
     return receipt

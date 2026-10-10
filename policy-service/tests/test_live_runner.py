@@ -1139,3 +1139,35 @@ def test_a_resume_with_a_changed_epoch_cannot_overwrite_the_original_view(tmp_pa
     with pytest.raises(LiveRefused, match="epoch view differs"):
         go(s)
     assert (Path(s.out) / "calibration-epoch.json").read_bytes() == kept
+
+
+# ── campaign 61: interleaved dispatch order ─────────────────────────────────────────────────────────────────────────
+
+def test_dispatch_order_default_is_arm_major_and_interleaved_is_seeded_case_major():
+    from types import SimpleNamespace as N
+
+    from policy_service.sparse_eval.live_runner import dispatch_order, order_digest
+    arms = [N(name=n) for n in ("a", "b", "c")]
+    cases = [N(id=f"k{i}") for i in range(30)]
+    am = dispatch_order(arms, cases, "arm_major", 0)
+    assert [x[0].name for x in am[:30]] == ["a"] * 30            # unchanged default: all of arm a first
+    il = dispatch_order(arms, cases, "interleaved", 20261010)
+    assert il == dispatch_order(arms, cases, "interleaved", 20261010)                       # reproducible from the seed
+    assert order_digest(il) != order_digest(dispatch_order(arms, cases, "interleaved", 1))  # the seed matters
+    assert [x[1].id for x in il][::3] == [c.id for c in cases]                              # case by case
+    for i in range(0, 90, 3):
+        assert sorted(x[0].name for x in il[i:i + 3]) == ["a", "b", "c"]                     # every arm once per case
+    firsts = {x[0].name for x in il[::3]}
+    assert len(firsts) == 3                                                                 # no arm always goes first
+
+
+def test_the_spec_order_field_is_strict_and_defaults_to_arm_major(tmp_path):
+    from policy_service.sparse_eval import live_contract as lc
+    permit = validate_permit(permit_doc(live_section()))
+    assert parse_spec(spec_doc(), permit).order_mode == "arm_major"
+    sp = parse_spec(spec_doc(order={"mode": "interleaved", "seed": 7}), permit)
+    assert (sp.order_mode, sp.order_seed) == ("interleaved", 7)
+    for bad in ({"mode": "interleaved"}, {"mode": "random", "seed": 1}, {"mode": "interleaved", "seed": 1, "x": 2},
+                {"mode": "interleaved", "seed": -1}):
+        with pytest.raises(lc.LiveRefused):
+            parse_spec(spec_doc(order=bad), permit)

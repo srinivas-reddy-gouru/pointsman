@@ -105,6 +105,26 @@ def evaluator_sha256() -> str:
     return h.hexdigest()
 
 
+def dispatch_order(arms: Any, cases: Any, mode: str, seed: int) -> list[tuple[Any, Any]]:
+    """The (arm, case) dispatch sequence. arm_major: every case of the first arm, then the next arm (the original
+    behaviour). interleaved: case by case, each case's arms in a permutation drawn from random.Random(seed), so the
+    sequence is reproducible from the seed and no arm systematically runs earlier or later than another."""
+    if mode == "arm_major":
+        return [(a, c) for a in arms for c in cases]
+    import random
+    rng = random.Random(seed)
+    out: list[tuple[Any, Any]] = []
+    for c in cases:
+        perm = list(arms)
+        rng.shuffle(perm)
+        out.extend((a, c) for a in perm)
+    return out
+
+
+def order_digest(seq: list[tuple[Any, Any]]) -> str:
+    return hashlib.sha256("\n".join(f"{a.name}\t{c.id}" for a, c in seq).encode()).hexdigest()
+
+
 # ── the journal ──────────────────────────────────────────────────────────────────────────────────────────
 
 class Journal:
@@ -913,7 +933,11 @@ class LiveRun:
                              "result": result})
 
     def run(self) -> dict[str, Any]:
-        pending = [(a, c) for a in self.spec.arms for c in self.cases if (a.name, c.id) not in self.results]
+        sequence = dispatch_order(self.spec.arms, self.cases, self.spec.order_mode, self.spec.order_seed)
+        if not any(r.get("type") == "order" for r in self.journal.records):
+            self.journal.append({"type": "order", "mode": self.spec.order_mode, "seed": self.spec.order_seed,
+                                 "pairs": len(sequence), "sha256": order_digest(sequence)})
+        pending = [(a, c) for a, c in sequence if (a.name, c.id) not in self.results]
         pool = ThreadPoolExecutor(max_workers=self.spec.request.concurrency)
         try:
             for f in [pool.submit(self._one, a, c) for a, c in pending]:

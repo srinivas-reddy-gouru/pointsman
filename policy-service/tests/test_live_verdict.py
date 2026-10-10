@@ -728,3 +728,25 @@ def test_verdict_membership_uses_the_calibration_statistic_bit_for_bit() -> None
     for i in range(0, len(z), 211):
         one = lv._z_of(np.array([b[i]]), np.array([c[i]]), 80, 0.03)[0]
         assert one == z[i]                                   # identical, not approximately equal
+
+
+# ── campaign 61: the dispatch-order journal record is part of the evidence contract ──────────────────────────────
+
+def test_a_duplicated_or_late_order_record_is_an_evidence_problem(tmp_path: Path, gateway: Any) -> None:
+    run, spec, corpus = _real_bundle(tmp_path, gateway)
+    lines = (run / "journal.jsonl").read_text().splitlines()
+    order = next(x for x in lines if json.loads(x).get("type") == "order")
+    (run / "journal.jsonl").write_text("\n".join(lines + [order]) + "\n")     # a second order record, after reservations
+    out = lv.qualify(run, spec, corpus)
+    assert any("order record" in p for p in out["evidence_problems"]), out["evidence_problems"]
+
+
+def test_an_order_record_for_another_population_is_an_evidence_problem(tmp_path: Path, gateway: Any) -> None:
+    run, spec, corpus = _real_bundle(tmp_path, gateway)
+    recs = [json.loads(x) for x in (run / "journal.jsonl").read_text().splitlines() if x.strip()]
+    for r in recs:
+        if r.get("type") == "order":
+            r["pairs"] += 1
+    (run / "journal.jsonl").write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in recs))
+    out = lv.qualify(run, spec, corpus)
+    assert any("order record malformed or not this population" in p for p in out["evidence_problems"]), out["evidence_problems"]

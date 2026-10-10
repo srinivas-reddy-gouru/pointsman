@@ -92,6 +92,11 @@ class LiveSpec:
     per_message: int
     per_request: int
     calibration_epoch: dict[str, str] | None = None
+    # campaign 61: the dispatch order. "arm_major" (the default, unchanged) sends every case of one arm before the
+    # next arm; "interleaved" sends case by case with a SEEDED per-case permutation of the arms, so provider drift over
+    # time is not confounded with an arm. The order's hash is journalled.
+    order_mode: str = "arm_major"
+    order_seed: int = 0
 
 
 @dataclass(frozen=True)
@@ -149,7 +154,7 @@ def load_spec(path: Path, permit: LivePermit) -> tuple[LiveSpec, str]:
 
 def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     d = _exact_keys(doc, "spec", {"schema", "stage", "frozen", "splits", "arms", "feedback", "request"},
-                    frozenset({"case_limit", "framing", "note", "calibration_epoch"}))
+                    frozenset({"case_limit", "framing", "note", "calibration_epoch", "order"}))
     if d["schema"] != SPEC_SCHEMA:
         raise LiveRefused(f"spec schema must be {SPEC_SCHEMA}")
     stage = d["stage"]
@@ -259,13 +264,20 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
                                    MAX_UPSTREAM_ATTEMPTS),
         concurrency=_int(r.get("concurrency", 1), "request.concurrency", 1, permit.max_concurrency),
     )
+    order = _exact_keys(d.get("order") or {"mode": "arm_major"}, "order", {"mode"}, frozenset({"seed"}))
+    if order["mode"] not in ("arm_major", "interleaved"):
+        raise LiveRefused("order.mode must be arm_major or interleaved")
+    if order["mode"] == "interleaved" and "seed" not in order:
+        raise LiveRefused("an interleaved order needs its seed (recorded, so the order is reproducible)")
+    order_seed = _int(order.get("seed", 0), "order.seed", 0, 2**31 - 1)
     framing = _exact_keys(d.get("framing") or {"per_message": 16, "per_request": 32}, "framing",
                           {"per_message", "per_request"})
     return LiveSpec(stage=stage, frozen=d["frozen"], splits=tuple(splits), case_limit=case_limit,
                     arms=tuple(arms), feedback=feedback, request=request,
                     per_message=_int(framing["per_message"], "framing.per_message", 16, 4096),
                     per_request=_int(framing["per_request"], "framing.per_request", 32, 4096),
-                    calibration_epoch=dict(cal_epoch) if cal_epoch else None)
+                    calibration_epoch=dict(cal_epoch) if cal_epoch else None,
+                    order_mode=order["mode"], order_seed=order_seed)
 
 
 def load_corpus(permit: LivePermit) -> tuple[list[Case], str]:

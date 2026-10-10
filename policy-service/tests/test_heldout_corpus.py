@@ -137,3 +137,51 @@ def test_letter_grader_requires_the_leading_letter():
 
 def test_cli_refusal_exit_code(tmp_path):
     assert hc.main([str(tmp_path / "missing.json"), "a", "b", "c"]) == 2
+
+
+# ── campaign 61: a declared strata SUBSET (the math-only GSM8K evaluation) ───────────────────────────────────────────
+
+def math_only_spec(d, **over):
+    (d / "aug.jsonl").write_text("")
+    doc = {"schema": hc.SPEC_SCHEMA, "seed": 7, "strata": ["math"],
+           "sources": {"gsm8k_train": {"path": "gsm.jsonl", "sha256": sha(d / "gsm.jsonl")}},
+           "exclude": {"path": "aug.jsonl", "sha256": sha(d / "aug.jsonl")},
+           "sizes": {"math": {"dev": 10, "calibration": 10, "held_out": 15}}}
+    doc.update(over)
+    (d / "spec.json").write_text(json.dumps(doc))
+    return d / "spec.json"
+
+
+def test_a_math_only_spec_builds_only_the_math_stratum_without_reading_other_sources(tmp_path):
+    write_sources(tmp_path)
+    (tmp_path / "hs.jsonl").write_text("not json at all")   # would break the build if it were read
+    r = run(tmp_path, math_only_spec(tmp_path))
+    cs = cases(tmp_path)
+    assert {c["stratum"] for c in cs} == {"math"} and len(cs) == 35
+    assert r["declared_strata"] == ["math"] and set(r["sources"]) == {"gsm8k_train"}
+    assert sorted({c["split"] for c in cs}) == ["calibration", "dev", "held_out"]
+
+
+@pytest.mark.parametrize("over", [
+    {"strata": []}, {"strata": ["math", "math"]}, {"strata": ["code"]}, {"strata": "math"},
+    {"sizes": {"math": {"dev": 1, "calibration": 1, "held_out": 1}, "knowledge": {"dev": 1, "calibration": 1, "held_out": 1}}},
+])
+def test_a_strata_subset_is_strict(tmp_path, over):
+    write_sources(tmp_path)
+    with pytest.raises(hc.BuildRefused):
+        run(tmp_path, math_only_spec(tmp_path, **over))
+
+
+def test_a_subset_spec_naming_an_undeclared_source_is_refused(tmp_path):
+    write_sources(tmp_path)
+    sp = math_only_spec(tmp_path, sources={"gsm8k_train": {"path": "gsm.jsonl", "sha256": sha(tmp_path / "gsm.jsonl")},
+                                           "hellaswag_val": {"path": "hs.jsonl", "sha256": sha(tmp_path / "hs.jsonl")}})
+    with pytest.raises(hc.BuildRefused):
+        run(tmp_path, sp)
+
+
+def test_omitting_strata_still_requires_all_three(tmp_path):
+    write_sources(tmp_path)
+    sp = spec(tmp_path, sources={"gsm8k_train": {"path": "gsm.jsonl", "sha256": sha(tmp_path / "gsm.jsonl")}})
+    with pytest.raises(hc.BuildRefused):
+        run(tmp_path, sp)

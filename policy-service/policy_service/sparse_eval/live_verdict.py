@@ -77,7 +77,7 @@ SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "
              "quality_policy_version", "calibration"}
 DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed",
-                 "quality_policy", "learner_state"}
+                 "quality_policy", "learner_state", "order"}
 
 
 class VerdictSpecError(ValueError):
@@ -463,6 +463,7 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
     except OSError:
         lines = []
         problems.append("journal.jsonl missing")
+    orders_seen = 0
     for i, line in enumerate(lines):
         if not line.strip():
             continue
@@ -478,6 +479,16 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
             continue
         if t not in JOURNAL_TYPES or t == "header":
             problems.append(f"journal line {i + 1}: unexpected record type {t!r}")
+        elif t == "order":
+            # campaign 61: the dispatch order record - at most one, before any reservation, with a valid mode, seed and
+            # digest, and a pair count equal to the frozen population x arms (a short or padded order is not this run)
+            orders_seen += 1
+            if orders_seen > 1 or reserves:
+                problems.append(f"journal line {i + 1}: the order record must appear once, before any reservation")
+            elif (rec.get("mode") not in ("arm_major", "interleaved") or not _int(rec.get("seed"))
+                  or not (isinstance(rec.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", rec["sha256"]))
+                  or rec.get("pairs") != len(pop) * len(arms)):
+                problems.append(f"journal line {i + 1}: order record malformed or not this population")
         elif t == "reserve":
             att, arm, case = rec.get("attempt"), rec.get("arm"), rec.get("case")
             m = re.fullmatch(r"(.+):(.+):([1-9][0-9]*)", att) if isinstance(att, str) else None
