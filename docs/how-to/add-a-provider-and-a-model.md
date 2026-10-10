@@ -74,8 +74,9 @@ the ones the launch vendors actually needed:
   usage: the client gets no usage chunk, and the gateway settles the stream as an ESTIMATE, provenance
   ESTIMATED - the admitted prompt estimate plus (streamed content characters + streamed tool-call
   argument characters) divided by `pointsman.estimate.chars-per-token` (default 4), integer division.
-  A one-token reply therefore estimates ZERO output tokens: measured live on a row-built OpenAI stream,
-  14 prompt / 0 completion ESTIMATED without the quirk, 14 / 1 OBSERVED with it; a 403-character reply
+  A reply shorter than the divisor therefore estimates ZERO output tokens - the short reply measured live
+  on a row-built OpenAI stream gave 14 prompt / 0 completion ESTIMATED without the quirk, 14 / 1 OBSERVED
+  with it (the provider counted one token; the reply had fewer characters than the divisor); a 403-character reply
   estimates 100 and 239 characters of tool-call arguments estimate 59 (fake-provider fixture). The
   estimate is not the provider's bill: set the quirk whenever the provider supports it.
 
