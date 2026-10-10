@@ -750,3 +750,44 @@ def test_an_order_record_for_another_population_is_an_evidence_problem(tmp_path:
     (run / "journal.jsonl").write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in recs))
     out = lv.qualify(run, spec, corpus)
     assert any("order record malformed or not this population" in p for p in out["evidence_problems"]), out["evidence_problems"]
+
+
+
+# ── campaign 61: the absolute accuracy floor ────────────────────────────────────────────────────────────────────
+
+def test_cp_lower_one_sided_matches_known_values() -> None:
+    assert lv.cp_lower_one_sided(0, 50, 0.05) == 0.0
+    assert abs(lv.cp_lower_one_sided(10, 10, 0.05) - 0.05 ** (1 / 10)) < 1e-9     # k = n: alpha^(1/n)
+    # reference: scipy 1.17.1 stats.beta.ppf(0.05, 93, 8) = 0.8725419844170297 (computed on the host, campaign 61)
+    assert abs(lv.cp_lower_one_sided(93, 100, 0.05) - 0.8725419844170297) < 1e-6
+    with pytest.raises(ValueError):
+        lv.cp_lower_one_sided(5, 4, 0.05)
+
+
+def test_the_floor_is_a_separate_gate_that_a_good_paired_result_does_not_waive(tmp_path: Path) -> None:
+    # arm and baseline identical (paired margin satisfied), both at 80%: the 90% floor fails the arm
+    b = Bundle(400, arm_pass=lambda i: i % 5 != 0, base_pass=lambda i: i % 5 != 0)
+    run, spec, corpus = b.write(tmp_path / "low", accuracy_floor=0.90)
+    out = lv.qualify(run, spec, corpus)
+    assert out["arms"]["adaptive"]["checks"]["accuracy_floor"]["pass"] is False
+    assert any("accuracy floor" in f for f in out["arms"]["adaptive"]["failed"])
+
+
+def test_the_floor_passes_when_the_lower_bound_clears_it(tmp_path: Path) -> None:
+    b = Bundle(400)                                         # every case passes: the lower bound is 0.05^(1/400) ~ 0.9925
+    run, spec, corpus = b.write(tmp_path / "high", accuracy_floor=0.90)
+    out = lv.qualify(run, spec, corpus)
+    assert out["arms"]["adaptive"]["checks"]["accuracy_floor"]["pass"] is True
+
+
+@pytest.mark.parametrize("bad", [0, 1, 1.5, -0.1, "0.9", True])
+def test_an_invalid_floor_is_refused(bad: Any) -> None:
+    with pytest.raises(lv.VerdictSpecError):
+        lv.parse_spec(spec_doc(10, accuracy_floor=bad))
+
+
+def test_without_a_floor_the_verdict_is_unchanged(tmp_path: Path) -> None:
+    b = Bundle(400, arm_pass=lambda i: i % 5 != 0, base_pass=lambda i: i % 5 != 0)
+    run, spec, corpus = b.write(tmp_path / "nofloor")
+    out = lv.qualify(run, spec, corpus)
+    assert "accuracy_floor" not in out["arms"]["adaptive"]["checks"]

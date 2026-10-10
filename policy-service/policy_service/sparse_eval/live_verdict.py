@@ -105,6 +105,10 @@ class VerdictSpec:
     quality_arms: tuple[str, ...] = ()
     quality_policy_version: int | None = None
     calibration: tuple[dict[str, Any], ...] = ()
+    # campaign 61: an ABSOLUTE accuracy floor, a gate separate from the paired margin (a weak baseline does not waive
+    # it). Optional; when set, every candidate arm needs the one-sided (1 - alpha) Clopper-Pearson LOWER bound of its
+    # graded pass rate over the whole frozen population to be >= this floor.
+    accuracy_floor: float | None = None
 
     @property
     def arms(self) -> tuple[str, ...]:
@@ -120,7 +124,7 @@ def _int(v: Any) -> bool:
 
 
 def parse_spec(doc: Any) -> VerdictSpec:
-    if not isinstance(doc, dict) or set(doc) != SPEC_KEYS or doc.get("schema") != SPEC_SCHEMA:
+    if not isinstance(doc, dict) or set(doc) - {"accuracy_floor"} != SPEC_KEYS or doc.get("schema") != SPEC_SCHEMA:
         raise VerdictSpecError(f"verdict spec must be exactly {sorted(SPEC_KEYS)} with schema {SPEC_SCHEMA}")
     if doc["method"] != METHOD:
         raise VerdictSpecError(f"method must be {METHOD}")
@@ -171,11 +175,42 @@ def parse_spec(doc: Any) -> VerdictSpec:
     if bool(qa) != (_int(qv) and qv > 0):
         raise VerdictSpecError("quality_policy_version is the promoted policy the quality arms were served under: a "
                                "positive integer exactly when quality_arms is non-empty, null otherwise")
+    floor = doc.get("accuracy_floor")
+    if floor is not None and not (_finite(floor) and 0 < floor < 1):
+        raise VerdictSpecError("accuracy_floor must be in (0, 1) when set")
     return VerdictSpec(dict(ident), doc["baseline_arm"], tuple(cand), tuple(comp), str(doc["regime"]), dict(pop),
                        doc["family_size"], float(doc["alpha"]), float(doc["quality_margin"]), float(doc["cost_ratio_max"]),
                        float(doc["cost_ratio_upper_max"]), float(doc["latency_p95_ratio_max"]),
                        float(doc["failure_rate_max"]), float(doc["failure_excess_max"]), doc["bootstrap_samples"],
-                       doc["bootstrap_seed"], tuple(qa), qv, tuple(cal))
+                       doc["bootstrap_seed"], tuple(qa), qv, tuple(cal),
+                       None if floor is None else float(floor))
+
+
+def cp_lower_one_sided(k: int, n: int, alpha: float) -> float:
+    """The exact one-sided (1 - alpha) Clopper-Pearson lower bound for k successes in n: the p with
+    P(X >= k | n, p) = alpha (0 when k = 0). Bisection on the exact binomial upper tail, computed in log space."""
+    if not (0 <= k <= n and n > 0 and 0 < alpha < 1):
+        raise ValueError("cp_lower_one_sided needs 0 <= k <= n, n > 0 and 0 < alpha < 1")
+    if k == 0:
+        return 0.0
+
+    def upper_tail(p: float) -> float:
+        lp, lq = math.log(p), math.log1p(-p)
+        terms = [math.lgamma(n + 1) - math.lgamma(j + 1) - math.lgamma(n - j + 1) + j * lp + (n - j) * lq
+                 for j in range(k, n + 1)]
+        m = max(terms)
+        return math.exp(m) * sum(math.exp(t - m) for t in terms)
+
+    lo, hi = 0.0, 1.0
+    for _ in range(80):                      # the tail is increasing in p; 80 halvings reach machine precision
+        mid = (lo + hi) / 2
+        if mid <= 0.0 or mid >= 1.0:
+            break
+        if upper_tail(mid) < alpha:
+            lo = mid
+        else:
+            hi = mid
+    return lo
 
 
 # ── the statistics ──────────────────────────────────────────────────────────────────────────────────────
@@ -711,6 +746,16 @@ def qualify(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> 
                 label = "observed_degradation" if d < -spec.quality_margin else "insufficient_evidence"
                 fails.append(f"quality {st}: Tango Z {z:.3f} < bounded critical {zc_n:.3f} ({label})")
         checks["quality"] = q
+        if spec.accuracy_floor is not None:
+            k_all = sum(1 for c in cases if _passes(a[c]))
+            lower = cp_lower_one_sided(k_all, len(cases), spec.alpha)
+            ok = lower >= spec.accuracy_floor
+            checks["accuracy_floor"] = {"passes": k_all, "n": len(cases), "rate": round(k_all / len(cases), 6),
+                                        "cp_lower_one_sided": round(lower, 6), "level": 1 - spec.alpha,
+                                        "floor": spec.accuracy_floor, "pass": ok}
+            if not ok:
+                fails.append(f"accuracy floor: one-sided {1 - spec.alpha:.2f} lower bound {lower:.4f} < floor "
+                             f"{spec.accuracy_floor:.4f} ({k_all}/{len(cases)})")
         cb = sum(actual[(spec.baseline_arm, c)] for c in cases) / len(cases)
         ca = sum(cost[(arm, c)] for c in cases) / len(cases)
         if cb <= 0:
