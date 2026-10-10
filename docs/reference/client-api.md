@@ -172,7 +172,9 @@ data: [DONE]
 
 This abbreviated illustration omits intervening chunks. Tool calls are emitted as
 an assembled chunk when complete, not progressive argument fragments. The gateway
-owns upstream usage requests; sending `stream_options` does not change that.
+owns upstream usage requests; sending `stream_options` does not change that. For a provider
+configured as a registry row, upstream stream usage is requested only when the operator set the row's
+`streamUsage` quirk; otherwise the stream carries no usage chunk.
 
 Check both the initial HTTP status and error payloads arriving after the stream
 starts. HTTP 200 cannot become a different status after headers have been sent.

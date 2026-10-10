@@ -70,8 +70,11 @@ the ones the launch vendors actually needed:
   completion, 334 total. Without this quirk the missing 139 tokens are billed by the vendor and
   invisible to your budget - a 41 percent cost undercount on that request.
 - `"streamUsage": "stream_options"` - several vendors (like OpenAI itself) send token counts on a
-  stream only when `stream_options` asks for them. Without this quirk every streamed response
-  ledgers zero tokens and zero spend, which looks like a discount and is an accounting hole.
+  stream only when `stream_options` asks for them. Without this quirk a streamed response carries no
+  usage: the client gets no usage chunk and the ledger records only the gateway's prompt estimate
+  with zero completion tokens (measured live on a row-built OpenAI stream: 14 prompt, 0 completion,
+  provenance ESTIMATED; with the quirk the same request recorded the provider's 14 / 1, OBSERVED).
+  That looks like a discount and is an accounting hole.
 
 An unknown quirk key or value fails loudly: the admin door refuses the write with a 400, and a
 row that carries one anyway fails when its client is built, so the provider shows unavailable.
