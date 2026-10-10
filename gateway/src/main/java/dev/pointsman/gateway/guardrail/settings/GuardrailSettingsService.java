@@ -151,7 +151,7 @@ public class GuardrailSettingsService {
                         throw AdminException.badRequest("'" + d.name() + "' must use https");
                     }
                     try {
-                        dev.pointsman.gateway.registry.EgressPolicy.checkIfActive(s);   // Q10.09
+                        dev.pointsman.gateway.registry.EgressPolicy.checkConfigurationIfActive(s);   // Q10.09
                     } catch (dev.pointsman.gateway.registry.EgressPolicy.DestinationRefused refused) {
                         throw AdminException.badRequest("'" + d.name() + "': " + refused.getMessage());
                     }

@@ -214,7 +214,7 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
 
     /** One transport call to one function of the client — each bounded by the live timeout. */
     private JsonNode call(String path, String body) {
-        String base = globalParam("url", bootUrl);
+        String base = destination("url", bootUrl);
         String url = trimSlash(base) + path + "?api-version=" + API_VERSION;
         long t0 = System.nanoTime();
         final String response;

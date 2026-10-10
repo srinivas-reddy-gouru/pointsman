@@ -140,7 +140,7 @@ public class WebhookGuardrail extends ExternalGuardrail {
 
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
-        String url = globalParam("url", bootUrl);
+        String url = destination("url", bootUrl);
         if (url == null || url.isBlank()) {
             return GuardrailDecision.ALLOW;   // unconfigured → no-op (never fire on emptiness)
         }

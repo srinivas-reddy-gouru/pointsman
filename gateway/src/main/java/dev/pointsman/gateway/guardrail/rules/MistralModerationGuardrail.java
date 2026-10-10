@@ -112,7 +112,7 @@ public class MistralModerationGuardrail extends ExternalGuardrail {
         long t0 = System.nanoTime();
         final String response;
         try {
-            response = transport.post(globalParam("url", bootUrl), "Authorization",
+            response = transport.post(destination("url", bootUrl), "Authorization",
                     bearer(globalParam("api-key", bootApiKey)), body.toString(), effectiveTimeoutMs());
         } finally {
             recordLatency(System.nanoTime() - t0);

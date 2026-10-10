@@ -61,6 +61,21 @@ public abstract class ExternalGuardrail extends AbstractGuardrail {
         return settings() == null ? bootDefault : settings().stringParam(name(), key, bootDefault);
     }
 
+    /**
+     * An outbound DESTINATION param (review 56 F2), judged on the CALL path. A value from the global settings row is
+     * ADMIN-set through the API and must hold a successful decision of the destination policy every time it is used -
+     * including a row stored before the rule existed, or one stored while its name did not resolve. The boot default is
+     * the operator's deploy-time configuration and is not judged here. A refusal throws, so the rule's own failure
+     * posture applies (couldn't-run: enforce blocks, monitor degrades), and the destination receives nothing.
+     */
+    protected String destination(String key, String bootDefault) {
+        String value = globalParam(key, bootDefault);
+        if (value != null && !value.isBlank() && !java.util.Objects.equals(value, bootDefault)) {
+            dev.pointsman.gateway.registry.EgressPolicy.requireActivationIfActive(value);
+        }
+        return value;
+    }
+
     /** Record one external call's latency (no-op in bare fixtures). GR-7: p50/p99 are published
      *  (Micrometer percentiles are opt-in per timer) — the health page's headroom math needs the
      *  percentiles, not just the totals. */

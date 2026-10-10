@@ -262,18 +262,24 @@ The second set is where server-side request forgery lives: an ADMIN credential (
 provider at `169.254.169.254` gets the gateway to call the cloud metadata service with every tenant's traffic, or to scan
 the internal network through the probe.
 
-**What the gateway enforces** (`EgressPolicy`, `pointsman.egress.*`), for every admin-set destination, when it is
-written or imported AND when a provider's client is built (so a row written before the rule, or behind the API, is
-caught too; a refusal there is an unbuildable adapter, recorded NOT_SENT):
+**What the gateway enforces** (`EgressPolicy`, `pointsman.egress.*`), for every admin-set destination, at two points
+(review 56 corrected the second): when it is written or imported (a forbidden destination is refused; an unresolved one
+may be stored, unverified), and when it is USED - a provider's client is built only after a successful address decision
+(a refusal is an unbuildable adapter, recorded NOT_SENT, nothing sent or charged), and an external guardrail's
+admin-set URL is judged on every call, through the real transport, so a row stored before the rule (or while its name did
+not resolve) is caught too; a refused guardrail destination receives nothing and the rule fails by its own posture.
+Deploy-time boot URLs are the operator's own configuration and are not judged:
 
 | Destination resolves to | Default | To permit |
 |---|---|---|
 | a public address | allowed | - |
 | link-local or cloud metadata (169.254.0.0/16, fe80::/10, 100.100.100.200, fd00:ec2::254, 192.0.0.192) | **refused** | `pointsman.egress.allow-link-local=true` (never needed for a provider) |
 | loopback, private, CGNAT, unspecified, multicast | **refused** | list the host name, address or CIDR in `pointsman.egress.allowed-private` |
-| nothing (does not resolve) | not judged: it cannot be connected to; judged again whenever a client is built | - |
+| nothing (does not resolve, or an empty answer) | may be STORED as unverified; never ACTIVATED - no provider client is built and no guardrail call is made until it resolves to a permitted address | - |
 
-Every address a host resolves to is judged; one internal answer refuses it. URLs need `http(s)`, a host and no
+Every address a host resolves to is judged; one internal answer refuses it. The guardrail transport is its own
+client: it posts through `HttpURLConnection`, which Spring configures not to follow redirects for POST, and
+`GuardrailDestinationRuntimeTest` proves the redirect target is never reached. URLs need `http(s)`, a host and no
 user-info; `Host` is a reserved `extra_headers` name. The hand-built provider clients never followed redirects, and the
 Boot-built ones (code-backed providers, the learner client) no longer do (`spring.http.client.redirects`,
 `spring.http.reactiveclient.redirects` = `dont-follow`); a 3xx from a row-built provider is an upstream error, not an
