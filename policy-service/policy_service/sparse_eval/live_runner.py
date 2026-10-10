@@ -632,6 +632,7 @@ class LiveRun:
         # The wall-clock limit runs from the FIRST start recorded in the journal: a resume never restarts it.
         started = float(self.journal.records[0].get("started_at", clock()))
         self.ledger = Ledger(self.permit, started + self.permit.max_wall_minutes * 60.0, clock)
+        self._answers_lock = threading.Lock()
         self.results: dict[tuple[str, str], dict[str, Any]] = {}
         self.attempt_counts: Counter[tuple[str, str]] = Counter()
         self.feedback = Counter[str]()
@@ -910,6 +911,14 @@ class LiveRun:
         }
         self.journal.append(rec)
         self.results[key] = rec
+        if self.spec.capture_answers and case.split == "dev":   # pilot/dev only (enforced by parse_spec), restricted file
+            line = (json.dumps({"arm": arm.name, "case": case.id, "graded_pass": graded, "class": outcome.cls,
+                                "served_model": outcome.served_model, "content": outcome.content}, sort_keys=True)
+                    + "\n").encode()
+            with self._answers_lock, (self.out / "answers.jsonl").open("ab") as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
         if outcome.cls == "ok" and case.grader.measures_quality and graded is not None:
             self._feedback(arm, case, graded, outcome)
 

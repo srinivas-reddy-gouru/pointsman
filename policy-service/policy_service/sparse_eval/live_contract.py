@@ -97,6 +97,10 @@ class LiveSpec:
     # time is not confounded with an arm. The order's hash is journalled.
     order_mode: str = "arm_major"
     order_seed: int = 0
+    # campaign 61: the development grader audit needs the answer TEXT of a pilot on dev, which the runner otherwise
+    # never writes. Allowed ONLY for stage "pilot" reading exactly the dev split; written to a separate restricted file
+    # (answers.jsonl in the run directory), never to the journal. Calibration and held-out can never capture.
+    capture_answers: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,7 +158,7 @@ def load_spec(path: Path, permit: LivePermit) -> tuple[LiveSpec, str]:
 
 def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     d = _exact_keys(doc, "spec", {"schema", "stage", "frozen", "splits", "arms", "feedback", "request"},
-                    frozenset({"case_limit", "framing", "note", "calibration_epoch", "order"}))
+                    frozenset({"case_limit", "framing", "note", "calibration_epoch", "order", "capture_answers"}))
     if d["schema"] != SPEC_SCHEMA:
         raise LiveRefused(f"spec schema must be {SPEC_SCHEMA}")
     stage = d["stage"]
@@ -264,6 +268,12 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
                                    MAX_UPSTREAM_ATTEMPTS),
         concurrency=_int(r.get("concurrency", 1), "request.concurrency", 1, permit.max_concurrency),
     )
+    capture = d.get("capture_answers", False)
+    if not isinstance(capture, bool):
+        raise LiveRefused("capture_answers must be a boolean")
+    if capture and (stage != "pilot" or list(splits) != ["dev"]):
+        raise LiveRefused("capture_answers is allowed only for a pilot stage reading exactly the dev split: calibration "
+                          "and held-out answer text is never written")
     order = _exact_keys(d.get("order") or {"mode": "arm_major"}, "order", {"mode"}, frozenset({"seed"}))
     if order["mode"] not in ("arm_major", "interleaved"):
         raise LiveRefused("order.mode must be arm_major or interleaved")
@@ -277,7 +287,7 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
                     per_message=_int(framing["per_message"], "framing.per_message", 16, 4096),
                     per_request=_int(framing["per_request"], "framing.per_request", 32, 4096),
                     calibration_epoch=dict(cal_epoch) if cal_epoch else None,
-                    order_mode=order["mode"], order_seed=order_seed)
+                    order_mode=order["mode"], order_seed=order_seed, capture_answers=capture)
 
 
 def load_corpus(permit: LivePermit) -> tuple[list[Case], str]:

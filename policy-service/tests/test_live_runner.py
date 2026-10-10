@@ -1171,3 +1171,31 @@ def test_the_spec_order_field_is_strict_and_defaults_to_arm_major(tmp_path):
                 {"mode": "interleaved", "seed": -1}):
         with pytest.raises(lc.LiveRefused):
             parse_spec(spec_doc(order=bad), permit)
+
+
+
+def test_answer_capture_is_allowed_only_for_a_pilot_on_dev() -> None:
+    from policy_service.sparse_eval import live_contract as lc
+    permit = validate_permit(permit_doc(live_section()))
+    assert parse_spec(spec_doc(stage="pilot", splits=["dev"], capture_answers=True), permit).capture_answers is True
+    assert parse_spec(spec_doc(), permit).capture_answers is False
+    for over in ({"stage": "held_out", "splits": ["held_out"], "frozen": True},
+                 {"stage": "calibration", "splits": ["calibration"], "frozen": True},
+                 {"stage": "smoke", "splits": ["dev"]}, {"capture_answers": "yes"}):
+        doc = spec_doc(capture_answers=True)
+        doc.update(over)
+        with pytest.raises(lc.LiveRefused):
+            parse_spec(doc, permit)
+
+
+def test_a_pilot_capture_writes_answers_to_their_own_file_and_nowhere_else(tmp_path: Path, fake: Fake) -> None:
+    fake.behaviours = ["ok"]
+    s = setup(tmp_path, fake, spec=spec_doc(capture_answers=True))
+    assert go(s)["status"] == "COMPLETE"
+    ans = [json.loads(x) for x in (Path(s.out) / "answers.jsonl").read_text().splitlines()]
+    assert sorted(a["case"] for a in ans) == ["d1", "d2", "d3", "d4"]
+    assert all(isinstance(a["content"], str) and a["content"] for a in ans) and all("graded_pass" in a for a in ans)
+    others = "".join(p.read_text() for p in Path(s.out).iterdir() if p.name != "answers.jsonl")
+    for a in ans:                                                   # the journal and results still hold no answer text
+        assert json.dumps(a["content"]) not in others
+    assert "q-d1" not in others
