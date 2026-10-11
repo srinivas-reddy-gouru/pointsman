@@ -7,6 +7,13 @@ a deployment, work through the items that affect your intended workload. The
 [launch status](../launch-status.md) separates implemented features from completed
 release evidence.
 
+**Quickstart and production are different profiles.** In this documentation, a production deployment means the tested
+v1 profile: `docker/docker-compose.yml` plus `docker/docker-compose.v1.yml`, described
+[below](#select-and-record-the-operating-profile). The quickstart runs the base file alone. It has no durable usage
+journal, no separate counter store, and store checks that report instead of refusing. Some records exist only
+in the v1 profile. For example, the quickstart records no per-provider-attempt rows, so the dashboard's request detail
+says "Per-attempt recording is not enabled on this gateway" there instead of showing an empty list.
+
 ## Credentials and network boundary
 
 Use real credentials for every provider you enable. Keep the key-hash pepper
@@ -26,6 +33,53 @@ Preserve the database, Redis and learner volumes according to the behavior you
 need to recover. Test restoring a backup with the same pepper. Apply migrations
 to a representative database copy before a version upgrade; see
 [operating notes](../operating-notes.md).
+
+**Upgrade scope for v1.** No earlier Pointsman release has been published: there is no release record, no release notes
+and no supported deployment of an earlier version. The repository's `v0.x` tags are development markers, not releases.
+v1 is therefore the **initial supported installation**. Upgrading an existing pre-release deployment into v1 is not a
+supported or tested path. The schema migrations that pre-date v1 are development history, not upgrade evidence. Later
+releases will state their own supported upgrade path.
+
+**What a failed migration does (tested on the v1 profile, 11 October 2026, disposable data).** At startup the gateway
+validates the schema history and applies any pending migration before it serves anything. Two failures were induced on a
+populated v1 installation:
+- a **validation failure**: the recorded checksum of an applied migration no longer matched the shipped script;
+- an **application failure**: a migration re-applied onto an existing table, so its `CREATE TABLE` failed.
+
+In both cases the gateway never became ready and answered no request. The container exited and restarted, failing the
+same way each time, and the log named the cause (`Migration checksum mismatch for migration version 64`;
+`relation "budget_held_inclusion" already exists`). All 43 application tables stayed identical, compared row by row: the
+failed statement was rolled back by PostgreSQL's transactional DDL.
+
+Not tested:
+- a migration that cannot run inside one transaction;
+- a failure while traffic is being served;
+- a large database;
+- running an older gateway on a newer schema.
+
+**Recovery contract.** There is **no in-place downgrade**. Running an older gateway on a newer schema, or rolling a
+migration back, is not supported and has not been tested. The supported recovery from a failed or unwanted upgrade is to
+**restore the verified stopped-write backup** taken before it. A database restore alone does not make spending safe again,
+so follow the budget-recovery procedure in [operating notes](../operating-notes.md#recovering-budget-trust-after-counter-store-loss):
+declare the restore with `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID`, then attest each held tag before reopening traffic.
+
+The tested sequence below was run on the drill's own disposable data. It stops the gateway, takes a custom-format dump,
+then recreates the database and restores it in one transaction. The restored tables and schema history matched the
+backup exactly. Budgeted requests were refused (503) with no provider call until the tag was attested, then served.
+
+```bash
+# take the backup with the gateway stopped (no writer)
+docker compose ... stop gateway
+docker compose ... exec -T postgres pg_dump -U "$POSTGRES_USER" -d pointsman -Fc > pointsman-backup.dump
+# restore: an empty database, then the dump in a single transaction
+docker compose ... exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c 'drop database pointsman'
+docker compose ... exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c 'create database pointsman'
+docker compose ... exec -T postgres pg_restore -U "$POSTGRES_USER" -d pointsman --no-owner --exit-on-error --single-transaction < pointsman-backup.dump
+# start the gateway with a NEW restore id, then attest (operating notes, steps 3-6)
+```
+
+Use the same `-f` files and `--env-file` as your deployment in place of `...`. Keep the backup, the counter-store
+persistence and the journal volume until recovery is complete.
 
 For durable usage delivery on one Compose gateway, set
 `POINTSMAN_USAGE_JOURNAL_DIRECTORY=/data/usage`. That directory is already mounted
@@ -120,6 +174,23 @@ rows until 35 days after their period ends, and the routing decision log 30 days
 profile keeps those defaults, so the database keeps growing for up to two years before the
 nightly purge bounds it: size the disk for your request rate and retention, and watch free
 space. The retention knobs are listed in the [configuration reference](../reference/configuration.md).
+
+**Startup network dependencies (v1 profile, observed 11 October 2026).** On a fresh v1 installation, from the first
+container start through the first requests and a gateway restart, every connection from the stack to an address outside
+its own network was recorded. The provider was a local fake:
+
+| Container | Destination | Why |
+|---|---|---|
+| gateway | `publish.djl.ai` (HTTPS, one connection) | First boot downloads the DJL native libraries (PyTorch 2.5.1 CPU and the tokenizers library, 438 MB) into `~/.djl.ai`, which is the `model_cache` volume. Later boots reuse the volume. |
+| redis-stack (the cache store) | `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com` (HTTPS, about 40 connections) | The `redis/redis-stack` image bundles RedisInsight, which fetches its content at start. Redis itself does not need these. The v1 counter store is `redis-stack-server` and made no outside connection. |
+
+No other container connected outside. The MiniLM embedding model is part of the image and is not downloaded. The gateway
+no longer reads the cloud instance-metadata service. Before 11 October, DJL's call-home read `169.254.169.254` at startup;
+the image now sets `OPT_OUT_TRACKING=true`. Building images (`--build`) also downloads Maven, npm and base-image
+content. An offline or air-gapped installation is **not** claimed or tested; what happens when `publish.djl.ai` is
+unreachable was not tested. Allow these destinations, or pre-populate the `model_cache` volume, when you restrict
+egress. Provider and operator-configured destinations come on top, as described in
+[security](../security.md#outbound-destinations).
 
 **Startup and first requests (v1 profile, measured 25 September 2026).**
 - **Time to readiness.** The gateway reports ready about 18 s after its container starts. Readiness waits for the MiniLM

@@ -630,3 +630,29 @@ in sequence. The breaker opens a few times, and capped requests in that window a
 **Operator guidance.** Counter latency of hundreds of milliseconds is already an incident. Alert on counter-store
 latency and on `503 budget_unverifiable` rather than waiting for refusals. `pointsman.redis.breaker.failure-threshold`
 trades a later breaker open against longer waits during a real outage.
+
+## KI-12 🟠 OPEN (found 11 October 2026, owner decision pending) - an OpenAI-path request without `temperature` is sent with `temperature: 0.7`
+
+**What happens.** When a caller omits `temperature`, a request served by a registry provider row with the OpenAI
+adapter reaches the provider with `"temperature": 0.7`. The row's `OpenAiChatModel` is built without default options,
+so Spring AI's default applies. Models that accept only their default temperature (the GPT-5 family and the o-series
+reasoning models) refuse such a request with 400. The code-backed OpenAI adapter takes its default from Spring AI's
+auto-configuration, which is also 0.7. That path was read in source, not observed on the wire.
+
+**Observed.** Campaign 66 (11 October 2026). A fake provider recorded the parameters a row sent for a request
+without `temperature`: `max_completion_tokens`, `model`, `stream` and `temperature: 0.7`. Three live `gpt-5-nano`
+requests without `temperature` returned 400. The same three requests with `"temperature": 1` passed:
+- hidden reasoning tokens were counted once, inside `completion_tokens`;
+- the output cap held;
+- the stream usage was OBSERVED;
+- ledger, dispatch and budget agreed with the provider's counts.
+
+**Workaround.** For such models, send `"temperature": 1` (or the model's only accepted value) explicitly. A refused
+request is not charged: a refused sync request records zero. A refused stream records its admitted prompt estimate
+(about $0.000001) as an ESTIMATE.
+
+**Why it is not fixed here.** The fix is to build the OpenAI chat model with default options that leave `temperature`
+unset, plus a test. It is small, but it changes sampling for every OpenAI-path request that omits `temperature`: those
+requests would get the provider's default (1 for most models) instead of 0.7. That is a behaviour change for the owner
+to decide. Until then, reasoning models are supported only with an explicit `temperature`
+([compatibility](reference/compatibility.md)).

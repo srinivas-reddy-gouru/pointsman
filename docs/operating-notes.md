@@ -20,6 +20,13 @@ describe the supported operating scope.
 
 ## The embedding model is fetched at first boot
 
+> **Superseded for the shipped image (correction, 11 October 2026).** Since 24 September the gateway image bakes the
+> MiniLM model in (`docker/gateway.Dockerfile`), and a fresh v1 installation made **no** connection to GitHub from the
+> gateway. What a first boot does download is the DJL native libraries from `publish.djl.ai`, 438 MB into the
+> `model_cache` volume ([startup network dependencies](how-to/deploy.md#capacity-and-observability)). The text below
+> still applies when `POINTSMAN_CACHE_MINILM_MODEL_URI` points at a remote model, and as the history of the earlier
+> image.
+
 The semantic cache's default embedder is **semantic-when-possible**: MiniLM
 (`all-MiniLM-L6-v2` ONNX) auto-loads at startup, and **the first boot downloads `model.onnx`
 (~90 MB) and `tokenizer.json` from the Spring AI GitHub repository**.

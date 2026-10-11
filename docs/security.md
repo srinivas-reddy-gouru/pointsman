@@ -258,6 +258,14 @@ among providers already in the registry. The destinations are set by two parties
   Content Safety, the webhook). TENANT_ADMIN and WORKSPACE_ADMIN cannot set either: their guardrail overrides are stored
   but never read for a destination.
 
+Beside those, the **packaged software itself connects out at startup**. This is not configurable through any request or
+admin API, and the egress policy below does not judge it. Observed on a fresh v1 installation on 11 October 2026:
+- the gateway fetches DJL's native libraries from `publish.djl.ai` at first boot;
+- the cache store's bundled RedisInsight fetches content from GitHub.
+
+The gateway image sets `OPT_OUT_TRACKING=true`, so DJL no longer reads the cloud metadata service or sends telemetry. See
+[startup network dependencies](how-to/deploy.md#capacity-and-observability).
+
 The second set is where server-side request forgery lives: an ADMIN credential (or a session riding it) that can point a
 provider at `169.254.169.254` gets the gateway to call the cloud metadata service with every tenant's traffic, or to scan
 the internal network through the probe.

@@ -67,6 +67,18 @@ chat framing and tool scaffolding still prevent a provider-exact accounting clai
 [configuration](configuration.md), [response headers](response-headers.md), and
 [launch status](../launch-status.md).
 
+## Live provider checks (11 October 2026)
+
+These cases were run once against real providers on the candidate, in small numbers. Each count below is the
+provider's own, read from its response before the gateway mapped it. They show that the paths work; they do not certify
+a model family.
+
+| Case | Verified | Limits |
+|---|---|---|
+| Cached input, OpenAI `gpt-4o-mini` | The provider reported 2,560 cached of 2,655 prompt tokens. The request was priced at the cache-read rate. The ledger, the attempt record, the budget counter and the client's `uncached_prompt_tokens` / `cache_read_tokens` all equal the provider's counts. | Two requests, one model. |
+| Reasoning model, OpenAI `gpt-5-nano` on a registry row with quirks `{"maxTokensField":"max_completion_tokens","streamUsage":"stream_options"}` | Hidden reasoning tokens are counted once, inside `completion_tokens`, and billed at the output rate. The output cap binds (finish `length`). A stream's usage is OBSERVED. `X-Provider-Model` names the served snapshot. | Send `temperature` explicitly (`1`): without it the gateway sends 0.7 and the model refuses ([KI-12](../known-issues.md)). `reasoning_effort` is refused. Three requests. |
+| Ollama v0.40.2 (CPU) with `qwen2.5:0.5b`, code-backed adapter | Sync and SSE responses carry usage. The output cap ends with `length`. `X-Provider-Model` is correct. Prompt and completion counts equal Ollama's native `prompt_eval_count` / `eval_count`. A cancelled stream is recorded as an ESTIMATE. | One small model on CPU, at an operator-declared price. Not a GPU or larger-model qualification. |
+
 ## Evidence and source
 
 Automated gateway tests cover these behaviors; the latest Linux test and stub-load

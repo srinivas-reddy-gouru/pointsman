@@ -41,7 +41,13 @@ remain in control.
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 30 September 2026:** the v1.0 Chat Completions candidate has
+**Release status — 11 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
+deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
+weighted-random. Adaptive (outcome-learning) routing is **experimental and opt-in** per model group, with no cost or
+quality claim. Installation, migration-failure recovery and live compatibility checks were completed on 11 October;
+the final estate pair and the 24-hour run remain. See [release status](docs/launch-status.md).
+
+**Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million
 measured attempts completed, accounting reconciled, and every resource and service
 check passed. This includes intentional cancellation scenarios, not just successful
@@ -246,8 +252,8 @@ needs work. A 512-MiB heap was not a 512-MiB process: peak RSS in the 50-RPS arm
 
 ## Launch scope
 
-Pointsman's initial release focuses on Chat Completions, with adaptive routing,
-access controls, budgets, caching and observability. Start with the
+Pointsman's initial release focuses on Chat Completions, with access controls,
+budgets, caching, observability and experimental, opt-in adaptive routing. Start with the
 [quickstart](docs/tutorial/README.md) and
 [supported-provider matrix](docs/reference/compatibility.md). Production adoption
 should begin with a staged rollout; the [launch report](docs/launch-status.md)
@@ -257,8 +263,15 @@ The accepted twelve-hour snapshot is preserved in commit
 [`cd084707`](https://github.com/srinivas-reddy-gouru/pointsman/commit/cd08470792def595e6d5d9347d6c341aa045fdc2).
 Its pass is a release milestone, not an unqualified production-readiness claim.
 
+- Production means the tested v1 Compose profile (`docker/docker-compose.v1.yml` over
+  the base file); the quickstart is for evaluation. v1 is the initial supported
+  installation: there is no earlier release to upgrade from, and no in-place
+  downgrade. Recovery is restoring a verified backup ([deployment](docs/how-to/deploy.md)).
 - Chat Completions, model listing and feedback are the launch API surface. There is
   no Responses API, embeddings API, audio API, batch API or MCP gateway.
+- Anthropic `cache_control` markers sent by a client are not forwarded (accepted and
+  dropped). Reasoning models on the OpenAI path need an explicit `temperature`
+  ([KI-12](docs/known-issues.md)).
 - Tool calls are passed to providers; Pointsman does not execute tools. Streamed
   tool arguments currently arrive assembled rather than progressively.
 - Supported controls vary by adapter. `response_format` and `n != 1` are rejected;
