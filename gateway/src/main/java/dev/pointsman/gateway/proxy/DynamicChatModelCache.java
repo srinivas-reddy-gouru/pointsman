@@ -436,6 +436,12 @@ public class DynamicChatModelCache {
                 provider.name(), provider.baseUrl(), fingerprint.substring(0, 8));
         OpenAiChatModel chatModel = OpenAiChatModel.builder()
                 .openAiApi(api)
+                // KI-12: the builder's own default options carry temperature 0.7, which every request without a
+                // temperature inherited - a value no caller sent, refused outright by models that accept only their
+                // default (gpt-5-nano). Empty defaults: an omitted temperature stays omitted on the wire and the
+                // provider applies its own default. Every request sets its model; a row's temperatureClamp quirk
+                // still sets a single-valued temperature deliberately (QuirkTransforms.clampTemperature).
+                .defaultOptions(org.springframework.ai.openai.OpenAiChatOptions.builder().build())
                 .retryTemplate(NO_INNER_RETRY)
                 .observationRegistry(observations)
                 .build();
