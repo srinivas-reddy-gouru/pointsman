@@ -1494,8 +1494,8 @@ public class ChatCompletionsController {
                                 estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
                                 routing.servedProviderCredential(), routing.physicalAttemptId(),
                                 routing.requestIdentity(), clientStatus, ruleCount.settlementReservation());
-                        log.warn("[stream] settlement unavailable for a served request ({}): the "
-                                + "provider was generating and no usage arrived, so the prompt "
+                        log.warn("[stream] settlement unavailable for a served request ({}): a send left or may "
+                                + "have left and no provider usage arrived (provider usage UNKNOWN), so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
                     } else if (result == null && !routing.possiblyDelivered()) {
                         // Nothing reached a provider (every send proven NOT_SENT, or refused before any stream began):
