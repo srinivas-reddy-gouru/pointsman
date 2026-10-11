@@ -31,7 +31,7 @@ export interface LedgerRequest {
   latency_ms: number | null;
 }
 
-export interface DispatchPage { request_id:string|null; correlation_available:boolean; page:number; has_next:boolean; items:{dispatch_id:string;sequence:number;rung:number;attempt:number;provider:string;model:string;outcome:string;http_status:number|null;error_class:string|null;cost_usd:number|null;usage_provenance:string;dispatched_at:string;finished_at:string|null}[] }
+export interface DispatchPage { request_id:string|null; correlation_available:boolean; recording_enabled:boolean; page:number; has_next:boolean; items:{dispatch_id:string;sequence:number;rung:number;attempt:number;provider:string;model:string;outcome:string;http_status:number|null;error_class:string|null;cost_usd:number|null;usage_provenance:string;dispatched_at:string;finished_at:string|null}[] }
 
 export interface RequestPage {
   items: LedgerRequest[];

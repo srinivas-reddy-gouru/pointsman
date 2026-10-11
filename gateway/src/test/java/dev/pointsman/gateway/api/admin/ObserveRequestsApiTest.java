@@ -227,6 +227,8 @@ class ObserveRequestsApiTest {
         assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(first.getBody().get("request_id")).isEqualTo(request.toString());
         assertThat(first.getBody().get("correlation_available")).isEqualTo(true);
+        // the test profile runs without the durable journal: recording is reported OFF, rows saved directly still show
+        assertThat(first.getBody().get("recording_enabled")).isEqualTo(false);
         assertThat(first.getBody().get("has_next")).isEqualTo(true);
         List<Map<String, Object>> rows = (List<Map<String, Object>>) first.getBody().get("items");
         assertThat(rows).hasSize(1);
@@ -247,6 +249,7 @@ class ObserveRequestsApiTest {
         assertThat(normalize(foreign.getBody(), rowB1)).isEqualTo(normalize(missing.getBody(), 999999999L));
         var legacy = as("ta-a").getForEntity(url("/admin/observe/requests/" + rowA2 + "/dispatches"), Map.class);
         assertThat(legacy.getBody().get("correlation_available")).isEqualTo(false);
+        assertThat(legacy.getBody().get("recording_enabled")).isEqualTo(false);
         assertThat((List<?>)legacy.getBody().get("items")).isEmpty();
     }
 }

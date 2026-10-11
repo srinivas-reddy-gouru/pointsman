@@ -69,6 +69,13 @@ describe("credential chip", () => {
     expect(chip).toHaveTextContent("env:DEEPSEEK_API_KEY");
   });
 
+  it("no credential_ref (built-in adapter) -> says the key comes from the adapter env and is not checked, never 'no credential'", async () => {
+    stub([PROVIDER({ credential_ref: null, credential_resolves: true })]);
+    renderWith(<Providers />);
+    expect(await screen.findByTestId("credential-chip-adapter")).toHaveTextContent("adapter env key - not checked");
+    expect(screen.queryByText("no credential")).not.toBeInTheDocument();
+  });
+
   it("credential_resolves=true -> green 'env set' chip", async () => {
     stub([PROVIDER({ credential_resolves: true })]);
     renderWith(<Providers />);

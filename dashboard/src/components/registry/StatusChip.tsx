@@ -16,7 +16,14 @@ export function CredentialChip({
   credentialRef: string | null;
 }) {
   if (!credentialRef) {
-    return <Badge variant="neutral">no credential</Badge>;
+    // no row credential_ref = a built-in adapter that reads its own key from the gateway's environment
+    // (e.g. OPENAI_API_KEY); the registry cannot see whether that variable is set, so this chip says so
+    return (
+      <Badge variant="neutral" data-testid="credential-chip-adapter"
+          title="The built-in adapter reads its key from the gateway environment; its presence is not checked here. Probe the provider to confirm.">
+        adapter env key - not checked
+      </Badge>
+    );
   }
   return resolves ? (
     <Badge variant="ok" data-testid="credential-chip-ok">env set</Badge>

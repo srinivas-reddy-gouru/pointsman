@@ -24,6 +24,8 @@ export function DispatchHistory({ id }: { id: number }) {
   if (!q.data)
     return <QueryLoading label="Reading correlated provider attempts..." />;
   const data = q.data;
+  // strictly false: a response without the field (an older gateway) keeps the previous rendering
+  const notRecording = data.recording_enabled === false;
   return (
     <section className="collection-toolbar space-y-4">
       <h2 className="font-semibold">Recorded provider attempts</h2>
@@ -32,7 +34,17 @@ export function DispatchHistory({ id }: { id: number }) {
         have separate sequence numbers. Journal delivery can lag; an empty page
         alone does not prove that no send occurred.
       </p>
-      {!data.correlation_available ? (
+      {notRecording && (
+        <p role="status" data-testid="attempt-recording-off">
+          Per-attempt recording is not enabled on this gateway. Provider
+          attempts are recorded only with the durable usage journal
+          (POINTSMAN_USAGE_JOURNAL_DIRECTORY on a persistent volume), which the
+          v1 production profile (docker/docker-compose.v1.yml) turns on; the
+          quickstart leaves it off. An empty list here does not mean that no
+          provider was called.
+        </p>
+      )}
+      {notRecording && data.items.length === 0 ? null : !data.correlation_available ? (
         <p role="status">
           This legacy ledger row has no internal request UUID. Provider attempts
           cannot be correlated.

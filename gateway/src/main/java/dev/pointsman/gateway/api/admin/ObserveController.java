@@ -45,12 +45,16 @@ public class ObserveController {
     private final UsageEventRepository usageEvents;
     private final ControlPlaneAuthz authz;
     private final dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatches;
+    /** Per-attempt rows exist only when the durable usage journal is on (the v1 profile); the quickstart has none. */
+    private final boolean attemptRecording;
 
     public ObserveController(UsageEventRepository usageEvents, ControlPlaneAuthz authz,
-                             dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatches) {
+                             dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatches,
+                             dev.pointsman.gateway.tenancy.UsageJournal journal) {
         this.usageEvents = usageEvents;
         this.authz = authz;
         this.dispatches = dispatches;
+        this.attemptRecording = journal.enabled();
     }
 
     /**
@@ -135,15 +139,18 @@ public class ObserveController {
         authz.requireAtLeastOrNotFound("observe.request", targetKind(event), event.getOrgId(), requiredRole(event),
                 oldRule(event), "unknown request " + id);
         int boundedPage = Math.max(0, page);
-        if (event.getRequestId() == null) return new DispatchPage(null, false, List.of(), boundedPage, false);
+        if (event.getRequestId() == null) return new DispatchPage(null, false, attemptRecording, List.of(), boundedPage, false);
         var result = dispatches.findByRequestIdAndOrgIdOrderBySequenceNo(event.getRequestId(), event.getOrgId(),
                 PageRequest.of(boundedPage, Math.min(MAX_PAGE_SIZE, Math.max(1, size))));
-        return new DispatchPage(event.getRequestId(), true, result.getContent().stream().map(DispatchEntry::from).toList(),
+        return new DispatchPage(event.getRequestId(), true, attemptRecording, result.getContent().stream().map(DispatchEntry::from).toList(),
                 boundedPage, result.hasNext());
     }
 
     public record DispatchPage(@JsonProperty("request_id") UUID requestId,
                                @JsonProperty("correlation_available") boolean correlationAvailable,
+                               /* false = this gateway records no provider attempts (no durable journal), so an
+                                  empty page says nothing about whether a send occurred */
+                               @JsonProperty("recording_enabled") boolean recordingEnabled,
                                List<DispatchEntry> items, int page, @JsonProperty("has_next") boolean hasNext) { }
 
     /** No credential identifiers or secrets are exposed. Unknown usage stays null. */

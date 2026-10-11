@@ -11,6 +11,7 @@ vi.mock("@/lib/observe", () => ({ observe: { dispatches: vi.fn() } }));
 const data: DispatchPage = {
   request_id: "internal-1",
   correlation_available: true,
+  recording_enabled: true,
   page: 0,
   has_next: true,
   items: [
@@ -76,4 +77,32 @@ it("shows unavailable instead of a zero-attempt result on a refused read", async
   mount();
   await screen.findByText("Provider attempt evidence is unavailable");
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
+});
+it("says per-attempt recording is not enabled instead of showing an empty attempt list", async () => {
+  vi.mocked(observe.dispatches).mockResolvedValue({
+    ...data,
+    recording_enabled: false,
+    items: [],
+    has_next: false,
+  });
+  mount();
+  expect(await screen.findByTestId("attempt-recording-off")).toHaveTextContent(
+    /Per-attempt recording is not enabled.*docker-compose\.v1\.yml/,
+  );
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("No dispatch rows returned on this page."),
+  ).not.toBeInTheDocument();
+});
+it("with recording on, an empty page keeps the no-rows wording and no not-enabled notice", async () => {
+  vi.mocked(observe.dispatches).mockResolvedValue({
+    ...data,
+    items: [],
+    has_next: false,
+  });
+  mount();
+  expect(
+    await screen.findByText("No dispatch rows returned on this page."),
+  ).toBeInTheDocument();
+  expect(screen.queryByTestId("attempt-recording-off")).not.toBeInTheDocument();
 });
