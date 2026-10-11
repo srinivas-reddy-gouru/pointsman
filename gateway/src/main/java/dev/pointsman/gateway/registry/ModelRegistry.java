@@ -254,6 +254,7 @@ public class ModelRegistry {
                 vector = CapabilityVector.NONE;
             }
             vector = honouredByAdapter(provider, row.getModelId(), vector);
+            java.util.Map<String, Object> capabilities = effortHonouredByAdapter(provider, row.getModelId(), row.getCapabilities());
             ContextOverflow overflow = null;
             if (row.getContextOverflow() != null && !row.getContextOverflow().isBlank()) {
                 // the CHECK constraint on V49 already refused anything else at the door; a value
@@ -267,7 +268,7 @@ public class ModelRegistry {
             }
             RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
                     provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
-                    row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
+                    row.getContextWindow(), row.getMaxOutput(), capabilities,
                     row.getFallbackModel(), row.getDeprecatedAt(), row.getTags(),
                     row.getLifecycle(), row.getRetirementDate(), row.getSuccessorModel(),
                     row.getFamily(), vector, row.getCacheReadPer1k(), row.getCacheWritePer1k(),
@@ -358,6 +359,39 @@ public class ModelRegistry {
                 + "(counted as gateway_registry_capability_stripped_total).",
                 modelId, names, provider.getAdapterType());
         return vector.without(features, inputs);
+    }
+
+    /**
+     * Campaign 71, the reader's half of the reasoning_effort contract (GenerationControls). A declaration the row's
+     * adapter cannot carry (anything but openai_compatible), or a value outside the closed set, is STRIPPED before the
+     * entry and its quality digest exist. The WARN names the fix; the 8.7 counter records it with
+     * capability=reasoning_effort. Nothing ever serves a row as if it ran at an effort it does not send.
+     */
+    private java.util.Map<String, Object> effortHonouredByAdapter(RegistryProvider provider, String modelId,
+                                                                java.util.Map<String, Object> capabilities) {
+        if (capabilities == null || !capabilities.containsKey(GenerationControls.REASONING_EFFORT)) {
+            return capabilities;
+        }
+        Object value = capabilities.get(GenerationControls.REASONING_EFFORT);
+        boolean carried = GenerationControls.carriedBy(provider.getAdapterType());
+        if (carried && GenerationControls.validEffort(value)) {
+            return capabilities;
+        }
+        io.micrometer.core.instrument.Counter.builder("gateway.registry.capability_stripped")
+                .description("capabilities a registry row declared that its code-backed adapter "
+                        + "cannot honour, stripped at build so the gates refuse instead of the "
+                        + "adapter answering in prose (fix the row: remove the declaration, or "
+                        + "serve the model through an openai_compatible provider row)")
+                .tag("provider", provider.getName())
+                .tag("capability", GenerationControls.REASONING_EFFORT)
+                .register(metrics)
+                .increment();
+        log.warn("model '{}' declares reasoning_effort {} but {}, so the declaration is IGNORED and the provider default "
+                + "applies. To fix: remove it, or serve the model through an openai_compatible provider row with one of {} "
+                + "(counted as gateway_registry_capability_stripped_total).", modelId, value,
+                carried ? "the value is not one of the accepted efforts" : "the '" + provider.getAdapterType() + "' adapter does not carry it",
+                GenerationControls.REASONING_EFFORTS);
+        return GenerationControls.withoutEffort(capabilities);
     }
 
     /** Every sibling key, grouped by provider. Empty when the repository is absent (a fixture

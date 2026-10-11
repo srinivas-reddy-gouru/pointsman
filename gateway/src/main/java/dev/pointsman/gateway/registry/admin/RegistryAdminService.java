@@ -307,6 +307,13 @@ public class RegistryAdminService {
             }
         }
         validateCapabilities(req.capabilities());
+        if (req.capabilities() != null
+                && req.capabilities().containsKey(dev.pointsman.gateway.registry.GenerationControls.REASONING_EFFORT)
+                && !dev.pointsman.gateway.registry.GenerationControls.carriedBy(provider.getAdapterType())) {
+            throw AdminException.badRequest("model '" + req.modelId() + "' declares reasoning_effort but the '"
+                    + provider.getAdapterType() + "' adapter does not carry it: it would be silently ignored. "
+                    + "Serve the model through an openai_compatible provider row, or remove the declaration.");
+        }
         // Review finding 8.7: a row for a code-backed provider cannot declare a feature its adapter
         // does not have. The vocabulary is the ADAPTER's own declaration (LlmProvider.capabilities,
         // read through the directory), never a list typed here: a claude row declaring tools used to
@@ -420,6 +427,14 @@ public class RegistryAdminService {
             if ("tier".equals(key)) {
                 if (!(entry.getValue() instanceof String)) {
                     throw AdminException.badRequest("capability 'tier' must be a string");
+                }
+                continue;
+            }
+            if (dev.pointsman.gateway.registry.GenerationControls.REASONING_EFFORT.equals(key)) {
+                if (!dev.pointsman.gateway.registry.GenerationControls.validEffort(entry.getValue())) {
+                    throw AdminException.badRequest("capability 'reasoning_effort' must be one of "
+                            + new java.util.TreeSet<>(dev.pointsman.gateway.registry.GenerationControls.REASONING_EFFORTS)
+                            + " (a model-row generation setting; see GenerationControls)");
                 }
                 continue;
             }

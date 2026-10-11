@@ -65,6 +65,14 @@ final class OpenAiDtoMapper {
      * is wire-level — applied by the cache-owned HTTP client, not here.)
      */
     static Prompt buildPrompt(ChatCompletionRequest req, QuirkSet quirks, boolean streaming) {
+        return buildPrompt(req, quirks, streaming, null);
+    }
+
+    /**
+     * As above, plus the model row's fixed {@code reasoning_effort} (campaign 71, {@code GenerationControls}). Null
+     * sends nothing: the provider default, exactly the previous behaviour. Only registry rows pass a value.
+     */
+    static Prompt buildPrompt(ChatCompletionRequest req, QuirkSet quirks, boolean streaming, String reasoningEffort) {
         List<ChatMessage> source = quirks.systemRole() == QuirkSet.SystemRole.PREPEND_USER
                 ? QuirkTransforms.foldSystemIntoFirstUser(req.messages())
                 : req.messages();
@@ -89,6 +97,9 @@ final class OpenAiDtoMapper {
                 // pipe. ToolExecutionForwardingTest pins this, so a default that flips in a minor
                 // upgrade reddens a test instead of silently making this a tool executor.
                 .internalToolExecutionEnabled(false);
+        if (reasoningEffort != null) {
+            optBuilder.reasoningEffort(reasoningEffort);
+        }
         Double temperature = QuirkTransforms.clampTemperature(req.temperature(), quirks.temperatureClamp());
         if (temperature != null) {
             optBuilder.temperature(temperature);

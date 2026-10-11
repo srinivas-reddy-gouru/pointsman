@@ -80,7 +80,7 @@ public class OpenAiCompatibleProvider implements LlmProvider {
         QuirkSet quirks = entry.quirks();
         try {
             ChatResponse aiResponse = entry.chatModel()
-                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false));
+                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, rowEffort(req.model())));
             // Sync reasoning is wire-captured (Spring AI 1.1.0 only maps it for streams); attach
             // only when the quirk AND the opt-in agree — otherwise the capture is discarded.
             String reasoning = attachReasoning(quirks) ? ReasoningWireCapture.take() : null;
@@ -110,13 +110,19 @@ public class OpenAiCompatibleProvider implements LlmProvider {
         // Resolved HERE, on the request thread, where MDC is populated — the mapping lambdas
         // below run on netty threads and must capture the decision, not re-read MDC.
         boolean attachReasoning = attachReasoning(quirks);
-        return entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true))
+        return entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true, rowEffort(req.model())))
                 .map(aiChunk -> OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created,
                         attachReasoning, quirks.reasoningTokens()))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> mapError(quirks, req.model(), ex))
                 .doOnError(ex -> log.error("dynamic streaming error provider={} model={}: {}",
                         providerName, req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5
+    }
+
+    /** The model row's fixed reasoning effort (GenerationControls), or null for the provider default. */
+    private String rowEffort(String model) {
+        RegistrySnapshot snap = registry.snapshot();
+        return snap == null ? null : dev.pointsman.gateway.registry.GenerationControls.reasoningEffort(snap.entry(model));
     }
 
     /**

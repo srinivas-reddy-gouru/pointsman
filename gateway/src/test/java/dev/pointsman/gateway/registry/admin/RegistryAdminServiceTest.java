@@ -145,6 +145,37 @@ class RegistryAdminServiceTest {
         verify(models).save(any());
     }
 
+    /** Campaign 71: reasoning_effort is a closed vocabulary, and only an openai_compatible row can carry it. */
+    @Test
+    void aReasoningEffortIsAcceptedOnlyAsAClosedValueOnARowThatCarriesIt() {
+        java.util.UUID rowId = java.util.UUID.randomUUID();
+        when(providerRepo.findByName("openai-row")).thenReturn(Optional.of(
+                TestIds.provider(rowId, "openai-row", "openai_compatible")));
+        when(providerRepo.findByName("anthropic")).thenReturn(Optional.of(
+                TestIds.provider(java.util.UUID.randomUUID(), "anthropic", "anthropic")));
+
+        for (Object bad : List.of("LOW", " low", "extreme", 1, List.of("low"))) {
+            assertThatThrownBy(() -> service.create(req(b -> {
+                b.provider = "openai-row"; b.modelId = "gpt-5-mini";
+                b.capabilities = java.util.Map.of("reasoning_effort", bad);
+            }))).as(String.valueOf(bad)).isInstanceOf(AdminException.class).hasMessageContaining("reasoning_effort");
+        }
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.provider = "anthropic"; b.modelId = "claude-haiku-4-5";
+            b.capabilities = java.util.Map.of("reasoning_effort", "low");
+        }))).isInstanceOf(AdminException.class).hasMessageContaining("anthropic").hasMessageContaining("reasoning_effort");
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.modelId = "gpt-code"; b.capabilities = java.util.Map.of("reasoning_effort", "low");   // code-backed openai
+        }))).isInstanceOf(AdminException.class).hasMessageContaining("reasoning_effort");
+        verify(models, never()).save(any());
+
+        service.create(req(b -> {
+            b.provider = "openai-row"; b.modelId = "gpt-5-mini";
+            b.capabilities = java.util.Map.of("reasoning_effort", "low");
+        }));
+        verify(models).save(any());
+    }
+
     @Test
     void rejectsEnabledTrueWithNullPricingWhileBudgetEnforcementIsOn() {
         // The LiteLLM staleness failure, made structurally impossible: null means "nobody set it".

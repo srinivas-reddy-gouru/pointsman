@@ -333,6 +333,39 @@ class CacheServiceTest {
         assertThat(svc.lookup(otherModel, "_anon", DEFAULT).hit()).isFalse();
     }
 
+    /** Campaign 71: a model row's fixed reasoning_effort is part of the answer's identity on BOTH tiers, and a row that
+     *  declares nothing keeps its existing keys. */
+    @Test
+    void aRowFixedGenerationSettingPartitionsBothTiersAndAnUndeclaredRowIsUnchanged() {
+        java.util.concurrent.atomic.AtomicReference<String> effort = new java.util.concurrent.atomic.AtomicReference<>("");
+        CacheService svc = newService();
+        svc.setGenerationIdentity(model -> effort.get());
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);       // stored with no declared effort
+        svc.awaitStores();
+        ChatCompletionRequest paraphrase = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.0, false);
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).as("undeclared: exact hit as before").isTrue();
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT).source()).as("undeclared: semantic hit as before")
+                .isEqualTo("HIT-L2");
+
+        effort.set("reasoning_effort=low");                                   // the row now fixes an effort
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).as("neither tier serves the undeclared answer (exact miss falls through to L2)").isFalse();
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT).hit()).as("a paraphrase is not served by the semantic tier either").isFalse();
+        svc.store(req(LONG_PROMPT), resp("Paris, low."), "_anon", DEFAULT);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).response().choices().get(0).message().content())
+                .isEqualTo("Paris, low.");
+
+        effort.set("reasoning_effort=high");
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).as("another effort never reuses it").isFalse();
+
+        // The same service with no resolver answers exactly as the undeclared row (the default is empty).
+        CacheService plain = newService();
+        plain.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        plain.setGenerationIdentity(null);
+        assertThat(plain.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).isTrue();
+    }
+
     @Test
     void completeAnswerIsReusedForALargerMaxTokensButNotForATinierCap() {
         CacheService svc = newService();

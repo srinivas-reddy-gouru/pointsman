@@ -39,7 +39,7 @@ a separate surface; see the [admin API](admin-api.md).
 | `logit_bias`, `logprobs`, `top_logprobs` | OpenAI-compatible adapter support. `top_logprobs` requires `logprobs: true`. Logprob requests bypass cache/coalescing. |
 | `tools`, `tool_choice`, `parallel_tool_calls`, function `strict` | OpenAI-compatible tool pass-through. Anthropic and Ollama adapters currently refuse tool requests. No tool execution or tool authorization layer. |
 | `service_tier` | Carried by the request/provider path where supported; not a guarantee of upstream tier availability. |
-| `response_format`, `reasoning_effort` | Refused rather than silently promising structured output or reasoning control. |
+| `response_format`, `reasoning_effort` | Refused rather than silently promising structured output or reasoning control. An operator can instead fix one effort per model ROW (`capabilities.reasoning_effort` on an `openai_compatible` row; [admin API](admin-api.md)); a client cannot choose it. |
 | `n` | Omitted or `1` only. Other values return 400. |
 | `audio`, `modalities`, `prediction`, `web_search_options` | Refused when supplied with a non-null value. |
 | File and input-audio content parts | Refused. |

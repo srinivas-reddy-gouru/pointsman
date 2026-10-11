@@ -174,6 +174,62 @@ class ModelRegistryTest {
                 .tag("capability", "image").counter().count()).isEqualTo(1.0);
     }
 
+    /** Campaign 71: a declared reasoning_effort survives only on an openai_compatible row with an accepted value; any
+     *  other declaration is stripped before the entry (and its quality digest) exists, warned and counted. */
+    @Test
+    void aReasoningEffortIsKeptOnlyWhereItIsCarriedAndValid() {
+        java.util.UUID rowId = java.util.UUID.randomUUID();
+        java.util.UUID anthropicId = java.util.UUID.randomUUID();
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai"),
+                TestIds.provider(rowId, "openai-row", "openai_compatible"),
+                TestIds.provider(anthropicId, "anthropic", "anthropic")));
+        RegistryModel low = row(rowId, "gpt-5-mini-low", "low");
+        RegistryModel invalid = row(rowId, "gpt-5-mini-bad", "LOW");
+        RegistryModel claude = row(anthropicId, "claude-haiku-4-5", "low");
+        RegistryModel codeOpenAi = row(OPENAI_ID, "gpt-code", "low");
+        RegistryModel none = new RegistryModel(rowId, "gpt-5-mini-default");
+        none.setEnabled(true);
+        none.setCapabilities(java.util.Map.of("tier", "small"));
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(low, invalid, claude, codeOpenAi, none));
+        when(versions.currentVersion()).thenReturn(Optional.of(9L));
+
+        registry.initialLoad();
+
+        RegistrySnapshot snap = registry.snapshot();
+        assertThat(GenerationControls.reasoningEffort(snap.entry("gpt-5-mini-low"))).isEqualTo("low");
+        for (String stripped : List.of("gpt-5-mini-bad", "claude-haiku-4-5", "gpt-code")) {
+            assertThat(snap.entry(stripped).capabilities()).as(stripped).doesNotContainKey("reasoning_effort")
+                    .containsEntry("tier", "small");
+        }
+        assertThat(snap.entry("gpt-5-mini-default").capabilities()).isEqualTo(java.util.Map.of("tier", "small"));
+        assertThat(GenerationControls.cacheIdentity(snap.entry("gpt-5-mini-default"))).isEmpty();
+        assertThat(metrics.get("gateway.registry.capability_stripped").tag("provider", "openai-row")
+                .tag("capability", "reasoning_effort").counter().count()).isEqualTo(1.0);
+        assertThat(metrics.get("gateway.registry.capability_stripped").tag("provider", "anthropic")
+                .tag("capability", "reasoning_effort").counter().count()).isEqualTo(1.0);
+        assertThat(metrics.get("gateway.registry.capability_stripped").tag("provider", "openai")
+                .tag("capability", "reasoning_effort").counter().count()).isEqualTo(1.0);
+
+        // The quality evidence binds the effort: the registry digest of the same row differs by its value.
+        RegistrySnapshot.ModelEntry e = snap.entry("gpt-5-mini-low");
+        var high = new java.util.LinkedHashMap<>(e.capabilities());
+        high.put("reasoning_effort", "high");
+        RegistrySnapshot.ModelEntry asHigh = new RegistrySnapshot.ModelEntry(e.provider(), e.modelId(), e.inputPer1k(),
+                e.outputPer1k(), e.contextWindow(), e.maxOutput(), high, e.fallbackModel(), e.deprecatedAt(), e.tags(),
+                e.lifecycle(), e.retirementDate(), e.successorModel(), e.family(), null, e.cacheReadPer1k(),
+                e.cacheWritePer1k(), e.maxInput(), e.contextOverflow());
+        assertThat(dev.pointsman.gateway.quality.policy.RegistryDigests.of(asHigh))
+                .isNotEqualTo(dev.pointsman.gateway.quality.policy.RegistryDigests.of(e));
+    }
+
+    private static RegistryModel row(java.util.UUID providerId, String modelId, String effort) {
+        RegistryModel m = new RegistryModel(providerId, modelId);
+        m.setEnabled(true);
+        m.setCapabilities(java.util.Map.of("tier", "small", "reasoning_effort", effort));
+        return m;
+    }
+
     @Test
     void anAccidentalRegistryWipeKeepsTheLastGoodSnapshot() {
         when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));

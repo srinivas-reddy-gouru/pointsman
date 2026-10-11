@@ -496,6 +496,35 @@ public class CacheService {
 
     // ── Invalidation (admin API) ────────────────────────────────────────────────
 
+    /**
+     * Campaign 71: the generation settings a model ROW fixes (GenerationControls, today reasoning_effort), resolved by
+     * the requested model name. They change the answer without appearing in the request, so they belong in the cache
+     * identity. Empty when the row fixes nothing, which leaves every existing key byte-identical. Absent (no registry
+     * bean, unit tests) means empty.
+     */
+    private volatile java.util.function.Function<String, String> generationIdentity = model -> "";
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setModelRegistry(dev.pointsman.gateway.registry.ModelRegistry registry) {
+        setGenerationIdentity(model -> {
+            var snap = registry.snapshot();
+            return snap == null ? "" : dev.pointsman.gateway.registry.GenerationControls.cacheIdentity(snap.entry(model));
+        });
+    }
+
+    private String generationOf(ChatCompletionRequest request) {
+        if (request.model() == null) {
+            return "";
+        }
+        String g = generationIdentity.apply(request.model());
+        return g == null ? "" : g;
+    }
+
+    /** Test seam for the resolver above. */
+    void setGenerationIdentity(java.util.function.Function<String, String> resolver) {
+        this.generationIdentity = resolver == null ? model -> "" : resolver;
+    }
+
     /** The M-3 fan-out; absent without Redis, in which case there is one instance to invalidate. */
     private volatile CacheInvalidationPublisher invalidationFanOut;
 
@@ -653,7 +682,11 @@ public class CacheService {
         // check (see servableForMaxTokens). An ABSENT temperature is its own key value (ruling R4,
         // September 2026 review): the provider samples at its own default for it, so it is not
         // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
-        return CacheKeys.composite(tenantId, props.version(), CacheIdentity.request(request), prints);
+        // A row-fixed generation setting (reasoning_effort) is appended only when declared: the JSON identity ends in
+        // ']', so the suffix cannot collide with an undeclared key, and undeclared keys are unchanged.
+        String generation = generationOf(request);
+        String identity = CacheIdentity.request(request) + (generation.isEmpty() ? "" : "#gen:" + generation);
+        return CacheKeys.composite(tenantId, props.version(), identity, prints);
     }
 
     /**
@@ -717,6 +750,12 @@ public class CacheService {
                 extractor.conversationSuffix(request), extractor.imageIdentities(request),
                 request.tools(), request.toolChoice(), request.parallelToolCalls(),
                 dev.pointsman.gateway.api.RequestControls.cacheKey(request), l2.embedderFingerprint());
+        // Campaign 71: the row-fixed generation setting partitions the semantic space too, appended only when declared
+        // (the encoded contract ends in ']', so undeclared scopes are unchanged and cannot collide).
+        String generation = generationOf(request);
+        if (!generation.isEmpty()) {
+            contract = contract + "#gen:" + generation;
+        }
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }
 

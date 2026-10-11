@@ -118,7 +118,7 @@ absent header has a default value.
 | `tools`, `tool_choice`, `parallel_tool_calls`, function `strict` | OpenAI-compatible pass-through; Anthropic and Ollama adapters currently refuse these tool requests. |
 | `service_tier` | Processing-tier pass-through where supported, not a routing strategy. |
 | `n` | Omitted or 1. Multiple choices are not supported. |
-| `response_format`, `reasoning_effort` | Refused. Do not infer structured-output or reasoning-control support from the API's shape. |
+| `response_format`, `reasoning_effort` | Refused. Do not infer structured-output or reasoning-control support from the API's shape. A model row may fix an effort the operator chose; the client cannot change it. |
 | `user`, `metadata`, `store`, `prompt_cache_key`, `safety_identifier`, `stream_options` | Tolerated and dropped. Acceptance does not mean the provider received them or that they were stored. |
 
 The [compatibility matrix](compatibility.md#request-controls) includes the remaining
