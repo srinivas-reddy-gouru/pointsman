@@ -44,9 +44,10 @@ learning and a React dashboard. Licensed under **Apache 2.0**.
 **Release status — 11 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
 deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
 weighted-random. Adaptive (outcome-learning) routing is **experimental and opt-in** per model group, with no cost or
-quality claim: a revised adaptive evaluation on 11 October stopped before calibration, because its only
-accuracy-qualifiable cheaper model was not cheap or fast enough. Installation, recovery, compatibility checks and the
-final-candidate test suite are complete. The endurance runs and the release decision remain. See [release status](docs/launch-status.md).
+quality claim. A revised adaptive evaluation on 11 October stopped before calibration, as a planning decision: on
+200 development cases the candidate whose accuracy was projected to qualify was about 22% cheaper than the baseline,
+short of the 30% target, and slower than allowed. Installation, recovery, compatibility checks and the final-candidate
+test suite are complete. The endurance runs, which are not yet prepared to execute, and the release decision remain. See [release status](docs/launch-status.md).
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million
