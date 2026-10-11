@@ -631,28 +631,54 @@ in sequence. The breaker opens a few times, and capped requests in that window a
 latency and on `503 budget_unverifiable` rather than waiting for refusals. `pointsman.redis.breaker.failure-threshold`
 trades a later breaker open against longer waits during a real outage.
 
-## KI-12 🟠 OPEN (found 11 October 2026, owner decision pending) - an OpenAI-path request without `temperature` is sent with `temperature: 0.7`
+## KI-12 🟢 FIXED 11 October 2026 - a request without `temperature` was sent with a temperature nobody chose
 
-**What happens.** When a caller omits `temperature`, a request served by a registry provider row with the OpenAI
-adapter reaches the provider with `"temperature": 0.7`. The row's `OpenAiChatModel` is built without default options,
-so Spring AI's default applies. Models that accept only their default temperature (the GPT-5 family and the o-series
-reasoning models) refuse such a request with 400. The code-backed OpenAI adapter takes its default from Spring AI's
-auto-configuration, which is also 0.7. That path was read in source, not observed on the wire.
+**What happened (found 11 October 2026, campaign 66).** When a caller omitted `temperature`, the gateway still sent
+one. The value was Spring AI's built-in default:
+- `0.7` for the OpenAI adapter, registry rows and code-backed alike (`OpenAiChatModel.builder()` default options and
+  `OpenAiChatProperties`);
+- `0.8` for the code-backed Anthropic adapter (`AnthropicChatModel.DEFAULT_TEMPERATURE`, the default in
+  `AnthropicChatProperties`).
 
-**Observed.** Campaign 66 (11 October 2026). A fake provider recorded the parameters a row sent for a request
-without `temperature`: `max_completion_tokens`, `model`, `stream` and `temperature: 0.7`. Three live `gpt-5-nano`
-requests without `temperature` returned 400. The same three requests with `"temperature": 1` passed:
-- hidden reasoning tokens were counted once, inside `completion_tokens`;
-- the output cap held;
-- the stream usage was OBSERVED;
-- ledger, dispatch and budget agreed with the provider's counts.
+The observed consequence was specific to one model. `gpt-5-nano-2025-08-07`, which accepts only its default
+temperature, refused all three requests without a temperature (HTTP 400). The same requests with an explicit
+`"temperature": 1` passed. No claim is made here about other models' temperature support.
 
-**Workaround.** For such models, send `"temperature": 1` (or the model's only accepted value) explicitly. A refused
-request is not charged: a refused sync request records zero. A refused stream records its admitted prompt estimate
-(about $0.000001) as an ESTIMATE.
+**Fix (`64e12bcd`).** An omitted temperature now stays omitted on the wire, and the provider applies its own default.
+Precedence, on every adapter:
+1. the caller's value, including an explicit 0, is sent as given; a row's `temperatureClamp` quirk may clamp it into
+   the row's declared range;
+2. otherwise a deliberate operator default applies when one is configured: a row's single-valued `temperatureClamp`,
+   or, for the code-backed adapters, an explicitly set `spring.ai.openai.chat.options.temperature` /
+   `spring.ai.anthropic.chat.options.temperature` (property or environment variable);
+3. otherwise no temperature is sent.
 
-**Why it is not fixed here.** The fix is to build the OpenAI chat model with default options that leave `temperature`
-unset, plus a test. It is small, but it changes sampling for every OpenAI-path request that omits `temperature`: those
-requests would get the provider's default (1 for most models) instead of 0.7. That is a behaviour change for the owner
-to decide. Until then, reasoning models are supported only with an explicit `temperature`
-([compatibility](reference/compatibility.md)).
+The semantic cache already treated an absent temperature as the provider default (1.0, ruling R4), so its key and
+eligibility are unchanged. The wire now agrees with that assumption.
+
+**Evidence.**
+- `TemperatureOmissionWireTest` records the outbound bodies for registry rows and for the code-backed OpenAI and
+  Anthropic adapters (built by Spring AI's own auto-configuration), sync and stream. It covers omission, explicit 0,
+  explicit 0.9 and configured defaults.
+- With the fix neutralised, the omission cases fail with `"temperature":0.7` on the wire.
+- Live (campaign 68, 11 October 2026): the three campaign 66 `gpt-5-nano` requests, again with no temperature from
+  the caller, all returned 200. Reasoning was counted once, the output cap held, and the stream usage was OBSERVED.
+
+**Behaviour change to note.** Callers who omit `temperature` on the OpenAI or Anthropic paths are now sampled at the
+provider's default (1.0 for both today) instead of 0.7 / 0.8. Callers who need a specific value should send it, or an
+operator can configure one as above.
+
+## Settlement of refused and interrupted requests (the current, tested contract)
+
+This is not a defect entry. It records the contract, because an earlier version of KI-12 described it inaccurately.
+- **A provider-refused synchronous request** (for example HTTP 400) records **zero** gateway usage cost. The attempt's
+  provider usage is `UNKNOWN`: an error response establishes the HTTP outcome, not that the provider charged
+  nothing.
+- **A provider-refused or interrupted stream** keeps the **admitted prompt estimate** charged (`ESTIMATED`,
+  `error_type` `settlement_unavailable`) whenever a send left or may have left. The attempt's provider usage is again
+  `UNKNOWN`. This is deliberate and conservative (decision D-A5, 14 September 2026). It is not a measured provider
+  charge.
+- **Neither amount is an observed invoice amount.** Operator exports keep the distinction: `usage_events` carries
+  `usage_provenance` (`OBSERVED`, `ESTIMATED` or `UNKNOWN`), and `provider_dispatches` keeps the attempt's own outcome
+  with null cost and token values where usage is unknown.
+- A request proven never sent (`NOT_SENT`) is refunded.

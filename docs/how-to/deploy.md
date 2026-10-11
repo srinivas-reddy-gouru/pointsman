@@ -34,9 +34,10 @@ need to recover. Test restoring a backup with the same pepper. Apply migrations
 to a representative database copy before a version upgrade; see
 [operating notes](../operating-notes.md).
 
-**Upgrade scope for v1.** No earlier Pointsman release has been published: there is no release record, no release notes
-and no supported deployment of an earlier version. The repository's `v0.x` tags are development markers, not releases.
-v1 is therefore the **initial supported installation**. Upgrading an existing pre-release deployment into v1 is not a
+**Upgrade scope for v1.** No supported published predecessor was identified: there is no release record and no
+release notes, and the repository's `v0.x` tags are development markers, not supported releases. This does not mean
+that nobody ever deployed a pre-release tag. It means v1 makes no upgrade promise from one. v1 is therefore the
+**initial supported installation**. Upgrading an existing pre-release deployment into v1 is not a
 supported or tested path. The schema migrations that pre-date v1 are development history, not upgrade evidence. Later
 releases will state their own supported upgrade path.
 

@@ -265,13 +265,14 @@ Its pass is a release milestone, not an unqualified production-readiness claim.
 
 - Production means the tested v1 Compose profile (`docker/docker-compose.v1.yml` over
   the base file); the quickstart is for evaluation. v1 is the initial supported
-  installation: there is no earlier release to upgrade from, and no in-place
+  installation: no supported published predecessor was identified, so no upgrade into
+  v1 is supported, and there is no in-place
   downgrade. Recovery is restoring a verified backup ([deployment](docs/how-to/deploy.md)).
 - Chat Completions, model listing and feedback are the launch API surface. There is
   no Responses API, embeddings API, audio API, batch API or MCP gateway.
 - Anthropic `cache_control` markers sent by a client are not forwarded (accepted and
-  dropped). Reasoning models on the OpenAI path need an explicit `temperature`
-  ([KI-12](docs/known-issues.md)).
+  dropped). A request without `temperature` is sent without one, so the provider's
+  default applies ([KI-12](docs/known-issues.md), fixed 11 October).
 - Tool calls are passed to providers; Pointsman does not execute tools. Streamed
   tool arguments currently arrive assembled rather than progressively.
 - Supported controls vary by adapter. `response_format` and `n != 1` are rejected;

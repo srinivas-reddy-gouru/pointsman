@@ -33,7 +33,7 @@ a separate surface; see the [admin API](admin-api.md).
 | `stream` | Supported, with the streaming caveats below. |
 | `max_tokens`, `max_completion_tokens` | One positive output cap under two names. Conflicting values or a value below 1 are rejected. Provider quirks select the outbound field name. |
 | Omitted output cap | The gateway supplies a cap, bounded by its default (4,096), model output limit and available context. Set an explicit cap for a different requirement. |
-| `temperature` | Supported where the selected provider/model supports it. Omission is not treated as zero for semantic-cache eligibility. |
+| `temperature` | Supported where the selected provider/model supports it, and sent as given, including 0. **Omitted means omitted.** No temperature is sent, and the provider default applies, unless the operator configured a default: a row's single-valued `temperatureClamp`, or `spring.ai.openai.chat.options.temperature` / `spring.ai.anthropic.chat.options.temperature` for the code-backed adapters ([KI-12](../known-issues.md)). Omission is not treated as zero for semantic-cache eligibility. |
 | `stop`, `top_p` | Forwarded by the supported adapter families. |
 | `seed`, penalties | Adapter-dependent; unsupported candidates are filtered. |
 | `logit_bias`, `logprobs`, `top_logprobs` | OpenAI-compatible adapter support. `top_logprobs` requires `logprobs: true`. Logprob requests bypass cache/coalescing. |
@@ -58,7 +58,11 @@ currently emitted as an assembled chunk when complete, not as progressive argume
 fragments. Once a stream has started, an error can arrive in-band on an HTTP 200;
 clients must handle SSE error events as well as initial HTTP failures.
 
-Usage can come from the provider or an estimate when provider usage is absent.
+Usage can come from the provider or an estimate when provider usage is absent. A
+provider-refused synchronous request records zero gateway cost, and a provider-refused or
+interrupted stream keeps its admitted prompt estimate charged. In both cases the provider's
+usage is `UNKNOWN`, and neither amount is an observed invoice amount
+([settlement contract](../known-issues.md#settlement-of-refused-and-interrupted-requests-the-current-tested-contract)).
 If a stream is cancelled or breaks before authoritative usage arrives, recorded usage
 and cost can be estimates of the prompt and received output, not the provider's final
 bill. Budget counters settle against those gateway accounting values; they are not a
@@ -76,7 +80,7 @@ a model family.
 | Case | Verified | Limits |
 |---|---|---|
 | Cached input, OpenAI `gpt-4o-mini` | The provider reported 2,560 cached of 2,655 prompt tokens. The request was priced at the cache-read rate. The ledger, the attempt record, the budget counter and the client's `uncached_prompt_tokens` / `cache_read_tokens` all equal the provider's counts. | Two requests, one model. |
-| Reasoning model, OpenAI `gpt-5-nano` on a registry row with quirks `{"maxTokensField":"max_completion_tokens","streamUsage":"stream_options"}` | Hidden reasoning tokens are counted once, inside `completion_tokens`, and billed at the output rate. The output cap binds (finish `length`). A stream's usage is OBSERVED. `X-Provider-Model` names the served snapshot. | Send `temperature` explicitly (`1`): without it the gateway sends 0.7 and the model refuses ([KI-12](../known-issues.md)). `reasoning_effort` is refused. Three requests. |
+| Reasoning model, OpenAI `gpt-5-nano` on a registry row with quirks `{"maxTokensField":"max_completion_tokens","streamUsage":"stream_options"}` | Hidden reasoning tokens are counted once, inside `completion_tokens`, and billed at the output rate. The output cap binds (finish `length`). A stream's usage is OBSERVED. `X-Provider-Model` names the served snapshot. A request without `temperature` succeeds since the KI-12 fix (campaign 68 live re-run, 11 October). | Before the fix, an omitted temperature was sent as 0.7 and this model refused it ([KI-12](../known-issues.md), fixed). `reasoning_effort` is refused. Three requests per run. |
 | Ollama v0.40.2 (CPU) with `qwen2.5:0.5b`, code-backed adapter | Sync and SSE responses carry usage. The output cap ends with `length`. `X-Provider-Model` is correct. Prompt and completion counts equal Ollama's native `prompt_eval_count` / `eval_count`. A cancelled stream is recorded as an ESTIMATE. | One small model on CPU, at an operator-declared price. Not a GPU or larger-model qualification. |
 
 ## Evidence and source
