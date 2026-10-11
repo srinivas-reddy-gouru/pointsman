@@ -45,6 +45,13 @@ RUN mkdir -p /opt/pointsman/models/all-MiniLM-L6-v2 \
     && echo "$MINILM_MODEL_SHA256  /opt/pointsman/models/all-MiniLM-L6-v2/model.onnx" | sha256sum -c - \
     && chmod -R a+rX /opt/pointsman
 ENV POINTSMAN_CACHE_MINILM_MODEL_URI=file:/opt/pointsman/models/all-MiniLM-L6-v2/model.onnx
+
+# DJL (the tokenizer and engine natives) "calls home" when an engine loads: it reads the cloud instance-metadata service
+# (169.254.169.254) and, on EC2, sends the instance id and region to a DJL telemetry bucket. Observed on the v1 profile
+# (campaign 66, 11 October 2026: 16 gateway connections to 169.254.169.254:80 at startup). Off in this image; an
+# operator who wants it can set OPT_OUT_TRACKING=false. The natives themselves are still fetched from publish.djl.ai at
+# first boot (see docs/how-to/deploy.md, startup network dependencies).
+ENV OPT_OUT_TRACKING=true
 USER pointsman
 
 COPY --from=build /workspace/target/*.jar app.jar
