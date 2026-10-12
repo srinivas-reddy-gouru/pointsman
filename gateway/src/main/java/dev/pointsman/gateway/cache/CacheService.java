@@ -518,6 +518,16 @@ public class CacheService {
             return new SingleFlight.Shared<>(compute.get(), false);
         }
         SingleFlight.Shared<T> shared = singleFlight.share(key, compute);
+        if (shared.coalesced() && !scope.publishable(responseOf.apply(shared.value()).model())) {
+            // Campaign 75 (Review 74 F1 residual): the flight key carries the registry-wide generation digest, so a
+            // follower only ever joins a leader admitted under the same configuration; but the leader may have been
+            // SERVED by a model outside this follower's route whose setting is declared. Compatibility cannot be
+            // established, so the shared result is rejected BEFORE it is treated as a coalesced delivery and the
+            // follower executes its own call (its own bound attempt, accounting and settlement; its admission slot is
+            // held throughout). Publication rejection never stands in for this check.
+            metrics.counter("gateway.cache.share_refused", "reason", "generation_unbound").increment();
+            return new SingleFlight.Shared<>(provider.get(), false);
+        }
         if (shared.coalesced()) {
             // G03, the sharing half: execution sharing keys on the composite key, which omits
             // max_tokens on purpose (a ceiling, not identity). The read path guards that with the
@@ -719,10 +729,10 @@ public class CacheService {
         // check (see servableForMaxTokens). An ABSENT temperature is its own key value (ruling R4,
         // September 2026 review): the provider samples at its own default for it, so it is not
         // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
-        // A row-fixed generation setting (reasoning_effort) is appended only when declared: the JSON identity ends in
-        // ']', so the suffix cannot collide with an undeclared key, and undeclared keys are unchanged.
-        String generation = scope.identity();
-        String identity = CacheIdentity.request(request) + (generation.isEmpty() ? "" : "#gen:" + generation);
+        // Campaign 75: the registry-wide generation identity (always present, namespace gen/v2) is part of every exact
+        // key - entries from before the repair are unreachable, and any model's generation change re-keys every route.
+        // The JSON request identity ends in ']', so the suffix cannot be forged by request content.
+        String identity = CacheIdentity.request(request) + "#gen:" + scope.identity();
         return CacheKeys.composite(tenantId, props.version(), identity, prints);
     }
 
@@ -787,12 +797,8 @@ public class CacheService {
                 extractor.conversationSuffix(request), extractor.imageIdentities(request),
                 request.tools(), request.toolChoice(), request.parallelToolCalls(),
                 dev.pointsman.gateway.api.RequestControls.cacheKey(request), l2.embedderFingerprint());
-        // Campaign 71: the row-fixed generation setting partitions the semantic space too, appended only when declared
-        // (the encoded contract ends in ']', so undeclared scopes are unchanged and cannot collide).
-        String generation = scope.identity();
-        if (!generation.isEmpty()) {
-            contract = contract + "#gen:" + generation;
-        }
+        // Campaign 75: the same always-present registry-wide generation identity partitions the semantic space.
+        contract = contract + "#gen:" + scope.identity();
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }
 

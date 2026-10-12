@@ -47,7 +47,14 @@ import static org.assertj.core.api.Assertions.assertThat;
         "pointsman.routing.groups.gen-group.candidates[0].provider=gen-row",
         "pointsman.routing.groups.gen-group.candidates[0].model=gen-a",
         "pointsman.routing.groups.gen-group.candidates[1].provider=gen-row",
-        "pointsman.routing.groups.gen-group.candidates[1].model=gen-b"})
+        "pointsman.routing.groups.gen-group.candidates[1].model=gen-b",
+        // campaign 75: a second ordinary group whose members both fail, so the ladder leaves the group for a member's
+        // registry fallback (Review 74 F1, the group/tier path)
+        "pointsman.routing.groups.gen-group2.strategy=priority",
+        "pointsman.routing.groups.gen-group2.candidates[0].provider=row-c",
+        "pointsman.routing.groups.gen-group2.candidates[0].model=gen-c1",
+        "pointsman.routing.groups.gen-group2.candidates[1].provider=row-c",
+        "pointsman.routing.groups.gen-group2.candidates[1].model=gen-c2"})
 @ActiveProfiles("test")
 @WithSemanticCache
 class CacheTenantIsolationTest {
@@ -79,6 +86,9 @@ class CacheTenantIsolationTest {
     @Autowired dev.pointsman.gateway.registry.ModelRegistry modelRegistry;
     @Autowired io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakerRegistry;
     @Autowired SingleFlight singleFlight;
+    @Autowired dev.pointsman.gateway.tenancy.UsageEventRepository usageEvents;
+    @Autowired dev.pointsman.gateway.routing.DeploymentRegistry deployments;
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
 
     private String rawA;
     private String rawB;
@@ -145,6 +155,9 @@ class CacheTenantIsolationTest {
         private volatile java.util.concurrent.CountDownLatch arrived = new java.util.concurrent.CountDownLatch(1);
         private volatile java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(0);
         private final java.util.concurrent.atomic.AtomicBoolean holdNext = new java.util.concurrent.atomic.AtomicBoolean();
+        /** campaign 75: hold only the next request FOR this model (a fallback's), null = the next request of any model */
+        private final java.util.concurrent.atomic.AtomicReference<String> holdModel = new java.util.concurrent.atomic.AtomicReference<>();
+        private final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> arrivals = new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
         private final com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
         private String key;
@@ -175,6 +188,14 @@ class CacheTenantIsolationTest {
             row3.setBaseUrl(base);
             row3.setCredentialRef("env:HOME");
             row3 = providerRepo.save(row3);
+            java.util.Map<String, java.util.UUID> own = new java.util.HashMap<>();
+            for (String name : List.of("row-p", "row-p2", "row-p3", "row-p4", "row-c")) {   // one row per failing primary
+                dev.pointsman.gateway.registry.admin.RegistryProvider r = providerRepo.findByName(name)
+                        .orElseGet(() -> new dev.pointsman.gateway.registry.admin.RegistryProvider(name, "openai_compatible"));
+                r.setBaseUrl(base);
+                r.setCredentialRef("env:HOME");
+                own.put(name, providerRepo.save(r).getId());
+            }
             dev.pointsman.gateway.registry.admin.RegistryProvider openai = providerRepo.findByName("openai")
                     .orElseGet(() -> providerRepo.save(new dev.pointsman.gateway.registry.admin.RegistryProvider("openai", "openai")));
             modelRepo.deleteAll();
@@ -187,6 +208,19 @@ class CacheTenantIsolationTest {
             save(row.getId(), "gen-s", "low", null);
             save(row3.getId(), "gen-f", "low", "gen-g");   // its own row: its deliberate 500s touch no other case
             save(row2.getId(), "gen-g", "high", null);
+            // campaign 75 (Review 74): primaries that fall back to a model OUTSIDE their route
+            save(own.get("row-p"), "gen-p", null, "gen-q");       // A: undeclared primary -> undeclared fallback
+            save(row2.getId(), "gen-q", null, null);
+            save(own.get("row-p2"), "gen-p2", "low", "gen-q2");   // B: low primary -> low fallback
+            save(row2.getId(), "gen-q2", "low", null);
+            save(own.get("row-p3"), "gen-p3", "low", "gen-q3");   // guard: low primary -> high fallback, no change
+            save(row2.getId(), "gen-q3", "high", null);
+            save(own.get("row-p4"), "gen-p4", null, "gen-q4");    // compatible sharing positive control
+            save(row2.getId(), "gen-q4", null, null);
+            save(own.get("row-c"), "gen-c1", null, "gen-q5");     // the group's member fallback
+            save(own.get("row-c"), "gen-c2", null, null);
+            save(row2.getId(), "gen-q5", null, null);
+            save(row.getId(), "gen-u", null, null);                // unrelated to every route under test
             modelRegistry.reload();
             key = issueKey("Gen Org " + System.nanoTime());
         }
@@ -241,9 +275,9 @@ class CacheTenantIsolationTest {
             assertThat(content(second)).isEqualTo("effort=none model=gen-a");
             assertThat(second.getHeaders().getFirst("X-Cache")).startsWith("HIT");
 
-            setEffort("gen-z", "high");                       // not a member: the group's answers stay valid
-            assertThat(post("gen-group", prompt).getHeaders().getFirst("X-Cache"))
-                    .as("negative control: an unrelated row does not invalidate the group").startsWith("HIT");
+            setPrice("gen-z", "0.0009");                      // campaign 75: a NON-generation change anywhere keeps the
+            assertThat(post("gen-group", prompt).getHeaders().getFirst("X-Cache"))   // group's answers valid (any GENERATION
+                    .as("negative control: an unrelated price change does not invalidate the group").startsWith("HIT");   // change does)
 
             setEffort("gen-b", "high");                       // a member that did not serve
             ResponseEntity<Map> afterMember = post("gen-group", prompt);
@@ -311,12 +345,199 @@ class CacheTenantIsolationTest {
             assertThat(direct.getHeaders().getFirst("X-Served-Generation")).isEqualTo("reasoning_effort=low");
         }
 
+        // ── campaign 75: Review 74 F1 residual (fallback-only configuration changes) ──────────────────────
+
+        /** A: an undeclared fallback's cached answer must not survive the fallback gaining a setting - exact and
+         *  semantic - and absent -> low -> high -> absent returns to the original configuration's entry. */
+        @Test
+        void aCachedFallbackAnswerDoesNotSurviveTheFallbacksSettingChange() {
+            String prompt = "list three primary colours for a painter please " + System.nanoTime() + "?";
+            String para = prompt.substring(0, prompt.length() - 1);
+            failing.add("gen-p");
+            assertThat(content(post("gen-p", prompt))).isEqualTo("effort=none model=gen-q");   // fallback, cached under P
+            failing.clear();
+            breakerRegistry.getAllCircuitBreakers().forEach(io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+            ResponseEntity<Map> same = post("gen-p", prompt);
+            assertThat(same.getHeaders().getFirst("X-Cache")).as("positive control: unchanged configuration reuses")
+                    .startsWith("HIT");
+            assertThat(content(same)).isEqualTo("effort=none model=gen-q");
+
+            setEffort("gen-q", "low");                                         // ONLY the fallback changes
+            ResponseEntity<Map> exact = post("gen-p", prompt);
+            assertThat(content(exact)).as("exact replay of the old fallback answer is gone").isEqualTo("effort=none model=gen-p");
+            assertThat(exact.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            assertThat(content(post("gen-p", para))).as("semantic replay of the old fallback answer is gone")
+                    .isEqualTo("effort=none model=gen-p");
+
+            setEffort("gen-q", "high");
+            ResponseEntity<Map> high = post("gen-p", prompt);
+            assertThat(high.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            assertThat(content(high)).isEqualTo("effort=none model=gen-p");
+
+            clearEffort("gen-q");                                              // absent again: the original configuration
+            ResponseEntity<Map> back = post("gen-p", prompt);
+            assertThat(back.getHeaders().getFirst("X-Cache")).as("the original configuration's entry is valid again")
+                    .startsWith("HIT");
+            assertThat(content(back)).isEqualTo("effort=none model=gen-q");
+        }
+
+        /** A, the group/tier path: both members fail, a member's registry fallback serves; only that fallback changes. */
+        @Test
+        void aGroupsFallbackAnswerDoesNotSurviveTheFallbacksSettingChange() {
+            String prompt = "what is the boiling point of water at sea level " + System.nanoTime();
+            failing.addAll(List.of("gen-c1", "gen-c2"));
+            assertThat(content(post("gen-group2", prompt))).isEqualTo("effort=none model=gen-q5");
+            failing.clear();
+            breakerRegistry.getAllCircuitBreakers().forEach(io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+            assertThat(post("gen-group2", prompt).getHeaders().getFirst("X-Cache")).as("positive control").startsWith("HIT");
+            setEffort("gen-q5", "low");
+            ResponseEntity<Map> after = post("gen-group2", prompt);
+            assertThat(after.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            assertThat(content(after)).isEqualTo("effort=none model=gen-c1");
+        }
+
+        /** The documented trade-off: ANY generation change invalidates every route; a non-generation change (a price)
+         *  on any row does not. */
+        @Test
+        void aGenerationChangeAnywhereInvalidatesAndANonGenerationChangeDoesNot() {
+            String prompt = "name a mammal that can fly " + System.nanoTime();
+            assertThat(content(post("gen-a", prompt))).isEqualTo("effort=none model=gen-a");
+            setPrice("gen-u", "0.0009");
+            assertThat(post("gen-a", prompt).getHeaders().getFirst("X-Cache"))
+                    .as("negative control: a price change is not a generation change").startsWith("HIT");
+            setEffort("gen-u", "low");
+            assertThat(post("gen-a", prompt).getHeaders().getFirst("X-Cache"))
+                    .as("any model's generation change invalidates cached work across routes").isEqualTo("MISS");
+            setEffort("gen-u", "none");
+            assertThat(post("gen-a", prompt).getHeaders().getFirst("X-Cache"))
+                    .as("explicit none is a different configuration from low and from absent").isEqualTo("MISS");
+        }
+
+        /** B: a fallback answer held in flight; only the fallback's setting changes; a new request must not share it. */
+        @Test
+        void aRequestAdmittedAfterAFallbacksChangeNeverSharesTheOldFallbacksFlight() throws Exception {
+            String prompt = "how many days are in a leap year " + System.nanoTime();
+            failing.add("gen-p2");
+            hold("gen-q2");
+            java.util.concurrent.Future<ResponseEntity<Map>> leader = pool.submit(() -> post("gen-p2", prompt, "c75-lead-" + prompt.hashCode()));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            setEffort("gen-q2", "high");                                       // ONLY the fallback changes
+            int before = arrivalsFor("gen-q2");
+            java.util.concurrent.Future<ResponseEntity<Map>> follower = pool.submit(() -> post("gen-p2", prompt, "c75-follow-" + prompt.hashCode()));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10))
+                    .until(() -> arrivalsFor("gen-q2") == before + 1);         // it dispatched itself, while the leader is held
+            release.countDown();
+            assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=low model=gen-q2");
+            ResponseEntity<Map> f = follower.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(content(f)).as("the follower's own bound attempt, at the new setting").isEqualTo("effort=high model=gen-q2");
+            assertThat(f.getHeaders().getFirst("X-Served-Generation")).isEqualTo("reasoning_effort=high");
+            var lr = row("c75-lead-" + prompt.hashCode());
+            var fr = row("c75-follow-" + prompt.hashCode());
+            assertThat(fr.getOrigin()).as("the follower paid its own attempt").isEqualTo("UPSTREAM");
+            assertThat(fr.getCostUsd()).isPositive();
+            assertThat(lr.getOrigin()).isEqualTo("UPSTREAM");
+            assertThat(deployments.inFlight("gen-row2:gen-q2")).as("every attempt's slot released").isZero();
+            assertThat(deployments.inFlight("row-p2:gen-p2")).isZero();
+        }
+
+        /** The sharing guard (same configuration): the leader served a fallback OUTSIDE the follower's route whose
+         *  setting is declared; the follower rejects the shared result BEFORE delivery and executes itself. */
+        @Test
+        void aFollowerRejectsASharedResultItsScopeCannotEstablishAndPaysItsOwnAttempt() throws Exception {
+            String prompt = "spell the word dog in capitals " + System.nanoTime();
+            failing.add("gen-p3");
+            double refusedBefore = refused();
+            hold("gen-q3");
+            java.util.concurrent.Future<ResponseEntity<Map>> leader = pool.submit(() -> post("gen-p3", prompt, "c75-glead-" + prompt.hashCode()));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            java.util.concurrent.Future<ResponseEntity<Map>> follower = pool.submit(() -> post("gen-p3", prompt, "c75-gfollow-" + prompt.hashCode()));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).until(() -> singleFlight.followersWaiting() == 1);
+            release.countDown();
+            assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=high model=gen-q3");
+            ResponseEntity<Map> f = follower.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(content(f)).isEqualTo("effort=high model=gen-q3");
+            assertThat(arrivalsFor("gen-q3")).as("the follower executed independently: a second send").isEqualTo(2);
+            assertThat(row("c75-gfollow-" + prompt.hashCode()).getOrigin()).as("not a coalesced delivery").isEqualTo("UPSTREAM");
+            assertThat(row("c75-gfollow-" + prompt.hashCode()).getCostUsd()).isPositive();
+            assertThat(refused() - refusedBefore).isEqualTo(1.0);
+            assertThat(deployments.inFlight("gen-row2:gen-q3")).isZero();
+        }
+
+        /** Positive control: a compatible fallback flight (nothing declared on the route or the fallback) is shared. */
+        @Test
+        void aCompatibleFallbackFlightIsStillShared() throws Exception {
+            String prompt = "what colour is a ripe banana " + System.nanoTime();
+            failing.add("gen-p4");
+            hold("gen-q4");
+            java.util.concurrent.Future<ResponseEntity<Map>> leader = pool.submit(() -> post("gen-p4", prompt, "c75-clead-" + prompt.hashCode()));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            java.util.concurrent.Future<ResponseEntity<Map>> follower = pool.submit(() -> post("gen-p4", prompt, "c75-cfollow-" + prompt.hashCode()));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).until(() -> singleFlight.followersWaiting() == 1);
+            release.countDown();
+            assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=none model=gen-q4");
+            assertThat(content(follower.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=none model=gen-q4");
+            assertThat(arrivalsFor("gen-q4")).as("one send, shared").isEqualTo(1);
+            assertThat(row("c75-cfollow-" + prompt.hashCode()).getOrigin()).isEqualTo("COALESCED");
+        }
+
+        private double refused() {
+            var c = meters.find("gateway.cache.share_refused").tag("reason", "generation_unbound").counter();
+            return c == null ? 0.0 : c.count();
+        }
+
         // fixtures
 
         private void hold() {
+            hold(null);
+        }
+
+        private void hold(String model) {
             arrived = new java.util.concurrent.CountDownLatch(1);
             release = new java.util.concurrent.CountDownLatch(1);
+            holdModel.set(model);
             holdNext.set(true);
+        }
+
+        private int arrivalsFor(String model) {
+            return arrivals.getOrDefault(model, new java.util.concurrent.atomic.AtomicInteger()).get();
+        }
+
+        /** Remove the setting entirely (absent), not "none". */
+        private void clearEffort(String id) {
+            dev.pointsman.gateway.registry.admin.RegistryModel m = modelRepo.findAll().stream()
+                    .filter(r -> id.equals(r.getModelId())).findFirst().orElseThrow();
+            java.util.Map<String, Object> caps = new java.util.HashMap<>(m.getCapabilities() == null ? Map.of() : m.getCapabilities());
+            caps.remove("reasoning_effort");
+            m.setCapabilities(caps);
+            modelRepo.save(m);
+            modelRegistry.reload();
+        }
+
+        private void setPrice(String id, String out) {
+            dev.pointsman.gateway.registry.admin.RegistryModel m = modelRepo.findAll().stream()
+                    .filter(r -> id.equals(r.getModelId())).findFirst().orElseThrow();
+            m.setOutputPer1k(new java.math.BigDecimal(out));
+            modelRepo.save(m);
+            modelRegistry.reload();
+        }
+
+        @SuppressWarnings("rawtypes")
+        private ResponseEntity<Map> post(String model, String prompt, String requestId) {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setBearerAuth(key);
+            headers.set("X-Request-ID", requestId);
+            Map<String, Object> body = Map.of("model", model, "temperature", 0, "max_tokens", 64,
+                    "messages", List.of(Map.of("role", "user", "content", prompt)), "stream", false);
+            return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                    new HttpEntity<>(body, headers), Map.class);
+        }
+
+        /** The ledger row of one client request (the recorder is asynchronous). */
+        private dev.pointsman.gateway.tenancy.UsageEvent row(String requestId) {
+            return org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).until(
+                    () -> usageEvents.findAll().stream().filter(e -> requestId.equals(e.getClientRequestId())).findFirst(),
+                    java.util.Optional::isPresent).orElseThrow();
         }
 
         private void save(java.util.UUID provider, String id, String effort, String fallback) {
@@ -366,14 +587,18 @@ class CacheTenantIsolationTest {
             com.fasterxml.jackson.databind.JsonNode body = json.readTree(exchange.getRequestBody().readAllBytes());
             bodies.add(body);
             String model = body.path("model").asText();
-            if (holdNext.compareAndSet(true, false)) {
+            arrivals.computeIfAbsent(model, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+            String hm = holdModel.get();
+            if ((hm == null || hm.equals(model)) && holdNext.compareAndSet(true, false)) {
                 arrived.countDown();
                 try {
                     release.await(15, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-            } else {
+            } else if (hm == null || hm.equals(model)) {
+                // campaign 75 repair 1: while a SPECIFIC model is held, only that model's requests signal arrival - a
+                // primary's instant 500 must not release the test before the leader has reached its fallback
                 arrived.countDown();
             }
             byte[] out;

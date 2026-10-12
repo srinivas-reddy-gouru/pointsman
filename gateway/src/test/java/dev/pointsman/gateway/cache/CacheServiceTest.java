@@ -348,7 +348,7 @@ class CacheServiceTest {
         assertThat(svc.lookup(paraphrase, "_anon", DEFAULT, null, null, none).source()).as("undeclared: semantic hit as before")
                 .isEqualTo("HIT-L2");
         assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit())
-                .as("the scope-less overload (no registry) is the undeclared scope").isTrue();
+                .as("campaign 75: the scope-less (no-registry) namespace is separate from any registry's").isFalse();
 
         var low = scope("low");                                                           // the row now fixes an effort
         assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, low).hit())
