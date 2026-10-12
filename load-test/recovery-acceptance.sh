@@ -266,6 +266,10 @@ acc_wait_alert() {
   done
   echo no
 }
+# acc_last_alert_status <alertname>: the status of the sink's LATEST record for that alert (by received_at), or none
+acc_last_alert_status() {
+  acc_sink | jq -rs --arg a "$1" '[.[] | select(.alertname == $a)] | sort_by(.received_at) | last | .status // "none"' 2>/dev/null || echo none
+}
 
 # ---- after a restore: hold, evidence, attest, archive, reopen ---------------------------------------------------------
 # acc_reopen <label> <retained|lost>
@@ -337,6 +341,10 @@ acc_reopen() {
       acc_interrupted_attestation "$label" "$tag" "$generation" "$balances"
       continue
     fi
+    # the attestation that includes the held/archived evidence (org A's cap carries both settlements): the earliest moment
+    # BudgetEvidenceHeld may legitimately resolve is when it starts (campaign 78: at 5,000,000 rows the alert resolved
+    # between this attestation and R9's unrelated kill/restart of org B, so an anchor after R9 missed a real resolution)
+    [ "$tag" = "$ORG_A_TAG" ] && org_a_attest_started_at="$(date -u +%s)"
     status="$(acc_admin "$EVIDENCE_DIR/$label-attest-$role.json" POST "/admin/budget/trust/$tag/attest" "$(jq -nc --argjson g "$generation" --argjson b "$balances" \
       --arg e "$(basename "$ACC_TRUTH") sha256 $(sha256sum <"$ACC_TRUTH" | cut -d' ' -f1)" \
       '{expected_generation:$g,evidence_ref:$e,balances:$b}')")"
@@ -379,7 +387,9 @@ acc_reopen() {
   archived_at="$(date -u +%s)"
   check "$r.r10.archived_records_in_the_journal_archive" 2 "$(journal_scan "$JOURNAL_DIR" count --selector archived --name "*.held.json")"
   check "$r.r10.alert_evidence_held_resolved_at_sink" yes \
-    "$(acc_wait_alert BudgetEvidenceHeld resolved "$([ "$label" = restore-a ] && echo "$archived_at" || echo "$attested_at")" 120)"
+    "$(acc_wait_alert BudgetEvidenceHeld resolved "$([ "$label" = restore-a ] && echo "$archived_at" || echo "${org_a_attest_started_at:?}")" 120)"
+  # and nothing left firing (a killed instance's stale series must resolve too): the latest record is a resolution
+  check "$r.r10.alert_evidence_held_not_firing_at_end" resolved "$(acc_last_alert_status BudgetEvidenceHeld)"
   check "$r.r10.alert_tag_fenced_resolved_at_sink" yes "$(acc_wait_alert BudgetTagFenced resolved "$attested_at" 120)"
   # reopened: one request on EVERY key that can spend (its counters re-initialized from the attested balances and
   # compared), then the exhausted key - which must still be refused (no regrant)

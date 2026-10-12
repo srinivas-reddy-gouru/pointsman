@@ -216,6 +216,7 @@
     "acceptance.{L}.r10.alert_tag_fenced_fired_at_sink",
     "acceptance.{L}.r10.archived_records_in_the_journal_archive",
     "acceptance.{L}.r10.alert_evidence_held_resolved_at_sink",
+    "acceptance.{L}.r10.alert_evidence_held_not_firing_at_end",
     "acceptance.{L}.r10.alert_tag_fenced_resolved_at_sink",
     "acceptance.{L}.r10.archived_bytes_match_their_sha256_names",
     "acceptance.restore-a.r10.held_archivable_after_attestation"
