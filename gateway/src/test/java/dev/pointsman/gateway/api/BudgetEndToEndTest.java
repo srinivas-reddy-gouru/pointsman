@@ -756,7 +756,7 @@ class BudgetEndToEndTest {
         org.mockito.Mockito.doReturn(dev.pointsman.gateway.cache.CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached))
                 .when(cacheSpy).lookup(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
-                        org.mockito.ArgumentMatchers.any());   // this test only: the spy is reset after each test
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());   // this test only: the spy is reset after each test
 
         ResponseEntity<String> healthyHit = chat("gpt-e2e-a", marker, 100);
         assertThat(healthyHit.getStatusCode()).isEqualTo(HttpStatus.OK);

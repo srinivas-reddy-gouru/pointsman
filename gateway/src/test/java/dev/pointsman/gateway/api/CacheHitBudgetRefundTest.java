@@ -125,7 +125,7 @@ class CacheHitBudgetRefundTest {
 
         // Force every lookup to hit with a $0.10-worth response — no provider is called on this path.
         ChatCompletionResponse cached = objectMapper.readValue(CACHED_RESPONSE, ChatCompletionResponse.class);
-        when(cacheService.lookup(any(), any(), any(), any(), any())).thenReturn(CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached));
+        when(cacheService.lookup(any(), any(), any(), any(), any(), any())).thenReturn(CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached));
 
         // Four sync hits against a $0.25 cap. A hit is served before the ladder's per-attempt reserve, so it
         // charges nothing and the counter never climbs — all admit. Were a hit to reserve like a miss, two
@@ -145,7 +145,7 @@ class CacheHitBudgetRefundTest {
         }
 
         org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.times(6))
-                .promoteReplay(any(), anyString(), any(), any(), any());
+                .promoteReplay(any(), anyString(), any(), any(), any(), any());
 
         // The ledger holds only zero-cost rows — a hit incurs no spend, on the counter and in the ledger alike.
         awaitApiKeySpendSettled();
@@ -193,8 +193,8 @@ class CacheHitBudgetRefundTest {
                 IdentityBundle.Limits.NONE, List.of("gpt-4o-mini"));
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
         ChatCompletionResponse cached = objectMapper.readValue(CACHED_BY_A_FALLBACK, ChatCompletionResponse.class);
-        when(cacheService.lookup(any(), any(), any(), any(), any())).thenReturn(CacheResult.l1(cached));
-        when(cacheService.computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any()))
+        when(cacheService.lookup(any(), any(), any(), any(), any(), any())).thenReturn(CacheResult.l1(cached));
+        when(cacheService.computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("routed instead of replayed"));
 
         ResponseEntity<String> r = chat(false);
@@ -202,9 +202,9 @@ class CacheHitBudgetRefundTest {
         assertThat(r.getBody()).doesNotContain("served by the fallback");
         assertThat(r.getHeaders().getFirst("X-Cache")).as("a refused replay is a miss").isEqualTo("MISS");
         assertThat(r.getHeaders().getFirst("X-Cache-Semantic")).isEqualTo("replay-refused");
-        org.mockito.Mockito.verify(cacheService).computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verify(cacheService).computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any(), any());
         org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
-                .promoteReplay(any(), anyString(), any(), any(), any());
+                .promoteReplay(any(), anyString(), any(), any(), any(), any());
     }
 
     @Test
@@ -214,7 +214,7 @@ class CacheHitBudgetRefundTest {
                 IdentityBundle.Limits.NONE, List.of("gpt-4o-mini"));
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
         var cached = objectMapper.readValue(CACHED_RESPONSE, ChatCompletionResponse.class);
-        when(cacheService.lookup(any(), any(), any(), any(), any()))
+        when(cacheService.lookup(any(), any(), any(), any(), any(), any()))
                 .thenReturn(CacheResult.l2(dev.pointsman.gateway.cache.Modality.TEXT, 1.0, cached));
         org.mockito.Mockito.doThrow(new dev.pointsman.gateway.guardrail.GuardrailViolationException(
                 "test-output", "refuse cached output"))
@@ -225,7 +225,7 @@ class CacheHitBudgetRefundTest {
             assertThat(response.getBody()).contains("guardrail_violation");
         }
         org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
-                .promoteReplay(any(), anyString(), any(), any(), any());
+                .promoteReplay(any(), anyString(), any(), any(), any(), any());
     }
 
     // ---- M-7: the anti-poisoning bound is fleet-wide ------------------------------------

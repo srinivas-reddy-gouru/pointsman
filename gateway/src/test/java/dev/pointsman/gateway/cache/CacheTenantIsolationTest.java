@@ -78,6 +78,7 @@ class CacheTenantIsolationTest {
     @Autowired dev.pointsman.gateway.registry.admin.RegistryModelRepository modelRepo;
     @Autowired dev.pointsman.gateway.registry.ModelRegistry modelRegistry;
     @Autowired io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakerRegistry;
+    @Autowired SingleFlight singleFlight;
 
     private String rawA;
     private String rawB;
@@ -281,8 +282,9 @@ class CacheTenantIsolationTest {
             java.util.concurrent.Future<ResponseEntity<Map>> leader = pool.submit(() -> post("gen-s", prompt));
             assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             java.util.concurrent.Future<ResponseEntity<Map>> follower = pool.submit(() -> post("gen-s", prompt));
-            // the follower either waits on the leader's flight or (arriving after it) replays the stored answer: in
-            // neither case is there a second send - no timing assumption is needed for the assertion below
+            // deterministic barrier on STATE, not time: release the leader only once the follower has joined its flight
+            // (campaign 73 estate 1 showed a follower can otherwise miss the lookup and arrive after the flight closed)
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).until(() -> singleFlight.followersWaiting() == 1);
             release.countDown();
             assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=low model=gen-s");
             assertThat(content(follower.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=low model=gen-s");

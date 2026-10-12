@@ -32,15 +32,15 @@ class CoalescedOutputPolicyTest {
         var constructor = execution.getDeclaredConstructors()[0]; constructor.setAccessible(true);
         var paid = ExecutionResult.upstream("m", UUID.randomUUID(), UUID.randomUUID(), raw.usage(), BigDecimal.ONE);
         Object leader = constructor.newInstance(raw, paid);
-        when(cache.lookup(any(), anyString(), any(), any(), any())).thenReturn(CacheResult.miss());
-        when(cache.computeWithSingleFlight(any(), anyString(), any(), any(), any(), any(), any()))
+        when(cache.lookup(any(), anyString(), any(), any(), any(), any())).thenReturn(CacheResult.miss());
+        when(cache.computeWithSingleFlight(any(), anyString(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new SingleFlight.Shared<>(leader, true));
         when(guard.applyOutput(eq(raw), eq(request), eq("org"), isNull(), isNull(), any())).thenReturn(redacted);
         var billed = new AtomicReference<ExecutionResult>();
         Object result = ReflectionTestUtils.invokeMethod(controller, "completeGuarded", request, "org", null,
                 CacheService.CacheControl.DEFAULT, null, null, new org.springframework.mock.web.MockHttpServletResponse(),
                 null, Map.of(), new RoutingOutcome.Capture(), mock(PipelineContext.class), null, null,
-                new GuardrailOutcome(), billed, null);   // R8 admission: used only on a cache hit, and this is a share
+                new GuardrailOutcome(), billed, null, dev.pointsman.gateway.registry.GenerationScope.NONE);   // R8 admission: used only on a cache hit, and this is a share
         assertThat((Object) ReflectionTestUtils.invokeMethod(result, "response")).isSameAs(redacted);
         assertThat(billed.get().origin()).isEqualTo(ExecutionResult.Origin.COALESCED);
         assertThat(billed.get().cost()).isZero();

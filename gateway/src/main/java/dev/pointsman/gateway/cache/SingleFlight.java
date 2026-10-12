@@ -42,6 +42,14 @@ public class SingleFlight {
     public record Shared<T>(T value, boolean coalesced) { }
 
     private final ConcurrentMap<String, CompletableFuture<Object>> inFlight = new ConcurrentHashMap<>();
+
+    /** Followers currently waiting on a leader: an observable state (campaign 73), so a test can wait for a follower
+     *  to have JOINED a flight instead of assuming it has after some time. */
+    private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();
+
+    public int followersWaiting() {
+        return waiting.get();
+    }
     private final long followerTimeoutMs;
 
     public SingleFlight(@Value("${pointsman.cache.single-flight.follower-timeout-ms:60000}") long followerTimeoutMs) {
@@ -65,6 +73,7 @@ public class SingleFlight {
 
         if (leader != mine) {
             // ── Follower: wait for the leader rather than calling the provider ──
+            waiting.incrementAndGet();
             try {
                 return new Shared<>((T) leader.get(followerTimeoutMs, TimeUnit.MILLISECONDS), true);
             } catch (TimeoutException | ExecutionException e) {
@@ -73,6 +82,8 @@ public class SingleFlight {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return new Shared<>(work.get(), false);
+            } finally {
+                waiting.decrementAndGet();
             }
         }
 
