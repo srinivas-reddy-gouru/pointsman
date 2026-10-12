@@ -220,6 +220,16 @@ public class CacheService {
      */
     public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control,
                               TemperatureMode temperatureOverride, ContextMode contextOverride) {
+        return lookup(request, tenantId, control, temperatureOverride, contextOverride, scopeFor(request));
+    }
+
+    /**
+     * {@link #lookup} under an explicit {@link dev.pointsman.gateway.registry.GenerationScope} (campaign 73, Review 72
+     * F1): the scope the request was admitted under, computed once by the caller and passed unchanged to the share and
+     * the store, so the three can never see different configurations.
+     */
+    public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control,
+                              TemperatureMode temperatureOverride, ContextMode contextOverride, dev.pointsman.gateway.registry.GenerationScope scope) {
         if (!props.enabled() || control.skipRead()) {
             return CacheResult.miss(props.enabled()
                     ? CacheResult.SemanticOutcome.BYPASSED
@@ -229,7 +239,7 @@ public class CacheService {
         return tracing.in("cache.lookup", span -> {
             // Always-on numbers: every result carries the threshold in force, so a suspicious
             // hit (or a missing one) is judged against the bar it actually faced.
-            CacheResult result = doLookup(request, tenantId, control, temperatureOverride, contextOverride)
+            CacheResult result = doLookup(request, tenantId, control, temperatureOverride, contextOverride, scope)
                     .withThreshold(l2.activeThreshold(Modality.TEXT));
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.cache",
                     result.hit() ? result.source() : "MISS");
@@ -238,7 +248,7 @@ public class CacheService {
     }
 
     private CacheResult doLookup(ChatCompletionRequest request, String tenantId, CacheControl control,
-                                 TemperatureMode temperatureOverride, ContextMode contextOverride) {
+                                 TemperatureMode temperatureOverride, ContextMode contextOverride, dev.pointsman.gateway.registry.GenerationScope scope) {
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
         try {
             metrics.counter("gateway.cache.requests").increment();
@@ -262,7 +272,7 @@ public class CacheService {
             List<ContentPart> parts = extractor.extract(request);
 
             // L1 — exact
-            String key = compositeKey(request, tenantId, parts);
+            String key = compositeKey(request, tenantId, parts, scope);
             ChatCompletionResponse l1Hit = l1.get(key);
             if (l1Hit != null && servableForMaxTokens(l1Hit, request.maxTokens())) {
                 metrics.counter("gateway.cache.hits", "source", "HIT-L1").increment();
@@ -282,7 +292,7 @@ public class CacheService {
             CacheResult.SemanticOutcome semantic = semanticEligibility(request, queryParts, mode);
             if (semantic == CacheResult.SemanticOutcome.CONSULTED) {
                 L2OperationResult<Optional<CacheResult>> lookup = l2Guarded("lookup",
-                        () -> l2.lookup(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
+                        () -> l2.lookup(queryParts, tenantId, contractScope(request, ctx.scopeKey(), scope),
                                 props.l2TtlFor(modelKey(request))),
                         Optional.empty());
                 if (!lookup.attempted()) {
@@ -299,7 +309,7 @@ public class CacheService {
                     }
                     recordTokensSaved(r.response());
                     hitSampler.onHit(request, tenantId, r,
-                            contractScope(request, ctx.scopeKey()));   // similarity metric + FP sample
+                            contractScope(request, ctx.scopeKey(), scope));   // similarity metric + FP sample
                     return r;
                 }
             }
@@ -320,6 +330,12 @@ public class CacheService {
      */
     public void promoteReplay(ChatCompletionRequest request, String tenantId, CacheControl control,
                               CacheResult cached, ChatCompletionResponse guarded) {
+        promoteReplay(request, tenantId, control, cached, guarded, scopeFor(request));
+    }
+
+    /** {@link #promoteReplay} under the request's admitted scope (campaign 73). */
+    public void promoteReplay(ChatCompletionRequest request, String tenantId, CacheControl control,
+                              CacheResult cached, ChatCompletionResponse guarded, dev.pointsman.gateway.registry.GenerationScope scope) {
         if (!props.enabled() || control != CacheControl.DEFAULT || !cached.hit()
                 || !"HIT-L2".equals(cached.source()) || cached.exactRequestKey() == null
                 || guarded == null || !isCacheable(guarded)
@@ -327,7 +343,7 @@ public class CacheService {
             return;
         }
         try {
-            String key = compositeKey(request, tenantId, extractor.extract(request));
+            String key = compositeKey(request, tenantId, extractor.extract(request), scope);
             if (key.equals(cached.exactRequestKey())) {
                 l1.put(key, guarded);
             }
@@ -359,10 +375,26 @@ public class CacheService {
     public void store(ChatCompletionRequest request, ChatCompletionResponse response,
                       String tenantId, CacheControl control,
                       TemperatureMode temperatureOverride, ContextMode contextOverride) {
+        store(request, response, tenantId, control, temperatureOverride, contextOverride, scopeFor(request));
+    }
+
+    /**
+     * {@link #store} under the scope the lookup used (campaign 73, Review 72 F1): the keys are the lookup's, never
+     * recomputed from a registry that may have changed while the provider worked, and the answer is published only
+     * when the model that actually served it belongs to the scope ({@code GenerationScope.publishable}) - a fallback
+     * to a model whose setting is not part of the identity is a cache entry not made, counted.
+     */
+    public void store(ChatCompletionRequest request, ChatCompletionResponse response,
+                      String tenantId, CacheControl control,
+                      TemperatureMode temperatureOverride, ContextMode contextOverride, dev.pointsman.gateway.registry.GenerationScope scope) {
         if (!props.enabled() || control == CacheControl.NO_STORE) {
             return;
         }
         if (!isCacheable(response) || ContentExtractor.hasMutableImage(request) || Boolean.TRUE.equals(request.logprobs())) {
+            return;
+        }
+        if (!scope.publishable(response.model())) {
+            metrics.counter("gateway.cache.store.skipped", "reason", "generation_unbound").increment();
             return;
         }
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
@@ -370,7 +402,7 @@ public class CacheService {
             List<ContentPart> parts = extractor.extract(request);
 
             // L1 — always (even for temperature > 0: an identical retry should still hit).
-            String exactKey = compositeKey(request, tenantId, parts);
+            String exactKey = compositeKey(request, tenantId, parts, scope);
             l1.put(exactKey, response);
 
             // L2 — only when the temperature mode allows it and the prompt is long enough. The context
@@ -386,7 +418,7 @@ public class CacheService {
                     metrics.counter("gateway.cache.store.skipped", "reason", admission.reason()).increment();
                     return;
                 }
-                String scope = contractScope(request, ctx.scopeKey());
+                String contract = contractScope(request, ctx.scopeKey(), scope);
                 java.time.Duration ttl = props.l2TtlFor(modelKey(request));
                 // Fire-and-forget: the response path never waits on Redis. Failures inside the task
                 // feed the breaker and are swallowed (a lost cache write, nothing more).
@@ -401,7 +433,7 @@ public class CacheService {
                     }
                     try {
                         l2Guarded("store", () -> {
-                            l2.store(queryParts, tenantId, scope, ttl, response, exactKey);
+                            l2.store(queryParts, tenantId, contract, ttl, response, exactKey);
                             return null;
                         }, null);
                     } catch (RuntimeException e) {
@@ -458,10 +490,19 @@ public class CacheService {
             ChatCompletionRequest request, String tenantId, CacheControl control,
             TemperatureMode temperatureOverride, ContextMode contextOverride,
             Supplier<T> provider, java.util.function.Function<T, ChatCompletionResponse> responseOf) {
+        return computeWithSingleFlight(request, tenantId, control, temperatureOverride, contextOverride, provider,
+                responseOf, scopeFor(request));
+    }
+
+    /** The sharing shape under the request's admitted scope (campaign 73): the flight key and the store use it. */
+    public <T> SingleFlight.Shared<T> computeWithSingleFlight(
+            ChatCompletionRequest request, String tenantId, CacheControl control,
+            TemperatureMode temperatureOverride, ContextMode contextOverride,
+            Supplier<T> provider, java.util.function.Function<T, ChatCompletionResponse> responseOf, dev.pointsman.gateway.registry.GenerationScope scope) {
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
         Supplier<T> compute = () -> {
             T produced = provider.get();
-            store(request, responseOf.apply(produced), tenantId, control, temperatureOverride, contextOverride);
+            store(request, responseOf.apply(produced), tenantId, control, temperatureOverride, contextOverride, scope);
             return produced;
         };
         if (!singleFlightEnabled || !props.enabled() || control == CacheControl.NO_STORE
@@ -472,7 +513,7 @@ public class CacheService {
         }
         String key;
         try {
-            key = compositeKey(request, tenantId, extractor.extract(request));
+            key = compositeKey(request, tenantId, extractor.extract(request), scope);
         } catch (RuntimeException e) {
             return new SingleFlight.Shared<>(compute.get(), false);
         }
@@ -497,32 +538,28 @@ public class CacheService {
     // ── Invalidation (admin API) ────────────────────────────────────────────────
 
     /**
-     * Campaign 71: the generation settings a model ROW fixes (GenerationControls, today reasoning_effort), resolved by
-     * the requested model name. They change the answer without appearing in the request, so they belong in the cache
-     * identity. Empty when the row fixes nothing, which leaves every existing key byte-identical. Absent (no registry
-     * bean, unit tests) means empty.
+     * The scope used when a caller passes none (campaign 71 shape, kept for fixtures and non-request callers): the
+     * requested model's own row, read ONCE per call from the live registry. The request path passes the scope computed
+     * from its admitted snapshot instead (campaign 73). Absent (no registry bean) means no generation setting.
      */
-    private volatile java.util.function.Function<String, String> generationIdentity = model -> "";
+    private volatile java.util.function.Function<String, dev.pointsman.gateway.registry.GenerationScope> liveScope = model -> dev.pointsman.gateway.registry.GenerationScope.NONE;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setModelRegistry(dev.pointsman.gateway.registry.ModelRegistry registry) {
-        setGenerationIdentity(model -> {
-            var snap = registry.snapshot();
-            return snap == null ? "" : dev.pointsman.gateway.registry.GenerationControls.cacheIdentity(snap.entry(model));
-        });
+        setLiveScope(model -> dev.pointsman.gateway.registry.GenerationScope.of(registry.snapshot(), java.util.List.of(model)));
     }
 
-    private String generationOf(ChatCompletionRequest request) {
+    private dev.pointsman.gateway.registry.GenerationScope scopeFor(ChatCompletionRequest request) {
         if (request.model() == null) {
-            return "";
+            return dev.pointsman.gateway.registry.GenerationScope.NONE;
         }
-        String g = generationIdentity.apply(request.model());
-        return g == null ? "" : g;
+        dev.pointsman.gateway.registry.GenerationScope g = liveScope.apply(request.model());
+        return g == null ? dev.pointsman.gateway.registry.GenerationScope.NONE : g;
     }
 
-    /** Test seam for the resolver above. */
-    void setGenerationIdentity(java.util.function.Function<String, String> resolver) {
-        this.generationIdentity = resolver == null ? model -> "" : resolver;
+    /** Test seam for the fallback resolver above. */
+    void setLiveScope(java.util.function.Function<String, dev.pointsman.gateway.registry.GenerationScope> resolver) {
+        this.liveScope = resolver == null ? model -> dev.pointsman.gateway.registry.GenerationScope.NONE : resolver;
     }
 
     /** The M-3 fan-out; absent without Redis, in which case there is one instance to invalidate. */
@@ -667,7 +704,7 @@ public class CacheService {
                 && !first.message().content().isBlank();
     }
 
-    private String compositeKey(ChatCompletionRequest request, String tenantId, List<ContentPart> parts) {
+    private String compositeKey(ChatCompletionRequest request, String tenantId, List<ContentPart> parts, dev.pointsman.gateway.registry.GenerationScope scope) {
         List<byte[]> prints = new ArrayList<>(parts.size());
         for (ContentPart part : parts) {
             Fingerprinter fp = fingerprinters.get(part.modality());
@@ -684,7 +721,7 @@ public class CacheService {
         // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
         // A row-fixed generation setting (reasoning_effort) is appended only when declared: the JSON identity ends in
         // ']', so the suffix cannot collide with an undeclared key, and undeclared keys are unchanged.
-        String generation = generationOf(request);
+        String generation = scope.identity();
         String identity = CacheIdentity.request(request) + (generation.isEmpty() ? "" : "#gen:" + generation);
         return CacheKeys.composite(tenantId, props.version(), identity, prints);
     }
@@ -734,7 +771,7 @@ public class CacheService {
         return request.temperature() == null ? "absent" : String.valueOf(request.temperature());
     }
 
-    private String contractScope(ChatCompletionRequest request, String contextScopeKey) {
+    private String contractScope(ChatCompletionRequest request, String contextScopeKey, dev.pointsman.gateway.registry.GenerationScope scope) {
         String temperature = temperatureKey(request);
         // max_tokens is intentionally absent here — it's enforced by the finish-reason-aware
         // servability check, not by partitioning the namespace (so larger-cap requests can reuse a
@@ -752,7 +789,7 @@ public class CacheService {
                 dev.pointsman.gateway.api.RequestControls.cacheKey(request), l2.embedderFingerprint());
         // Campaign 71: the row-fixed generation setting partitions the semantic space too, appended only when declared
         // (the encoded contract ends in ']', so undeclared scopes are unchanged and cannot collide).
-        String generation = generationOf(request);
+        String generation = scope.identity();
         if (!generation.isEmpty()) {
             contract = contract + "#gen:" + generation;
         }

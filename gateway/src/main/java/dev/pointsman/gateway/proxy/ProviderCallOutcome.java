@@ -76,7 +76,8 @@ public sealed interface ProviderCallOutcome {
     default boolean penalizesArm() {
         return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved)
                 && !(this instanceof ModelRuleLimited) && !(this instanceof RateLimited)
-                && !(this instanceof ProviderBillingExhausted) && !(this instanceof CoolingDown);
+                && !(this instanceof ProviderBillingExhausted) && !(this instanceof CoolingDown)
+                && !(this instanceof ConfigurationChanged);
     }
 
     /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
@@ -180,6 +181,14 @@ public sealed interface ProviderCallOutcome {
         }
     }
 
+    /**
+     * Campaign 73 (Review 72 F2): the registry changed between the routing decision and this attempt's serialization,
+     * so the adapter refused it before sending (the decision judged a configuration this attempt would not have sent).
+     * PRE-dispatch like {@link CoolingDown}: advances the ladder (within the decision's constraint), never penalizes the
+     * arm, never cools, never feeds the breaker.
+     */
+    record ConfigurationChanged(GatewayException cause) implements ProviderCallOutcome { }
+
     /** The short label used in disclosure ({@code X-Model-Resolution: fallback(..., <label>)}). */
     default String label() {
         return switch (this) {
@@ -194,6 +203,7 @@ public sealed interface ProviderCallOutcome {
             case BudgetReserved b -> "budget";
             case ModelRuleLimited m -> "model_limited";
             case CoolingDown c -> "cooling_down";
+            case ConfigurationChanged c -> "configuration_changed";
         };
     }
 
@@ -205,6 +215,9 @@ public sealed interface ProviderCallOutcome {
             // j.u.c.TimeoutException — a stalled stream IS a Transient, not an unmapped error.
             return new Transient(new dev.pointsman.gateway.exception.ProviderTimeoutException(
                     provider, model, raw));
+        }
+        if (raw instanceof GatewayException changed && dev.pointsman.gateway.routing.AttemptBinding.isConfigurationChanged(raw)) {
+            return new ConfigurationChanged(changed);
         }
         if (!(raw instanceof GatewayException ge)) {
             // Escaped the strategy layer entirely — availability default + drift accounting.

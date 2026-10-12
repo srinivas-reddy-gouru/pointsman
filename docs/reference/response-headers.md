@@ -112,6 +112,10 @@ would have expired at.
 - `X-Guardrail-Result` - only when a guardrail rule acted.
 - `X-Served-Provider` - who answered. Present whenever a provider answered, including at the first
   chunk of a live stream; absent on a cache hit, because nobody did.
+- `X-Served-Generation` - only when the serving model's registry row fixes a generation setting
+  (`reasoning_effort=<value>`): the setting that attempt was serialized with, from the snapshot the
+  request was admitted under. Set on synchronous and buffered responses; not on a live stream or a
+  cache hit.
 - `X-Provider-Model` - the name the provider itself reported. Present on a synchronous
   provider-served response; never set on a live stream (the concrete model arrives in the first
   chunk, after the headers), and absent on a cache hit.

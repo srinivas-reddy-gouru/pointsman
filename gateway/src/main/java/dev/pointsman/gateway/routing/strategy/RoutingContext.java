@@ -30,6 +30,9 @@ import java.util.Map;
  *                         to {@code requestedModel} when null, so every pre-existing factory keeps
  *                         meaning exactly what it meant
  * @param jevMemo          optional request-owned Jev assessment shared across tier decisions
+ * @param pinnedRegistry   the registry snapshot the request was ADMITTED under (campaign 73, Review 72 F2): a
+ *                         strategy that judges registry rows (quality-guarded) must judge THIS one, the same snapshot
+ *                         every attempt is bound to; null outside the request path (fixtures, explain)
  */
 public record RoutingContext(
         String requestedModel,
@@ -38,10 +41,17 @@ public record RoutingContext(
         List<ChatMessage> messages,
         String taskType,
         String groupName,
-        JevAssessment.Memo jevMemo) {
+        JevAssessment.Memo jevMemo,
+        dev.pointsman.gateway.registry.RegistrySnapshot pinnedRegistry) {
 
     public RoutingContext {
         groupName = groupName == null ? requestedModel : groupName;
+    }
+
+    /** Pre-campaign-73 shape: no pinned snapshot (strategies fall back to the live registry). */
+    public RoutingContext(String requestedModel, String tenantId, Map<String, String> requestHeaders,
+                          List<ChatMessage> messages, String taskType, String groupName, JevAssessment.Memo jevMemo) {
+        this(requestedModel, tenantId, requestHeaders, messages, taskType, groupName, jevMemo, null);
     }
 
     /** Compatibility constructor for callers that do not share remote assessments across tiers. */
@@ -91,12 +101,20 @@ public record RoutingContext(
     public static RoutingContext of(String requestedModel, String tenantId,
                                     List<ChatMessage> messages, String taskType, String groupName,
                                     JevAssessment.Memo memo) {
+        return of(requestedModel, tenantId, messages, taskType, groupName, memo, null);
+    }
+
+    /** The request-path factory: as above, carrying the admitted snapshot (campaign 73). */
+    public static RoutingContext of(String requestedModel, String tenantId,
+                                    List<ChatMessage> messages, String taskType, String groupName,
+                                    JevAssessment.Memo memo,
+                                    dev.pointsman.gateway.registry.RegistrySnapshot pinned) {
         return new RoutingContext(
                 requestedModel,
                 tenantId == null ? "_anon" : tenantId,
                 Map.of(),
                 messages == null ? null : List.copyOf(messages),
                 taskType,
-                groupName, memo);
+                groupName, memo, pinned);
     }
 }

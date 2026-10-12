@@ -141,6 +141,15 @@ public class ChatCompletionsController {
     private final ObjectMapper           objectMapper;
     private final ProviderCallLogger     auditLogger;
     private final CacheService           cacheService;
+
+    /** Campaign 73: resolves a route key's generation scope on the admitted snapshot. Setter-injected so the
+     *  constructor's many callers are unchanged; absent (fixtures), the direct model's own row is the scope. */
+    private dev.pointsman.gateway.routing.GenerationScopes generationScopes;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGenerationScopes(dev.pointsman.gateway.routing.GenerationScopes generationScopes) {
+        this.generationScopes = generationScopes;
+    }
     private final StreamingCacheReplayer streamReplayer;
     private final StreamIdleTimeout      streamIdleTimeout;   // NG-1: mid-stream idle timeout (TIME axis)
     private final GuardrailService       guardrailService;
@@ -522,6 +531,11 @@ public class ChatCompletionsController {
             if (qualityCascade != null) {
                 qualityCascade.refuseUnsupported(req);
             }
+            // Campaign 73 (Review 72 F1): the generation configuration this request's cached answers are identified by,
+            // computed ONCE from the snapshot it was admitted under and handed unchanged to the lookup, the share and
+            // the store - never recomputed from a registry that may change while the provider works.
+            final dev.pointsman.gateway.registry.GenerationScope genScope = generationScopes != null ? generationScopes.of(req.model(), snapshot)
+                    : dev.pointsman.gateway.registry.GenerationScope.of(snapshot, java.util.List.of(req.model()));
 
             // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
             // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
@@ -541,7 +555,7 @@ public class ChatCompletionsController {
                     try {
                         executed = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                                 servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                                gOutcome, billed, admission);
+                                gOutcome, billed, admission, genScope);
                     } catch (RuntimeException e) {
                         reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                         throw e;                          // the admission catch settles a bill, else refunds
@@ -570,7 +584,7 @@ public class ChatCompletionsController {
                 // it used to ride the same null and, with the flag off, every streamed request was
                 // refunded in full, ledgered nowhere and rewarded never (review finding 8.1).
                 if (streamingCacheEnabled) {
-                    CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
+                    CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode, genScope),
                             pipeline, req);
                     if (cached.hit()) {
                         // R8: secure the row's journal identity BEFORE announcing the hit (a refusal is a clean 503)
@@ -581,7 +595,7 @@ public class ChatCompletionsController {
                         // re-applies them and this one now does too, before the first byte.
                         ChatCompletionResponse guarded = guardrailService.applyOutput(
                                 cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
-                        cacheService.promoteReplay(req, tenantId, cc, cached, guarded);
+                        cacheService.promoteReplay(req, tenantId, cc, cached, guarded, genScope);
                         emitGuardrailDisclosure(servletResponse, gOutcome);
                         auditLogger.logResponse(req, guarded, 0);
                         // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
@@ -593,7 +607,7 @@ public class ChatCompletionsController {
                 }
                 return buildSseEmitter(req, streamingCacheEnabled ? tenantId : null, cc, tempMode, ctxMode,
                         admission.slot(), ruleCount, bundle, allHeaders, routing, pipeline, directives, budgetGate,
-                        servletResponse, accepted);
+                        servletResponse, accepted, genScope);
             }
 
             log.debug("sync request model={}", req.model());
@@ -602,7 +616,7 @@ public class ChatCompletionsController {
             try {
                 executed = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                         servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                        gOutcome, billed, admission);
+                        gOutcome, billed, admission, genScope);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                 throw e;                          // the admission catch settles a bill, else refunds
@@ -759,8 +773,8 @@ public class ChatCompletionsController {
                                       BudgetGate budgetGate,
                                       GuardrailOutcome gOutcome,
                                       java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed,
-                                      RequestAdmission.Admission admission) {
-        CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
+                                      RequestAdmission.Admission admission, dev.pointsman.gateway.registry.GenerationScope genScope) {
+        CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode, genScope),
                 pipeline, req);
         if (cached.hit()) {
             // R8: secure the row's journal identity BEFORE announcing the hit (a refusal is a clean 503)
@@ -768,7 +782,7 @@ public class ChatCompletionsController {
             setCacheHeaders(servletResponse, cached);
             ChatCompletionResponse guarded = guardrailService.applyOutput(
                     cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
-            cacheService.promoteReplay(req, tenantId, cc, cached, guarded);
+            cacheService.promoteReplay(req, tenantId, cc, cached, guarded, genScope);
             return new Execution(guarded, ExecutionResult.cache(guarded.model(), guarded.usage()));
         }
         setCacheHeaders(servletResponse, cached);
@@ -790,7 +804,7 @@ public class ChatCompletionsController {
                     return new Execution(guarded, upstream);
                 };
         dev.pointsman.gateway.cache.SingleFlight.Shared<Execution> shared = cacheService.computeWithSingleFlight(
-                req, tenantId, cc, tempMode, ctxMode, ownCall, Execution::response);
+                req, tenantId, cc, tempMode, ctxMode, ownCall, Execution::response, genScope);
         if (shared.coalesced()) {
             // G03, the sharing half: execution sharing keys on the same composite key as exact
             // replay, and that key describes the REQUEST TEXT, not the caller. Before the leader's
@@ -959,6 +973,14 @@ public class ChatCompletionsController {
         // the provider has spoken.
         if (response != null && response.providerModel() != null) {
             resp.setHeader("X-Provider-Model", response.providerModel());
+        }
+        // Campaign 73: the generation setting the serving attempt was bound to (the admitted snapshot's row - an attempt
+        // whose live row differed was refused before sending), present only when the serving row declares one.
+        if (snapshot != null && servedModel != null) {
+            String generation = dev.pointsman.gateway.registry.GenerationControls.cacheIdentity(snapshot.entry(servedModel));
+            if (!generation.isEmpty()) {
+                resp.setHeader("X-Served-Generation", generation);
+            }
         }
         RoutingOutcome served = routing == null ? null : routing.get();
         if (served != null && served.armId() != null) {
@@ -1346,7 +1368,7 @@ public class ChatCompletionsController {
                                        RouteDirectives directives,
                                        BudgetGate budgetGate,
                                        jakarta.servlet.http.HttpServletResponse servletResponse,
-                                       StreamSettlementExecutor.Ticket accepted) {
+                                       StreamSettlementExecutor.Ticket accepted, dev.pointsman.gateway.registry.GenerationScope genScope) {
         accepted.handOffToStream();   // from here the stream's settlement closes the ticket, not the controller's return
         SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
@@ -1726,7 +1748,7 @@ public class ChatCompletionsController {
                                     // that streams a usage-only response twice and gets MISS.
                                     if (cacheTenantId != null && accumulator.isComplete()) {
                                         cacheService.store(request, assembledOnComplete.get(), cacheTenantId,
-                                                cc, tempMode, ctxMode);
+                                                cc, tempMode, ctxMode, genScope);
                                     }
                                     // Bandit accounting, the sync path's shape (REQ-S9-07): every arm
                                     // that failed before the first byte takes the error penalty, and the

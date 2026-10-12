@@ -76,6 +76,11 @@ public class BreakerRecordingConfig {
         if (t instanceof RateLimitException) {
             return false;
         }
+        // Campaign 73: an attempt refused because the registry changed under the request was never sent - it says
+        // nothing about the provider's health, so it never counts towards opening the breaker.
+        if (AttemptBinding.isConfigurationChanged(t)) {
+            return false;
+        }
         return !(t instanceof GatewayException ge) || ge.isRetryable();
     }
 

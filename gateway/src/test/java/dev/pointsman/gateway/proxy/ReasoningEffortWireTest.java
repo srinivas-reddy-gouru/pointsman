@@ -104,6 +104,15 @@ class ReasoningEffortWireTest {
     }
 
     @Test
+    void theNoReasoningValueIsSentVerbatimOnBothPaths() throws Exception {
+        provider("re-none-value", Map.of("reasoning_effort", "none")).complete(request());
+        assertThat(body("re-none-value").get("reasoning_effort").asText()).isEqualTo("none");
+        provider("re-none-value-s", Map.of("reasoning_effort", "none")).stream(request())
+                .collectList().block(Duration.ofSeconds(10));
+        assertThat(body("re-none-value-s").get("reasoning_effort").asText()).isEqualTo("none");
+    }
+
+    @Test
     void aValueOutsideTheClosedSetThatReachedTheSnapshotIsNeverSent() throws Exception {
         // The reader strips such a value before the snapshot exists (ModelRegistryTest); this is the second line.
         provider("re-bad-value", Map.of("reasoning_effort", "LOW ")).complete(request());

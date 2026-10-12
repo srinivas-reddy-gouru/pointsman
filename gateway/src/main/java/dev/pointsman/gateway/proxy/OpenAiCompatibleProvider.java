@@ -34,7 +34,7 @@ import java.time.Instant;
  * <p><b>No vendor-name branching, ever</b> — vendor differences are quirks flags on the row
  * (commit 3) or a code adapter (rung 5). This class must never learn a vendor's name.
  */
-public class OpenAiCompatibleProvider implements LlmProvider {
+public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gateway.routing.BindsGeneration {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleProvider.class);
 
@@ -73,14 +73,69 @@ public class OpenAiCompatibleProvider implements LlmProvider {
         return entry != null && providerName.equals(entry.provider());
     }
 
+    /**
+     * TEST SEAM (campaign 73): runs at the start of every serialization, before the adapter reads the registry - the
+     * window in which a reload lands after the routing and quality decision but before the request is built. A no-op
+     * in production.
+     */
+    private static volatile Runnable beforeSerialization = () -> { };
+
+    public static void setBeforeSerializationProbe(Runnable probe) {
+        beforeSerialization = probe == null ? () -> { } : probe;
+    }
+
     @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
+        return complete(req, null);
+    }
+
+    @Override
+    public Flux<ChatChunk> stream(ChatCompletionRequest req) {
+        return stream(req, null);
+    }
+
+    /** What one serialization uses: the client entry and the effort, both from ONE live read checked against the pin. */
+    private record Serialization(DynamicChatModelCache.Entry entry, String effort) {
+    }
+
+    /**
+     * Campaign 73 (Review 72 F2). ONE live registry read per serialization. Bound: the model row and the provider row
+     * must equal the pinned snapshot's (the configuration the routing and quality decision judged); then the pinned
+     * effort - equal to the live one - is serialized. Any difference refuses the attempt BEFORE anything is sent
+     * ({@link dev.pointsman.gateway.routing.AttemptBinding#CONFIGURATION_CHANGED}: NOT_SENT, never retried, not a
+     * provider fault), so a decision made on one configuration never dispatches another. Unbound (no pinned
+     * snapshot: probes, fixtures): the live rows, as before.
+     */
+    private Serialization serialization(String model, dev.pointsman.gateway.routing.AttemptBinding binding) {
+        beforeSerialization.run();
+        RegistrySnapshot live = registry.snapshot();
+        if (binding != null && binding.pinned() != live) {
+            RegistrySnapshot pinned = binding.pinned();
+            RegistrySnapshot.ProviderEntry pinnedRow = pinned.providers().get(providerName);
+            RegistrySnapshot.ProviderEntry liveRow = live == null ? null : live.providers().get(providerName);
+            if (!dev.pointsman.gateway.registry.GenerationControls.sameGenerationIdentity(
+                        pinned.entry(model), live == null ? null : live.entry(model))
+                    || !java.util.Objects.equals(pinnedRow, liveRow)) {
+                throw new ProviderUnavailableException(providerName, model,
+                        new dev.pointsman.gateway.routing.SingleAttemptDispatch.NotDispatchedException(
+                                dev.pointsman.gateway.routing.AttemptBinding.CONFIGURATION_CHANGED));
+            }
+        }
+        RegistrySnapshot source = binding != null ? binding.pinned() : live;
+        String effort = source == null ? null
+                : dev.pointsman.gateway.registry.GenerationControls.reasoningEffort(source.entry(model));
+        return new Serialization(resolveEntry(live), effort);
+    }
+
+    @Override
+    public ChatCompletionResponse complete(ChatCompletionRequest req, dev.pointsman.gateway.routing.AttemptBinding binding) {
         log.debug("dynamic sync call provider={} model={}", providerName, req.model());
-        DynamicChatModelCache.Entry entry = resolveEntry();
+        Serialization bound = serialization(req.model(), binding);
+        DynamicChatModelCache.Entry entry = bound.entry();
         QuirkSet quirks = entry.quirks();
         try {
             ChatResponse aiResponse = entry.chatModel()
-                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, rowEffort(req.model())));
+                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, bound.effort()));
             // Sync reasoning is wire-captured (Spring AI 1.1.0 only maps it for streams); attach
             // only when the quirk AND the opt-in agree — otherwise the capture is discarded.
             String reasoning = attachReasoning(quirks) ? ReasoningWireCapture.take() : null;
@@ -96,21 +151,22 @@ public class OpenAiCompatibleProvider implements LlmProvider {
     }
 
     @Override
-    public Flux<ChatChunk> stream(ChatCompletionRequest req) {
+    public Flux<ChatChunk> stream(ChatCompletionRequest req, dev.pointsman.gateway.routing.AttemptBinding binding) {
         log.debug("dynamic stream call provider={} model={}", providerName, req.model());
         String chunkId = OpenAiDtoMapper.generateId();
         long created = Instant.now().getEpochSecond();
-        DynamicChatModelCache.Entry entry;
+        Serialization bound;
         try {
-            entry = resolveEntry();
+            bound = serialization(req.model(), binding);
         } catch (GatewayException ge) {
             return Flux.error(ge);
         }
+        DynamicChatModelCache.Entry entry = bound.entry();
         QuirkSet quirks = entry.quirks();
         // Resolved HERE, on the request thread, where MDC is populated — the mapping lambdas
         // below run on netty threads and must capture the decision, not re-read MDC.
         boolean attachReasoning = attachReasoning(quirks);
-        return entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true, rowEffort(req.model())))
+        return entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true, bound.effort()))
                 .map(aiChunk -> OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created,
                         attachReasoning, quirks.reasoningTokens()))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
@@ -119,19 +175,12 @@ public class OpenAiCompatibleProvider implements LlmProvider {
                         providerName, req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5
     }
 
-    /** The model row's fixed reasoning effort (GenerationControls), or null for the provider default. */
-    private String rowEffort(String model) {
-        RegistrySnapshot snap = registry.snapshot();
-        return snap == null ? null : dev.pointsman.gateway.registry.GenerationControls.reasoningEffort(snap.entry(model));
-    }
-
     /**
      * The current row's cache entry (ChatModel + quirks) — rebuilt by the cache on any row change.
      * A missing/disabled row or a failed build (unresolvable credential, unknown quirk) surfaces as
      * provider-unavailable: typed, loud, chain-advancing — never a silent null-key call upstream.
      */
-    private DynamicChatModelCache.Entry resolveEntry() {
-        RegistrySnapshot snap = registry.snapshot();
+    private DynamicChatModelCache.Entry resolveEntry(RegistrySnapshot snap) {
         RegistrySnapshot.ProviderEntry entry = snap == null ? null : snap.providers().get(providerName);
         // Every refusal below happens BEFORE a client exists, so nothing can have left the gateway: each carries a
         // NotDispatchedException, which records the attempt's dispatch NOT_SENT rather than an answered send.

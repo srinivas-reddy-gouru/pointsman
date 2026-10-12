@@ -333,37 +333,65 @@ class CacheServiceTest {
         assertThat(svc.lookup(otherModel, "_anon", DEFAULT).hit()).isFalse();
     }
 
-    /** Campaign 71: a model row's fixed reasoning_effort is part of the answer's identity on BOTH tiers, and a row that
-     *  declares nothing keeps its existing keys. */
+    /** Campaign 71/73: a model row's fixed reasoning_effort is part of the answer's identity on BOTH tiers (through the
+     *  scope the caller passes), and a row that declares nothing keeps its existing keys. */
     @Test
     void aRowFixedGenerationSettingPartitionsBothTiersAndAnUndeclaredRowIsUnchanged() {
-        java.util.concurrent.atomic.AtomicReference<String> effort = new java.util.concurrent.atomic.AtomicReference<>("");
         CacheService svc = newService();
-        svc.setGenerationIdentity(model -> effort.get());
-        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);       // stored with no declared effort
+        var none = scope(null);
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT, null, null, none);   // no declared effort
         svc.awaitStores();
         ChatCompletionRequest paraphrase = new ChatCompletionRequest("gpt-4o-mini",
                 List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.0, false);
-        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).as("undeclared: exact hit as before").isTrue();
-        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT).source()).as("undeclared: semantic hit as before")
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, none).hit())
+                .as("undeclared: exact hit as before").isTrue();
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT, null, null, none).source()).as("undeclared: semantic hit as before")
                 .isEqualTo("HIT-L2");
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit())
+                .as("the scope-less overload (no registry) is the undeclared scope").isTrue();
 
-        effort.set("reasoning_effort=low");                                   // the row now fixes an effort
-        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).as("neither tier serves the undeclared answer (exact miss falls through to L2)").isFalse();
-        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT).hit()).as("a paraphrase is not served by the semantic tier either").isFalse();
-        svc.store(req(LONG_PROMPT), resp("Paris, low."), "_anon", DEFAULT);
+        var low = scope("low");                                                           // the row now fixes an effort
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, low).hit())
+                .as("neither tier serves the undeclared answer (exact miss falls through to L2)").isFalse();
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT, null, null, low).hit())
+                .as("a paraphrase is not served by the semantic tier either").isFalse();
+        svc.store(req(LONG_PROMPT), resp("Paris, low."), "_anon", DEFAULT, null, null, low);
         svc.awaitStores();
-        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).response().choices().get(0).message().content())
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, low).response().choices().get(0).message().content())
                 .isEqualTo("Paris, low.");
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, scope("high")).hit())
+                .as("another effort never reuses it").isFalse();
+    }
 
-        effort.set("reasoning_effort=high");
-        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).as("another effort never reuses it").isFalse();
+    @Test
+    void anAnswerFromAModelOutsideTheScopeIsNotPublishedWhenASettingIsInvolved() {
+        CacheService svc = newService();
+        var low = scope("low");
+        ChatCompletionResponse fromElsewhere = new ChatCompletionResponse("chatcmpl-1", "chat.completion",
+                1_700_000_000L, "other-model", List.of(new ChatChoice(0, new ChatMessage("assistant", "x"), "stop")),
+                new Usage(10, 8, 18));
+        svc.store(req(LONG_PROMPT), fromElsewhere, "_anon", DEFAULT, null, null, low);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, low).hit()).isFalse();
+        assertThat(registry.get("gateway.cache.store.skipped").tag("reason", "generation_unbound").counter().count())
+                .isEqualTo(1.0);
+        // with no setting anywhere the old behaviour stands: a fallback's answer publishes under the requested name
+        var none = scope(null);
+        svc.store(req(LONG_PROMPT), fromElsewhere, "_anon", DEFAULT, null, null, none);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT, null, null, none).hit()).isTrue();
+    }
 
-        // The same service with no resolver answers exactly as the undeclared row (the default is empty).
-        CacheService plain = newService();
-        plain.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
-        plain.setGenerationIdentity(null);
-        assertThat(plain.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).isTrue();
+    /** The scope of the requested model gpt-4o-mini on a snapshot whose row declares {@code effort} (null: none). */
+    private static dev.pointsman.gateway.registry.GenerationScope scope(String effort) {
+        Map<String, Object> caps = effort == null ? Map.of() : Map.of("reasoning_effort", effort);
+        var entry = new dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry("p", "gpt-4o-mini",
+                null, null, null, null, caps, null, null, List.of());
+        var other = new dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry("p", "other-model",
+                null, null, null, null, Map.of(), null, null, List.of());
+        var snap = new dev.pointsman.gateway.registry.RegistrySnapshot(1L,
+                Map.of("gpt-4o-mini", entry, "other-model", other), Map.of(), Map.of(), Map.of());
+        return dev.pointsman.gateway.registry.GenerationScope.of(snap, List.of("gpt-4o-mini"));
     }
 
     @Test

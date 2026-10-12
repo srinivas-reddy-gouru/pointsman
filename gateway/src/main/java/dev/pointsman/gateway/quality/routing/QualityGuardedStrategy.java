@@ -130,7 +130,10 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         } else if (profile.qualified().isEmpty()) {
             baselineReason = "none_qualified";
         } else {
-            RegistrySnapshot reg = registry.snapshot();
+            // Campaign 73 (Review 72 F2): judged on the snapshot the request was ADMITTED under - the one every attempt
+            // is bound to - not on a later live read; an attempt whose live row has since changed is refused at
+            // serialization, so a qualification can never be claimed for a configuration that was not judged.
+            RegistrySnapshot reg = registryOf(context);
             int stale = 0;
             for (QualityPolicySnapshot.QualifiedModel q : profile.qualified().values()) {
                 // Not counted here: the router calls this once more before select(), and select() counts the
@@ -178,7 +181,7 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                 }
             }
             count("qualified");
-            return decision(cheapest(eligible), c, "quality:qualified");
+            return decision(cheapest(eligible, registryOf(context)), c, "quality:qualified");
         }
         for (String model : c.baselineChain()) {
             for (RouteCandidate x : candidates) {
@@ -198,12 +201,20 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
 
     /** The cost-first pick among already-qualified candidates (no exploration), for decision-only observation. */
     public RouteCandidate cheapestOf(List<RouteCandidate> eligible) {
-        return cheapest(eligible);
+        return cheapest(eligible, registry.snapshot());
+    }
+
+    /** The snapshot a decision judges: the request's pinned one, or the live registry outside the request path. */
+    private RegistrySnapshot registryOf(RoutingContext context) {
+        return context != null && context.pinnedRegistry() != null ? context.pinnedRegistry() : registry.snapshot();
+    }
+
+    RouteCandidate cheapest(List<RouteCandidate> eligible) {
+        return cheapest(eligible, registry.snapshot());
     }
 
     /** Lowest declared blended price; undeclared ranks last; ties keep candidate order. */
-    RouteCandidate cheapest(List<RouteCandidate> eligible) {
-        RegistrySnapshot reg = registry.snapshot();
+    RouteCandidate cheapest(List<RouteCandidate> eligible, RegistrySnapshot reg) {
         List<RouteCandidate> ordered = new ArrayList<>(eligible);
         Map<RouteCandidate, Integer> position = new HashMap<>();
         for (int i = 0; i < eligible.size(); i++) {

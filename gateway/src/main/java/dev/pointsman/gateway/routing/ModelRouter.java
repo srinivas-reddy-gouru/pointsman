@@ -766,6 +766,27 @@ public class ModelRouter {
         return t instanceof RuntimeException re ? re : new RuntimeException(t);
     }
 
+    /**
+     * Campaign 73 (Review 72 F2): EVERY physical attempt of a request with a pinned snapshot is bound to it. A
+     * binding-aware adapter serializes the pinned configuration or refuses before sending
+     * ({@link AttemptBinding#CONFIGURATION_CHANGED}); any other adapter keeps its unbound contract. The binding is an
+     * argument, not request-thread state, so a stream hop on a Reactor thread carries it exactly as the first attempt.
+     */
+    private static ChatCompletionResponse boundComplete(LlmProvider provider, ChatCompletionRequest req,
+                                                        PipelineContext pipeline) {
+        if (provider instanceof BindsGeneration bound && pipeline != null && pipeline.snapshot() != null) {
+            return bound.complete(req, new AttemptBinding(pipeline.snapshot()));
+        }
+        return provider.complete(req);
+    }
+
+    private static Flux<ChatChunk> boundStream(LlmProvider provider, ChatCompletionRequest req, PipelineContext pipeline) {
+        if (provider instanceof BindsGeneration bound && pipeline != null && pipeline.snapshot() != null) {
+            return bound.stream(req, new AttemptBinding(pipeline.snapshot()));
+        }
+        return provider.stream(req);
+    }
+
     /** Per-attempt effective request: the hop's model + the service_tier gate (REQ-S9-08):
      *  forwarded ONLY when the target model's record claims SERVICE_TIERS; stripped otherwise
      *  (incl. when there is no pipeline to verify against — conservative). */
@@ -926,7 +947,7 @@ public class ModelRouter {
                     }
                     // Phase B: written on the provider's own Flux, so only this send's exchange carries it.
                     return dev.pointsman.gateway.proxy.DispatchHeader.withStream(wireDispatchId(outcome),
-                            provider.stream(effectiveRequest(request, attempt, pipeline)));
+                            boundStream(provider, effectiveRequest(request, attempt, pipeline), pipeline));
                 })
                 .transform(CircuitBreakerOperator.of(cb))
                 // First-chunk stall (REQ-S9-05): a deadline on the FIRST element only — later
@@ -1186,7 +1207,8 @@ public class ModelRouter {
             Advised advised = advise(group, request, selectable);
             List<RouteCandidate> candidates = advised.candidates();
             RoutingDecision decision = withAdvisedProvenance(
-                    decide(request, group, candidates, outcome), advised);
+                    decide(request, group, candidates, outcome,
+                            pipeline == null ? null : pipeline.snapshot()), advised);
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
@@ -1390,7 +1412,8 @@ public class ModelRouter {
      * the tier's configured strategy decides.
      */
     private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group,
-                                   List<RouteCandidate> candidates, RoutingOutcome.Capture outcome) {
+                                   List<RouteCandidate> candidates, RoutingOutcome.Capture outcome,
+                                   dev.pointsman.gateway.registry.RegistrySnapshot pinnedRegistry) {
         if (candidates.isEmpty()) {
             // THE one entry to strategy selection. Every strategy reads candidates.get(0) or sizes a random draw
             // by the list, so an empty set reaching one was an index error mapped to a 502. Filters refuse an
@@ -1422,7 +1445,7 @@ public class ModelRouter {
                 constrainedMemo.resolveSkip(dev.pointsman.gateway.routing.jev.JevReason.TOOLS_DECLARED);
             }
             constraint = constraining.constraintFor(RoutingContext.of(request.model(), currentTenant(),
-                    request.messages(), MDC.get(TASK_TYPE), group.name(), constrainedMemo), candidates);
+                    request.messages(), MDC.get(TASK_TYPE), group.name(), constrainedMemo, pinnedRegistry), candidates);
             dev.pointsman.gateway.routing.strategy.RouteConstraint boundary = constraint;
             permitted = candidates.stream().filter(boundary::permits).toList();
         }
@@ -1485,7 +1508,7 @@ public class ModelRouter {
             }
         }
         RoutingDecision chosen = strategy.select(RoutingContext.of(request.model(), currentTenant(),
-                request.messages(), MDC.get(TASK_TYPE), group.name(), jevMemo), candidates);
+                request.messages(), MDC.get(TASK_TYPE), group.name(), jevMemo, pinnedRegistry), candidates);
         if (constraint != null && chosen.constraint() == null) {
             chosen = chosen.withConstraint(constraint);
         }
@@ -1622,7 +1645,8 @@ public class ModelRouter {
                 }
                 // Phase B: this try's own dispatch id rides the wire (beginDispatch just minted it on the capture).
                 ChatCompletionResponse response =
-                        dev.pointsman.gateway.proxy.DispatchHeader.withSync(wireDispatchId(capture), () -> provider.complete(req));
+                        dev.pointsman.gateway.proxy.DispatchHeader.withSync(wireDispatchId(capture),
+                                () -> boundComplete(provider, req, pipeline));
                 serving.set(dispatch);
                 return response;
             } catch (RuntimeException | Error failure) {

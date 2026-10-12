@@ -39,8 +39,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the test profile defaults cache-off so everything else exercises the real request path.
  * (Extracted from ApiKeyAuthIntegrationTest in the cache-off slice.)
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "pointsman.auth.require-virtual-key=true")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "pointsman.auth.require-virtual-key=true",
+        // campaign 73: an ORDINARY (non-quality, cache-eligible) group whose members are registry rows; the group key
+        // is no model alias, so its cache identity must come from its members (GenerationBindingThroughTheController)
+        "pointsman.routing.groups.gen-group.strategy=priority",
+        "pointsman.routing.groups.gen-group.candidates[0].provider=gen-row",
+        "pointsman.routing.groups.gen-group.candidates[0].model=gen-a",
+        "pointsman.routing.groups.gen-group.candidates[1].provider=gen-row",
+        "pointsman.routing.groups.gen-group.candidates[1].model=gen-b"})
 @ActiveProfiles("test")
 @WithSemanticCache
 class CacheTenantIsolationTest {
@@ -67,6 +74,10 @@ class CacheTenantIsolationTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired IdentityAdminService admin;
+    @Autowired dev.pointsman.gateway.registry.admin.RegistryProviderRepository providerRepo;
+    @Autowired dev.pointsman.gateway.registry.admin.RegistryModelRepository modelRepo;
+    @Autowired dev.pointsman.gateway.registry.ModelRegistry modelRegistry;
+    @Autowired io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakerRegistry;
 
     private String rawA;
     private String rawB;
@@ -116,5 +127,271 @@ class CacheTenantIsolationTest {
 
         // Exactly two provider calls total proves B never hit A's cache.
         provider.verify(exactly(2), postRequestedFor(urlEqualTo("/v1/chat/completions")));
+    }
+
+    /**
+     * Campaign 73, Review 72 F1, through the REAL controller, cache, router, registry and row-backed adapter against a
+     * loopback upstream that echoes the setting it received ("effort=<value> model=<id>"). The rule under test: every
+     * answer a client receives - fresh, exact replay, semantic replay or shared flight - was generated under the
+     * configuration the request was admitted under. Barriers are latches inside the upstream, never sleeps.
+     */
+    @org.junit.jupiter.api.Nested
+    class GenerationBindingThroughTheController {
+
+        private com.sun.net.httpserver.HttpServer upstream;
+        private final java.util.List<com.fasterxml.jackson.databind.JsonNode> bodies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final java.util.Set<String> failing = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private volatile java.util.concurrent.CountDownLatch arrived = new java.util.concurrent.CountDownLatch(1);
+        private volatile java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(0);
+        private final java.util.concurrent.atomic.AtomicBoolean holdNext = new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        private final com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+        private String key;
+
+        @BeforeEach
+        void rows() throws java.io.IOException {
+            upstream = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+            upstream.createContext("/", this::handle);
+            // one handler thread per exchange: a held exchange must not stop a concurrent one from arriving
+            upstream.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+            upstream.start();
+            // breakers are context-wide state: a deliberate 500 in one case must not exclude a provider in the next
+            breakerRegistry.getAllCircuitBreakers().forEach(io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+            String base = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            dev.pointsman.gateway.registry.admin.RegistryProvider row = providerRepo.findByName("gen-row")
+                    .orElseGet(() -> new dev.pointsman.gateway.registry.admin.RegistryProvider("gen-row", "openai_compatible"));
+            row.setBaseUrl(base);
+            row.setCredentialRef("env:HOME");
+            row = providerRepo.save(row);
+            dev.pointsman.gateway.registry.admin.RegistryProvider row2 = providerRepo.findByName("gen-row2")
+                    .orElseGet(() -> new dev.pointsman.gateway.registry.admin.RegistryProvider("gen-row2", "openai_compatible"));
+            row2.setBaseUrl(base);
+            row2.setCredentialRef("env:HOME");
+            row2 = providerRepo.save(row2);
+            dev.pointsman.gateway.registry.admin.RegistryProvider row3 = providerRepo.findByName("gen-row3")
+                    .orElseGet(() -> new dev.pointsman.gateway.registry.admin.RegistryProvider("gen-row3", "openai_compatible"));
+            row3.setBaseUrl(base);
+            row3.setCredentialRef("env:HOME");
+            row3 = providerRepo.save(row3);
+            dev.pointsman.gateway.registry.admin.RegistryProvider openai = providerRepo.findByName("openai")
+                    .orElseGet(() -> providerRepo.save(new dev.pointsman.gateway.registry.admin.RegistryProvider("openai", "openai")));
+            modelRepo.deleteAll();
+            // the enclosing class's model, so its isolation test keeps a registry row whatever the order
+            save(openai.getId(), "gpt-4o-mini", null, null);
+            save(row.getId(), "gen-a", null, null);
+            save(row.getId(), "gen-b", "low", null);
+            save(row.getId(), "gen-z", null, null);
+            save(row.getId(), "gen-d", "low", null);
+            save(row.getId(), "gen-s", "low", null);
+            save(row3.getId(), "gen-f", "low", "gen-g");   // its own row: its deliberate 500s touch no other case
+            save(row2.getId(), "gen-g", "high", null);
+            modelRegistry.reload();
+            key = issueKey("Gen Org " + System.nanoTime());
+        }
+
+        @org.junit.jupiter.api.AfterEach
+        void stop() {
+            release.countDown();
+            pool.shutdownNow();
+            upstream.stop(0);
+        }
+
+        // 1 - a direct call; the registry reloads while the provider response is pending
+
+        @Test
+        void aResponseCompletingAfterAReloadIsPublishedUnderTheConfigurationThatGeneratedIt() throws Exception {
+            String prompt = "which river flows through the old town of the capital " + System.nanoTime() + "?";
+            hold();
+            java.util.concurrent.Future<ResponseEntity<Map>> pending = pool.submit(() -> post("gen-d", prompt));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            setEffort("gen-d", "high");                       // the reload lands while the provider is working
+            release.countDown();
+            ResponseEntity<Map> first = pending.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(content(first)).isEqualTo("effort=low model=gen-d");   // dispatched before the reload
+
+            ResponseEntity<Map> exactAfter = post("gen-d", prompt);
+            assertThat(content(exactAfter)).as("exact reuse after the reload carries the CURRENT setting")
+                    .isEqualTo("effort=high model=gen-d");
+            assertThat(exactAfter.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            ResponseEntity<Map> semanticAfter = post("gen-d", prompt.substring(0, prompt.length() - 1));
+            assertThat(content(semanticAfter)).as("semantic reuse after the reload carries the CURRENT setting")
+                    .isEqualTo("effort=high model=gen-d");
+            ResponseEntity<Map> again = post("gen-d", prompt);
+            assertThat(again.getHeaders().getFirst("X-Cache")).as("the current setting's answer is reused").startsWith("HIT");
+            assertThat(content(again)).isEqualTo("effort=high model=gen-d");
+
+            setEffort("gen-d", "low");                        // back to the in-flight answer's configuration
+            ResponseEntity<Map> back = post("gen-d", prompt);
+            assertThat(back.getHeaders().getFirst("X-Cache")).as("the in-flight answer was published under LOW")
+                    .startsWith("HIT");
+            assertThat(content(back)).isEqualTo("effort=low model=gen-d");
+        }
+
+        // 2 - an ordinary group with no matching model alias; a member's setting changes
+
+        @Test
+        void aGroupMembersSettingIsPartOfTheGroupsIdentityAndAnUnrelatedModelIsNot() {
+            String prompt = "name the largest planet please " + System.nanoTime();
+            ResponseEntity<Map> first = post("gen-group", prompt);
+            assertThat(content(first)).isEqualTo("effort=none model=gen-a");
+            assertThat(first.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            ResponseEntity<Map> second = post("gen-group", prompt);
+            assertThat(content(second)).isEqualTo("effort=none model=gen-a");
+            assertThat(second.getHeaders().getFirst("X-Cache")).startsWith("HIT");
+
+            setEffort("gen-z", "high");                       // not a member: the group's answers stay valid
+            assertThat(post("gen-group", prompt).getHeaders().getFirst("X-Cache"))
+                    .as("negative control: an unrelated row does not invalidate the group").startsWith("HIT");
+
+            setEffort("gen-b", "high");                       // a member that did not serve
+            ResponseEntity<Map> afterMember = post("gen-group", prompt);
+            assertThat(afterMember.getHeaders().getFirst("X-Cache")).as("a member's change changes the group key").isEqualTo("MISS");
+
+            setEffort("gen-a", "medium");                     // the serving member
+            ResponseEntity<Map> afterServing = post("gen-group", prompt);
+            assertThat(afterServing.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            assertThat(content(afterServing)).isEqualTo("effort=medium model=gen-a");
+        }
+
+        // 3 - single-flight never shares across configurations
+
+        @Test
+        void aRequestAdmittedUnderANewConfigurationNeverJoinsAFlightOfTheOldOne() throws Exception {
+            String prompt = "how many legs does a spider have " + System.nanoTime();
+            hold();
+            java.util.concurrent.Future<ResponseEntity<Map>> leader = pool.submit(() -> post("gen-s", prompt));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            setEffort("gen-s", "high");
+            java.util.concurrent.CountDownLatch second = new java.util.concurrent.CountDownLatch(1);
+            arrived = second;                                 // the next arrival at the upstream counts here
+            java.util.concurrent.Future<ResponseEntity<Map>> follower = pool.submit(() -> post("gen-s", prompt));
+            assertThat(second.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    .as("the request under the new configuration reached the upstream itself (it did not wait on the old flight)")
+                    .isTrue();
+            release.countDown();
+            assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=low model=gen-s");
+            assertThat(content(follower.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=high model=gen-s");
+        }
+
+        @Test
+        void identicalRequestsUnderOneConfigurationStillShareOneFlight() throws Exception {
+            String prompt = "what colour is the clear sky at noon " + System.nanoTime();
+            hold();
+            java.util.concurrent.Future<ResponseEntity<Map>> leader = pool.submit(() -> post("gen-s", prompt));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            java.util.concurrent.Future<ResponseEntity<Map>> follower = pool.submit(() -> post("gen-s", prompt));
+            // the follower either waits on the leader's flight or (arriving after it) replays the stored answer: in
+            // neither case is there a second send - no timing assumption is needed for the assertion below
+            release.countDown();
+            assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=low model=gen-s");
+            assertThat(content(follower.get(15, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo("effort=low model=gen-s");
+            assertThat(bodies.stream().filter(b -> b.path("messages").toString().contains("clear sky")).count())
+                    .as("positive control: coalescing still works within one configuration").isEqualTo(1);
+        }
+
+        // 4 - fallback to a different model and configuration
+
+        @Test
+        void aFallbackAnswerIsNotPublishedUnderTheRequestedModelsIdentity() {
+            String prompt = "spell the word cat backwards " + System.nanoTime();
+            failing.add("gen-f");
+            ResponseEntity<Map> viaFallback = post("gen-f", prompt);
+            assertThat(content(viaFallback)).isEqualTo("effort=high model=gen-g");
+            failing.clear();
+            breakerRegistry.getAllCircuitBreakers().forEach(io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+            ResponseEntity<Map> direct = post("gen-f", prompt);
+            assertThat(content(direct)).as("the fallback's high answer was not published as the requested model's low answer")
+                    .isEqualTo("effort=low model=gen-f");
+            assertThat(direct.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            // provenance: the setting each serving attempt actually ran with
+            assertThat(viaFallback.getHeaders().getFirst("X-Served-Generation")).isEqualTo("reasoning_effort=high");
+            assertThat(direct.getHeaders().getFirst("X-Served-Generation")).isEqualTo("reasoning_effort=low");
+        }
+
+        // fixtures
+
+        private void hold() {
+            arrived = new java.util.concurrent.CountDownLatch(1);
+            release = new java.util.concurrent.CountDownLatch(1);
+            holdNext.set(true);
+        }
+
+        private void save(java.util.UUID provider, String id, String effort, String fallback) {
+            dev.pointsman.gateway.registry.admin.RegistryModel m = new dev.pointsman.gateway.registry.admin.RegistryModel(provider, id);
+            m.setEnabled(true);
+            m.setInputPer1k(new java.math.BigDecimal("0.0001"));
+            m.setOutputPer1k(new java.math.BigDecimal("0.0002"));
+            m.setContextWindow(128_000);
+            java.util.Map<String, Object> caps = new java.util.HashMap<>();
+            if (effort != null) {
+                caps.put("reasoning_effort", effort);
+            }
+            m.setCapabilities(caps);
+            m.setFallbackModel(fallback);
+            modelRepo.save(m);
+        }
+
+        private void setEffort(String id, String effort) {
+            dev.pointsman.gateway.registry.admin.RegistryModel m = modelRepo.findAll().stream()
+                    .filter(r -> id.equals(r.getModelId())).findFirst().orElseThrow();
+            java.util.Map<String, Object> caps = new java.util.HashMap<>(m.getCapabilities() == null ? Map.of() : m.getCapabilities());
+            caps.put("reasoning_effort", effort);
+            m.setCapabilities(caps);
+            modelRepo.save(m);
+            modelRegistry.reload();
+        }
+
+        @SuppressWarnings("rawtypes")
+        private ResponseEntity<Map> post(String model, String prompt) {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setBearerAuth(key);
+            Map<String, Object> body = Map.of("model", model, "temperature", 0, "max_tokens", 64,
+                    "messages", List.of(Map.of("role", "user", "content", prompt)), "stream", false);
+            return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                    new HttpEntity<>(body, headers), Map.class);
+        }
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        private String content(ResponseEntity<Map> r) {
+            assertThat(r.getStatusCode()).as(String.valueOf(r.getBody())).isEqualTo(HttpStatus.OK);
+            List<Map> choices = (List<Map>) r.getBody().get("choices");
+            return String.valueOf(((Map) choices.get(0).get("message")).get("content"));
+        }
+
+        private void handle(com.sun.net.httpserver.HttpExchange exchange) throws java.io.IOException {
+            com.fasterxml.jackson.databind.JsonNode body = json.readTree(exchange.getRequestBody().readAllBytes());
+            bodies.add(body);
+            String model = body.path("model").asText();
+            if (holdNext.compareAndSet(true, false)) {
+                arrived.countDown();
+                try {
+                    release.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            } else {
+                arrived.countDown();
+            }
+            byte[] out;
+            int status;
+            if (failing.contains(model)) {
+                status = 500;
+                out = "{\"error\":{\"message\":\"down\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            } else {
+                status = 200;
+                String text = "effort=" + (body.has("reasoning_effort") ? body.get("reasoning_effort").asText() : "none")
+                        + " model=" + model;
+                out = ("{\"id\":\"x\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"" + model + "\","
+                        + "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" + text
+                        + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,"
+                        + "\"total_tokens\":8}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            }
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        }
     }
 }

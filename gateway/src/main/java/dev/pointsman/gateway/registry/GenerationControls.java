@@ -24,7 +24,13 @@ import java.util.Set;
 public final class GenerationControls {
 
     public static final String REASONING_EFFORT = "reasoning_effort";
-    public static final Set<String> REASONING_EFFORTS = Set.of("minimal", "low", "medium", "high");
+    /**
+     * The accepted values. {@code none} (campaign 73) is the no-reasoning setting some providers accept (xAI grok-4.3,
+     * DeepSeek, newer OpenAI models): on xAI it is the only setting whose billable output the request limit bounds
+     * ({@code max_completion_tokens} excludes reasoning there). A model that does not accept a value refuses it (typed
+     * 400); the gateway never translates one provider's vocabulary into another's.
+     */
+    public static final Set<String> REASONING_EFFORTS = Set.of("none", "minimal", "low", "medium", "high");
     public static final String CARRYING_ADAPTER = "openai_compatible";
 
     private GenerationControls() {
@@ -57,6 +63,26 @@ public final class GenerationControls {
     public static String cacheIdentity(RegistrySnapshot.ModelEntry entry) {
         String effort = reasoningEffort(entry);
         return effort == null ? "" : REASONING_EFFORT + "=" + effort;
+    }
+
+    /**
+     * Campaign 73 (Review 72 F2): whether two snapshots' rows for one model describe the SAME generation configuration -
+     * the fields the quality registry digest binds (provider, id, family, context, output and input limits, the whole
+     * capability map, effort included). An attempt bound to one and serialized against the other is refused.
+     */
+    public static boolean sameGenerationIdentity(RegistrySnapshot.ModelEntry a, RegistrySnapshot.ModelEntry b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        return java.util.Objects.equals(a.provider(), b.provider()) && java.util.Objects.equals(a.modelId(), b.modelId())
+                && java.util.Objects.equals(a.family(), b.family())
+                && java.util.Objects.equals(a.contextWindow(), b.contextWindow())
+                && java.util.Objects.equals(a.maxOutput(), b.maxOutput())
+                && java.util.Objects.equals(a.maxInput(), b.maxInput())
+                && java.util.Objects.equals(a.capabilities(), b.capabilities());
     }
 
     /** The capabilities without the effort (reader-side strip). */
