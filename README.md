@@ -41,13 +41,13 @@ remain in control.
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 11 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
+**Release status — 12 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
 deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
 weighted-random. Adaptive (outcome-learning) routing is **experimental and opt-in** per model group, with no cost or
-quality claim. A revised adaptive evaluation on 11 October stopped before calibration, as a planning decision: on
-200 development cases the candidate whose accuracy was projected to qualify was about 22% cheaper than the baseline,
-short of the 30% target, and slower than allowed. Installation, recovery, compatibility checks and the final-candidate
-test suite are complete. The endurance runs, which are not yet prepared to execute, and the release decision remain. See [release status](docs/launch-status.md).
+quality claim: its development evaluation stopped before calibration, and no held-out test has run. The current
+candidate passes its test suites, a fresh installation, migration-failure and backup-restore rehearsal, and small live
+provider checks. Before the release decision: the endurance runs (not yet executable on the current host's disk), a
+restore at representative data volume, and a staged-rollout rehearsal. See [release status](docs/launch-status.md).
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million
