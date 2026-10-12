@@ -45,9 +45,9 @@ learning and a React dashboard. Licensed under **Apache 2.0**.
 deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
 weighted-random. Adaptive (outcome-learning) routing is **experimental and opt-in** per model group, with no cost or
 quality claim: its development evaluation stopped before calibration, and no held-out test has run. The current
-candidate passes its test suites, a fresh installation, migration-failure and backup-restore rehearsal, and small live
-provider checks. Before the release decision: the endurance runs (not yet executable on the current host's disk), a
-restore at representative data volume, and a staged-rollout rehearsal. See [release status](docs/launch-status.md).
+candidate passes its test suites, a fresh installation with migration-failure and backup-restore rehearsals, small live
+provider checks, a restore at representative data volume, and a staged-rollout rehearsal. Before the release decision:
+the endurance runs, which are not yet executable on the current host's disk. See [release status](docs/launch-status.md).
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million
