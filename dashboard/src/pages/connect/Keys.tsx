@@ -1,3 +1,5 @@
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
@@ -39,11 +41,13 @@ export default function Keys() {
     () => (modelList.data ?? []).filter((m) => m.enabled).map((m) => m.model_id),
     [modelList.data]);
 
-  const list = useQuery({ queryKey: ["keys", orgId], queryFn: () => keys.list(orgId!), enabled: !!orgId });
+  const [onlyUnclassified, setOnlyUnclassified] = useState(false);
+  const collection = useServerCollection(["keys", orgId, onlyUnclassified],
+    (page, size, search) => keys.page(orgId!, page, size, search, onlyUnclassified), !!orgId);
+  const list = collection.query;
 
   const [creating, setCreating] = useState(false);
   const [classifying, setClassifying] = useState<Key | null>(null);
-  const [onlyUnclassified, setOnlyUnclassified] = useState(false);
   const [issued, setIssued] = useState<IssuedKey | null>(null);   // the once-only raw key, in state ONLY
   const [testKey, setTestKey] = useState<{ raw?: string; allowed: string[] | null } | null>(null);
   const [revoking, setRevoking] = useState<Key | null>(null);
@@ -103,24 +107,24 @@ export default function Keys() {
     );
   }
 
-  const all = list.data ?? [];
+  const rows = collection.visible;
   // The debt, countable (V34): unclassified keys predate the personal/service distinction and
   // stay unprotected until classified - the count-that-filters keeps that visible.
-  const unclassifiedCount = all.filter((k) => k.kind === "UNCLASSIFIED").length;
-  if (list.isError) return <QueryProblem title="Could not load API keys" onRetry={() => void list.refetch()} />;
-  if (list.isLoading) return <QueryLoading label="Loading API keys..." />;
+  const unclassifiedCount = list.isSuccess ? list.data.unclassified_total : undefined;
 
-  const rows = onlyUnclassified ? all.filter((k) => k.kind === "UNCLASSIFIED") : all;
 
   return (
     <div>
       <Header onAdd={() => setCreating(true)} />
 
-      {unclassifiedCount > 0 && (
+      <CollectionBrowser collection={collection} label="API keys" placeholder="Search key prefix or label" />
+      {list.isLoading && <QueryLoading label="Loading API keys..." />}
+      {list.isError && <QueryProblem title="Could not load API keys" onRetry={() => void list.refetch()} />}
+      {((unclassifiedCount ?? 0) > 0 || onlyUnclassified) && (
         <div data-testid="unclassified-bar"
           className="mt-6 flex items-center justify-between gap-3 rounded-control border border-warn/30 bg-warn/5 px-3 py-2.5">
           <p className="text-[12.5px] text-ink-soft">
-            <b className="text-ink">{unclassifiedCount} key{unclassifiedCount > 1 ? "s are" : " is"} unclassified</b>: issued
+            <b className="text-ink">{unclassifiedCount === undefined ? "Unclassified count unavailable" : `${unclassifiedCount} key${unclassifiedCount === 1 ? " is" : "s are"} unclassified`}</b>: issued
             before keys said whose they are, so nobody was asked. A personal key stops working when its
             owner's account is disabled; a service key does not. Classify them so offboarding reaches the
             right keys.
@@ -131,10 +135,10 @@ export default function Keys() {
         </div>
       )}
 
-      {rows.length === 0 ? (
+      {list.isSuccess && !list.isError && (rows.length === 0 ? (
         <AuroraWash className="mt-6 flex min-h-[50vh] items-center justify-center rounded-(--radius-card) border border-hairline">
           <div className="max-w-md px-8 py-16 text-center">
-            <h2 className="text-2xl font-semibold tracking-tight text-ink">No keys yet</h2>
+            <h2 className="text-2xl font-semibold tracking-tight text-ink">{collection.search || onlyUnclassified ? "No matching keys" : "No keys yet"}</h2>
             <p className="mt-2 text-sm leading-relaxed text-ink-soft">
               A virtual key is how your apps reach the gateway - scoped to the models, budget, and
               rate limits you choose. Create one, then send your first request.
@@ -181,7 +185,7 @@ export default function Keys() {
             </tr>
           ))}
         </RegistryTable>
-      )}
+      ))}
 
       {classifying && (
         <ClassifyDialog keyRow={classifying} onClose={() => setClassifying(null)}

@@ -303,6 +303,17 @@ public class IdentityAdminService {
         return apiKeys.pageByOrgId(orgId, searchTerm(search), pageable);
     }
 
+    public record KeyInventory(Page<ApiKey> page, long unclassified) { }
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public KeyInventory browseKeys(UUID orgId, int page, int size, String search, boolean unclassified) {
+        requireOrg(orgId);
+        var request = dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt", "id"));
+        return new KeyInventory(apiKeys.browseByOrg(orgId, search.strip().toLowerCase(java.util.Locale.ROOT), unclassified, request),
+                apiKeys.countByOrgIdAndKind(orgId, KeyKind.UNCLASSIFIED));
+    }
+
     /** An app's STANDALONE (user-less) keys — paginated + searched. Slice 1b: attributed keys have
      *  their one home under their user, so the app-keys leaf shows only {@code user_id IS NULL} keys
      *  (the "Standalone keys" affordance). App visibility is checked at the REST layer

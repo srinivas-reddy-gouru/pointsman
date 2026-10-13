@@ -265,6 +265,17 @@ public class QualityAdminController {
         return rows.stream().map(e -> epochView(e, false)).toList();
     }
 
+    @GetMapping("/epochs/page")
+    @org.springframework.transaction.annotation.Transactional(readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public PageResponse<Map<String, Object>> epochPage(@RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size, @RequestParam(defaultValue = "") String search) {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        var request = AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "registeredAt", "id"));
+        return PageResponse.of(epochRows.browse(search.strip().toLowerCase(java.util.Locale.ROOT), request), QualityAdminController::epochSummary);
+    }
+
     @GetMapping("/epochs/{id}")
     public Map<String, Object> getEpoch(@PathVariable UUID id) {
         authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
@@ -314,16 +325,20 @@ public class QualityAdminController {
         return policyService().history(limit).stream().map(QualityAdminController::versionView).toList();
     }
 
+    @GetMapping("/policy/versions/page")
+    public PageResponse<Map<String, Object>> versionPage(@RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size, @RequestParam(defaultValue = "") String search) {
+        authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return PageResponse.of(policyService().historyPage(page, size, search), QualityAdminController::versionSummary);
+    }
+
     @GetMapping("/policy/versions/{version}")
     public Map<String, Object> version(@PathVariable long version) {
         authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
-        return policyService().history(200).stream().filter(v -> v.getVersion() == version).findFirst()
-                .map(v -> {
-                    Map<String, Object> m = versionView(v);
-                    m.put("document", v.getDocument());
-                    return m;
-                })
-                .orElseThrow(() -> new QualityRefusal(404, "version_not_found", "no such policy version"));
+        QualityPolicyVersion v = policyService().version(version);
+        Map<String, Object> m = versionView(v);
+        m.put("document", v.getDocument());
+        return m;
     }
 
     // ── audit lane and auxiliary account (operator) ──────────────────────────────
@@ -533,6 +548,37 @@ public class QualityAdminController {
     }
 
     private static Map<String, Object> versionView(QualityPolicyVersion v) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("version", v.getVersion());
+        m.put("status", v.getStatus().name());
+        m.put("document_sha256", v.getDocumentSha256());
+        m.put("expires_at", v.getExpiresAt());
+        m.put("created_at", v.getCreatedAt());
+        m.put("created_by", v.getCreatedBy());
+        m.put("reason", v.getReason());
+        m.put("rollback_of", v.getRollbackOf());
+        return m;
+    }
+
+    private static Map<String, Object> epochSummary(dev.pointsman.gateway.quality.adjudication.QualityEpochRepository.Summary v) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", v.getId());
+        m.put("profile_id", v.getProfileId());
+        m.put("status", v.getStatus().name());
+        m.put("spec_sha256", v.getSpecSha256());
+        m.put("corpus_sha256", v.getCorpusSha256());
+        m.put("illustrative", v.getIllustrative());
+        m.put("respecified_after_look", v.getRespecifiedAfterLook());
+        m.put("prior_looks", v.getPriorLooks());
+        m.put("registered_at", v.getRegisteredAt());
+        m.put("registered_by", v.getRegisteredBy());
+        m.put("adjudicated_at", v.getAdjudicatedAt());
+        m.put("result_status", v.getResultStatus());
+        m.put("batch_sha256", v.getBatchSha256());
+        return m;
+    }
+
+    private static Map<String, Object> versionSummary(dev.pointsman.gateway.quality.policy.QualityPolicyVersionRepository.Summary v) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("version", v.getVersion());
         m.put("status", v.getStatus().name());

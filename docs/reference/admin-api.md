@@ -252,3 +252,23 @@ administrator deactivations serialize on ordered row locks before checking remai
 Password replacements must contain at least 12 characters and at most 72 UTF-8 bytes;
 invalid replacements return 400. Password values are never written into the audit detail.
 These rules affect account updates, not the separate account-creation contract.
+
+
+### Paged keys, accounts and quality history
+
+These additive browse endpoints preserve the authorization of their corresponding legacy list APIs. Legacy endpoints and their response shapes remain available.
+
+| Endpoint | Authorization | Literal case-insensitive search | Order |
+|---|---|---|---|
+| `GET /admin/organizations/{orgId}/keys/browse` | Existing organization visibility gate | Key prefix or label | Created time descending, UUID descending |
+| `GET /admin/users/page` | Existing root account-list ADMIN gate | Username or account UUID | Username, UUID |
+| `GET /admin/quality/epochs/page` | Existing root quality ADMIN gate | Profile ID or epoch UUID | Registered time descending, UUID descending |
+| `GET /admin/quality/policy/versions/page` | Existing root quality ADMIN gate | Version number, reason or author | Version descending |
+
+All accept `page` (zero-based, 0..100000), `size` (1..100, default 25), and `search` (up to 200 characters, trimmed). Invalid bounds return 400. `%` and `_` are literal text. Search, totals and paging execute in the database. Key browsing also accepts `unclassified=true` and returns `{items,total,page,size,unclassified_total}`. The unclassified total covers the entire authorized organization regardless of the search or kind filter. It is not a count of just the visible page. Responses expose prefixes, never raw keys or key hashes.
+
+Account and quality pages use `{items,total_items,total_pages,page,size}`. Account responses omit password hashes. Quality history queries select summary metadata without loading sealed policy documents, epoch specs or adjudication results. Full details remain available through the exact-ID endpoints. `GET /admin/quality/policy/versions/{version}` now resolves that version directly, including versions older than the latest 200.
+
+Counts and rows share a repeatable-read transaction in each inventory read. Pages are live offset views, not multi-request snapshots or export/completeness proofs. Concurrent changes can shift later pages. The dashboard resets its page when the scope or filter changes, keeps mutations tied to explicit selected IDs, and refreshes totals after mutations. No access grants, key-kind semantics, promotion checks, rollback checks or quality verdicts are changed by browsing.
+
+These routes require the matching dashboard-scale backend; they are not available on the frozen endurance candidate. PostgreSQL and complete-estate qualification of this separate branch remain required before deployment. Bounded output is not evidence of constant-time substring search or a throughput benchmark.

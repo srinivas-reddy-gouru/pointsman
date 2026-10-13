@@ -49,7 +49,7 @@ function stubWorld(rows: unknown[], opts: { accountsStatus?: number } = {}) {
     const method = (init.method ?? "GET").toUpperCase();
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
     if (url.includes("/admin/organizations/org1/keys") && method === "GET")
-      return Promise.resolve(json(200, { items: rows }));
+      return Promise.resolve(json(200, { items: url.includes("unclassified=true") ? rows.filter(k => (k as { kind: string }).kind === "UNCLASSIFIED") : rows, total: rows.length, page: 0, size: 25, unclassified_total: rows.filter(k => (k as { kind: string }).kind === "UNCLASSIFIED").length }));
     if (url.endsWith("/admin/users") && method === "GET")
       return Promise.resolve(opts.accountsStatus === 403
         ? json(403, { error: { message: "forbidden" } })

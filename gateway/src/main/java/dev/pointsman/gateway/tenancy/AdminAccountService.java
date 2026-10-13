@@ -64,6 +64,13 @@ public class AdminAccountService {
         return users.findAll();
     }
 
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public org.springframework.data.domain.Page<AdminAccount> pageUsers(int page, int size, String search) {
+        var request = dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by("username", "id"));
+        return users.browse(search.strip().toLowerCase(java.util.Locale.ROOT), request);
+    }
+
     /** V34 surface: usernames for a page of owner ids, ONE batched read (the O(page) rule). */
     @Transactional(readOnly = true)
     public Map<UUID, String> usernamesOf(java.util.Collection<UUID> accountIds) {

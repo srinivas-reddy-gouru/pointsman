@@ -59,7 +59,7 @@ function stubKeysWorld(rows: unknown[] = [KEY_ROW]) {
     const method = (init.method ?? "GET").toUpperCase();
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, [MODEL_ROW]));
     if (url.includes("/admin/organizations/org1/keys") && method === "GET")
-      return Promise.resolve(json(200, { items: rows }));   // Slice 1a: paginated envelope (+?size=100)
+      return Promise.resolve(json(200, { items: rows, total: rows.length, page: 0, size: 25, unclassified_total: rows.filter(k => (k as { kind: string }).kind === "UNCLASSIFIED").length }));   // Slice 1a: paginated envelope (+?size=100)
     if (url.endsWith("/admin/organizations/org1/keys") && method === "POST")
       return Promise.resolve(json(201, { ...KEY_ROW, id: "k2", key: RAW_KEY, key_prefix: "pointsman_test_cd34ef56", label: null, allowed_models: [] }));
     if (url.endsWith("/rotate") && method === "POST")
@@ -234,4 +234,31 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
     expect(screen.getByText(/we never stored it/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /send request/i })).toBeDisabled();
   });
+});
+
+it("can browse beyond the old 100-key cutoff and filter on the server", async () => {
+  stubKeysWorld();
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+    if (url.includes("/keys/browse")) {
+      const params = new URL(url, "http://localhost").searchParams;
+      const page = Number(params.get("page"));
+      const search = params.get("search") ?? "";
+      return Promise.resolve(json(200, { items: [{ ...KEY_ROW, label: search ? "match-199" : `key-page-${page}` }],
+        total: search ? 1 : 200, page, size: 25, unclassified_total: 120 }));
+    }
+    return original(url, init);
+  });
+  renderKeys();
+  await screen.findByText("key-page-0");
+  expect(screen.getByTestId("unclassified-bar")).toHaveTextContent("120 keys are unclassified");
+  const user = userEvent.setup();
+  for (let page = 1; page <= 4; page++) {
+    await user.click(screen.getByRole("button", { name: "Next API keys page" }));
+    await screen.findByText(`key-page-${page}`);
+  }
+  await user.type(screen.getByRole("searchbox", { name: "Search API keys" }), "match-199");
+  await screen.findByText("match-199");
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("page=0&size=25&search=match-199"))).toBe(true);
+  expect(screen.getByTestId("unclassified-bar")).toHaveTextContent("120 keys are unclassified");
 });

@@ -111,7 +111,15 @@ export interface AuditStatus {
   jobs_by_status: Record<string, number>;
 }
 
+async function historyPage<T>(path: string, page: number, size: number, search: string) {
+  const response = await api<{ items: T[]; total_items: number }>(
+    `${path}/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`);
+  return { ...response, total: response.total_items };
+}
+
 export const quality = {
+  epochPage: (page: number, size: number, search: string) => historyPage<QualityEpoch>("/admin/quality/epochs", page, size, search),
+  versionPage: (page: number, size: number, search: string) => historyPage<PolicyVersion>("/admin/quality/policy/versions", page, size, search),
   status: () => api<QualityStatus>("/admin/quality/status"),
   epochs: () => api<QualityEpoch[]>("/admin/quality/epochs?limit=50"),
   epoch: (id: string) => api<QualityEpoch>(`/admin/quality/epochs/${encodeURIComponent(id)}`),

@@ -145,6 +145,14 @@ export function mockApi(): Plugin {
         }
         // ── quality-guarded routing ──
         if (url === "/admin/quality/status") return send(F.QUALITY_STATUS);
+        if (url === "/admin/quality/epochs/page" || url === "/admin/quality/policy/versions/page") {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
+          const search = (query.get("search") ?? "").trim().toLowerCase();
+          const source = url.includes("epochs") ? F.QUALITY_EPOCHS : F.QUALITY_VERSIONS;
+          const matches = source.filter(row => JSON.stringify(row).toLowerCase().includes(search));
+          return send({ items: matches.slice(page * size, (page + 1) * size), total_items: matches.length, page, size, total_pages: Math.ceil(matches.length / size) });
+        }
         if (url === "/admin/quality/epochs") return send(F.QUALITY_EPOCHS);
         if (url === "/admin/quality/policy/versions") return send(F.QUALITY_VERSIONS);
         if (url === "/admin/quality/auxiliary") return send(F.QUALITY_AUX);
@@ -248,6 +256,21 @@ export function mockApi(): Plugin {
               semantic });
           });
           return;
+        }
+        if (url.endsWith("/keys/browse") || url === "/admin/users/page") {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
+          const search = (query.get("search") ?? "").trim().toLowerCase();
+          if (url === "/admin/users/page") {
+            const source = scale ? Array.from({ length: 250 }, (_, i) => ({ ...F.ACCOUNTS[0], id: `account-${i}`, username: `operator-${String(i).padStart(3, "0")}` })) : F.ACCOUNTS;
+            const matches = source.filter(a => `${a.username} ${a.id}`.toLowerCase().includes(search));
+            return send({ items: matches.slice(page * size, (page + 1) * size), page, size, total_items: matches.length, total_pages: Math.ceil(matches.length / size) });
+          }
+          const source = scale ? Array.from({ length: 250 }, (_, i) => ({ ...F.CANVAS_KEYS.items[0], id: `key-${i}`, key_prefix: `preview-${String(i).padStart(3, "0")}`, label: `Sample key ${i}`, kind: i % 5 === 0 ? "UNCLASSIFIED" : "SERVICE" })) : F.CANVAS_KEYS.items;
+          const matches = source.filter(k => `${k.key_prefix ?? ""} ${k.label ?? ""}`.toLowerCase().includes(search)
+            && (query.get("unclassified") !== "true" || k.kind === "UNCLASSIFIED"));
+          return send({ items: matches.slice(page * size, (page + 1) * size), total: matches.length, page, size,
+            unclassified_total: source.filter(k => k.kind === "UNCLASSIFIED").length });
         }
         if (url.startsWith("/admin/organizations/") && url.includes("/keys")) return send(F.CANVAS_KEYS);
         if (url.startsWith("/admin/keys/") && url.endsWith("/effective-limits")) return send(F.KEY_EFFECTIVE_LIMITS);

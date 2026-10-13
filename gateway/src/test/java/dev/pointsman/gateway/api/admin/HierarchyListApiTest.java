@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * </ul>
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "pointsman.test.context-fork=hierarchy-list")
+        properties = {"pointsman.test.context-fork=hierarchy-list", "pointsman.quality.enabled=true"})
 @ActiveProfiles("test")
 class HierarchyListApiTest {
 
@@ -43,6 +43,9 @@ class HierarchyListApiTest {
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository users;
     @Autowired PasswordEncoder passwordEncoder;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired dev.pointsman.gateway.quality.policy.QualityPolicyVersionRepository versions;
+    @Autowired dev.pointsman.gateway.quality.adjudication.QualityEpochRepository epochs;
 
     private UUID orgA;
     private UUID orgB;
@@ -123,6 +126,98 @@ class HierarchyListApiTest {
         assertThat(((Number) all.get("total_items")).intValue()).isEqualTo(3);
         Map<String, Object> hit = get("admin", "/admin/organizations/" + orgA + "/apps?search=A-app-1", Map.class).getBody();
         assertThat(((Number) hit.get("total_items")).intValue()).as("server-side search narrows").isEqualTo(1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void keyBrowserPreservesTenantScopeBoundsAndSecrets() {
+        String path = "/admin/organizations/" + orgA + "/keys/browse";
+        var first = get("tenantA", path + "?size=1", Map.class).getBody();
+        var second = get("tenantA", path + "?size=1&page=1", Map.class).getBody();
+        assertThat(((Number) first.get("total")).intValue()).isEqualTo(2);
+        assertThat(((Number) first.get("unclassified_total")).intValue()).isZero();
+        var rows = (List<Map<String, Object>>) first.get("items");
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst()).doesNotContainKeys("key", "key_hash", "keyHash");
+        assertThat(((List<Map<String, Object>>) second.get("items")).getFirst().get("id"))
+                .isNotEqualTo(rows.getFirst().get("id"));
+        assertThat(get("tenantA", "/admin/organizations/" + orgB + "/keys/browse").getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(get("tenantA", path + "?size=101").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(get("tenantA", path + "?page=-1").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat((List<?>) get("tenantA", path + "?unclassified=true", Map.class).getBody().get("items")).isEmpty();
+        jdbc.update("update api_keys set kind = 'UNCLASSIFIED' where id = ?", UUID.fromString((String) rows.getFirst().get("id")));
+        jdbc.update("update api_keys set kind = 'UNCLASSIFIED' where org_id = ?", orgB);
+        var emptySearch = get("tenantA", path + "?search=absent", Map.class).getBody();
+        assertThat(((Number) emptySearch.get("unclassified_total")).intValue()).isEqualTo(1);
+        var filtered = get("tenantA", path + "?unclassified=true", Map.class).getBody();
+        assertThat(((Number) filtered.get("total")).intValue()).isEqualTo(1);
+        assertThat((List<?>) filtered.get("items")).hasSize(1);
+        assertThat((List<?>) get("tenantA", path + "?search=absent", Map.class).getBody().get("items")).isEmpty();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void accountBrowserIsOperatorOnlyAndSearchesBeyondFirstPage() {
+        assertThat(get("tenantA", "/admin/users/page").getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var page = get("admin", "/admin/users/page?size=1&page=1", Map.class).getBody();
+        assertThat(((Number) page.get("total_items")).intValue()).isEqualTo(2);
+        var row = ((List<Map<String, Object>>) page.get("items")).getFirst();
+        assertThat(row.get("username")).isEqualTo("tenantA");
+        assertThat(row).doesNotContainKeys("password", "password_hash", "passwordHash");
+        assertThat((List<?>) get("admin", "/admin/users/page?search=TENANTA", Map.class).getBody().get("items")).hasSize(1);
+        assertThat((List<?>) get("admin", "/admin/users/page?search=_", Map.class).getBody().get("items")).isEmpty();
+        assertThat((List<?>) get("admin", "/admin/users/page?search=" + row.get("id"), Map.class).getBody().get("items")).hasSize(1);
+        assertThat(get("admin", "/admin/users/page?size=0").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(get("admin", "/admin/users/page?page=100001").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void qualityHistoryPagesKeepOldVersionsReachableAndPayloadsOutOfLists() {
+        versions.deleteAll();
+        for (int i = 1; i <= 210; i++) {
+            var v = new dev.pointsman.gateway.quality.policy.QualityPolicyVersion(i, "{\"test\":true}", "hash-" + i,
+                    java.time.Instant.now().plusSeconds(3600), "operator", "version-" + i, null);
+            v.supersede();
+            versions.save(v);
+        }
+        String path = "/admin/quality/policy/versions";
+        assertThat(get("tenantA", path + "/page").getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var page = get("admin", path + "/page?page=8&size=25", Map.class).getBody();
+        assertThat(((Number) page.get("total_items")).intValue()).isEqualTo(210);
+        var rows = (List<Map<String, Object>>) page.get("items");
+        assertThat(rows).hasSize(10);
+        assertThat(((Number) rows.getLast().get("version")).intValue()).isEqualTo(1);
+        assertThat(rows.getFirst()).doesNotContainKey("document");
+        assertThat(get("admin", path + "/1", Map.class).getBody().get("document")).isEqualTo("{\"test\":true}");
+        assertThat(get("admin", path + "/9999").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat((List<?>) get("admin", path + "/page?search=version-210", Map.class).getBody().get("items")).hasSize(1);
+        assertThat(get("admin", path + "/page?size=101").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void epochPagesPreserveFlagsAndLiteralSearchWithDeterministicTies() {
+        epochs.deleteAll();
+        for (int i = 0; i < 60; i++) {
+            epochs.save(new dev.pointsman.gateway.quality.adjudication.QualityEpoch("support", "{}", "hash-" + i,
+                    "corpus", true, true, 1, "operator"));
+        }
+        jdbc.update("update quality_epochs set registered_at = ?", java.sql.Timestamp.from(java.time.Instant.parse("2026-01-01T00:00:00Z")));
+        String path = "/admin/quality/epochs/page";
+        assertThat(get("tenantA", path).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var first = get("admin", path, Map.class).getBody();
+        var second = get("admin", path + "?page=1", Map.class).getBody();
+        assertThat(((Number) first.get("total_items")).intValue()).isEqualTo(60);
+        var rows = (List<Map<String, Object>>) first.get("items");
+        assertThat(rows).hasSize(25);
+        assertThat(rows.getFirst()).containsEntry("illustrative", true).containsEntry("respecified_after_look", true)
+                .doesNotContainKeys("spec", "result");
+        assertThat(((List<Map<String, Object>>) second.get("items")).stream().map(r -> r.get("id")).toList())
+                .doesNotContainAnyElementsOf(rows.stream().map(r -> r.get("id")).toList());
+        assertThat((List<?>) get("admin", path + "?search=_", Map.class).getBody().get("items")).isEmpty();
+        assertThat(((Number) get("admin", path + "?search=SUPPORT", Map.class).getBody().get("total_items")).intValue()).isEqualTo(60);
+        assertThat(get("admin", path + "?search=" + "x".repeat(201)).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

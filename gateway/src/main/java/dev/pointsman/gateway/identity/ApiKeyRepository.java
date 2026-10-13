@@ -29,6 +29,14 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
     /** All keys under an organization, any status (the admin listing). */
     List<ApiKey> findByOrgId(UUID orgId);
 
+    @Query("select k from ApiKey k where k.orgId = :orgId "
+            + "and (:unclassified = false or k.kind = dev.pointsman.gateway.identity.KeyKind.UNCLASSIFIED) "
+            + "and locate(:search, lower(concat(coalesce(k.keyPrefix, ''), ' ', coalesce(k.label, '')))) > 0")
+    Page<ApiKey> browseByOrg(@Param("orgId") UUID orgId, @Param("search") String search,
+                            @Param("unclassified") boolean unclassified, Pageable pageable);
+
+    long countByOrgIdAndKind(UUID orgId, KeyKind kind);
+
     /** All keys under a workspace (app), any status — the workspace-scoped admin listing. */
     List<ApiKey> findByAppId(UUID appId);
 

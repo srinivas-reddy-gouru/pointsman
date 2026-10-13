@@ -24,7 +24,7 @@ const { me } = vi.hoisted(() => ({
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ me }) }));
 vi.mock("@/lib/accounts", () => ({
-  accounts: { list: vi.fn(), update: vi.fn() },
+  accounts: { list: vi.fn(), page: vi.fn(), update: vi.fn() },
 }));
 vi.mock("@/lib/memberships", () => ({
   memberships: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
@@ -55,10 +55,10 @@ const row = {
 beforeEach(() => {
   vi.resetAllMocks();
   me.role = "ADMIN";
-  vi.mocked(accounts.list).mockResolvedValue([
+  vi.mocked(accounts.page).mockResolvedValue({ items: [
     { id: "self", username: "operator", role: "ADMIN", enabled: true },
     { id: "target", username: "target", role: "VIEWER", enabled: true },
-  ]);
+  ], total: 2, total_items: 2, page: 0, size: 25 });
   vi.mocked(operator.trust).mockResolvedValue([row]);
 });
 it("does not fetch privileged account or recovery data for a tenant", () => {
@@ -69,7 +69,7 @@ it("does not fetch privileged account or recovery data for a tenant", () => {
       <RecoveryAssistant />
     </>,
   );
-  expect(accounts.list).not.toHaveBeenCalled();
+  expect(accounts.page).not.toHaveBeenCalled();
   expect(operator.trust).not.toHaveBeenCalled();
 });
 it("disables self-disable and confirms a target change before sending it", async () => {
@@ -295,4 +295,20 @@ it("uses ordered model selection for Jev and invalidates an edited review", asyn
     screen.getByRole("button", { name: "Remove model-a from code" }),
   );
   expect(screen.queryByLabelText("Jev YAML")).not.toBeInTheDocument();
+});
+
+it("browses accounts beyond page one and searches on the server", async () => {
+  vi.mocked(accounts.page).mockImplementation(async (page, size, search) => ({
+    items: [{ id: "target", username: search ? "needle" : `page-${page}`, role: "VIEWER", enabled: true }],
+    total: search ? 1 : 60, total_items: search ? 1 : 60, page, size,
+  }));
+  mount(<Accounts />);
+  await screen.findByText("page-0");
+  await userEvent.click(screen.getByRole("button", { name: "Next accounts page" }));
+  await screen.findByText("page-1");
+  expect(accounts.page).toHaveBeenLastCalledWith(1, 25, "");
+  await userEvent.type(screen.getByRole("searchbox", { name: "Search accounts" }), "needle");
+  await screen.findByText("needle");
+  expect(accounts.page).toHaveBeenLastCalledWith(0, 25, "needle");
+  expect(screen.getByRole("button", { name: "Next accounts page" })).toBeDisabled();
 });

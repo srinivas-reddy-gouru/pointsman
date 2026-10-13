@@ -17,7 +17,7 @@ import { ApiError } from "@/lib/api";
 const { mockAuth, q } = vi.hoisted(() => ({
   mockAuth: { me: null as Me | null },
   q: {
-    status: vi.fn(), epochs: vi.fn(), epoch: vi.fn(), versions: vi.fn(), preview: vi.fn(), promote: vi.fn(),
+    status: vi.fn(), epochPage: vi.fn(), versionPage: vi.fn(), epochs: vi.fn(), epoch: vi.fn(), versions: vi.fn(), preview: vi.fn(), promote: vi.fn(),
     rollback: vi.fn(), auxiliary: vi.fn(), audit: vi.fn(),
   },
 }));
@@ -43,8 +43,8 @@ const PROFILE_NO_EVIDENCE = {
 beforeEach(() => {
   Object.values(q).forEach(f => f.mockReset());
   mockAuth.me = ADMIN;
-  q.epochs.mockResolvedValue([]);
-  q.versions.mockResolvedValue([]);
+  q.epochPage.mockResolvedValue({ items: [], total: 0 });
+  q.versionPage.mockResolvedValue({ items: [], total: 0 });
   q.auxiliary.mockResolvedValue({ enabled: false, state: "disabled: no auxiliary attempt is admitted and no tenant is ever charged for one" });
   q.audit.mockResolvedValue({ enabled: false, sample_rate: 0, queued: null, dropped_since_process_start: null, jobs_by_status: {} });
 });
@@ -55,7 +55,7 @@ describe("quality routing page", () => {
     renderPage();
     expect(await screen.findByText(/Quality-guarded routing is off on this gateway/)).toBeTruthy();
     expect(screen.queryByText(/Task profiles/)).toBeNull();
-    expect(q.versions).not.toHaveBeenCalled();
+    expect(q.versionPage).not.toHaveBeenCalled();
   });
 
   it("says that with no policy every quality group refuses", async () => {
@@ -114,9 +114,9 @@ describe("quality routing page", () => {
   it("shows the server's refusal when a rollback would revive expired evidence", async () => {
     q.status.mockResolvedValue({ enabled: true, policy_loaded: true, last_problem: null, policy_version: 5,
       policy_expires_at: "2026-12-31T00:00:00Z", policy_expired: false, profiles: [PROFILE_NO_EVIDENCE] });
-    q.versions.mockResolvedValue([
+    q.versionPage.mockResolvedValue({ items: [
       { version: 5, status: "ACTIVE", document_sha256: "x", expires_at: "", created_at: "", created_by: "admin", reason: "now", rollback_of: null },
-      { version: 4, status: "SUPERSEDED", document_sha256: "y", expires_at: "", created_at: "", created_by: "admin", reason: "before", rollback_of: null }]);
+      { version: 4, status: "SUPERSEDED", document_sha256: "y", expires_at: "", created_at: "", created_by: "admin", reason: "before", rollback_of: null }], total: 2 });
     q.rollback.mockRejectedValue(new ApiError(409, "the evidence of epoch e expired", "invalid_request_error", "rollback_refused"));
     const user = userEvent.setup();
     renderPage();
@@ -161,4 +161,20 @@ describe("quality routing page", () => {
     expect(screen.getByText(/plain text chat to openai; anything else is refused before sending/)).toBeTruthy();
     expect(screen.getByText(/an estimate, not a hard limit/)).toBeTruthy();
   });
+});
+
+it("reaches old policy pages without losing the chosen rollback target", async () => {
+  q.status.mockResolvedValue({ enabled: true, policy_loaded: true, policy_version: 100, profiles: [] });
+  q.versionPage.mockImplementation(async (page: number) => ({ items: [{ version: page === 0 ? 99 : 74,
+    status: "SUPERSEDED", reason: "old", created_by: "operator" }], total: 100 }));
+  q.rollback.mockResolvedValue({ version: 101 });
+  renderPage();
+  await screen.findByText("Roll back to 99");
+  await userEvent.click(screen.getByRole("button", { name: "Next policy versions page" }));
+  await userEvent.click(await screen.findByText("Roll back to 74"));
+  await userEvent.click(screen.getByRole("button", { name: "Previous policy versions page" }));
+  await screen.findByText("Roll back to 99");
+  await userEvent.type(screen.getByLabelText("rollback reason"), "restore");
+  await userEvent.click(screen.getByText("Confirm rollback"));
+  await waitFor(() => expect(q.rollback).toHaveBeenCalledWith(74, 100, false, "restore"));
 });

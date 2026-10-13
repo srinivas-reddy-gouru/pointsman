@@ -76,6 +76,8 @@ it("uses server pages, resets the offset on search and ignores late responses", 
   const input = screen.getByRole("searchbox");
   await userEvent.type(input, "old");
   await waitFor(() => expect(resolveOld).toBeDefined());
+  expect(screen.getByRole("status")).toHaveTextContent("Reading inventory...");
+  expect(screen.getByRole("status")).not.toHaveTextContent("No matches");
   await userEvent.clear(input); await userEvent.type(input, "new");
   await screen.findByText("new");
   resolveOld({ items: ["stale"], total: 1, page: 0, size: 25, modelCounts: {} });

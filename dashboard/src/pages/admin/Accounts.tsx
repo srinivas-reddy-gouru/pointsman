@@ -1,5 +1,7 @@
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { accounts, type Account } from "@/lib/accounts";
@@ -15,12 +17,8 @@ import {
 export default function Accounts() {
   const { me } = useAuth();
   const qc = useQueryClient();
-  const q = useQuery({
-    queryKey: ["accounts"],
-    queryFn: accounts.list,
-    enabled: me?.role === "ADMIN",
-  });
-  const [search, setSearch] = useState("");
+  const collection = useServerCollection(["accounts"], accounts.page, me?.role === "ADMIN");
+  const q = collection.query;
   const [edit, setEdit] = useState<{
     account: Account;
     action: "toggle" | "password";
@@ -96,14 +94,7 @@ export default function Accounts() {
         </p>
       </header>
       <div className="collection-toolbar flex flex-wrap items-end gap-3">
-        <label className="text-xs">
-          Find account
-          <input
-            className="studio-select mt-2 block"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
+        <CollectionBrowser collection={collection} label="accounts" placeholder="Find username or account ID" />
         <Button asChild>
           <Link to="/admin-area/onboard">Create accounts</Link>
         </Button>
@@ -132,12 +123,7 @@ export default function Accounts() {
               </tr>
             </thead>
             <tbody>
-              {q.data
-                .filter((a) =>
-                  `${a.username} ${a.id}`
-                    .toLowerCase()
-                    .includes(search.toLowerCase()),
-                )
+              {collection.visible
                 .map((a) => (
                   <tr key={a.id}>
                     <td>

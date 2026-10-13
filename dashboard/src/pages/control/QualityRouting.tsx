@@ -1,3 +1,4 @@
+import { useServerCollection } from "@/lib/useRegistryPage";
 import { useCollection } from "@/lib/useCollection";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
@@ -22,8 +23,8 @@ export default function QualityRouting() {
   const { me } = useAuth();
   const allowed = me?.role === "ADMIN";
   const status = useQuery({ queryKey: ["quality-status"], queryFn: quality.status, enabled: allowed });
-  const versions = useQuery({ queryKey: ["quality-versions"], queryFn: quality.versions, enabled: allowed && !!status.data?.enabled });
-  const epochs = useQuery({ queryKey: ["quality-epochs"], queryFn: quality.epochs, enabled: allowed && !!status.data?.enabled });
+  const versions = useServerCollection(["quality-versions"], quality.versionPage, allowed && !!status.data?.enabled);
+  const epochs = useServerCollection(["quality-epochs"], quality.epochPage, allowed && !!status.data?.enabled);
   const aux = useQuery({ queryKey: ["quality-aux"], queryFn: quality.auxiliary, enabled: allowed && !!status.data?.enabled });
   const audit = useQuery({ queryKey: ["quality-audit"], queryFn: quality.audit, enabled: allowed && !!status.data?.enabled });
 
@@ -44,8 +45,8 @@ export default function QualityRouting() {
         <AccountCard q={aux} />
         <AuditCard q={audit} />
       </section>
-      <Epochs q={epochs} />
-      <Versions q={versions} active={status.data.policy_version ?? null} />
+      <Epochs collection={epochs} />
+      <Versions collection={versions} active={status.data.policy_version ?? null} />
       <Draft active={status.data.policy_version ?? null} />
     </>}
     <p className="text-xs text-ink-faint">Experimental. Qualification covers the recorded task distribution, rubric and pipeline; it is not a per-answer guarantee.</p>
@@ -155,15 +156,17 @@ function AuditCard({ q }: { q: Q<import("@/lib/quality").AuditStatus> }) {
   </section>;
 }
 
-function Epochs({ q }: { q: Q<import("@/lib/quality").QualityEpoch[]> }) {
+function Epochs({ collection }: { collection: ReturnType<typeof useServerCollection<{ items: import("@/lib/quality").QualityEpoch[]; total: number }>> }) {
+  const q = collection.query;
   return <section className="space-y-2">
     <h2 className="font-semibold">Evaluation epochs</h2>
+    <CollectionBrowser collection={collection} label="evaluation epochs" placeholder="Search profile or epoch ID" />
     <p className="text-xs text-ink-soft">One sealed batch per epoch. Failed and incomplete epochs stay listed; a re-specified corpus can never promote.</p>
     {q.isLoading && <QueryLoading label="Reading epochs..." />}
     {q.isError && <QueryProblem title="Could not load epochs" stale={!!q.data} onRetry={() => void q.refetch()} />}
-    {q.data && q.data.length === 0 && <p role="status">No evaluation epoch has been registered, so nothing can be qualified yet.</p>}
-    {q.data && q.data.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Profile</th><th>Status</th><th>Result</th><th>Flags</th><th>Registered</th></tr></thead>
-      <tbody>{q.data.map(e => <tr key={e.id} className="border-t border-hairline">
+    {q.data && q.data.items.length === 0 && <p role="status">No evaluation epochs match this view. This is not a quality verdict.</p>}
+    {q.data && q.data.items.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Profile</th><th>Status</th><th>Result</th><th>Flags</th><th>Registered</th></tr></thead>
+      <tbody>{q.data.items.map(e => <tr key={e.id} className="border-t border-hairline">
         <td className="font-data">{e.profile_id}</td><td>{e.status}</td><td>{e.result_status ?? "awaiting batch"}</td>
         <td>{e.illustrative && <Badge variant="warn">illustrative</Badge>} {e.respecified_after_look && <Badge variant="danger">re-specified after a look</Badge>}</td>
         <td>{e.registered_at}</td></tr>)}</tbody></table></div>}
@@ -174,7 +177,8 @@ function errorText(e: unknown): string {
   return e instanceof ApiError ? `${e.code ?? e.status}: ${e.message}` : String(e);
 }
 
-function Versions({ q, active }: { q: Q<import("@/lib/quality").PolicyVersion[]>; active: number | null }) {
+function Versions({ collection, active }: { collection: ReturnType<typeof useServerCollection<{ items: import("@/lib/quality").PolicyVersion[]; total: number }>>; active: number | null }) {
+  const q = collection.query;
   const qc = useQueryClient();
   const [target, setTarget] = useState<number | null>(null);
   const [reason, setReason] = useState("");
@@ -185,11 +189,12 @@ function Versions({ q, active }: { q: Q<import("@/lib/quality").PolicyVersion[]>
   });
   return <section className="space-y-2">
     <h2 className="font-semibold">Policy versions</h2>
+    <CollectionBrowser collection={collection} label="policy versions" placeholder="Search version, reason or author" />
     {q.isLoading && <QueryLoading label="Reading versions..." />}
     {q.isError && <QueryProblem title="Could not load versions" stale={!!q.data} onRetry={() => void q.refetch()} />}
-    {q.data && q.data.length === 0 && <p role="status">No policy has ever been promoted.</p>}
-    {q.data && q.data.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Version</th><th>Status</th><th>Reason</th><th>By</th><th /></tr></thead>
-      <tbody>{q.data.map(v => <tr key={v.version} className="border-t border-hairline">
+    {q.data && q.data.items.length === 0 && <p role="status">No policy versions match this view.</p>}
+    {q.data && q.data.items.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Version</th><th>Status</th><th>Reason</th><th>By</th><th /></tr></thead>
+      <tbody>{q.data.items.map(v => <tr key={v.version} className="border-t border-hairline">
         <td className="font-data">{v.version}{v.rollback_of ? ` (from ${v.rollback_of})` : ""}</td><td>{v.status}</td><td>{v.reason}</td><td>{v.created_by}</td>
         <td>{v.status !== "ACTIVE" && <Button variant="outline" onClick={() => setTarget(v.version)}>Roll back to {v.version}</Button>}</td></tr>)}</tbody></table></div>}
     {target !== null && <div role="dialog" aria-label="confirm rollback" className="rounded-xl border border-hairline bg-white p-4 text-sm">

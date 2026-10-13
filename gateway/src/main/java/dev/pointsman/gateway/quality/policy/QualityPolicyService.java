@@ -138,6 +138,18 @@ public class QualityPolicyService {
                 Math.max(1, Math.min(limit, 200))));
     }
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public org.springframework.data.domain.Page<QualityPolicyVersionRepository.Summary> historyPage(int page, int size, String search) {
+        var request = dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "version"));
+        return versions.browse(search.strip().toLowerCase(java.util.Locale.ROOT), request);
+    }
+
+    public QualityPolicyVersion version(long version) {
+        return versions.findById(version).orElseThrow(() -> new QualityRefusal(404, "version_not_found", "no such policy version"));
+    }
+
     private QualityPolicyVersion write(QualityPolicyDocument bound, Long expected, String reason, String actor,
                                        Long rollbackOf) {
         if (reason == null || reason.isBlank() || reason.length() > 1000) {
