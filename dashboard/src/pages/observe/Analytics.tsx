@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useCollection } from "@/lib/useCollection";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -74,12 +75,8 @@ export default function Analytics() {
           {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
             <div className="w-48">
               <Label htmlFor="an-org" className="sr-only">Organization</Label>
-              <Select value={orgId ?? undefined} onValueChange={setPickedOrg}>
-                <SelectTrigger id="an-org"><SelectValue placeholder="Organization" /></SelectTrigger>
-                <SelectContent>
-                  {(orgList.data ?? []).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <SearchableSelect id="an-org" label="Organization" value={orgId ?? ""} onChange={setPickedOrg}
+                options={(orgList.data ?? []).map(o => ({ value: o.id, label: o.name }))} />
             </div>
           )}
           <div className="w-28">

@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Unplug } from "lucide-react";
@@ -52,10 +53,8 @@ export default function LadderWhatIf({ providers, models }: {
     <div data-testid="ladder-whatif">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-faint">If they die, who could serve</span>
-        <select data-testid="whatif-model" value={modelId} onChange={(e) => setModelId(e.target.value)}
-          className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-          {ids.map((id) => <option key={id} value={id}>{id}</option>)}
-        </select>
+        <SearchableSelect label="Ladder model" testId="whatif-model" value={modelId}
+          onChange={setModelId} options={ids.map(id => ({ value: id, label: id }))} />
         {explainQ.data && !mirrorMode && (
           <span data-testid="whatif-source-engine"
             className="rounded-full bg-primary-wash px-2 py-0.5 text-[10px] font-medium text-primary-deep">

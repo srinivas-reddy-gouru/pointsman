@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useAuth } from "@/auth/AuthContext";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -112,30 +113,12 @@ export default function Delivery() {
               }}
             />
           </label>
-          <label className="block text-sm">
+          <div className="block text-sm">
             Setting
-            <select
-              className="studio-select mt-2 block w-full"
-              value={key}
-              onChange={(e) => {
-                setKey(e.target.value);
-                setRaw(
-                  String(
-                    rows.find((r) => r.key === e.target.value)?.value ?? "",
-                  ),
-                );
-                setPlan(null);
-                setCheck(null);
-              }}
-            >
-              <option value="">Choose a supported setting</option>
-              {editable.map((e) => (
-                <option key={e.key} value={e.key}>
-                  {settingTitle(e.key)}
-                </option>
-              ))}
-            </select>
-          </label>
+            <SearchableSelect label="Setting" value={key} onChange={v => {
+              setKey(v); setRaw(String(rows.find(r => r.key === v)?.value ?? "")); setPlan(null); setCheck(null);
+            }} options={[{ value: "", label: "Choose a supported setting" }, ...editable.map(e => ({ value: e.key, label: settingTitle(e.key) }))]} />
+          </div>
           <label className="block text-sm">
             Desired value
             {typeof rows.find((e) => e.key === key)?.value === "boolean" ? (

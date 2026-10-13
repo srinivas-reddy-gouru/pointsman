@@ -1,3 +1,5 @@
+import { ProviderPicker } from "@/components/workspace/ProviderPicker";
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Info } from "lucide-react";
@@ -27,11 +29,13 @@ export function ModelForm({
   initial,
   editing,
   providerNames,
+  remoteProviders = false,
   onDone,
 }: {
   initial: ModelDraft;
   editing?: Model;
   providerNames: string[];
+  remoteProviders?: boolean;
   onDone: () => void;
 }) {
   const qc = useQueryClient();
@@ -69,12 +73,9 @@ export function ModelForm({
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="mf-provider">Provider</Label>
-          <Select value={draft.provider_name} onValueChange={(v) => setDraft({ ...draft, provider_name: v })}>
-            <SelectTrigger id="mf-provider"><SelectValue placeholder="Pick a provider" /></SelectTrigger>
-            <SelectContent>
-              {providerNames.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
-            </SelectContent>
-          </Select>
+          {remoteProviders ? <ProviderPicker value={draft.provider_name} onChange={v => setDraft({ ...draft, provider_name: v })} /> :
+            <SearchableSelect label="Provider" id="mf-provider" options={providerNames.map(n => ({ value: n, label: n }))}
+              value={draft.provider_name} onChange={v => setDraft({ ...draft, provider_name: v })} />}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="mf-id">Model ID</Label>

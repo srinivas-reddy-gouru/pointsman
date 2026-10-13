@@ -42,6 +42,23 @@ public class RegistryAdminController {
         this.authz = authz;
     }
 
+    @GetMapping("/page")
+    public RegistryPage<RegistryModelResponse> page(
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "25") int size,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "") String search,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false") boolean enabledOnly) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.page(page, size, search, enabledOnly);
+    }
+
+    /** Read-only exact-ID validation for drafts; no registry mutation. */
+    @PostMapping("/availability")
+    public List<String> availableIds(@RequestBody List<String> ids) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.availableIds(ids);
+    }
+
     @GetMapping
     public List<RegistryModelResponse> list() {
         authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());

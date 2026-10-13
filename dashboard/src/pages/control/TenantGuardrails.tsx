@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
@@ -375,12 +376,8 @@ function TeamSection({ orgId }: { orgId: string }) {
           Each team starts from the effective values above and may only tighten them.
         </p>
       </div>
-      <select aria-label="Team" value={selected}
-        className="rounded-control border border-hairline bg-surface px-2 py-1.5 text-[13px]"
-        onChange={(e) => setSelected(e.target.value)}>
-        <option value="">choose a team</option>
-        {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-      </select>
+      <SearchableSelect label="Team" value={selected} onChange={setSelected}
+        options={[{ value: "", label: "choose a team" }, ...apps.map(a => ({ value: a.id, label: a.name }))]} />
       {chosen && <TeamGuardrails workspaceId={chosen.id} workspaceName={chosen.name} />}
     </div>
   );

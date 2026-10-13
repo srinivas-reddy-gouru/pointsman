@@ -47,6 +47,15 @@ public class RegistryProviderAdminController {
         this.authz = authz;
     }
 
+    @GetMapping("/page")
+    public RegistryPage<RegistryProviderResponse> page(
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "25") int size,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "") String search) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.page(page, size, search);
+    }
+
     @GetMapping
     public List<RegistryProviderResponse> list() {
         authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());

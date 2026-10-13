@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { Link } from "react-router-dom";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
@@ -72,12 +73,8 @@ export default function Requests() {
         {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
           <div className="w-56">
             <Label htmlFor="rq-org" className="sr-only">Organization</Label>
-            <Select value={orgId ?? undefined} onValueChange={(v) => { setPickedOrg(v); setPage(0); }}>
-              <SelectTrigger id="rq-org"><SelectValue placeholder="Organization" /></SelectTrigger>
-              <SelectContent>
-                {(orgList.data ?? []).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
+            <SearchableSelect id="rq-org" label="Organization" value={orgId ?? ""} onChange={v => { setPickedOrg(v); setPage(0); }}
+              options={(orgList.data ?? []).map(o => ({ value: o.id, label: o.name }))} />
           </div>
         )}
       </div>

@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -199,24 +200,20 @@ export default function Playground() {
             </span>
           </label>
 
-          <label className="mt-3 block">
+          <div className="mt-3 block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
               Ask for
             </span>
-            <select value={chosen} onChange={(e) => setModel(e.target.value)}
-              disabled={!appliedKey} data-testid="playground-model"
-              className="w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50">
-              {options.length === 0 && <option value="">{appliedKey ? "nothing this key can reach" : "add a key first"}</option>}
-              {options.map((o) => (
-                <option key={o.id} value={o.id}>{o.id}{o.group ? "  (group)" : ""}</option>
-              ))}
-            </select>
+            <SearchableSelect label="Available models" value={chosen} onChange={setModel}
+              disabled={!appliedKey} testId="playground-model"
+              placeholder={appliedKey ? "nothing this key can reach" : "add a key first"}
+              options={options.map(o => ({ value: o.id, label: `${o.id}${o.group ? " (group)" : ""}` }))} />
             <span className="mt-1 block text-[11px] text-ink-faint">
               {appliedKey
                 ? "This list is what your key can reach, read with the key itself. A group lets the gateway choose for you."
                 : "Add a key and this fills in with what that key may use."}
             </span>
-          </label>
+          </div>
 
           <label className="mt-3 block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">

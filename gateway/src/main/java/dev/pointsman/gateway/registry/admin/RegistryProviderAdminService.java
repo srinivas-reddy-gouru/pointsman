@@ -95,6 +95,20 @@ public class RegistryProviderAdminService {
         this.probe = probe;
     }
 
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public RegistryPage<RegistryProviderResponse> page(int page, int size, String search) {
+        var result = providers.browse(RegistryPage.query(search), RegistryPage.request(page, size, search));
+        var counts = new java.util.HashMap<String, Long>();
+        var ids = result.stream().map(RegistryProvider::getId).toList();
+        if (!ids.isEmpty()) {
+            var byId = new java.util.HashMap<java.util.UUID, Long>();
+            models.countForProviders(ids).forEach(c -> byId.put(c.getProviderId(), c.getTotal()));
+            result.forEach(p -> counts.put(p.getName(), byId.getOrDefault(p.getId(), 0L)));
+        }
+        return new RegistryPage<>(result.stream().map(RegistryProviderResponse::of).toList(),
+                result.getTotalElements(), page, size, counts);
+    }
+
     @Transactional(readOnly = true)
     public List<RegistryProviderResponse> list() {
         return providers.findAll().stream().map(RegistryProviderResponse::of).toList();

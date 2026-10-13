@@ -95,6 +95,29 @@ public class RegistryAdminService {
         this.budgetEnforcementOn = budgetEnforcementOn;
     }
 
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public RegistryPage<RegistryModelResponse> page(int page, int size, String search, boolean enabledOnly) {
+        var request = RegistryPage.request(page, size, search);
+        var result = models.browse(RegistryPage.query(search), enabledOnly, request);
+        var names = new java.util.HashMap<UUID, String>();
+        providers.findAllById(result.stream().map(RegistryModel::getProviderId).distinct().toList())
+                .forEach(p -> names.put(p.getId(), p.getName()));
+        var successorIds = result.stream().map(RegistryModel::getSuccessorModel)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        var successors = successorIds.isEmpty() ? List.<RegistryModel>of() : models.findByModelIdIn(successorIds);
+        return new RegistryPage<>(result.stream().map(m -> RegistryModelResponse.of(m,
+                names.get(m.getProviderId()), narrowingFor(m, successors))).toList(),
+                result.getTotalElements(), page, size, Map.of());
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> availableIds(List<String> ids) {
+        if (ids == null || ids.size() > 1000 || ids.stream().anyMatch(id -> id == null || id.length() > 255)) {
+            throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Provide at most 1000 model IDs, each at most 255 characters");
+        }
+        return ids.isEmpty() ? List.of() : models.availableIds(ids);
+    }
+
     @Transactional(readOnly = true)
     public List<RegistryModelResponse> list() {
         Map<UUID, String> names = providerNames();

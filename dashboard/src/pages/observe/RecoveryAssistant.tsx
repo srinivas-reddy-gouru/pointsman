@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
@@ -121,28 +122,12 @@ export default function RecoveryAssistant() {
         </p>
       )}
       <section className="collection-toolbar space-y-4">
-        <label className="block text-sm">
+        <div className="block text-sm">
           Fenced budget tag
-          <select
-            className="studio-select mt-2 block w-full"
-            disabled={busy}
-            value={tag}
-            onChange={(e) => {
-              setTag(e.target.value);
-              invalidate();
-            }}
-          >
-            <option value="">Choose a tag</option>
-            {q.data
-              ?.filter((r) => ["FENCED", "RECOVERING"].includes(r.state))
-              .map((r) => (
-                <option key={r.tag} value={r.tag}>
-                  {r.tag} | generation {r.generation} | {r.state} /{" "}
-                  {r.activation}
-                </option>
-              ))}
-          </select>
-        </label>
+          <SearchableSelect label="Fenced budget tag" disabled={busy} value={tag}
+            onChange={v => { setTag(v); invalidate(); }} options={[{ value: "", label: "Choose a tag" },
+              ...(q.data ?? []).filter(r => ["FENCED", "RECOVERING"].includes(r.state)).map(r => ({ value: r.tag, label: `${r.tag} | generation ${r.generation} | ${r.state} / ${r.activation}` }))]} />
+        </div>
         <label className="block text-sm">
           Durable evidence reference
           <input

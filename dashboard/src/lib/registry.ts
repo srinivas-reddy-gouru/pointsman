@@ -126,7 +126,10 @@ export interface ModelRequest {
 const PROVIDERS = "/admin/registry/providers";
 const MODELS = "/admin/registry/models";
 
+export interface RegistryPage<T> { items: T[]; total: number; page: number; size: number; modelCounts: Record<string, number> }
+
 export const providers = {
+  page: (page = 0, size = 25, search = "") => api<RegistryPage<Provider>>(`${PROVIDERS}/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`),
   list: () => api<Provider[]>(PROVIDERS),
   create: (body: ProviderRequest) => api<Provider>(PROVIDERS, { method: "POST", body }),
   update: (id: string, body: ProviderRequest) =>
@@ -139,6 +142,17 @@ export const providers = {
 };
 
 export const models = {
+  availableIds: async (ids: string[]) => {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return api<string[]>(`${MODELS}/availability`, { method: "POST", body: [] });
+    const found: string[] = [];
+    // Bound each request and allow only one lookup in flight, even for a large draft.
+    for (let offset = 0; offset < unique.length; offset += 1000) {
+      found.push(...await api<string[]>(`${MODELS}/availability`, { method: "POST", body: unique.slice(offset, offset + 1000) }));
+    }
+    return found;
+  },
+  page: (page = 0, size = 25, search = "", enabledOnly = false) => api<RegistryPage<Model>>(`${MODELS}/page?${new URLSearchParams({ page: String(page), size: String(size), search, enabledOnly: String(enabledOnly) })}`),
   list: () => api<Model[]>(MODELS),
   create: (body: ModelRequest) => api<Model>(MODELS, { method: "POST", body }),
   update: (id: string, body: ModelRequest) =>

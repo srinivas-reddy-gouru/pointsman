@@ -207,7 +207,7 @@ it("does not allow a workspace MEMBER to manage memberships", async () => {
 });
 
 vi.mock("@/lib/control", () => ({ control: { effective: vi.fn() } }));
-vi.mock("@/lib/registry", () => ({ models: { list: vi.fn() } }));
+vi.mock("@/lib/registry", () => ({ models: { list: vi.fn(), page: vi.fn(), availableIds: vi.fn() } }));
 it("does not fetch configuration or registry data for tenant-only setup access", () => {
   me.role = "TENANT_ADMIN";
   mount(
@@ -273,9 +273,10 @@ it("uses ordered model selection for Jev and invalidates an edited review", asyn
     budgets: [],
     guardrails: [],
   });
-  vi.mocked(models.list).mockResolvedValue([
-    { id: "1", model_id: "model-a", enabled: true },
-  ] as Awaited<ReturnType<typeof models.list>>);
+  vi.mocked(models.page).mockResolvedValue({ items: [
+    { id: "1", model_id: "model-a", provider_name: "provider-a", enabled: true },
+  ] as Awaited<ReturnType<typeof models.list>>, total: 1, page: 0, size: 25, modelCounts: {} });
+  vi.mocked(models.availableIds).mockImplementation(async ids => ids.filter(id => id === "model-a"));
   mount(<JevSetup />);
   await screen.findByRole("button", { name: "Add model-a to code" });
   await userEvent.type(

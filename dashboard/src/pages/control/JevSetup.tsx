@@ -17,11 +17,6 @@ export default function JevSetup() {
     queryFn: control.effective,
     enabled: me?.role === "ADMIN",
   });
-  const registry = useQuery({
-    queryKey: ["models"],
-    queryFn: models.list,
-    enabled: me?.role === "ADMIN",
-  });
   const [draft, setDraft] = useState<JevDraft>({
     model: "jev-1.13.0",
     endpoint: "https://api.typesafe.ai/v1/systemone",
@@ -30,6 +25,12 @@ export default function JevSetup() {
     confidence: "0.8",
     rankings: {},
     consent: false,
+  });
+  const selectedIds = [...new Set(Object.values(draft.rankings).flatMap(v => v.split(",").filter(Boolean)))].sort();
+  const registry = useQuery({
+    queryKey: ["models", "availability", selectedIds],
+    queryFn: () => models.availableIds(selectedIds),
+    enabled: me?.role === "ADMIN",
   });
   const [yaml, setYaml] = useState("");
   const [error, setError] = useState("");
@@ -44,7 +45,7 @@ export default function JevSetup() {
   };
   const rankingAvailable = Object.values(draft.rankings)
     .flatMap((v) => v.split(",").filter(Boolean))
-    .every((id) => registry.data?.some((m) => m.enabled && m.model_id === id));
+    .every((id) => registry.data?.includes(id));
   const enabled = q.data?.routing.find(
     (e) => e.key === "pointsman.jev.enabled",
   )?.value;
@@ -138,7 +139,7 @@ export default function JevSetup() {
             IDs, not provider names; duplicate model IDs across providers follow
             the eligible candidate order. Unconfigured tasks fall back.
           </p>
-          <JevRankings models={registry.data ?? []} rankings={draft.rankings}
+          <JevRankings models={[]} remote availableIds={registry.data} rankings={draft.rankings}
             onChange={(rankings) => change({ rankings })} />
           <Button
             disabled={
@@ -149,9 +150,7 @@ export default function JevSetup() {
                 setYaml(
                   jevYaml(
                     draft,
-                    registry
-                      .data!.filter((m) => m.enabled)
-                      .map((m) => m.model_id),
+                    registry.data!,
                   ),
                 );
                 setError("");
@@ -191,9 +190,7 @@ export default function JevSetup() {
                 "pointsman-jev.yml",
                 jevYaml(
                   draft,
-                  registry
-                    .data!.filter((m) => m.enabled)
-                    .map((m) => m.model_id),
+                  registry.data!,
                 ),
                 "application/yaml",
               )

@@ -84,7 +84,7 @@ const { listMock, providersMock } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/registry", async (orig) => {
   const real = await orig<typeof import("@/lib/registry")>();
-  return { ...real, models: { ...real.models, list: listMock }, providers: { ...real.providers, list: providersMock } };
+  return { ...real, models: { ...real.models, list: listMock, page: async () => { const items = await listMock(); return { items, total: items.length, page: 0, size: 25, modelCounts: {} }; } }, providers: { ...real.providers, list: providersMock, page: async () => { const items = await providersMock(); return { items, total: items.length, page: 0, size: 25, modelCounts: {} }; } } };
 });
 
 import ModelsPage from "@/pages/connect/Models";

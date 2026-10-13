@@ -63,6 +63,24 @@ export function mockApi(): Plugin {
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);
         if (url === "/admin/ops/convergence") return send(F.CONVERGENCE);
+        if (url === "/admin/registry/models/availability") {
+          let body = "";
+          req.on("data", chunk => { body += chunk; });
+          req.on("end", () => { const ids = JSON.parse(body) as string[]; send([...new Set(models.filter(m => m.enabled && ids.includes(m.model_id)).map(m => m.model_id))]); });
+          return;
+        }
+        if (url === "/admin/registry/providers/page" || url === "/admin/registry/models/page") {
+          const params = new URL(req.url!, "http://localhost").searchParams;
+          const page = Number(params.get("page") ?? 0), size = Number(params.get("size") ?? 25);
+          const search = (params.get("search") ?? "").trim().toLowerCase();
+          const isProvider = url.includes("/providers/");
+          const filtered = isProvider
+            ? providers.filter(p => `${p.name} ${p.adapter_type} ${p.base_url ?? ""}`.toLowerCase().includes(search)).sort((a, b) => a.name.localeCompare(b.name))
+            : models.filter(m => (params.get("enabledOnly") !== "true" || m.enabled) && `${m.model_id} ${m.provider_name} ${m.family ?? ""}`.toLowerCase().includes(search)).sort((a, b) => a.provider_name.localeCompare(b.provider_name) || a.model_id.localeCompare(b.model_id));
+          const items = filtered.slice(page * size, (page + 1) * size);
+          const modelCounts = Object.fromEntries(providers.filter(p => items.some(item => item.id === p.id)).map(p => [p.name, models.filter(m => m.provider_name === p.name).length]));
+          return send({ items, total: filtered.length, page, size, modelCounts });
+        }
         if (url === "/admin/registry/providers") return send(providers);
         if (url === "/admin/registry/models") return send(models);
         if (url === "/admin/registry/export") {

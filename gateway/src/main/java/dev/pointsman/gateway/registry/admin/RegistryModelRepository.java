@@ -13,6 +13,26 @@ import java.util.UUID;
  */
 public interface RegistryModelRepository extends JpaRepository<RegistryModel, UUID> {
 
+    @org.springframework.data.jpa.repository.Query("""
+            select m from RegistryModel m, RegistryProvider p where m.providerId = p.id
+            and (:enabledOnly = false or m.enabled = true)
+            and locate(:search, lower(concat(m.modelId, ' ', p.name, ' ', coalesce(m.family, '')))) > 0
+            order by p.name, m.modelId, m.id
+            """)
+    org.springframework.data.domain.Page<RegistryModel> browse(
+            @org.springframework.data.repository.query.Param("search") String search,
+            @org.springframework.data.repository.query.Param("enabledOnly") boolean enabledOnly,
+            org.springframework.data.domain.Pageable pageable);
+
+    @org.springframework.data.jpa.repository.Query("select distinct m.modelId from RegistryModel m where m.enabled = true and m.modelId in :ids")
+    List<String> availableIds(@org.springframework.data.repository.query.Param("ids") java.util.Collection<String> ids);
+
+    List<RegistryModel> findByModelIdIn(java.util.Collection<String> ids);
+
+    interface ProviderCount { UUID getProviderId(); long getTotal(); }
+    @org.springframework.data.jpa.repository.Query("select m.providerId as providerId, count(m) as total from RegistryModel m where m.providerId in :ids group by m.providerId")
+    List<ProviderCount> countForProviders(@org.springframework.data.repository.query.Param("ids") java.util.Collection<UUID> ids);
+
     Optional<RegistryModel> findByProviderIdAndModelId(java.util.UUID providerId, String modelId);
 
     /** The reload read: disabled rows are invisible to the data plane by construction. */

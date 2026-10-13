@@ -62,6 +62,21 @@ class RegistryProviderGuardTest {
     }
 
     @Test
+    void pagedRegistryReadsKeepTheAdminBoundaryAndValidateBounds() {
+        for (String path : java.util.List.of("providers/page", "models/page")) {
+            String endpoint = "http://localhost:" + port + "/admin/registry/" + path;
+            assertThat(rest.withBasicAuth("root", "pw").getForEntity(endpoint, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(rest.withBasicAuth("root", "pw").getForEntity(endpoint + "?size=101", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(rest.getForEntity(endpoint, String.class).getStatusCode().is4xxClientError()).isTrue();
+            assertThat(rest.withBasicAuth("peek", "pw").getForEntity(endpoint, String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(rest.withBasicAuth("ta", "pw").getForEntity(endpoint, String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        }
+        String availability = "http://localhost:" + port + "/admin/registry/models/availability";
+        assertThat(rest.withBasicAuth("root", "pw").postForEntity(availability, java.util.List.of("missing"), String.class).getBody()).isEqualTo("[]");
+        assertThat(rest.withBasicAuth("peek", "pw").postForEntity(availability, java.util.List.of("missing"), String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
     void orgScopedRolesCanNeitherReadNorWriteGlobalProviderConfig() {
         for (String user : new String[] {"ta", "peek"}) {
             assertThat(rest.withBasicAuth(user, "pw").getForEntity(url(), String.class).getStatusCode())

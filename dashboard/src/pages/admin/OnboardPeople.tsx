@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -269,14 +270,11 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
               {ACCOUNT_ROLES.map((r) => <option key={r} value={r}>{r.toLowerCase().replace("_", " ")}</option>)}
             </select>
           </label>
-          <label className="block">
+          <div className="block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">Organisation</span>
-            <select value={orgId} onChange={(e) => setOrgId(e.target.value)}
-              className="w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-              <option value="">none - platform staff</option>
-              {orgList.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-            </select>
-          </label>
+            <SearchableSelect label="Organisation" value={orgId} onChange={setOrgId}
+              options={[{ value: "", label: "none - platform staff" }, ...orgList.map(o => ({ value: o.id, label: o.name }))]} />
+          </div>
         </div>
 
         <p data-testid="onboard-outcome"
@@ -298,19 +296,13 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
         )}
 
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <label className="block">
+          <div className="block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
               Also place them at
             </span>
-            <select value={scopeId} onChange={(e) => setScopeId(e.target.value)}
-              data-testid="onboard-scope"
-              className="w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-              <option value="">nowhere in particular</option>
-              {scopeList.map(({ node, path }) => (
-                <option key={node.id} value={node.id}>{path}</option>
-              ))}
-            </select>
-          </label>
+            <SearchableSelect label="Placement scope" testId="onboard-scope" value={scopeId} onChange={setScopeId}
+              options={[{ value: "", label: "nowhere in particular" }, ...scopeList.map(({ node, path }) => ({ value: node.id, label: path }))]} />
+          </div>
           <label className={cn("block", !scopeId && "opacity-50")}>
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">as</span>
             <select value={scopeRole} disabled={!scopeId}

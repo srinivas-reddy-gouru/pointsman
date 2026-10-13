@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { hierarchy, type EffectiveLimits, type OrgRow } from "@/lib/hierarchy";
@@ -62,20 +63,12 @@ export default function LimitGates({ orgs }: { orgs: OrgRow[] }) {
   return (
     <div data-testid="limit-gates">
       <div className="flex flex-wrap items-center gap-2">
-        <select data-testid="gates-org" value={orgId}
-          onChange={(e) => { setOrgId(e.target.value); setKeyId(""); }}
-          className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-          <option value="">pick an organization...</option>
-          {orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-        </select>
-        <select data-testid="gates-key" value={keyId} onChange={(e) => setKeyId(e.target.value)}
+        <SearchableSelect label="Organization" testId="gates-org" value={orgId}
+          onChange={v => { setOrgId(v); setKeyId(""); }}
+          options={[{ value: "", label: "pick an organization..." }, ...orgs.map(o => ({ value: o.id, label: o.name }))]} />
+        <SearchableSelect label="Virtual key" testId="gates-key" value={keyId} onChange={setKeyId}
           disabled={orgId === "" || keysQ.isLoading}
-          className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-40">
-          <option value="">{orgId === "" ? "a key" : "pick a key..."}</option>
-          {(keysQ.data ?? []).map((k) => (
-            <option key={k.id} value={k.id}>{k.label ?? k.key_prefix}</option>
-          ))}
-        </select>
+          options={[{ value: "", label: orgId === "" ? "a key" : "pick a key..." }, ...(keysQ.data ?? []).map(k => ({ value: k.id, label: k.label ?? k.key_prefix }))]} />
       </div>
 
       {keyId !== "" && lim && (

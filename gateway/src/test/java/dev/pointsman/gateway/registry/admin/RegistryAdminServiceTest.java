@@ -49,6 +49,35 @@ class RegistryAdminServiceTest {
         when(providerRepo.findByName("grok")).thenReturn(Optional.empty());
     }
 
+    @Test
+    void pagedReadLoadsOnlyPageProvidersAndReferencedSuccessors() {
+        var row = new RegistryModel(OPENAI_ID, "retired");
+        row.setLifecycle(dev.pointsman.gateway.registry.Lifecycle.RETIRED);
+        row.setSuccessorModel("replacement");
+        row.setContextWindow(128000);
+        var successor = new RegistryModel(OPENAI_ID, "replacement");
+        successor.setContextWindow(8000);
+        var request = org.springframework.data.domain.PageRequest.of(0, 25);
+        when(models.browse("retired", false, request)).thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(row), request, 1));
+        when(providerRepo.findAllById(List.of(OPENAI_ID))).thenReturn(List.of(TestIds.provider(OPENAI_ID, "openai", "openai")));
+        when(models.findByModelIdIn(List.of("replacement"))).thenReturn(List.of(successor));
+        var page = service.page(0, 25, " RETIRED ", false);
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.items().getFirst().warnings()).isEqualTo(RegistryAdminService.narrowingFor(row, List.of(row, successor)));
+        assertThat(page.items().getFirst().providerName()).isEqualTo("openai");
+        verify(models, never()).findAll();
+        verify(providerRepo, never()).findAll();
+    }
+
+    @Test
+    void availabilityRejectsOversizedOrMalformedListsBeforeQuerying() {
+        assertThat(service.availableIds(List.of())).isEmpty();
+        assertThatThrownBy(() -> service.availableIds(java.util.Collections.nCopies(1001, "x"))).isInstanceOf(AdminException.class);
+        assertThatThrownBy(() -> service.availableIds(java.util.Arrays.asList("ok", null))).isInstanceOf(AdminException.class);
+        assertThatThrownBy(() -> service.availableIds(List.of("x".repeat(256)))).isInstanceOf(AdminException.class);
+        verify(models, never()).availableIds(any());
+    }
+
     // ── The six rejections ─────────────────────────────────────────────────────
 
     @Test

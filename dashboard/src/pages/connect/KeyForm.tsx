@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -34,6 +36,7 @@ export function KeyForm({
   const [label, setLabel] = useState("");
   const [kind, setKind] = useState<"personal" | "service" | "">("");
   const [allowed, setAllowed] = useState<string[]>([]);
+  const modelChoices = useCollection(modelOptions, m => m);
   const [budget, setBudget] = useState("");
   const [rpm, setRpm] = useState("");
   const [tpm, setTpm] = useState("");
@@ -96,8 +99,10 @@ export function KeyForm({
 
       <div className="space-y-1.5">
         <Label>Allowed models</Label>
+        <CollectionBrowser collection={modelChoices} label="allowed models" />
+        <p className="text-xs text-ink-soft">{allowed.length} selected across all pages</p>
         <div className="flex flex-wrap gap-1.5">
-          {modelOptions.map((m) => {
+          {modelChoices.visible.map((m) => {
             const on = allowed.includes(m);
             return (
               <button key={m} type="button" onClick={() => toggle(m)} aria-pressed={on}

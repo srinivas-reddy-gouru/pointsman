@@ -11,5 +11,14 @@ import java.util.UUID;
  */
 public interface RegistryProviderRepository extends JpaRepository<RegistryProvider, UUID> {
 
+    @org.springframework.data.jpa.repository.Query("""
+            select p from RegistryProvider p
+            where locate(:search, lower(concat(p.name, ' ', p.adapterType, ' ', coalesce(p.baseUrl, '')))) > 0
+            order by p.name, p.id
+            """)
+    org.springframework.data.domain.Page<RegistryProvider> browse(
+            @org.springframework.data.repository.query.Param("search") String search,
+            org.springframework.data.domain.Pageable pageable);
+
     Optional<RegistryProvider> findByName(String name);
 }
