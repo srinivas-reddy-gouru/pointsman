@@ -236,3 +236,15 @@ describe("provider workspace views", () => {
     expect(await screen.findByText("Unavailable")).toBeInTheDocument();
   });
 });
+
+it("uses a bounded table for 200 providers and finds a provider beyond the first page", async () => {
+  stub(Array.from({ length: 200 }, (_, i) => PROVIDER({ id: `p${i}`, name: `provider-${String(i).padStart(3, "0")}` })));
+  renderWith(<Providers />);
+  await screen.findByText("provider-000");
+  expect(screen.getAllByRole("row")).toHaveLength(26);
+  expect(screen.queryByText("provider-199")).not.toBeInTheDocument();
+  await userEvent.type(screen.getByRole("searchbox", { name: "Search providers" }), "provider-199");
+  expect(screen.getByText("provider-199")).toBeInTheDocument();
+  expect(screen.getAllByRole("row")).toHaveLength(2);
+  expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+});

@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { EntityMark, InventorySummary } from "@/components/workspace/InventorySummary";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
@@ -25,11 +27,13 @@ export default function Providers() {
   const list = useQuery({ queryKey: ["providers"], queryFn: providers.list });
   const modelList = useQuery({ queryKey: ["models"], queryFn: models.list });
 
-  const [view, setView] = useState<"cards" | "table">("cards");
+  const [chosenView, setView] = useState<"cards" | "table" | null>(null);
   const [mode, setMode] = useState<"list" | "wizard">("list");
   const [editing, setEditing] = useState<Provider | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Provider | null>(null);
+
+  const collection = useCollection(list.data ?? [], m => `${m.name} ${m.adapter_type} ${m.base_url ?? ""} ${m.enabled ? "enabled" : "disabled"}`);
 
   const toggle = useMutation({
     mutationFn: (p: Provider) => providers.update(p.id, {
@@ -55,6 +59,7 @@ export default function Providers() {
     <QueryProblem title="Could not load providers" onRetry={() => void list.refetch()} /></div>;
 
   const rows = list.data ?? [];
+  const view = chosenView ?? (rows.length > 25 ? "table" : "cards");
 
   // Empty state → the wizard moment.
   if (mode === "wizard" || (rows.length === 0 && mode === "list")) {
@@ -104,9 +109,10 @@ export default function Providers() {
           <Button variant="ghost" size="sm" aria-pressed={view === "table"} onClick={() => setView("table")}><List aria-hidden />Table</Button>
         </div>
       </div>
+      <CollectionBrowser collection={collection} label="providers" placeholder="Search provider, adapter, endpoint or enabled state" />
       {view === "cards" ? (
         <div className="provider-grid mt-4">
-          {rows.map(p => (
+          {collection.visible.map(p => (
             <article className="provider-card" key={p.id}>
               <div className="flex items-start justify-between gap-3">
                 <EntityMark name={p.name} />
@@ -152,7 +158,7 @@ export default function Providers() {
           <Th className="text-center">Enabled</Th><Th />
         </>
       }>
-        {rows.map((p) => (
+        {collection.visible.map((p) => (
           <tr key={p.id} className="hover:bg-surface/50">
             <Td>
               <button className="font-medium text-ink hover:text-primary-deep" onClick={() => setEditing(p)}>

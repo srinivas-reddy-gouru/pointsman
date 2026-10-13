@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, Plus } from "lucide-react";
@@ -20,6 +22,7 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
   const names = groups.map(g => g.name);
   const models = modelsQ.data ?? [];
   const usable = models.filter(m => m.enabled && providersQ.data?.some(p => p.name === m.provider_name && p.enabled));
+  const members = useCollection(usable, m => `${m.model_id} ${m.provider_name}`);
   const errors = groupDraftErrors(draft, models, names);
   if (draft.candidates.some(c => !usable.some(m => m.id === c.modelId))) errors.push("A selected provider is unavailable or disabled. Review the registry before export.");
   const verified = modelsQ.isSuccess && !modelsQ.isError && providersQ.isSuccess && !providersQ.isError;
@@ -43,7 +46,9 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
         <p className="text-xs leading-6 text-ink-soft">{STRATEGY_CATALOG.find(s => s.name === draft.strategy)?.summary}</p>
         {STRATEGY_CATALOG.find(s => s.name === draft.strategy)?.kind === "external" && <p className="rounded-lg bg-warn/10 p-3 text-xs leading-6 text-warn">Jev also requires classifier configuration and tenant opt-in. This draft does not enable either or validate live classification.</p>}
         <fieldset><legend className="text-sm font-medium">Models in this group</legend><p className="my-2 text-xs text-ink-faint">Selection order is priority order. Deselect and reselect to move a model to the end. Weights are relative, not guaranteed percentages.</p>
-          {usable.map(m => { const selected = draft.candidates.find(c => c.modelId === m.id); return <div key={m.id} className="flex flex-wrap items-center gap-3 border-b border-hairline py-3">
+          <CollectionBrowser collection={members} label="group models" placeholder="Search model or provider" />
+          <p className="text-xs text-ink-soft">{draft.candidates.length} selected across all pages. Filtering keeps your selection.</p>
+          {members.visible.map(m => { const selected = draft.candidates.find(c => c.modelId === m.id); return <div key={m.id} className="flex flex-wrap items-center gap-3 border-b border-hairline py-3">
             <label className="min-w-0 flex-1 text-xs"><input type="checkbox" checked={!!selected} onChange={e => change({ candidates: e.target.checked ? [...draft.candidates, { modelId: m.id, weight: "1" }] : draft.candidates.filter(c => c.modelId !== m.id) })} /> <span className="break-all">{m.provider_name} / {m.model_id}</span></label>
             {selected && <label className="text-[11px] text-ink-faint">Weight<input aria-label={`Weight for ${m.model_id}`} type="number" min="1" max="2147483647" className="studio-select ml-2 w-20" value={selected.weight} onChange={e => change({ candidates: draft.candidates.map(c => c.modelId === m.id ? { ...c, weight: e.target.value } : c) })} /></label>}
           </div>; })}

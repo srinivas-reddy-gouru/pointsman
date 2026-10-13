@@ -1,10 +1,11 @@
+import { JevRankings } from "@/components/workspace/JevRankings";
 import { useAuth } from "@/auth/AuthContext";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { control } from "@/lib/control";
 import { models } from "@/lib/registry";
-import { JEV_TASKS, jevYaml, evaluateJev, type JevDraft } from "@/lib/jevSetup";
+import { jevYaml, evaluateJev, type JevDraft } from "@/lib/jevSetup";
 import { downloadText } from "@/lib/delivery";
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -54,10 +55,10 @@ export default function JevSetup() {
   return (
     <div className="space-y-6">
       <header>
-        <PageTitle page="jev">Jev setup & evaluation</PageTitle>
+        <PageTitle page="jev">Jev task routing</PageTitle>
+        <p className="text-xs text-warn my-2">Experimental | Local configuration draft</p>
         <p className="text-sm text-ink-soft">
-          Classify the task, then rank only models already eligible for the
-          request.
+          Build task-specific preferences from your model library. Review and export a local draft; this workspace does not change the running gateway.
         </p>
       </header>
       <section className="collection-toolbar">
@@ -91,11 +92,12 @@ export default function JevSetup() {
           }}
         />
       )}
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="space-y-5">
         <section className="collection-toolbar space-y-4">
           <h2 className="font-semibold">
             1. Prepare bounded classifier access
           </h2>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(
             [
               ["model", "Pinned classifier model"],
@@ -114,6 +116,7 @@ export default function JevSetup() {
               />
             </label>
           ))}
+          </div>
           <p className="text-xs">
             Provision JEV_API_KEY through your deployment secret manager. Never
             enter its value in this form. Review the per-process limits included
@@ -135,114 +138,8 @@ export default function JevSetup() {
             IDs, not provider names; duplicate model IDs across providers follow
             the eligible candidate order. Unconfigured tasks fall back.
           </p>
-          <details>
-            <summary className="text-sm cursor-pointer">
-              Available enabled model IDs
-            </summary>
-            <p className="text-xs mt-2 break-all">
-              {registry.data
-                ?.filter((m) => m.enabled)
-                .map((m) => m.model_id)
-                .join(", ") || "No registry data"}
-            </p>
-          </details>
-          {JEV_TASKS.map((task) => {
-            const ranked = (draft.rankings[task] ?? "")
-              .split(",")
-              .filter(Boolean);
-            const update = (next: string[]) =>
-              change({
-                rankings: { ...draft.rankings, [task]: next.join(",") },
-              });
-            return (
-              <fieldset
-                key={task}
-                className="rounded-xl border border-hairline p-3 space-y-2"
-              >
-                <legend className="px-2 text-sm font-medium">{task}</legend>
-                <ol className="space-y-2">
-                  {ranked.map((model, index) => (
-                    <li
-                      key={model}
-                      className="flex flex-wrap items-center gap-2 text-xs"
-                    >
-                      <span className="font-data flex-1 break-all">
-                        {index + 1}. {model}
-                      </span>
-                      <button
-                        type="button"
-                        className="text-primary-deep disabled:opacity-30"
-                        disabled={index === 0}
-                        aria-label={`Move ${model} up in ${task}`}
-                        onClick={() => {
-                          const next = [...ranked];
-                          [next[index - 1], next[index]] = [
-                            next[index],
-                            next[index - 1],
-                          ];
-                          update(next);
-                        }}
-                      >
-                        Up
-                      </button>
-                      <button
-                        type="button"
-                        className="text-primary-deep disabled:opacity-30"
-                        disabled={index === ranked.length - 1}
-                        aria-label={`Move ${model} down in ${task}`}
-                        onClick={() => {
-                          const next = [...ranked];
-                          [next[index + 1], next[index]] = [
-                            next[index],
-                            next[index + 1],
-                          ];
-                          update(next);
-                        }}
-                      >
-                        Down
-                      </button>
-                      <button
-                        type="button"
-                        className="text-danger"
-                        aria-label={`Remove ${model} from ${task}`}
-                        onClick={() =>
-                          update(ranked.filter((m) => m !== model))
-                        }
-                      >
-                        Remove
-                      </button>
-                    </li>
-                  ))}
-                </ol>
-                <select
-                  aria-label={`Add model for ${task}`}
-                  className="studio-select w-full text-xs"
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) update([...ranked, e.target.value]);
-                  }}
-                >
-                  <option value="">Add an enabled model</option>
-                  {[
-                    ...new Set(
-                      registry.data
-                        ?.filter((m) => m.enabled)
-                        .map((m) => m.model_id) ?? [],
-                    ),
-                  ]
-                    .filter((m) => !ranked.includes(m))
-                    .map((m) => (
-                      <option key={m}>{m}</option>
-                    ))}
-                </select>
-                {ranked.length === 0 && (
-                  <p className="text-xs text-ink-faint">
-                    No ranking; use the eligible fallback path.
-                  </p>
-                )}
-              </fieldset>
-            );
-          })}
+          <JevRankings models={registry.data ?? []} rankings={draft.rankings}
+            onChange={(rankings) => change({ rankings })} />
           <Button
             disabled={
               !q.data || q.isError || !registry.data || registry.isError

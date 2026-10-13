@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import GroupBuilder from "@/pages/control/GroupBuilder";
 import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -551,6 +553,7 @@ function ConfigTab({ entries }: { entries: ConfigEntry[] }) {
 }
 
 function GroupsBlock({ groups }: { groups: ConfigEntry[] }) {
+  const collection = useCollection(groups, g => `${g.key} ${JSON.stringify(g.value)}`, 10);
   if (groups.length === 0) {
     return (
       <section data-testid="routing-no-groups"
@@ -575,7 +578,8 @@ function GroupsBlock({ groups }: { groups: ConfigEntry[] }) {
         </p>
       </header>
       <div className="space-y-2.5 px-4 py-3.5">
-        {groups.map((g) => <GroupCard key={g.key} entry={g} />)}
+        <CollectionBrowser collection={collection} label="routing groups" placeholder="Search group, strategy or model" />
+        {collection.visible.map((g) => <GroupCard key={g.key} entry={g} />)}
       </div>
     </section>
   );

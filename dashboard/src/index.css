@@ -386,3 +386,20 @@ body {
 .pointsman-mark-dark { display: none; }
 .console-sidebar .pointsman-mark-light { display: none; }
 .console-sidebar .pointsman-mark-dark { display: block; }
+
+/* Inventory workspaces: one bounded collection, with preference order separate from discovery. */
+.collection-browser { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; margin: 16px 0; }
+.collection-search { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; border: 1px solid var(--color-hairline); border-radius: 8px; padding: 9px 12px; background: var(--color-ground); }
+.collection-search input { width: 100%; min-width: 0; font-size: 13px; outline-offset: 4px; }
+.jev-workbench { border: 1px solid var(--color-hairline); border-radius: 14px; overflow: hidden; }
+.jev-task-rail { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; background: var(--color-surface); border-bottom: 1px solid var(--color-hairline); }
+.jev-task-rail button { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 10px 14px; border-radius: 8px; flex: 1 1 140px; }
+.jev-task-rail button[aria-pressed=true] { background: var(--color-primary-deep); color: white; }
+.jev-task-editor { padding: 24px; display: grid; gap: 16px; }
+.jev-ranking-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; }
+.jev-ranked-row { display: flex; align-items: center; gap: 8px; padding: 12px 8px; background: var(--color-surface); border-radius: 8px; }
+.jev-rank { color: var(--color-primary-deep); font-size: 12px; min-width: 20px; }
+.jev-empty { padding: 24px 12px; margin-top: 12px; border: 1px dashed var(--color-hairline); border-radius: 8px; color: var(--color-ink-soft); font-size: 13px; line-height: 1.7; }
+@media (max-width: 900px) { .jev-ranking-columns { grid-template-columns: minmax(0, 1fr); } .jev-task-editor { padding: 16px; } }
+
+@media (max-width: 480px) { .jev-ranked-row { flex-wrap: wrap; } .jev-ranked-row > div:last-child { width: 100%; justify-content: flex-end; } }

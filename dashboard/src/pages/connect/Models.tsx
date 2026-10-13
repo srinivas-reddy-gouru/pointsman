@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { InventorySummary } from "@/components/workspace/InventorySummary";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
@@ -31,6 +33,8 @@ export default function Models() {
   const [editing, setEditing] = useState<Model | null>(null);
   const [deleting, setDeleting] = useState<Model | null>(null);
 
+  const collection = useCollection(modelList.data ?? [], m => `${m.model_id} ${m.provider_name} ${(m.aliases ?? []).join(" ")} ${(m.tags ?? []).join(" ")} ${m.lifecycle ?? "ACTIVE"} ${m.enabled ? "enabled" : "disabled"}`);
+
   const toggle = useMutation({
     mutationFn: (m: Model) => {
       const draft = { ...draftFromModel(m), enabled: !m.enabled };
@@ -53,7 +57,7 @@ export default function Models() {
   const noProviders = providerNames.length === 0;
 
   // Grouped by provider_name.
-  const grouped = rows.reduce<Record<string, Model[]>>((acc, m) => {
+  const grouped = collection.visible.reduce<Record<string, Model[]>>((acc, m) => {
     (acc[m.provider_name] ??= []).push(m);
     return acc;
   }, {});
@@ -89,8 +93,9 @@ export default function Models() {
       <InventorySummary items={[
         { label: "Registered models", value: rows.length, note: "Models in the gateway registry" },
         { label: "Enabled models", value: rows.filter(m => m.enabled).length, note: "Access and lifecycle rules still apply" },
-        { label: "Provider coverage", value: Object.keys(grouped).length, note: "Providers represented in this inventory" },
+        { label: "Provider coverage", value: new Set(rows.map(m => m.provider_name)).size, note: "Providers represented in this inventory" },
       ]} />
+      <CollectionBrowser collection={collection} label="models" placeholder="Search model, provider, alias, tag or lifecycle" />
       <div className="mt-6 space-y-8">
         {Object.entries(grouped).map(([providerName, group]) => (
           <div key={providerName}>

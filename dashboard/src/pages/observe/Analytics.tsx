@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useId, useMemo, useState } from "react";
@@ -622,6 +624,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
     return m;
   }, [modelList.data]);
 
+  const collection = useCollection(q.data ?? [], row => `${row.value ?? ""} ${dimension === "model" ? providerOf.get(row.value ?? "") ?? "" : ""}`);
   if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
   if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const totalSpend = q.data.reduce((a, r) => a + Number(r.cost), 0);
@@ -646,6 +649,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
           </div>
         )}
       </div>
+      <CollectionBrowser collection={collection} label="analytics rows" />
       {q.data.length === 0 ? <Empty text="No traffic in this window." /> : (
         <RegistryTable head={
           <><Th>{dimension === "key" ? "Key" : dimension === "provider" ? "Provider" : "Model"}</Th>
@@ -653,7 +657,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
             <Th className="text-right">Tokens in</Th><Th className="text-right">Tokens out</Th>
             <Th className="text-right">Spend</Th><Th className="text-right">P95</Th></>
         }>
-          {q.data.map((r: GroupRow) => (
+          {collection.visible.map((r: GroupRow) => (
             <tr key={r.value ?? "(none)"} className="transition-colors hover:bg-surface">
               <Td>
                 <span className="text-[13px] font-medium text-ink">

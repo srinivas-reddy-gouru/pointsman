@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
@@ -69,12 +71,20 @@ function StatusBanner({ s }: { s: import("@/lib/quality").QualityStatus }) {
 }
 
 function Profiles({ profiles }: { profiles: QualityProfileStatus[] }) {
+  const collection = useCollection(profiles, p => `${p.id} ${p.group} ${p.rubric} ${p.qualified.map(q => q.model).join(" ")}`, 10);
   if (profiles.length === 0) {
     return <p role="status">The active policy has no profiles. Every quality group refuses (no_profile).</p>;
   }
   return <section className="space-y-3">
     <h2 className="font-semibold">Task profiles</h2>
-    {profiles.map(p => <article key={p.id} className="rounded-2xl border border-hairline bg-white p-5" aria-label={`profile ${p.id}`}>
+    <CollectionBrowser collection={collection} label="quality profiles" placeholder="Search profile, group, rubric or model" />
+    {collection.visible.map(p => <Profile key={p.id} p={p} />)}
+  </section>;
+}
+
+function Profile({ p }: { p: QualityProfileStatus }) {
+  const qualified = useCollection(p.qualified, q => `${q.model} ${q.model_version} ${q.state}`);
+  return <article key={p.id} className="rounded-2xl border border-hairline bg-white p-5" aria-label={`profile ${p.id}`}>
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="font-data text-sm">{p.id}</h3>
         <span className="text-xs text-ink-soft">group {p.group}, rubric {p.rubric}, task source {p.task_source}</span>
@@ -87,13 +97,12 @@ function Profiles({ profiles }: { profiles: QualityProfileStatus[] }) {
       <p className="text-xs text-ink-soft">Applies to {p.orgs === "all" ? "every organization" : `${p.orgs.length} organization(s)`}; exploration {p.exploration_epsilon === 0 ? "off" : `${(p.exploration_epsilon * 100).toFixed(0)}% inside the qualified set`}.</p>
       {p.qualified.length === 0
         ? <p role="status" className="mt-3 text-sm">No qualified model: <strong>quality unknown</strong>. Every request is served by the baseline.</p>
-        : <div className="overflow-x-auto"><table className="console-table mt-3 w-full text-left text-xs"><thead><tr><th>Model</th><th>Version</th><th>Evidence</th><th>Expires</th><th>Epoch</th></tr></thead>
-          <tbody>{p.qualified.map(q => <tr key={q.model} className="border-t border-hairline">
+        : <div className="overflow-x-auto"><CollectionBrowser collection={qualified} label={`qualified models for ${p.id}`} /><table className="console-table mt-3 w-full text-left text-xs"><thead><tr><th>Model</th><th>Version</th><th>Evidence</th><th>Expires</th><th>Epoch</th></tr></thead>
+          <tbody>{qualified.visible.map(q => <tr key={q.model} className="border-t border-hairline">
             <td className="font-data">{q.model}</td><td className="font-data">{q.model_version}</td>
             <td>{q.state === "qualified" ? <Badge variant="ok">qualified</Badge> : <Badge variant="warn">stale</Badge>}</td>
             <td>{q.evidence_expires_at}</td><td className="font-data">{q.epoch_id.slice(0, 8)}</td></tr>)}</tbody></table></div>}
-    </article>)}
-  </section>;
+    </article>;
 }
 
 type Q<T> = { data?: T; isLoading: boolean; isError: boolean; refetch: () => unknown };

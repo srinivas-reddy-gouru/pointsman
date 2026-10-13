@@ -277,15 +277,12 @@ it("uses ordered model selection for Jev and invalidates an edited review", asyn
     { id: "1", model_id: "model-a", enabled: true },
   ] as Awaited<ReturnType<typeof models.list>>);
   mount(<JevSetup />);
-  await screen.findAllByRole("option", { name: "model-a" });
+  await screen.findByRole("button", { name: "Add model-a to code" });
   await userEvent.type(
     screen.getByLabelText("Allowed tenant identifiers"),
     "tenant-a",
   );
-  await userEvent.selectOptions(
-    screen.getByLabelText("Add model for code"),
-    "model-a",
-  );
+  await userEvent.click(screen.getByRole("button", { name: "Add model-a to code" }));
   await userEvent.click(screen.getByRole("checkbox"));
   await userEvent.click(
     screen.getByRole("button", { name: "Review Jev configuration" }),

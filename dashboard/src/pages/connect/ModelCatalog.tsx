@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -52,9 +54,10 @@ export default function ModelCatalog() {
       || (e.tags ?? []).some((t) => t.toLowerCase().includes(needle)));
   }, [q.data, search]);
 
-  const groups = entries.filter(isGroup);
-  const models = entries.filter((e) => !isGroup(e) && !isAlias(e));
-  const aliases = entries.filter(isAlias);
+  const collection = useCollection(entries, e => e.id);
+  const groups = collection.visible.filter(isGroup);
+  const models = collection.visible.filter((e) => !isGroup(e) && !isAlias(e));
+  const aliases = collection.visible.filter(isAlias);
 
   return (
     <div className="mx-auto max-w-[1080px]">
@@ -117,7 +120,7 @@ export default function ModelCatalog() {
 
       <div className="mb-3 flex items-center gap-2 rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5">
         <Search aria-hidden className="size-3.5 flex-none text-ink-faint" />
-        <input value={search} onChange={(e) => setSearch(e.target.value)}
+        <input value={search} onChange={(e) => { setSearch(e.target.value); collection.setPage(0); }}
           placeholder="Search by name, family or tag" aria-label="Search the catalog"
           className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none" />
         <span className="flex-none font-data text-[11.5px] text-ink-faint">{entries.length}</span>
@@ -141,6 +144,7 @@ export default function ModelCatalog() {
         </p>
       )}
 
+      {q.data && <CollectionBrowser collection={collection} label="catalog entries" hideSearch />}
       <div className="space-y-5">
         {groups.length > 0 && (
           <Band title="Groups" note="Ask for one of these and the gateway picks a model for you.">

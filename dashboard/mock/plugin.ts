@@ -20,6 +20,16 @@ import * as F from "./fixtures";
 const mockSeen = new Set<string>();
 
 export function mockApi(): Plugin {
+  const scale = process.env.VITE_SCALE_PREVIEW === "1";
+  const providers = scale ? Array.from({ length: 200 }, (_, i) => ({ ...F.PROVIDERS[2],
+    id: `preview-provider-${i}`, name: `sample-provider-${String(i).padStart(3, "0")}`,
+    base_url: `https://provider-${i}.example.invalid/v1`, credential_ref: null, enabled: true,
+  })) : F.PROVIDERS;
+  const models = scale ? Array.from({ length: 2000 }, (_, i) => ({ ...F.MODELS[0],
+    id: `preview-model-${i}`, model_id: `sample-model-${String(i).padStart(4, "0")}`,
+    provider_name: providers[i % providers.length].name, family: "Synthetic preview",
+    fallback_model: null, enabled: i % 11 !== 0,
+  })) : F.MODELS;
   return {
     name: "pointsman-mock-api",
     apply: "serve",
@@ -53,10 +63,10 @@ export function mockApi(): Plugin {
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);
         if (url === "/admin/ops/convergence") return send(F.CONVERGENCE);
-        if (url === "/admin/registry/providers") return send(F.PROVIDERS);
-        if (url === "/admin/registry/models") return send(F.MODELS);
+        if (url === "/admin/registry/providers") return send(providers);
+        if (url === "/admin/registry/models") return send(models);
         if (url === "/admin/registry/export") {
-          return send({ providers: F.PROVIDERS, models: F.MODELS });
+          return send({ providers, models });
         }
         if (url === "/admin/observe/metrics/overview") return send(F.METRICS_OVERVIEW);
         if (/^\/admin\/observe\/requests\/\d+\/dispatches$/.test(url)) return send({request_id:null,correlation_available:false,page:0,has_next:false,items:[]});

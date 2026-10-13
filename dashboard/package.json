@@ -11,7 +11,8 @@
     "type-check": "tsc -b --noEmit",
     "lint": "eslint .",
     "preview": "vite preview",
-    "dev:mock": "VITE_MOCK=1 vite"
+    "dev:mock": "VITE_MOCK=1 vite",
+    "dev:scale": "VITE_MOCK=1 VITE_SCALE_PREVIEW=1 vite"
   },
   "dependencies": {
     "@fontsource/geist-mono": "^5.2.8",
