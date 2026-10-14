@@ -179,6 +179,36 @@ answer, and an automatic model-based quality judge is planned rather than shippe
 
 [Read how the router learns, including its signals and limitations →](docs/explanation/how-the-router-learns.md)
 
+### What the adaptive evaluations have shown so far
+
+Three development experiments, run through Pointsman against real providers in October 2026, compared fixed model
+configurations with Claude Haiku 4.5 as the reference. All three used one benchmark, GSM8K math word problems. Each
+stopped at a planning gate before calibration, so **no held-out test has run and no cost-saving or quality claim is
+made.**
+
+| Experiment | Configuration | Correct | Cost vs Haiku | p95 latency vs Haiku | Outcome |
+|---|---|---:|---:|---:|---|
+| 1 (200 cases) | Haiku 4.5 | 195/200 | 1.00 | 1.00 | reference |
+| | gpt-5-mini | 194/200 | 0.78 | 1.60 | missed the 30% saving and latency targets |
+| | gpt-5-nano | 175/200 | 0.32 | 2.31 | missed the accuracy floor |
+| 2 (200 cases, reused) | Haiku 4.5 | 194/200 | 1.00 | 1.00 | reference |
+| | gpt-5-mini, reasoning effort `low` | 197/200 | 0.44 | 0.99 | became the reference under the frozen rule, leaving no cheaper candidate to test |
+| 3 (120 cases) | Haiku 4.5 | 114/120 | 1.00 | 1.00 | reference |
+| | gpt-5-mini, `low` | 114/120 | 0.46 | 1.31 | p95 about 196 ms over the 1.25× limit |
+| | DeepSeek, `low` | 113/120 | 0.35 | 2.70 | over the latency limit |
+| | Grok, `none` | 112/120 | 0.67 | 2.99 | over the latency limit; 5 rate-limit failures |
+| | Kimi, default | 108/120 | 2.15 | 13.1 | over on cost, accuracy loss and latency |
+
+How to read these results:
+- **Development data only.** These are development measurements, not confirmatory tests, and some cases were seen more
+  than once.
+- **Small differences.** The accuracy gaps are a few cases out of 120 or 200.
+- **Cost basis.** Costs are model-reported usage priced at list rates, not provider invoices.
+- **Fixed configurations, not routing.** Each experiment compared fixed configurations. None can show that per-request
+  adaptive routing beats the best single model, and learning from sparse feedback was not evaluated.
+- **Next step.** A further experiment needs an application-specific latency and quality contract, decided in advance.
+  Until then, adaptive routing stays experimental and opt-in.
+
 <a id="what-else-does-the-gateway-handle"></a>
 
 ## Features
