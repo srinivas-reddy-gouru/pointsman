@@ -41,13 +41,16 @@ remain in control.
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 12 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
+**Release status — 14 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
 deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
 weighted-random. Adaptive (outcome-learning) routing is **experimental and opt-in** per model group, with no cost or
 quality claim: its development evaluation stopped before calibration, and no held-out test has run. The current
 candidate passes its test suites, a fresh installation with migration-failure and backup-restore rehearsals, small live
-provider checks, a restore at representative data volume, and a staged-rollout rehearsal. Before the release decision:
-the endurance runs, which are not yet executable on the current host's disk. See [release status](docs/launch-status.md).
+provider checks, a restore at representative data volume, and a staged-rollout rehearsal. The full endurance
+chain passed on 14 October 2026: preflight, slow-disk fault, 12 hours and 24 hours, with 4,320,000 requests in the
+measured day and zero errors ([24-hour soak](#24-hour-soak)). Before the release decision: three long-run
+requirements that chain did not exercise, then the requirement-by-requirement decision. See
+[release status](docs/launch-status.md).
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million
@@ -56,7 +59,7 @@ check passed. This includes intentional cancellation scenarios, not just success
 responses. The [qualification record](docs/project/record/qualification-12h-2026-09-30.md)
 identifies the exact tested snapshot and configuration. Main also includes newer
 dashboard and admin work; the combined revision still needs integration verification.
-The 24-hour run and remaining release gates are pending. See
+It is superseded by the [24-hour soak](#24-hour-soak) on the current candidate. See
 [release status](docs/launch-status.md) for the full scope and limitations.
 
 <a id="try-it-locally"></a>
@@ -249,12 +252,154 @@ See the [deployment view](docs/architecture-deployment.svg) for services and sto
 the [architecture guide](docs/explanation/c4-model.md) for source-linked details, or
 open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 
+<a id="24-hour-soak"></a>
+
+## 24-hour soak: a production-shaped day
+
+<p align="center">
+  <img alt="24-hour soak: accepted" src="https://img.shields.io/badge/24--hour_soak-ACCEPTED-2ea44f">
+  <img alt="Requests in the measured day: 4,320,000" src="https://img.shields.io/badge/requests_in_24_h-4%2C320%2C000-1f6feb">
+  <img alt="Errors in the measured window: 0" src="https://img.shields.io/badge/errors_in_window-0-2ea44f">
+  <img alt="Out-of-memory kills: 0" src="https://img.shields.io/badge/OOM_kills-0-2ea44f">
+  <img alt="Journal write failures: 0" src="https://img.shields.io/badge/journal_failures-0-2ea44f">
+  <img alt="Unreconciled requests: 0" src="https://img.shields.io/badge/unreconciled_requests-0-2ea44f">
+  <img alt="Provider spend: 0 dollars, fake providers" src="https://img.shields.io/badge/provider_spend-%240_(fake_providers)-6e7781">
+</p>
+
+On 12-14 October 2026 the current candidate ran a four-stage endurance chain on one machine:
+- a preflight;
+- a slow-disk fault;
+- 12 hours;
+- 24 hours.
+
+Every stage was **accepted** by rules frozen before the first request was sent. No stage was retried, and no threshold was changed
+after launch. The workload has the shape of a production day: steady traffic, streaming, users who disconnect, slow readers,
+very large prompts, repeat questions and a midnight crossing. The providers are **simulated** (WireMock), so this measures the
+gateway, not any model vendor.
+
+```mermaid
+gantt
+    title Endurance chain, 12-14 October 2026 (UTC)
+    dateFormat YYYY-MM-DD HH:mm
+    axisFormat %d %b %H:%M
+    section Accepted
+    Preflight 30 min           :done, pf, 2026-10-12 20:18, 2026-10-12 20:59
+    Slow-disk fault 60 min     :done, ft, 2026-10-12 21:01, 2026-10-12 22:15
+    12-hour soak               :done, h12, 2026-10-12 22:17, 2026-10-13 10:41
+    24-hour soak               :done, h24, 2026-10-13 10:57, 2026-10-14 11:40
+```
+
+### What the day looked like
+
+Requests were sent at a constant 50 per second, after a 2-minute warm-up. The 24-hour measured window ran from 2026-10-13 11:00:41
+to 2026-10-14 11:00:41 UTC and contains exactly 4,320,000 requests, split by design:
+
+```mermaid
+pie showData
+    title 24-hour traffic mix (4,320,000 requests)
+    "Synchronous chat" : 1944000
+    "Streaming (SSE)" : 864000
+    "Repeat question, cache hit" : 648000
+    "Very large prompt, 35,000 words" : 216000
+    "Slow reader, streaming" : 216000
+    "Stream cancelled by the client" : 216000
+    "Sync request cancelled by the client" : 216000
+```
+
+| Real-world situation | How the soak reproduced it | Requests (24 h) | Outcome |
+|---|---|---:|---|
+| Ordinary chat calls | synchronous requests | 1,944,000 | all 200; p50 301 ms, p99 685 ms |
+| Token streaming to a UI | SSE streams | 864,000 | all 200; p50 279 ms, p99 292 ms |
+| Users asking the same thing again | answered from the gateway cache (L1) | 648,000 | all `HIT-L1`; p50 **21 ms**, p99 33 ms |
+| Pasting a whole document | 35,000-word prompts through the bounded token counter | 216,000 | all 200; p50 359 ms, p99 742 ms |
+| A phone on a weak connection | stream reader pausing 500 ms between chunks | 216,000 | all 200, every stream finished (p50 6.64 s by design) |
+| Closing the tab mid-answer | stream cancelled after it started | 216,000 | every one settled; 0 stream-settlement failures |
+| Client timeout or retry | sync request aborted at ~100 ms | 216,000 | 215,996 aborted cleanly (max 111 ms); 4 completed first |
+| Crossing midnight | UTC midnight is inside the window | - | accounting reconciled across it |
+
+Latencies are end-to-end as the client saw them, including the simulated provider's generation time, so they are not
+gateway overhead. Gateway-added latency is measured separately under [Measured behavior](#measured-behavior).
+
+### Every stage, every number
+
+| | Preflight | Slow-disk fault | 12 hours | **24 hours** |
+|---|---:|---:|---:|---:|
+| Measured window | 30 min | 60 min | 12 h | **24 h** |
+| Requests in window | 90,000 | 60-min fault protocol | 2,160,000 | **4,320,000** |
+| Completed responses | 85,500 | - | 2,052,001 | **4,104,004** |
+| Client-cancelled (by design) | 4,500 | - | 107,999 | **215,996** |
+| Errors in window | 0 | refusals only, see below | 0 | **0** |
+| Requests not reconciled with the gateway's own record | 0 | 0 | 0 | **0** |
+| Usage-journal deliveries | 166,506 | - | 3,996,301 | **7,992,593** |
+| Journal write failures | 0 | - | 0 | **0** |
+| Peak journal backlog (records pending) | 74 | - | 81 | **97** |
+| Journal backlog when traffic stopped | 0 | 0 | 0 | **0** |
+| Cache hits / misses | 13,497 / 76,483 | - | 323,996 / 1,835,976 | **647,998 / 3,671,988** |
+| Peak container memory (limit 2,684,354,560 B) | 2.28 GB | 2.29 GB | 2.26 GB | **2.24 GB** |
+| Out-of-memory events | 0 | 0 | 0 | **0** |
+| Acceptance gates passed | 13 / 13 | fault rules | 13 / 13 | **13 / 13** |
+| Verdict | ACCEPTED | FAULT ACCEPTED | ACCEPTED | **ACCEPTED** |
+
+Memory did not creep upward over the 24 hours: its peak was lower than in the 30-minute preflight. When traffic stopped:
+- in-flight requests went from 8 at first traffic to 0 at idle;
+- open files went from 193 to 155;
+- live threads ended at 82, against 77 at first traffic.
+
+Each stage also had a few `503 budget_recovering` responses during warm-up, before its measured window opened (11 in the
+24-hour run). These came while the freshly started gateway confirmed its budget state; they are counted, not hidden.
+
+### When the disk stalls
+
+The fault stage put the usage journal on a device-mapper disk and slowed every write and flush on it by 50 ms for a full minute.
+This was in the middle of a 60-minute run under the same 50-requests-per-second load. The gateway **failed closed and honestly**:
+- **2,704 requests** were refused while the journal could not keep up, each with a gateway request id;
+- **0** of the refused requests reached a provider, and **0** were billed;
+- all **5,408** budget reservations they held were released, unsettled;
+- the run's own reconciliation found 0 violations, 0 unknown attempts, and 0 journal records pending at the end;
+- threads grew by 4, open files by 40 and carrier threads peaked at 22, against frozen bounds of 64 each.
+
+The general integrity check reported the expected refusals as a capture failure. The fault rules, frozen before the run, accept
+exactly that one difference when every refusal is proven clean, and it was.
+
+### The setup
+
+| | |
+|---|---|
+| Machine | one Hetzner cloud VM: 16 vCPU AMD EPYC (Genoa), 30 GiB RAM |
+| On the same machine | gateway, learner, Postgres 16, Redis Stack, Redis counter store, WireMock providers, Prometheus, Grafana, dashboard, load generator |
+| Gateway limits | 8 vCPUs (pinned), container memory 2.5 GiB, Java heap max 640 MiB |
+| Profile | the v1 release profile: virtual-key auth, budgets, the usage journal (admission queue 32, IO concurrency 16) and the MiniLM semantic cache (L2 in Redis, 1-hour TTL) |
+| Candidate | `843125d3` (runtime source `efbfc9ca`), gateway image `sha256:9b09bbcf...`, learner image `sha256:c32582a3...` |
+| Rules | 13 acceptance gates and 14 resource and service rules, hashed into a freeze before launch and re-verified before every stage |
+
+### What this does and does not show
+
+It shows that one gateway instance, carrying a production-shaped mix at a steady 50 requests per second, ran for a full day:
+- with zero errors;
+- with every request accounted for;
+- with memory flat;
+- with the journal drained;
+- refusing cleanly, rather than losing or double-charging, when its disk stalled.
+
+It does **not** show:
+- real-provider latency, errors or cost (the providers were simulated);
+- throughput above 50 requests per second, or more than one gateway instance;
+- any cost or quality benefit of adaptive routing (see [what the adaptive evaluations have shown](#what-the-adaptive-evaluations-have-shown-so-far)).
+
+Three long-run release requirements were not exercised by this chain. They are still open before v1.0:
+- the cache write guard closing and reopening at its cap (the cap was not reached);
+- traffic resuming after idle;
+- an allocator trim probe.
+
+The signed receipts and raw evidence are retained on the qualification host.
+
 ## Measured behavior
 
-The latest sustained result is the
-[accepted twelve-hour qualification](docs/project/record/qualification-12h-2026-09-30.md)
-on the named candidate. It measures reliability under a controlled workload; it is
-not a maximum-throughput result or a live-provider invoice audit. The latency
+The latest sustained result is the [24-hour soak](#24-hour-soak) above, on the current
+candidate. Before it came the
+[accepted twelve-hour qualification](docs/project/record/qualification-12h-2026-09-30.md).
+Both measure reliability under a controlled workload; neither is a maximum-throughput
+result or a live-provider invoice audit. The latency
 measurements below are historical results from a different revision and profile.
 
 Measured on 13 September 2026 at source `c2654045`, on a Hetzner CPX62 KVM VM
