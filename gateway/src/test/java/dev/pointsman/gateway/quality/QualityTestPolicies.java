@@ -31,7 +31,7 @@ public final class QualityTestPolicies {
                                 reg == null ? null : reg.entry(p.baseline())) : q.baselineDigest()));
             }
             out.add(new QualityPolicyDocument.Profile(p.id(), p.group(), p.defaultForGroup(), p.rubric(), p.baseline(),
-                    p.baselineFallbacks(), p.orgs(), p.hints(), p.pipeline(), p.exploration(), qs));
+                    p.baselineFallbacks(), p.orgs(), p.hints(), p.pipeline(), p.exploration(), qs, p.selection()));
         }
         return new QualityPolicyDocument(doc.schema(), doc.expiresAt(), out);
     }

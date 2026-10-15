@@ -43,7 +43,8 @@ import java.util.random.RandomGenerator;
  *   <li>Among the already-filtered candidates that are qualified now: the lowest declared blended price
  *       ({@code inputPer1k + outputPer1k}), ties by candidate order; an undeclared price ranks LAST, never as zero.
  *       With the profile's exploration share (at most 0.2, default 0), Thompson sampling over TRUSTED label counts
- *       chooses instead - still only among qualified models.</li>
+ *       chooses instead - still only among qualified models. A profile declaring {@code selection: bandit} hands
+ *       the qualified candidates to the reward-learning bandit instead of ranking them by price.</li>
  *   <li>No qualified candidate survived the filters: the first model of the declared baseline chain that did.
  *       None did: refuse ({@code no_eligible_baseline}). Never the legacy random fallback.</li>
  * </ol>
@@ -90,6 +91,16 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                        dev.pointsman.gateway.routing.jev.JevClassifier classifier) {
         this.jevProps = props;
         this.jevClassifier = classifier;
+    }
+
+    /**
+     * The reward-learning sampler for profiles that declare {@code selection: bandit}; absent (routing has no
+     * bandit), those profiles rank by price, counted as {@code bandit_unavailable}.
+     */
+    private volatile dev.pointsman.gateway.routing.bandit.BanditStrategy bandit;
+
+    public void setBandit(dev.pointsman.gateway.routing.bandit.BanditStrategy bandit) {
+        this.bandit = bandit;
     }
 
     @Override
@@ -161,7 +172,7 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         return new QualityRouteConstraint(decisionId, group, profile.id(), profile.profileDigest(), pipeline,
                 loaded.version(), Set.copyOf(qualified), Map.copyOf(versions), profile.baselineChain(),
                 baselineReason, null, profile.epsilon(), org, profile.rubricId(), profile.rubricVersion(),
-                resolved.reason());
+                resolved.reason(), profile.selection());
     }
 
     @Override
@@ -180,6 +191,13 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                     return decision(explored, c, "quality:explore");
                 }
             }
+            if (c.banditSelection()) {
+                RoutingDecision learned = learned(context, eligible, c);
+                if (learned != null) {
+                    count("bandit");
+                    return learned;
+                }
+            }
             count("qualified");
             return decision(cheapest(eligible, registryOf(context)), c, "quality:qualified");
         }
@@ -193,6 +211,29 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         }
         count("refused_no_eligible_baseline");
         throw new QualityPolicyUnavailableException(c.group(), "no_eligible_baseline");
+    }
+
+    /**
+     * {@code selection: bandit}: the sampler sees ONLY the qualified, already-filtered candidates, so it can prefer
+     * among them but never widen them; the decision carries both the quality boundary (every fallback hop stays
+     * inside it) and the sampling key and decision id the reward is attributed by. Null = rank by price instead:
+     * no bandit wired, or the bandit's own unexpected-error fallback answered (that pick was not learned, and a
+     * weighted-random draw is not the declared ranking).
+     */
+    private RoutingDecision learned(RoutingContext context, List<RouteCandidate> eligible, QualityRouteConstraint c) {
+        var b = bandit;
+        if (b == null) {
+            count("bandit_unavailable");
+            return null;
+        }
+        RoutingDecision d = b.select(context, eligible);
+        if (d == null || d.samplingKey() == null || !dev.pointsman.gateway.routing.bandit.BanditStrategy.NAME.equals(d.strategy())
+                || d.candidate() == null || !c.qualified().contains(d.candidate().model())) {
+            count("bandit_unavailable");
+            return null;
+        }
+        return new RoutingDecision(d.candidate(), d.decisionId(), NAME, d.samplingKey(),
+                "quality:bandit:" + d.provenance(), d.context(), c);
     }
 
     private static RoutingDecision decision(RouteCandidate chosen, QualityRouteConstraint c, String provenance) {

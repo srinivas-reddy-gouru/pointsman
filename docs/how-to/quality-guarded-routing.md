@@ -25,6 +25,12 @@ statistical qualification of any real model, enabled-mode endurance and release 
    budget) and are qualified now, it picks the **lowest declared price**; an undeclared price ranks
    last, never as free. Optional exploration (at most 20%, off by default) samples among qualified
    models only, from trusted label counts; unknown counts switch it off.
+   A profile may instead declare `"selection":"bandit"`: the qualified candidates (and only those)
+   go to the reward-learning bandit, which prefers among them by observed outcomes - success,
+   latency, cost, ratings - and adapts when a provider degrades or recovers. The quality boundary
+   still binds every fallback hop. Without `pointsman.bandit.enabled=true` the profile ranks by
+   price and counts `pointsman.quality.decisions{outcome="bandit_unavailable"}`. Rewards never
+   qualify a model: qualification stays the manual, evidence-bound step above.
 5. No qualified candidate survived: the **declared baseline**, then its declared fallbacks. None
    survived either: `503 quality_policy_unavailable`. Never a random or unqualified model.
 6. Session affinity, family preference and **every fallback hop** are held to the same boundary;
@@ -312,9 +318,10 @@ operator account, a rate of at most 0.1 and a per-minute cap): for sampled disag
 model is asked too, in the background, through the provider adapter. Only its cost and status are kept - the
 content is dropped, so it can never leak into evidence, learning, the cache or a held-out set.
 
-**Off-policy evaluation.** A quality decision logs propensity 1.0 when it is deterministic (exploration 0) and
-NULL otherwise, with `propensity_kind: unknown_marginal`, the branch, epsilon and the qualified set in its
-decision record. The offline estimator (`policy_service/ope.py`) refuses those rows and also refuses the legacy
+**Off-policy evaluation.** A quality decision logs propensity 1.0 when it is deterministic (exploration 0, price
+selection) and NULL otherwise, with `propensity_kind: unknown_marginal`, the branch, epsilon and the qualified set in its
+decision record. Under `selection: bandit` the bandit logs the decision itself, with its sampled snapshot, as it does
+for any bandit decision. The offline estimator (`policy_service/ope.py`) refuses those rows and also refuses the legacy
 bandit exploration-floor rows' logged `1/n`, which is conditional on the floor branch; `marginal_propensity`
 reconstructs the policy's marginal `eps/n + (1 - eps) * P_thompson` from the logged snapshot and labels it
 `reconstructed_mc`.

@@ -33,6 +33,11 @@ public record QualityPolicyDocument(
      * @param pipeline           how the task was resolved when the evidence was gathered; must match the specs
      * @param exploration        optional bounded quality-only exploration inside the qualified set
      * @param qualified          the qualified models; each names the epoch whose adjudication qualified it
+     * @param selection          how to choose AMONG the qualified models: {@code cheapest} (absent = the default: the
+     *                           lowest declared blended price) or {@code bandit} (the in-process Thompson bandit over
+     *                           the qualified, filtered candidates; it adapts to latency, failures and price drift,
+     *                           and never decides what is qualified). Omitted from the canonical form when absent, so
+     *                           an existing document's profile digest is unchanged.
      */
     public record Profile(
             @JsonProperty("id") String id,
@@ -45,7 +50,20 @@ public record QualityPolicyDocument(
             @JsonProperty("hints") Hints hints,
             @JsonProperty("pipeline") Pipeline pipeline,
             @JsonProperty("exploration") Exploration exploration,
-            @JsonProperty("qualified") List<Qualified> qualified) {
+            @JsonProperty("qualified") List<Qualified> qualified,
+            @JsonProperty("selection") @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String selection) {
+
+        public static final String SELECTION_CHEAPEST = "cheapest";
+        public static final String SELECTION_BANDIT = "bandit";
+
+        /** The pre-selection shape: every existing document and call site means {@code cheapest}. */
+        public Profile(String id, String group, Boolean defaultForGroup, Rubric rubric, String baseline,
+                       List<String> baselineFallbacks, List<String> orgs, Hints hints, Pipeline pipeline,
+                       Exploration exploration, List<Qualified> qualified) {
+            this(id, group, defaultForGroup, rubric, baseline, baselineFallbacks, orgs, hints, pipeline, exploration,
+                    qualified, null);
+        }
     }
 
     public record Rubric(@JsonProperty("id") String id, @JsonProperty("version") String version) {

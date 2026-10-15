@@ -41,7 +41,12 @@ public class QualityPolicySnapshot {
                                  String rubricVersion, List<String> baselineChain, Set<UUID> orgs,
                                  boolean hintsTrusted, Set<String> hintTaskTypes, String taskSource,
                                  String classifier, double epsilon, Map<String, QualifiedModel> qualified,
-                                 String profileDigest) {
+                                 String profileDigest, String selection) {
+        /** True when the profile chooses among its qualified models with the bandit (opt-in). */
+        public boolean banditSelection() {
+            return QualityPolicyDocument.Profile.SELECTION_BANDIT.equals(selection);
+        }
+
         public boolean appliesTo(UUID org) {
             return orgs.isEmpty() || (org != null && orgs.contains(org));
         }
@@ -156,7 +161,8 @@ public class QualityPolicySnapshot {
             String digest = EvidenceKeys.sha256("profile-digest/v1", QualityEpochService.canonical(p));
             byGroup.computeIfAbsent(p.group(), g -> new ArrayList<>()).add(new RuntimeProfile(p.id(), p.group(),
                     Boolean.TRUE.equals(p.defaultForGroup()), p.rubric().id(), p.rubric().version(), List.copyOf(chain),
-                    Set.copyOf(orgs), trusted, hintTypes, taskSource, classifier, eps, Map.copyOf(qualified), digest));
+                    Set.copyOf(orgs), trusted, hintTypes, taskSource, classifier, eps, Map.copyOf(qualified), digest,
+                    p.selection() == null ? QualityPolicyDocument.Profile.SELECTION_CHEAPEST : p.selection()));
         }
         Map<String, List<RuntimeProfile>> frozen = new LinkedHashMap<>();
         byGroup.forEach((g, ps) -> frozen.put(g, List.copyOf(ps)));

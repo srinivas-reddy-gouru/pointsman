@@ -1264,9 +1264,7 @@ public class ModelRouter {
 
     /** R2: log non-bandit decisions (the bandit logs its own, with its exact posterior snapshot). */
     private void logDecision(RoutingDecision decision, List<RouteCandidate> candidates) {
-        if (decisionLogger != null
-                && !dev.pointsman.gateway.routing.bandit.BanditStrategy.NAME.equals(decision.strategy())
-                && !dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy())) {
+        if (decisionLogger != null && !RoutingOutcome.learned(decision)) {
             decisionLogger.logStatic(decision, candidates);   // learning strategies log their own
         }
     }

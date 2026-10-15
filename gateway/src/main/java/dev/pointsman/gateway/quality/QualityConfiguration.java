@@ -74,7 +74,8 @@ public class QualityConfiguration {
                                                       ObjectProvider<dev.pointsman.gateway.routing.jev.JevProperties> jevProps,
                                                       ObjectProvider<dev.pointsman.gateway.routing.jev.JevClassifier> jev,
                                                       dev.pointsman.gateway.quality.policy.QualityPipelines pipelines,
-                                                      dev.pointsman.gateway.quality.routing.QualityServeDisclosure disclosure) {
+                                                      dev.pointsman.gateway.quality.routing.QualityServeDisclosure disclosure,
+                                                      ObjectProvider<dev.pointsman.gateway.routing.bandit.BanditStrategy> bandit) {
             QualityGuardedStrategy strategy = new QualityGuardedStrategy(snapshot, registry, counts, meters, Instant::now,
                     ThreadLocalRandom::current);
             strategy.setPipelines(pipelines);
@@ -88,6 +89,8 @@ public class QualityConfiguration {
             if (jevProps.getIfAvailable() != null && jev.getIfAvailable() != null) {
                 strategy.setJev(jevProps.getIfAvailable(), jev.getIfAvailable());
             }
+            // The sampler for selection: bandit profiles; absent, those profiles rank by price (bandit_unavailable).
+            strategy.setBandit(bandit.getIfAvailable());
             return strategy;
         }
 
