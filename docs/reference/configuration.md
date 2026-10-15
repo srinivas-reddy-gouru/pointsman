@@ -911,9 +911,9 @@ The ceiling on alpha+beta per arm after discounting, so a long-lived arm cannot 
 
 - `BANDIT_POSTERIOR_CAP` - defaults to `1000`.
 
-Page-Hinkley change-point detection: on a detected shift the arm's posterior is reset so the learner relearns rather than averaging two regimes. Off by default. delta is the tolerated drift per observation, lambda the alarm threshold; smaller lambda alarms sooner and more often.
+Page-Hinkley change-point detection: on a detected shift the arm's posterior is reset so the learner relearns rather than averaging two regimes. On by default (since 15 Oct 2026). delta is the tolerated drift per observation, lambda the alarm threshold; smaller lambda alarms sooner and more often.
 
-- `BANDIT_CHANGEPOINT_ENABLED` - defaults to `false`.
+- `BANDIT_CHANGEPOINT_ENABLED` - defaults to `true`.
 - `BANDIT_CHANGEPOINT_DELTA` - defaults to `0.02`.
 - `BANDIT_CHANGEPOINT_LAMBDA` - defaults to `5.0`.
 

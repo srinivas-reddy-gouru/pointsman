@@ -25,7 +25,7 @@ def test_the_defaults_are_the_old_literals(monkeypatch):
     assert s.bandit_db_path == "bandit_state.db"
     assert s.bandit_decay_gamma == 0.999
     assert s.bandit_posterior_cap == 1000.0
-    assert s.bandit_changepoint_enabled is False
+    assert s.bandit_changepoint_enabled is True   # on by default since 15 Oct 2026
     assert s.bandit_changepoint_delta == 0.02
     assert s.bandit_changepoint_lambda == 5.0
     assert s.bandit_seed_strength == 10.0

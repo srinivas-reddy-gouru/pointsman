@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from policy_service import main
 from policy_service.bandits.store import BanditStore
 from policy_service.bandits.thompson_registry import ThompsonRegistry
+from policy_service.settings import LearnerSettings
 
 
 @pytest.fixture(autouse=True)
@@ -107,8 +108,13 @@ def test_a_stronger_prior_takes_proportionally_longer_to_correct(tmp_path) -> No
     """The knob does what the ruling says it does, in the direction that makes the default a
     JUDGEMENT rather than a round number: at strength 100 the same 30 contradicting observations
     barely move the belief."""
-    weak = ThompsonRegistry(BanditStore(str(tmp_path / "weak.db")))
-    strong = ThompsonRegistry(BanditStore(str(tmp_path / "strong.db")))
+    # Change-point detection is pinned OFF here: `observe` feeds its successes first and its failures after, a
+    # genuine downward step that Page-Hinkley (on by default since 15 Oct 2026) correctly resets on - which would
+    # shortcut the property under test, the seed STRENGTH's own pull. With detection on, a contradicted prior is
+    # shed faster; that combined behaviour is the shipped one, and this test isolates the strength alone.
+    off = LearnerSettings(bandit_changepoint_enabled=False)
+    weak = ThompsonRegistry(BanditStore(str(tmp_path / "weak.db")), off)
+    strong = ThompsonRegistry(BanditStore(str(tmp_path / "strong.db")), off)
     for r, n in ((weak, 10), (strong, 100)):
         r.seed({"t:chat": {"a": 0.95}}, strength=n, source="test")
         observe(r, "t", "chat", "a", rate=0.10, n=30)
