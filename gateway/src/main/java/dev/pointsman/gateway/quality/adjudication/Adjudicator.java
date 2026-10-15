@@ -33,11 +33,12 @@ import java.util.regex.Pattern;
  * is, else INSUFFICIENT. Price is never an input: a cheap model qualifies exactly when its LABELS support it.
  *
  * <h2>Optional latency gate</h2>
- * A spec declaring {@code latency} adds C + 1 exact two-sided ORDER-STATISTIC intervals to the family (one per
- * candidate and one for the baseline, each model's labelled rows pooled across groups), so m = G x (2C + 1) + C + 1 and
- * every interval, binomial or quantile, is at level 1 - alpha/m: the simultaneous guarantee is unchanged. With U/L the
- * candidate's bounds on its {@code quantile} latency, Lb/Ub the baseline's and r = {@code ratio_max}: a candidate that
- * would otherwise qualify stays QUALIFIED only if U &lt;= r x Lb, and becomes REJECTED if L &gt; r x Ub (otherwise
+ * A spec declaring {@code latency} adds exact two-sided ORDER-STATISTIC intervals to the family: one per candidate,
+ * plus one for the baseline when the gate is relative (each model's labelled rows pooled across groups), so
+ * m = G x (2C + 1) + C (+ 1) and every interval, binomial or quantile, is at level 1 - alpha/m: the simultaneous
+ * guarantee is unchanged. With U/L the candidate's bounds on its {@code quantile} latency and Lb/Ub the baseline's: a
+ * candidate that would otherwise qualify stays QUALIFIED only if U &lt;= ratio_max x Lb (when declared) and
+ * U &lt;= max_ms (when declared), and becomes REJECTED if L &gt; ratio_max x Ub or L &gt; max_ms (otherwise
  * INSUFFICIENT). Latency only ever removes a qualification; it never creates one.
  */
 public final class Adjudicator {
@@ -131,8 +132,14 @@ public final class Adjudicator {
             if (l.quantile() == null || !Double.isFinite(l.quantile()) || l.quantile() < 0.5 || l.quantile() > 0.99) {
                 errors.add("latency.quantile must be a finite value in [0.5, 0.99]");
             }
-            if (l.ratioMax() == null || !Double.isFinite(l.ratioMax()) || l.ratioMax() <= 0.0 || l.ratioMax() > 100.0) {
+            if (l.ratioMax() == null && l.maxMs() == null) {
+                errors.add("latency needs ratio_max (relative to the baseline), max_ms (an absolute SLO) or both");
+            }
+            if (l.ratioMax() != null && (!Double.isFinite(l.ratioMax()) || l.ratioMax() <= 0.0 || l.ratioMax() > 100.0)) {
                 errors.add("latency.ratio_max must be a finite value in (0, 100]");
+            }
+            if (l.maxMs() != null && (!Double.isFinite(l.maxMs()) || l.maxMs() <= 0.0 || l.maxMs() > 3_600_000.0)) {
+                errors.add("latency.max_ms must be a finite value in (0, 3600000]");
             }
             if (s.auditWindow() != null) {
                 errors.add("a latency gate needs a manifest: in an audit window routing chose which model answered "
@@ -221,7 +228,8 @@ public final class Adjudicator {
         int groups = spec.groups().size();
         int candidates = spec.candidates().size();
         EvaluationSpec.Latency gate = spec.latency();
-        int family = groups * (2 * candidates + 1) + (gate == null ? 0 : candidates + 1);
+        int family = groups * (2 * candidates + 1)
+                + (gate == null ? 0 : candidates + (gate.ratioMax() != null ? 1 : 0));
         double alphaTotal = 1.0 - spec.confidence();
         double alpha = alphaTotal / family;
 
@@ -267,8 +275,11 @@ public final class Adjudicator {
         Map<String, Adjudication.LatencyBound> latency = null;
         if (gate != null) {
             latency = new LinkedHashMap<>();
-            Adjudication.LatencyBound base = latencyBound(latencies.get(spec.baseline().key()), gate.quantile(), alpha);
-            latency.put(spec.baseline().key(), base);
+            Adjudication.LatencyBound base = gate.ratioMax() == null ? null
+                    : latencyBound(latencies.get(spec.baseline().key()), gate.quantile(), alpha);
+            if (base != null) {
+                latency.put(spec.baseline().key(), base);
+            }
             for (EvaluationSpec.ModelRef cand : spec.candidates()) {
                 Adjudication.LatencyBound b = latencyBound(latencies.get(cand.key()), gate.quantile(), alpha);
                 latency.put(cand.key(), b);
@@ -280,9 +291,12 @@ public final class Adjudicator {
                 "Simultaneous coverage >= " + spec.confidence() + " over " + family + " exact intervals for the "
                         + "recorded task distribution and rubric. Not a per-answer guarantee; not evidence for any "
                         + "other model version, rubric, task profile or pipeline."
-                        + (gate == null ? "" : String.format(Locale.ROOT, " Latency gate: p%s within %.4fx the "
-                                + "baseline's, by exact order-statistic bounds in the same family.",
-                                stripZeros(gate.quantile() * 100), gate.ratioMax()))
+                        + (gate == null ? "" : " Latency gate: p" + stripZeros(gate.quantile() * 100)
+                                + (gate.ratioMax() == null ? "" : String.format(Locale.ROOT, " within %.4fx the baseline's",
+                                        gate.ratioMax()))
+                                + (gate.ratioMax() != null && gate.maxMs() != null ? " and" : "")
+                                + (gate.maxMs() == null ? "" : " at most " + stripZeros(gate.maxMs()) + " ms")
+                                + ", by exact order-statistic bounds in the same family.")
                         + (Boolean.TRUE.equals(spec.illustrative()) ? " ILLUSTRATIVE spec: not a production threshold." : ""),
                 latency == null ? null : java.util.Collections.unmodifiableMap(latency));
     }
@@ -304,19 +318,41 @@ public final class Adjudicator {
     private static Adjudication.CandidateResult gated(Adjudication.CandidateResult r, Adjudication.LatencyBound c,
                                                       Adjudication.LatencyBound base, EvaluationSpec.Latency gate) {
         List<String> reasons = new ArrayList<>(r.reasons());
-        double ratio = gate.ratioMax();
-        boolean ok = c.upperMs() != null && base.lowerMs() != null && c.upperMs() <= ratio * base.lowerMs();
-        boolean fail = c.lowerMs() != null && base.upperMs() != null && c.lowerMs() > ratio * base.upperMs();
-        if (!ok) {
-            reasons.add(c.upperMs() == null || base.lowerMs() == null
-                    ? "latency: too few labelled rows to bound the p" + stripZeros(gate.quantile() * 100) + " latency"
-                    : String.format(Locale.ROOT, "latency: upper p%s bound %.1f ms > %.4f x baseline lower bound %.1f ms",
-                            stripZeros(gate.quantile() * 100), c.upperMs(), ratio, base.lowerMs()));
+        String p = "p" + stripZeros(gate.quantile() * 100);
+        boolean ok = true;
+        boolean fail = false;
+        if (gate.ratioMax() != null) {
+            double ratio = gate.ratioMax();
+            boolean relOk = c.upperMs() != null && base.lowerMs() != null && c.upperMs() <= ratio * base.lowerMs();
+            boolean relFail = c.lowerMs() != null && base.upperMs() != null && c.lowerMs() > ratio * base.upperMs();
+            if (!relOk) {
+                reasons.add(c.upperMs() == null || base.lowerMs() == null
+                        ? "latency: too few labelled rows to bound the " + p + " latency"
+                        : String.format(Locale.ROOT, "latency: upper %s bound %.1f ms > %.4f x baseline lower bound %.1f ms",
+                                p, c.upperMs(), ratio, base.lowerMs()));
+            }
+            if (relFail) {
+                reasons.add(String.format(Locale.ROOT, "latency: lower %s bound %.1f ms > %.4f x baseline upper bound "
+                        + "%.1f ms: the evidence shows it is too slow", p, c.lowerMs(), ratio, base.upperMs()));
+            }
+            ok = relOk;
+            fail = relFail;
         }
-        if (fail) {
-            reasons.add(String.format(Locale.ROOT, "latency: lower p%s bound %.1f ms > %.4f x baseline upper bound %.1f "
-                    + "ms: the evidence shows it is too slow", stripZeros(gate.quantile() * 100), c.lowerMs(), ratio,
-                    base.upperMs()));
+        if (gate.maxMs() != null) {
+            double slo = gate.maxMs();
+            boolean absOk = c.upperMs() != null && c.upperMs() <= slo;
+            boolean absFail = c.lowerMs() != null && c.lowerMs() > slo;
+            if (!absOk) {
+                reasons.add(c.upperMs() == null ? "latency: too few labelled rows to bound the " + p + " latency"
+                        : String.format(Locale.ROOT, "latency: upper %s bound %.1f ms > max_ms %s", p, c.upperMs(),
+                                stripZeros(slo)));
+            }
+            if (absFail) {
+                reasons.add(String.format(Locale.ROOT, "latency: lower %s bound %.1f ms > max_ms %s: the evidence shows "
+                        + "it is too slow", p, c.lowerMs(), stripZeros(slo)));
+            }
+            ok = ok && absOk;
+            fail = fail || absFail;
         }
         Adjudication.Verdict v = r.verdict();
         if (v != Adjudication.Verdict.INCOMPLETE) {

@@ -154,7 +154,31 @@ class LatencyGateAdjudicationTest {
     }
 
     @Test
+    void anAbsoluteSloQualifiesOrRejectsOnTheCandidatesOwnBoundsWithoutABaselineInterval() {
+        List<EvaluationBatch.Row> r = new ArrayList<>();
+        rows(r, CHEAP, 400, 390, spread(2000, 3000, 400));   // p95 ~2.95 s
+        rows(r, BASE, 400, 380, spread(500, 800, 400));       // far faster: irrelevant to an absolute SLO
+        Adjudication five = run(gated(new EvaluationSpec.Latency(0.95, null, 5000.0)), r);
+        assertThat(five.candidates().get(CHEAP.key()).verdict()).isEqualTo(Adjudication.Verdict.QUALIFIED);
+        assertThat(five.familySize()).isEqualTo(3 + 1);                 // the candidate's interval only
+        assertThat(five.latency()).containsOnlyKeys(CHEAP.key());
+        assertThat(five.statement()).contains("p95 at most 5000 ms");
+        Adjudication.CandidateResult two = run(gated(new EvaluationSpec.Latency(0.95, null, 2000.0)), r)
+                .candidates().get(CHEAP.key());
+        assertThat(two.verdict()).isEqualTo(Adjudication.Verdict.REJECTED);
+        assertThat(two.reasons()).anyMatch(s -> s.contains("> max_ms 2000: the evidence shows it is too slow"));
+        // both declared: each must hold (the relative one fails here, 2.95 s against a 0.8 s baseline at 1.5x)
+        Adjudication both = run(gated(new EvaluationSpec.Latency(0.95, 1.5, 5000.0)), r);
+        assertThat(both.candidates().get(CHEAP.key()).verdict()).isEqualTo(Adjudication.Verdict.REJECTED);
+        assertThat(both.familySize()).isEqualTo(3 + 2);
+    }
+
+    @Test
     void theGateIsValidatedAndNeedsAManifest() {
+        assertThat(Adjudicator.validateSpec(gated(new EvaluationSpec.Latency(0.95, null, null))))
+                .anyMatch(e -> e.contains("ratio_max (relative to the baseline), max_ms"));
+        assertThat(Adjudicator.validateSpec(gated(new EvaluationSpec.Latency(0.95, null, -1.0))))
+                .anyMatch(e -> e.contains("latency.max_ms"));
         assertThat(Adjudicator.validateSpec(gated(new EvaluationSpec.Latency(0.999, 1.5))))
                 .anyMatch(e -> e.contains("latency.quantile"));
         assertThat(Adjudicator.validateSpec(gated(new EvaluationSpec.Latency(0.95, 0.0))))

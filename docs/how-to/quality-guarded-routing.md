@@ -146,7 +146,9 @@ labelled row carries `latency_ms` (end-to-end; a batch missing one is refused). 
 also needs its p95 (here) proved within 1.5x the baseline's, on the same frozen tasks: the upper
 bound of its p95 must be at most `ratio_max` times the LOWER bound of the baseline's. It is REJECTED
 when its lower bound already exceeds `ratio_max` times the baseline's upper bound, and INSUFFICIENT
-in between. The bounds are exact, distribution-free order-statistic intervals counted in the same
+in between. `"max_ms":5000` instead (or as well) is an absolute SLO for the surface: the candidate's
+upper p95 bound must be at most 5 s, and a lower bound above 5 s rejects it - no baseline interval is
+needed for that part. The bounds are exact, distribution-free order-statistic intervals counted in the same
 Bonferroni family (one per candidate plus one for the baseline), so the spec's confidence still
 covers every bound at once. Latency only ever removes a qualification; a fast model with failing
 labels stays REJECTED. It is a gate, not a learning signal: the bandit (with `selection: bandit`)
