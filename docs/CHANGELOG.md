@@ -4,6 +4,19 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Unknown model names fail closed in the shipped profiles
+
+### A model name that resolves to nothing the key may use is refused (15 October)
+
+- In the shipped Compose profiles, a request whose `model` is unknown, or names a group whose members are all outside
+  the key's allowed models, now returns `400 model_unresolvable` instead of a disclosed 200 from the cheapest allowed
+  model. Aliases, retirement successors, case/whitespace normalisation and version-suffix prefixes still resolve.
+- Opt back in with `POINTSMAN_RESOLUTION_UNKNOWN_MODEL=fallback-to-allowed`, or per key with
+  `PUT /admin/keys/{keyId}/policy` `{"unknown_model": "fallback-to-allowed"}`. The bare application default is
+  unchanged in this release.
+- Unchanged: a real model outside the key's allowed set is still `403 model_not_allowed` with no upstream call, and the
+  provider-failure fallback ladder still moves a known model to another provider, disclosed.
+
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
 ### A cancelled stream settles even when its upstream cancel throws (7 October)

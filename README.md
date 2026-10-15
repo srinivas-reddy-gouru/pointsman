@@ -436,6 +436,11 @@ budgets, caching, observability and experimental, opt-in adaptive routing. Start
 should begin with a staged rollout; the [launch report](docs/launch-status.md)
 documents tested workloads and outstanding validation.
 
+**Unknown model names fail closed.** In the shipped Compose profiles a `model` that resolves to nothing your key may
+use returns `400 model_unresolvable`; a real model outside the key's allowed set is `403 model_not_allowed`. Falling
+back to an allowed model instead is an explicit opt-in, disclosed on the response and billed as served
+([how-to](docs/how-to/add-a-provider-and-a-model.md)).
+
 The accepted twelve-hour snapshot is preserved in commit
 [`cd084707`](https://github.com/srinivas-reddy-gouru/pointsman/commit/cd08470792def595e6d5d9347d6c341aa045fdc2).
 Its pass is a release milestone, not an unqualified production-readiness claim.

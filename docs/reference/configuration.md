@@ -215,9 +215,9 @@ The fallback ladder: how many deployments one request may try, and whether it ma
 - `POINTSMAN_FALLBACK_ALLOW_TIER_UP` - defaults to `true`.
 - `POINTSMAN_FALLBACK_ALLOW_TIER_DOWN` - defaults to `true`.
 
-What an unresolvable model name becomes: fallback-to-allowed (collapse into the blank-model flow), resolve-only (400 model_unresolvable), or reject (only exact ids accepted). And what an evidently-intended but not-permitted model does: reject (403) or substitute.
+What an unresolvable model name becomes: fallback-to-allowed (collapse into the blank-model flow), resolve-only (400 model_unresolvable), or reject (only exact ids accepted). And what an evidently-intended but not-permitted model does: reject (403) or substitute. The shipped Compose profiles set resolve-only (fail closed); the bare-jar application default is still fallback-to-allowed.
 
-- `POINTSMAN_RESOLUTION_UNKNOWN_MODEL` - defaults to `fallback-to-allowed`.
+- `POINTSMAN_RESOLUTION_UNKNOWN_MODEL` - defaults to `resolve-only`.
 - `POINTSMAN_RESOLUTION_ON_DENIED` - defaults to `reject`.
 
 Route filters run before selection. Name filters here (comma-separated) to skip them; every RouteFilter bean is otherwise auto-discovered.
