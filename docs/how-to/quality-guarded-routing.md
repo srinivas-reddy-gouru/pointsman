@@ -138,8 +138,21 @@ within `delta` of the baseline's upper bound, and its severe-error upper bound i
 `severe_max`. It is REJECTED when the evidence shows it fails; INSUFFICIENT when the evidence cannot
 tell (an empty group is never a pass); INCOMPLETE when any selected row has no label. Duplicated
 tasks, declared clusters and weighted or sequential designs are refused as UNSUPPORTED rather than
-counted as independent. Price and speed are not inputs: a cheap model qualifies exactly when its
-labels support it.
+counted as independent. Price is never an input: a cheap model qualifies exactly when its labels
+support it.
+
+**Optional latency gate.** Add `"latency":{"quantile":0.95,"ratio_max":1.5}` to the spec and every
+labelled row carries `latency_ms` (end-to-end; a batch missing one is refused). The candidate then
+also needs its p95 (here) proved within 1.5x the baseline's, on the same frozen tasks: the upper
+bound of its p95 must be at most `ratio_max` times the LOWER bound of the baseline's. It is REJECTED
+when its lower bound already exceeds `ratio_max` times the baseline's upper bound, and INSUFFICIENT
+in between. The bounds are exact, distribution-free order-statistic intervals counted in the same
+Bonferroni family (one per candidate plus one for the baseline), so the spec's confidence still
+covers every bound at once. Latency only ever removes a qualification; a fast model with failing
+labels stays REJECTED. It is a gate, not a learning signal: the bandit (with `selection: bandit`)
+then adapts only among models that already met it. Audit windows cannot declare it (routing chose
+who answered what, so the two latency populations are not comparable). Without `latency` the spec,
+its hash and the verdict are exactly what they were.
 
 One adjudication per epoch, ATOMICALLY: two submissions that race are finalized once (an optimistic lock on
 the epoch); the other - like any later submission - gets 409 `epoch_already_adjudicated`, which says

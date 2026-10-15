@@ -40,13 +40,35 @@ public record EvaluationSpec(
         @JsonProperty("pipeline") Pipeline pipeline,
         @JsonProperty("illustrative") Boolean illustrative,
         @JsonProperty("manifest") Manifest manifest,
-        @JsonProperty("audit_window") AuditWindow auditWindow) {
+        @JsonProperty("audit_window") AuditWindow auditWindow,
+        @JsonProperty("latency") @com.fasterxml.jackson.annotation.JsonInclude(
+                com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Latency latency) {
+
+    /** Without a latency gate: the spec as it was before the gate existed (same canonical bytes, same hash). */
+    public EvaluationSpec(String schema, String profileId, Rubric rubric, ModelRef baseline, List<ModelRef> candidates,
+                          List<String> groups, Double qMin, Double delta, Double severeMax, Double confidence,
+                          String method, String design, String corpusSha256, Integer evidenceTtlDays, Scope scope,
+                          Pipeline pipeline, Boolean illustrative, Manifest manifest, AuditWindow auditWindow) {
+        this(schema, profileId, rubric, baseline, candidates, groups, qMin, delta, severeMax, confidence, method, design,
+                corpusSha256, evidenceTtlDays, scope, pipeline, illustrative, manifest, auditWindow, null);
+    }
 
     public static final String SCHEMA = "pointsman.quality-eval-spec/v2";
     /** The pre-repair schema: readable, never registrable, never promotable. */
     public static final String SCHEMA_V1 = "pointsman.quality-eval-spec/v1";
     public static final String METHOD = "clopper-pearson-bonferroni-v1";
     public static final String DESIGN_INDEPENDENT = "independent";
+
+    /**
+     * An optional tail-latency GATE (absent = latency is not an input, as before). A candidate qualifies only if the
+     * upper confidence bound of its {@code quantile} end-to-end latency is at most {@code ratio_max} times the lower
+     * bound of the baseline's, on the same frozen manifest; it is REJECTED when its lower bound already exceeds
+     * {@code ratio_max} times the baseline's upper bound. A gate, never a reward term: reward-weighted latency did
+     * not move a bandit off a slow model (adaptive-q1, T120), a qualification boundary does. Every labelled row then
+     * carries {@code latency_ms}.
+     */
+    public record Latency(@JsonProperty("quantile") Double quantile, @JsonProperty("ratio_max") Double ratioMax) {
+    }
 
     public record Rubric(@JsonProperty("id") String id, @JsonProperty("version") String version) {
     }

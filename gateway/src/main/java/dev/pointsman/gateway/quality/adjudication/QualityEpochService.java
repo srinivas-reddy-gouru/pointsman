@@ -295,7 +295,7 @@ public class QualityEpochService {
         EvaluationSpec stored = new EvaluationSpec(spec.schema(), spec.profileId(), spec.rubric(), spec.baseline(),
                 spec.candidates(), spec.groups(), spec.qMin(), spec.delta(), spec.severeMax(), spec.confidence(),
                 spec.method(), spec.design(), spec.derivedCorpus(), spec.evidenceTtlDays(), spec.scope(), spec.pipeline(),
-                spec.illustrative(), spec.manifest(), spec.auditWindow());
+                spec.illustrative(), spec.manifest(), spec.auditWindow(), spec.latency());
         String canonical = canonical(stored);
         String sha = EvidenceKeys.sha256("quality-eval-spec", canonical);
         var existing = epochs.findBySpecSha256(sha);
