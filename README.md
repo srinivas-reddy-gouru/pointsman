@@ -7,7 +7,8 @@
 
 # Pointsman
 
-**An open-source AI gateway that helps you choose models, manage access and learn from results.**
+**An open-source AI gateway whose router learns from results: a Thompson-sampling bandit that moves traffic off a
+degrading provider within a minute and back when it recovers, inside the set of models you allow.**
 
 [Quickstart](docs/tutorial/README.md) · [Documentation](docs/README.md) ·
 [API compatibility](docs/reference/compatibility.md) · [Benchmarks](docs/benchmarks.md) ·
@@ -33,23 +34,29 @@ The actual provider credentials stay in the gateway. You can manage model choice
 budgets and access centrally as the applications using them grow.
 
 Pointsman's particular focus is helping those model choices improve with evidence
-from your own workload. When you enable outcome learning and provide useful
-feedback, the router can adapt its choices based on how previous requests turned
-out. The sections below explain what that means, what it can learn and where you
-remain in control.
+from your own workload. Its **bandit router** samples every routing decision locally
+from posteriors learned in the background from how earlier requests turned out -
+success, latency, cost and any feedback you send - so it shifts traffic when a
+provider slows down or starts failing, and comes back when it recovers. The sections
+below explain what it learns, [what it has been measured to do](#the-bandit-under-drift)
+and where you remain in control.
 
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
 **Release status — 14 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
 deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
-weighted-random. Adaptive (outcome-learning) routing is **experimental and opt-in** per model group, with no cost or
-quality claim: its development evaluation stopped before calibration, and no held-out test has run. The current
+weighted-random; **bandit routing is opt-in per model group** (`strategy: bandit`). Its drift behaviour is measured in a
+pre-registered run against simulated providers ([the bandit under drift](#the-bandit-under-drift)); no real-provider
+cost or quality benefit is claimed, and the LinTS contextual variant stays experimental. The bandit described here is
+the one on this branch (every-arm forgetting and change-point detection, 15 October); the 14 October qualified images
+predate it. The current
 candidate passes its test suites, a fresh installation with migration-failure and backup-restore rehearsals, small live
 provider checks, a restore at representative data volume, and a staged-rollout rehearsal. The full endurance
 chain passed on 14 October 2026: preflight, slow-disk fault, 12 hours and 24 hours, with 4,320,000 requests in the
-measured day and zero errors ([24-hour soak](#24-hour-soak)). Before the release decision: three long-run
-requirements that chain did not exercise, then the requirement-by-requirement decision. See
+measured day and zero errors ([24-hour soak](#24-hour-soak)). The three long-run requirements that chain did not
+exercise (the cache guard at its cap, traffic resuming after idle, an allocator trim probe) passed a supplementary
+two-hour run on 15 October. What remains is the requirement-by-requirement release decision. See
 [release status](docs/launch-status.md).
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
@@ -150,7 +157,7 @@ enabled, feedback about the results becomes part of the evidence used to guide
 future choices within that group.
 
 You can start with a specific model or a configured distribution and add learning
-when you have a result worth measuring. Adaptive routing is **opt-in for each
+when you have a result worth measuring. Bandit routing is **opt-in for each
 model group**. The default is **weighted-random routing**, which distributes
 requests according to weights you configure; it does not learn automatically.
 
@@ -182,6 +189,39 @@ answer, and an automatic model-based quality judge is planned rather than shippe
 
 [Read how the router learns, including its signals and limitations →](docs/explanation/how-the-router-learns.md)
 
+<a id="the-bandit-under-drift"></a>
+
+### The bandit under drift: what it was measured to do
+
+A pre-registered run (15 October 2026, `aqd3a`) sent 67,200 requests through the gateway to four simulated providers
+for 70 minutes: healthy, then the cheap preferred provider slowed to 3.5 s, then failed 30% of requests, then
+recovered. Three of the providers were qualified for the task; the fourth was the cheapest and fastest but **not
+qualified** (it failed the quality evaluation). Every pass criterion was fixed and hashed before the run; all eight
+passed.
+
+| Phase | Bandit, inside the qualified set | Always the cheapest qualified model | Static priority, no quality boundary |
+|---|---|---|---|
+| Healthy | 96% on the cheap provider, p95 1.40 s | 100% on it, p95 1.32 s | the unqualified model, 100% |
+| Cheap provider slowed to 3.5 s | **left it within the first minute; 95% on the next provider, p95 2.12 s** | stayed, **p95 4.52 s** | unchanged |
+| Cheap provider failing 30% | 98% elsewhere, 35 fallback walks in 4,800 | **747 fallback walks** | unchanged |
+| Recovered | **back: 93% (97% in the last 10 minutes)** | 100% | unchanged |
+| Requests to the unqualified model | **0** (the providers' own log agrees) | 0 | 16,800 |
+
+The plain bandit over the three qualified providers alone did the same: out within the first minute, 96% back on the recovered
+provider by the end. Client errors were zero in every group.
+
+What this does **not** show: the providers were simulated and the quality labels were fixtures, so it says nothing
+about any real model's quality or cost; it is one gateway instance; and choosing the bandit inside a quality-qualified
+set (`selection: bandit`, below) is part of the experimental, off-by-default quality-guarded routing. The record, with
+the pre-registration and its one amendment, is in the adaptive-q1 handoff (`REPORT-BANDIT-HEADLINE.md`).
+
+**Quality first, then learning.** The bandit optimises what it observes - success, latency and cost - and a fast wrong
+answer looks good to it. So the quality decision is made separately: you qualify models for a task from a frozen,
+labelled evaluation with exact confidence bounds (optionally with a tail-latency gate, `latency.max_ms` or
+`latency.ratio_max`), and a profile with `selection: bandit` lets the bandit choose only among the qualified models.
+Rewards never qualify a model, and quality evidence never becomes a reward.
+See [quality-guarded routing](docs/how-to/quality-guarded-routing.md).
+
 ### What the adaptive evaluations have shown so far
 
 Three development experiments, run through Pointsman against real providers in October 2026, compared fixed model
@@ -209,8 +249,10 @@ How to read these results:
 - **Cost basis.** Costs are model-reported usage priced at list rates, not provider invoices.
 - **Fixed configurations, not routing.** Each experiment compared fixed configurations. None can show that per-request
   adaptive routing beats the best single model, and learning from sparse feedback was not evaluated.
-- **Next step.** A further experiment needs an application-specific latency and quality contract, decided in advance.
-  Until then, adaptive routing stays experimental and opt-in.
+- **Where the saving came from.** A later mixed-task run (math, extraction, code, classification and long documents
+  up to 96k tokens, five models) found one cheap model qualifying on every class at about 0.27x the reference's cost:
+  on that workload the saving comes from qualification, not from routing. The bandit's measured contribution is the
+  drift behaviour above. A real-provider cost-at-equal-quality claim needs its own pre-registered held-out run.
 
 <a id="what-else-does-the-gateway-handle"></a>
 
@@ -386,8 +428,9 @@ It does **not** show:
 - throughput above 50 requests per second, or more than one gateway instance;
 - any cost or quality benefit of adaptive routing (see [what the adaptive evaluations have shown](#what-the-adaptive-evaluations-have-shown-so-far)).
 
-Three long-run release requirements were not exercised by this chain. They are still open before v1.0:
-- the cache write guard closing and reopening at its cap (the cap was not reached);
+Three long-run release requirements were not exercised by this chain; a supplementary two-hour run (15 October,
+`cqc-s120`) then passed all three:
+- the cache write guard closing and reopening at its cap;
 - traffic resuming after idle;
 - an allocator trim probe.
 
@@ -430,7 +473,7 @@ needs work. A 512-MiB heap was not a 512-MiB process: peak RSS in the 50-RPS arm
 ## Launch scope
 
 Pointsman's initial release focuses on Chat Completions, with access controls,
-budgets, caching, observability and experimental, opt-in adaptive routing. Start with the
+budgets, caching, observability and opt-in bandit routing. Start with the
 [quickstart](docs/tutorial/README.md) and
 [supported-provider matrix](docs/reference/compatibility.md). Production adoption
 should begin with a staged rollout; the [launch report](docs/launch-status.md)

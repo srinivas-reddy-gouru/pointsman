@@ -4,6 +4,18 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — The bandit returns to a recovered provider, and can choose inside a qualified set
+
+### Bandit routing (15 October)
+
+- A group with `strategy: bandit` now forgets every provider it stops choosing, not only the one it observed, and
+  change-point detection is on by default (`BANDIT_CHANGEPOINT_ENABLED`). A provider that slowed down and recovered is
+  chosen again within minutes; before, a stale confident posterior kept it abandoned.
+- Quality-guarded routing (experimental, off by default): a profile may declare `"selection": "bandit"` to let the
+  bandit choose among its qualified models. Responses then carry `X-Decision-Id` for feedback. Without the field the
+  cheapest qualified model is chosen, as before.
+- Evaluation specs may declare a tail-latency gate, `latency.max_ms` and/or `latency.ratio_max`.
+
 ## Unreleased — Unknown model names fail closed in the shipped profiles
 
 ### A model name that resolves to nothing the key may use is refused (15 October)
