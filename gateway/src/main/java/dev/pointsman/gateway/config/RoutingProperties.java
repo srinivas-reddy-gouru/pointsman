@@ -104,11 +104,42 @@ public record RoutingProperties(
              * replacement for it - affinity answers "does this conversation already have a
              * provider", the strategy answers "which one is best" - so it composes with every rung.
              * Off (null/false) = exactly pre-affinity behaviour, byte for byte. */
-            Boolean sessionAffinity
+            Boolean sessionAffinity,
+            /* What a strategy: bandit group optimises (16 Oct 2026). Absent or "balanced" = the bandit as it has
+             * always been: Thompson sampling on the learner's blended reward (success, latency, length, relative
+             * cost, optional ratings). "cost" = Thompson sampling on each member's OBSERVED cost per completed call,
+             * started from declared prices, in-process, no learner traffic (QualityCostSelector). A closed
+             * vocabulary: an unknown value, or an objective on a group whose strategy is not bandit, refuses startup. */
+            String objective
     ) {
+        public static final String OBJECTIVE_BALANCED = "balanced";
+        public static final String OBJECTIVE_COST = "cost";
+        public static final java.util.Set<String> OBJECTIVES = java.util.Set.of(OBJECTIVE_BALANCED, OBJECTIVE_COST);
+
         /** Marks the canonical constructor for binding, since the convenience constructors below add more. */
         @ConstructorBinding
         public ModelGroup {
+            if (objective != null) {
+                if (!OBJECTIVES.contains(objective)) {
+                    throw new IllegalArgumentException("routing group objective '" + objective
+                            + "' is not one of " + new java.util.TreeSet<>(OBJECTIVES));
+                }
+                if (!"bandit".equals(strategy)) {
+                    throw new IllegalArgumentException("a routing group objective applies only to strategy: bandit"
+                            + " (this group's strategy is " + strategy + ")");
+                }
+            }
+        }
+
+        /** Pre-objective seven-arg shape: the bandit's balanced objective. */
+        public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo, String when,
+                          String description, Boolean learnedWeights, Boolean sessionAffinity) {
+            this(strategy, candidates, downgradeTo, when, description, learnedWeights, sessionAffinity, null);
+        }
+
+        /** The objective in force: {@code balanced} unless the group says {@code cost}. */
+        public String objectiveOrDefault() {
+            return objective == null ? OBJECTIVE_BALANCED : objective;
         }
 
         public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo,

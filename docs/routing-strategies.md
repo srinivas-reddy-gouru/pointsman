@@ -74,6 +74,42 @@ correctness - [what it optimises, exactly](explanation/how-the-router-learns.md)
 down because "learns which model works" is easy to over-read. Turning it on:
 [the how-to](how-to/turn-on-outcome-learning.md).
 
+  *Objective.* A bandit group optimises one of two objectives, chosen per group:
+
+  ```yaml
+  pointsman:
+    routing:
+      groups:
+        support:
+          strategy: bandit
+          objective: cost        # or balanced (the default; omit the line for it)
+          candidates: [ ... ]
+  ```
+
+  - `balanced` (default): the behaviour described above. It is Thompson sampling on the learner's blended reward
+    (success, latency, answer length, cost relative to the other candidates, and ratings when you send them).
+  - `cost`: Thompson sampling on each member's **observed cost per completed call**. That is the registry's
+    cache-aware price applied to the usage the provider reported, started from the declared prices. On day one it
+    ranks as the prices do. When a model's real cost per request drifts from its price (it writes or reasons more, a
+    prompt-cache discount), it moves within a few hundred requests and comes back when that stops. It runs in-process
+    and sends nothing to the learner. The group still needs `pointsman.bandit.enabled`, because that flag creates the
+    bandit strategy.
+
+  Not the same as the static **`cost`** strategy below: that one always takes the lowest *declared* price and never
+  looks at a bill.
+
+  *What `objective: cost` does not do:* judge answers. It optimises cost per completed call, so it will happily buy
+  cheap wrong answers if the group contains models that are not good enough for the work. Put only models you trust
+  for that work in such a group, or use quality-guarded routing with `selection: cost`, which restricts the same
+  sampler to models qualified on your own labelled data.
+
+  Measured in two pre-registered live runs on 16 October 2026, as `selection: cost` inside quality-guarded routing
+  (gateway-priced cost estimates, not invoices; see the adaptive-q1 cost reports):
+  - 0.33x and 0.48x a pinned Haiku 4.5;
+  - 0.72x a static cheapest-qualified rule once a model's real cost rose about 1.9x without its price changing.
+
+  An unknown objective, or `objective` on a group whose strategy is not `bandit`, refuses startup.
+
 **`lints`** - Linear Thompson Sampling, the contextual variant: the bandit above, but the
 posterior conditions on request features. Same flag, same learner. (Earlier documents
 advertised this as `linucb`; that is a different algorithm and never existed here - the name
@@ -138,8 +174,12 @@ the response (`X-Attempted-Models`, `X-Model-Resolution`).
 
 A request that names no model still has to go somewhere, and the blank-model path is its own
 small ladder, tried in order: the key's configured default model, then **semantic routing**,
-then the mode tiers. Each rung only sees candidates the key is allowed to use - nothing on
-this path can escape the allow-set.
+then the mode tiers, then the cheapest allowed model. Each rung only sees candidates the key is
+allowed to use - nothing on this path can escape the allow-set. This happens under every
+`unknown-model` policy, the fail-closed `resolve-only` included: that setting refuses an
+*unknown* name, not an absent one (`BlankModelResolutionTest`). When the rung lands on a group,
+that group's strategy - a bandit with its objective, for example - chooses within it; when it
+lands on a single model, no strategy is involved.
 
 ### Semantic routing
 

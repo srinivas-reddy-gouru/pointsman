@@ -79,10 +79,12 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
      * its qualified candidates to Thompson (the sampling key is then set; never otherwise for quality-guarded).
      */
     public static boolean learned(RoutingDecision decision) {
-        return BanditStrategy.NAME.equals(decision.strategy())
-                || dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy())
-                || (dev.pointsman.gateway.routing.strategy.RoutingStrategies.QUALITY_GUARDED.equals(decision.strategy())
-                    && decision.samplingKey() != null);
+        // Every learner decision carries the key it sampled under; a bandit group with objective: cost does not (its
+        // sampler is in-process and the learner never hears of it), and neither does any static strategy.
+        return decision.samplingKey() != null
+                && (BanditStrategy.NAME.equals(decision.strategy())
+                    || dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy())
+                    || dev.pointsman.gateway.routing.strategy.RoutingStrategies.QUALITY_GUARDED.equals(decision.strategy()));
     }
 
     /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */

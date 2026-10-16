@@ -202,7 +202,12 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                 var cs = costSelector;
                 if (cs != null) {
                     int tokens = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.estimateTokens(context.messages());
-                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), eligible, registryOf(context), tokens,
+                    // The declared baseline is acceptable quality by definition, so the cost sampler may choose it too:
+                    // a qualified model that costs MORE than the baseline is never forced (follow-up study, 16 Oct:
+                    // classify had only Kimi qualified, at 11.9x Haiku's cost per request).
+                    List<RouteCandidate> options = new ArrayList<>(eligible);
+                    baselineCandidate(candidates, c).filter(b -> !options.contains(b)).ifPresent(options::add);
+                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), options, registryOf(context), tokens,
                             feedbackFloor(c));
                     if (chosen != null) {
                         count("cost");
@@ -267,6 +272,18 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                         .filter(p -> p.id().equals(c.profileId())).findFirst()
                         .map(QualityPolicySnapshot.RuntimeProfile::feedbackFloor).orElse(null))
                 .orElse(null);
+    }
+
+    /** The first model of the declared baseline chain that survived the filters, if any. */
+    private static Optional<RouteCandidate> baselineCandidate(List<RouteCandidate> candidates, QualityRouteConstraint c) {
+        for (String model : c.baselineChain()) {
+            for (RouteCandidate x : candidates) {
+                if (model.equals(x.model())) {
+                    return Optional.of(x);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     /** The declared baseline chain's first surviving candidate, or the typed refusal. */

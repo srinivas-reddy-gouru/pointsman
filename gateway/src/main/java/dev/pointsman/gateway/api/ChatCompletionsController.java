@@ -112,7 +112,7 @@ public class ChatCompletionsController {
         this.qualityServe = qualityServe;
     }
 
-    /** The cost sampler behind quality profiles with {@code selection: cost}; present only when quality is enabled. */
+    /** The cost sampler behind quality profiles with {@code selection: cost} and bandit groups with {@code objective: cost}. */
     private dev.pointsman.gateway.quality.routing.QualityCostSelector qualityCostSelector;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -1089,29 +1089,43 @@ public class ChatCompletionsController {
     private void observeCost(RoutingOutcome.Capture routing, ChatCompletionResponse response, boolean servedUpstream,
                              boolean servedArmFailed) {
         var cs = qualityCostSelector;
-        if (cs == null || routing == null
-                || !(routing.routeConstraint() instanceof dev.pointsman.gateway.quality.routing.QualityRouteConstraint q)
-                || !q.costSelection() || q.refusal() != null) {
+        if (cs == null || routing == null) {
             return;
         }
-        java.util.List<String> group = q.qualified().stream().sorted().toList();
+        // Two kinds of cost scope share the sampler: a quality profile with selection: cost (observed models = the
+        // qualified set plus the declared baseline chain it may also choose), and a bandit group with objective: cost
+        // (observed models = the group members the choice was made among).
+        String scope;
+        java.util.Set<String> observed;
+        if (routing.routeConstraint() instanceof dev.pointsman.gateway.quality.routing.QualityRouteConstraint q
+                && q.costSelection() && q.refusal() == null) {
+            scope = dev.pointsman.gateway.quality.routing.QualityCostSelector.key(q.orgId(), q.profileId());
+            observed = new java.util.TreeSet<>(q.qualified());
+            observed.addAll(q.baselineChain());
+        } else if (routing.routeConstraint() instanceof dev.pointsman.gateway.routing.bandit.CostObjectiveScope s) {
+            scope = s.scope();
+            observed = new java.util.TreeSet<>(s.candidateModels());
+        } else {
+            return;
+        }
+        java.util.List<String> group = java.util.List.copyOf(observed);
         for (RoutingOutcome failed : routing.failedAttempts()) {
             String m = modelOfArm(failed.armId());
-            if (q.qualified().contains(m)) {
-                cs.failed(q.orgId(), q.profileId(), group, m);
+            if (observed.contains(m)) {
+                cs.failedIn(scope, group, m);
             }
         }
         RoutingOutcome served = routing.get();
         String m = served == null ? null : modelOfArm(served.armId());
-        if (m == null || !q.qualified().contains(m)) {
+        if (m == null || !observed.contains(m)) {
             return;
         }
         if (servedArmFailed) {
-            cs.failed(q.orgId(), q.profileId(), group, m);
+            cs.failedIn(scope, group, m);
         } else if (servedUpstream && response != null && response.usage() != null) {
             int tokens = served.decisionContext() == null ? 1
                     : (int) Math.max(1, Math.round(Math.exp(served.decisionContext().logPromptLength())));
-            cs.served(q.orgId(), q.profileId(), group, m, response.usage(), modelRegistry.snapshot(), tokens);
+            cs.servedIn(scope, group, m, response.usage(), modelRegistry.snapshot(), tokens);
         }
     }
 

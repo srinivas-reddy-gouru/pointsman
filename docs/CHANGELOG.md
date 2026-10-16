@@ -6,6 +6,18 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — The bandit returns to a recovered provider, and can choose inside a qualified set
 
+### Bandit objective, and an omitted model (16 October)
+
+- A `strategy: bandit` group may declare `objective: cost`. Its bandit then picks the member with the lowest sampled
+  observed cost per completed call (cache-aware list price on reported usage, started from declared prices) instead
+  of the blended reward. The default objective, `balanced`, is the bandit as before. An unknown objective, or one on a
+  non-bandit group, refuses startup. Cost-objective responses carry no `X-Decision-Id` (nothing is learned through
+  the policy service).
+- Quality-guarded `selection: cost` may now also choose the declared baseline, so a qualified model that costs more
+  than the baseline is never forced.
+- Documentation corrected: a request with no `model` is served by the blank-model path under every resolution
+  policy; `resolve-only` refuses unknown names only.
+
 ### Bandit routing (15 October)
 
 - A group with `strategy: bandit` now forgets every provider it stops choosing, not only the one it observed, and

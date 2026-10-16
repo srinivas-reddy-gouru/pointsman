@@ -49,7 +49,7 @@ class QualityCostSelectionTest {
     final ModelRegistry registry = TestRegistries.ofPricing(new PricingProperties(Map.of(
             "cheap", rate("0.00025", "0.002"), "mid", rate("0.001", "0.005"), "dear", rate("0.003", "0.015"),
             "base", rate("0.003", "0.015"), "unq", rate("0.00001", "0.00001"))));
-    final RandomGenerator rng = RandomGenerator.of("L64X128MixRandom");
+    final RandomGenerator rng = java.util.random.RandomGeneratorFactory.<RandomGenerator>of("L64X128MixRandom").create(20261016L);
     final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     final QualityCostSelector selector = new QualityCostSelector(meters, () -> rng);
     final List<String> group = List.of("cheap", "dear", "mid");
@@ -169,6 +169,16 @@ class QualityCostSelectionTest {
     }
 
     @Test
+    void withManyEvenlyLabelledModelsEachCanStillBeJudged() {
+        // the defect of the first rule: ten models labelled in turn, all wrong - every one must be judged below the floor
+        List<String> ten = java.util.stream.IntStream.range(0, 10).mapToObj(i -> "m" + i).toList();
+        for (int r = 0; r < 40; r++) {
+            for (String m : ten) selector.labelled(ORG, P, m, false);
+        }
+        for (String m : ten) assertThat(selector.belowFloor(ORG, P, m, 0.8)).as(m).isTrue();
+    }
+
+    @Test
     void tooFewLabelsOrAnUnclearRateNeverRemoveAModel() {
         for (int i = 0; i < 5; i++) selector.labelled(ORG, P, "cheap", false);   // 5 < MIN_LABELS
         assertThat(selector.belowFloor(ORG, P, "cheap", 0.8)).isFalse();
@@ -186,21 +196,29 @@ class QualityCostSelectionTest {
             selector.labelled(ORG, P, "mid", true);
             n++;
         }
-        // every label also discounts the labelled model's own history, so 12 failures weigh (1-0.97^12)/0.03 ~ 10.2;
-        // ln(8/10.2)/ln(0.97) ~ 8 further labels bring it under MIN_LABELS and it is probed again
-        assertThat(n).isBetween(6, 12);
+        // own labels age by 0.95, so 12 failures weigh (1-0.95^12)/0.05 ~ 9.2; each label on ANOTHER model ages them by
+        // 0.995, so ln(8/9.2)/ln(0.995) ~ 28 labels later it falls under MIN_LABELS and is probed again
+        assertThat(n).isBetween(20, 40);
     }
 
     @Test
     void whenEveryQualifiedModelIsBelowTheFloorTheBaselineServes() {
         installWithFloor(0.8);
         strategy.setCostSelector(selector);
-        for (int i = 0; i < 30; i++) {   // interleaved: each model's discounted count tends to 1/(1-0.97^3) ~ 11.5 >= 8
+        for (int i = 0; i < 30; i++) {   // interleaved: each model's own evidence survives the others' labels
             for (String m : List.of("cheap", "mid", "dear")) selector.labelled(ORG, P, m, false);
         }
+        // the baseline is itself a cost candidate (it is acceptable by definition), so it is chosen normally
         RoutingDecision d = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
         assertThat(d.candidate().model()).isEqualTo("base");
-        assertThat(d.provenance()).isEqualTo("quality:baseline:feedback_floor");
+        assertThat(d.provenance()).isEqualTo("quality:cost");
+        // and if its labels put it below the floor too, nothing is left to choose: the baseline still serves, typed
+        for (int i = 0; i < 60; i++) {   // all four interleaved: each tends to 1/(1-0.95*0.995^3) ~ 15.6 >= MIN_LABELS
+            for (String m : List.of("cheap", "mid", "dear", "base")) selector.labelled(ORG, P, m, false);
+        }
+        RoutingDecision all = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
+        assertThat(all.candidate().model()).isEqualTo("base");
+        assertThat(all.provenance()).isEqualTo("quality:baseline:feedback_floor");
         assertThat(meters.counter("pointsman.quality.decisions", "outcome", "cost_all_below_feedback_floor").count())
                 .isEqualTo(1.0);
     }
@@ -267,7 +285,7 @@ class QualityCostSelectionTest {
         }
         for (int i = 0; i < 50; i++) {
             RoutingDecision d = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
-            assertThat(d.candidate().model()).isIn("cheap", "mid", "dear").isNotEqualTo("unq");
+            assertThat(d.candidate().model()).isIn("cheap", "mid", "dear", "base").isNotEqualTo("unq");
             assertThat(d.provenance()).isEqualTo("quality:cost");
             assertThat(d.samplingKey()).isNull();
             QualityRouteConstraint c = (QualityRouteConstraint) d.constraint();
@@ -278,6 +296,35 @@ class QualityCostSelectionTest {
             assertThat(RoutingOutcome.from(d, 0L).decisionId()).isNull();
         }
         assertThat(meters.counter("pointsman.quality.decisions", "outcome", "cost").count()).isEqualTo(50.0);
+    }
+
+    @Test
+    void theDeclaredBaselineIsACandidateSoADearerQualifiedModelIsNeverForced() {
+        // only "dear" is qualified; the baseline "mid-base" is cheaper (the classify/Kimi shape of the follow-up study)
+        ModelRegistry reg2 = TestRegistries.ofPricing(new PricingProperties(Map.of(
+                "dear", rate("0.003", "0.015"), "mid-base", rate("0.0005", "0.0015"))));
+        QualityPolicySnapshot snap2 = new QualityPolicySnapshot(Mockito.mock(QualityPolicyVersionRepository.class),
+                QualityProperties.defaults(), null);
+        QualityGuardedStrategy s2 = new QualityGuardedStrategy(snap2, reg2,
+                (org, profile, model) -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
+        s2.setCostSelector(selector);
+        QualityPolicyDocument.Profile p = new QualityPolicyDocument.Profile(P, "support", true,
+                new QualityPolicyDocument.Rubric("r", "1"), "mid-base", List.of(), List.of(),
+                new QualityPolicyDocument.Hints("none", List.of()), new QualityPolicyDocument.Pipeline("group_default", null),
+                new QualityPolicyDocument.Exploration(0.0),
+                List.of(new QualityPolicyDocument.Qualified("dear", "v1", UUID.randomUUID().toString(), "spec",
+                        RegistryDigests.of(reg2.snapshot().entry("dear")), NOW.plus(Duration.ofDays(10)))),
+                QualityPolicyDocument.Profile.SELECTION_COST);
+        QualityPolicyDocument doc = new QualityPolicyDocument(QualityPolicyDocument.SCHEMA, NOW.plus(Duration.ofDays(20)), List.of(p));
+        snap2.install(new QualityPolicyVersion(1, QualityTestPolicies.canonical(doc, reg2.snapshot()), "sha1",
+                NOW.plus(Duration.ofDays(20)), "test", "test", null));
+        int base = 0;
+        for (int i = 0; i < 200; i++) {
+            RoutingDecision d = s2.select(ctx(), cands("dear", "mid-base"));
+            assertThat(d.provenance()).isEqualTo("quality:cost");
+            if (d.candidate().model().equals("mid-base")) base++;
+        }
+        assertThat(base / 200.0).isGreaterThan(0.9);
     }
 
     @Test

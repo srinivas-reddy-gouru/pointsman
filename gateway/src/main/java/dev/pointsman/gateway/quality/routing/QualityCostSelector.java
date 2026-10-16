@@ -46,6 +46,10 @@ import java.util.random.RandomGenerator;
  *
  * <p>State is in-process (one gateway instance, the release scope); a restart starts again from declared prices, which
  * is the static rule. Selection reads only this object and the request's registry snapshot - no I/O.
+ *
+ * <p>Two users, one implementation (16 Oct 2026): quality profiles with {@code selection: cost} (scope = organisation
+ * and profile, candidates = the qualified set) and any {@code strategy: bandit} group with {@code objective: cost}
+ * (scope = tenant and group, candidates = the group's filtered members). The class name predates the second user.
  */
 public class QualityCostSelector {
 
@@ -53,8 +57,14 @@ public class QualityCostSelector {
     public static final double N0 = 3.0;
     public static final double PRIOR_SD = 0.7;
     public static final int C0 = 256;
-    /** Labels: each new label in a key discounts every model's label counts by this (a ~33-label memory). */
-    public static final double LABEL_GAMMA = 0.97;
+    /**
+     * Labels age mainly with the model's OWN new labels (x0.95 each: a ~20-label memory per model) and slowly with
+     * other models' labels (x0.995 each), so an excluded model - which gets no traffic and so no labels - is probed
+     * again after ~30 labels on the others. (Until 16 Oct 2026 every label discounted every model by 0.97, a ~33-label
+     * memory for the whole profile: with five evenly labelled models none could ever reach MIN_LABELS.)
+     */
+    public static final double LABEL_GAMMA_OWN = 0.95;
+    public static final double LABEL_GAMMA_OTHER = 0.995;
     /** A model is judged on its labels only once it has at least this many (discounted). */
     public static final double MIN_LABELS = 8.0;
 
@@ -78,7 +88,7 @@ public class QualityCostSelector {
         double bad = 1.0;
     }
 
-    static String key(UUID org, String profileId) {
+    public static String key(UUID org, String profileId) {
         return (org == null ? "-" : org.toString()) + "|" + profileId;
     }
 
@@ -92,28 +102,60 @@ public class QualityCostSelector {
         return v > 0 ? v : null;
     }
 
+    // ── the quality-profile surface: scope = organisation and profile ─────────────────────────
+
+    public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,
+                                 int promptTokens) {
+        return chooseIn(key(org, profileId), eligible, reg, promptTokens, null);
+    }
+
+    public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,
+                                 int promptTokens, Double feedbackFloor) {
+        return chooseIn(key(org, profileId), eligible, reg, promptTokens, feedbackFloor);
+    }
+
+    public void served(UUID org, String profileId, List<String> group, String model, Usage usage, RegistrySnapshot reg,
+                       int promptTokensAtDecision) {
+        servedIn(key(org, profileId), group, model, usage, reg, promptTokensAtDecision);
+    }
+
+    public void labelled(UUID org, String profileId, String model, boolean success) {
+        if (profileId != null) {
+            labelledIn(key(org, profileId), model, success);
+        }
+    }
+
+    public boolean belowFloor(UUID org, String profileId, String model, double floor) {
+        return belowFloorIn(key(org, profileId), model, floor);
+    }
+
+    public void failed(UUID org, String profileId, List<String> group, String model) {
+        failedIn(key(org, profileId), group, model);
+    }
+
+    // ── the scope surface: any caller-defined scope (a bandit group: group|tenant|name) ───────
+
     /**
      * The candidate with the lowest SAMPLED expected cost per completed call. A model without a declared price ranks
      * last (never as free); ties keep candidate order.
      */
-    public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,
-                                 int promptTokens) {
-        return choose(org, profileId, eligible, reg, promptTokens, null);
+    public RouteCandidate chooseIn(String scope, List<RouteCandidate> eligible, RegistrySnapshot reg, int promptTokens) {
+        return chooseIn(scope, eligible, reg, promptTokens, null);
     }
 
     /**
-     * As {@link #choose(UUID, String, List, RegistrySnapshot, int)}, first removing every candidate whose quality
+     * As {@link #chooseIn(String, List, RegistrySnapshot, int)}, first removing every candidate whose quality
      * LABELS show it below {@code feedbackFloor}: at least {@link #MIN_LABELS} (discounted) labels and a Wilson 95%
      * upper bound on its labelled accuracy under the floor. Labels can only remove a qualified model, never add one.
      * Null when every candidate was removed - the caller then serves the declared baseline. A removed model comes back
      * on its own: other models' labels discount its counts until it no longer has {@link #MIN_LABELS}, and it is probed
      * again.
      */
-    public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,
-                                 int promptTokens, Double feedbackFloor) {
+    public RouteCandidate chooseIn(String scope, List<RouteCandidate> eligible, RegistrySnapshot reg, int promptTokens,
+                                   Double feedbackFloor) {
         if (feedbackFloor != null) {
             List<RouteCandidate> kept = eligible.stream()
-                    .filter(c -> !belowFloor(org, profileId, c.model(), feedbackFloor)).toList();
+                    .filter(c -> !belowFloorIn(scope, c.model(), feedbackFloor)).toList();
             if (kept.size() < eligible.size()) {
                 count("label_excluded", eligible.size() - kept.size());
             }
@@ -122,7 +164,7 @@ public class QualityCostSelector {
             }
             eligible = kept;
         }
-        Map<String, Arm> arms = state.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
+        Map<String, Arm> arms = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
         RandomGenerator r = rng.get();
         RouteCandidate best = null;
         double bestScore = Double.POSITIVE_INFINITY;
@@ -154,14 +196,14 @@ public class QualityCostSelector {
     }
 
     /** A served answer on {@code model}: its realised cost (registry, cache-aware) against the decision's estimate. */
-    public void served(UUID org, String profileId, List<String> group, String model, Usage usage, RegistrySnapshot reg,
-                       int promptTokensAtDecision) {
+    public void servedIn(String scope, List<String> group, String model, Usage usage, RegistrySnapshot reg,
+                         int promptTokensAtDecision) {
         Double est = estimate(reg, model, promptTokensAtDecision);
         if (est == null || usage == null) {
             return;
         }
         double realised = realisedCost(reg, model, usage).doubleValue();
-        Map<String, Arm> arms = state.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
+        Map<String, Arm> arms = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
         discount(arms, group);
         Arm a = arms.computeIfAbsent(model, m -> new Arm());
         double lm = Math.log(Math.max(realised, 1e-9) / est);
@@ -175,15 +217,16 @@ public class QualityCostSelector {
     }
 
     /** A quality label for an answer {@code model} served under this profile (first revision only). */
-    public void labelled(UUID org, String profileId, String model, boolean success) {
-        if (model == null || profileId == null) {
+    public void labelledIn(String scope, String model, boolean success) {
+        if (model == null || scope == null) {
             return;
         }
-        Map<String, double[]> m = labels.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
+        Map<String, double[]> m = labels.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
         synchronized (m) {
-            for (double[] c : m.values()) {
-                c[0] *= LABEL_GAMMA;
-                c[1] *= LABEL_GAMMA;
+            for (Map.Entry<String, double[]> e : m.entrySet()) {
+                double g = e.getKey().equals(model) ? LABEL_GAMMA_OWN : LABEL_GAMMA_OTHER;
+                e.getValue()[0] *= g;
+                e.getValue()[1] *= g;
             }
             double[] c = m.computeIfAbsent(model, x -> new double[2]);
             c[success ? 0 : 1] += 1.0;
@@ -192,8 +235,8 @@ public class QualityCostSelector {
     }
 
     /** True when {@code model}'s labels put it below {@code floor} with confidence (Wilson 95% upper bound). */
-    public boolean belowFloor(UUID org, String profileId, String model, double floor) {
-        Map<String, double[]> m = labels.get(key(org, profileId));
+    public boolean belowFloorIn(String scope, String model, double floor) {
+        Map<String, double[]> m = labels.get(scope);
         if (m == null) {
             return false;
         }
@@ -217,8 +260,8 @@ public class QualityCostSelector {
     }
 
     /** A failed attempt on {@code model} (the ladder moved on): its success estimate falls. */
-    public void failed(UUID org, String profileId, List<String> group, String model) {
-        Map<String, Arm> arms = state.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
+    public void failedIn(String scope, List<String> group, String model) {
+        Map<String, Arm> arms = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
         discount(arms, group);
         Arm a = arms.computeIfAbsent(model, m -> new Arm());
         synchronized (a) {
@@ -253,8 +296,13 @@ public class QualityCostSelector {
 
     /** The state of one key, for tests and the decision record: model -> {n, mean ln m, success mean}. */
     public Map<String, double[]> snapshot(UUID org, String profileId) {
+        return snapshotOf(key(org, profileId));
+    }
+
+    /** The state of one scope: model -> {n, mean ln m, success mean}. */
+    public Map<String, double[]> snapshotOf(String scope) {
         Map<String, double[]> out = new HashMap<>();
-        state.getOrDefault(key(org, profileId), Map.of()).forEach((model, a) -> {
+        state.getOrDefault(scope, Map.of()).forEach((model, a) -> {
             synchronized (a) {
                 double nEff = a.n + N0;
                 out.put(model, new double[] {a.n, a.sumLog / nEff, a.ok / (a.ok + a.bad)});

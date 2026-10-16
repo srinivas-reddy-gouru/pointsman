@@ -96,11 +96,8 @@ public class QualityConfiguration {
             return strategy;
         }
 
-        /** The cost sampler for selection: cost profiles; the controller feeds it each request's realised cost. */
-        @Bean
-        dev.pointsman.gateway.quality.routing.QualityCostSelector qualityCostSelector(MeterRegistry meters) {
-            return new dev.pointsman.gateway.quality.routing.QualityCostSelector(meters, ThreadLocalRandom::current);
-        }
+        // The cost sampler is defined in routing.bandit.CostSamplerConfiguration (one instance for quality profiles
+        // with selection: cost AND bandit groups with objective: cost).
 
         @Bean
         QualityPolicyService qualityPolicyService(QualityPolicyVersionRepository versions, QualityEpochRepository epochs,

@@ -127,8 +127,9 @@ explains forwarding differences. Unknown fields are not a general pass-through
 contract. Context checks use the configured tokenizer mode and model metadata;
 chat framing and tool scaffolding still limit provider-exact counting claims. In
 exact-tokenizer mode the count is taken after model resolution, with the encoding of
-the model or group that will serve, so an omitted or unknown `model` behaves as the
-key's resolution policy says, the same as in estimate mode.
+the model or group that will serve, so an unknown `model` behaves as the key's resolution
+policy says and an omitted `model` is resolved by the blank-model path (key default, semantic
+group, mode tier, cheapest allowed), the same as in estimate mode.
 
 ### Request headers
 
