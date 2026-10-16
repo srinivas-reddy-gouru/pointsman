@@ -92,6 +92,10 @@ public class ModelResolver {
         }
 
         String requested = raw.requested() == null ? "" : raw.requested().strip();
+        if (requested.isEmpty() && policy.omittedModel() == ResolutionPolicy.OmittedModel.REFUSE) {
+            // fail fast (pointsman.resolution.omitted-model: refuse): no model, no guess
+            return new ResolutionOutcome.UnservableStrict("", new Disclosure("", null, List.of()));
+        }
         ResolutionOutcome outcome = requested.isEmpty()
                 ? blankFlow(raw, requirements, eligible, allowSet, snapshot, policy, "", List.of())
                 : ladder(requested, raw, requirements, eligible, allowSet, snapshot, policy);

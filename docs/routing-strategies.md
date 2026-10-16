@@ -179,11 +179,26 @@ the response (`X-Attempted-Models`, `X-Model-Resolution`).
 A request that names no model still has to go somewhere, and the blank-model path is its own
 small ladder, tried in order: the key's configured default model, then **semantic routing**,
 then the mode tiers, then the cheapest allowed model. Each rung only sees candidates the key is
-allowed to use - nothing on this path can escape the allow-set. This happens under every
-`unknown-model` policy, the fail-closed `resolve-only` included: that setting refuses an
-*unknown* name, not an absent one (`BlankModelResolutionTest`). When the rung lands on a group,
-that group's strategy - a bandit with its objective, for example - chooses within it; when it
-lands on a single model, no strategy is involved.
+allowed to use - nothing on this path can escape the allow-set. The `unknown-model` policy does
+not govern this: even the fail-closed `resolve-only` refuses an *unknown* name, not an absent one.
+When the rung lands on a group, that group's strategy - a bandit with its objective, for example -
+chooses within it; when it lands on a single model, no strategy is involved.
+
+**Fail safe or fail fast: `pointsman.resolution.omitted-model`** (`POINTSMAN_RESOLUTION_OMITTED_MODEL`).
+
+| | `route` - fail safe (default) | `refuse` - fail fast |
+|---|---|---|
+| A request with no model | is answered, by the path above | gets `400 model_required`; nothing served, nothing billed |
+| Which model | one **the gateway chose**, named in `X-Model-Resolution` and `X-Resolved-Model` | always exactly the one the client names |
+| Cost | billed as the model that served, which may be cheaper or dearer than the client would have chosen | none for the refused request |
+| Quality | whatever the path picks; "cheapest allowed" may be weaker than the work needs | not applicable |
+| A client bug that drops the model field | silently served | surfaces immediately as an error |
+| Suits | exploration, internal tools, "just answer" clients | production clients with a strict contract |
+
+For fail safe to be *smart*, turn on `smart-routing-enabled` and name the tiers (see below). Without them the path is
+the key's default model, then the semantic group match, then **the cheapest allowed model**. That is safe in that it
+never leaves the key's allowed set, but it is not quality-aware. An unknown value refuses the boot. A per-key override
+is not available yet.
 
 ### Semantic routing
 

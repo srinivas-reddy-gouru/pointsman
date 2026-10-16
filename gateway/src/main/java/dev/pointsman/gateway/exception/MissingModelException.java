@@ -15,6 +15,17 @@ public class MissingModelException extends GatewayException {
         super("you must provide a model parameter.", null, null, 400, "invalid_request_error", null);
     }
 
+    /** Fail fast on an omitted model: 400 {@code model_required} ({@code omitted-model: refuse}). */
+    public static MissingModelException required() {
+        return new MissingModelException(true);
+    }
+
+    private MissingModelException(boolean omitted) {
+        super("This request names no model, and this gateway is configured to require one "
+                        + "(pointsman.resolution.omitted-model: refuse). Set the model field.",
+                null, null, 400, "invalid_request_error", ErrorCodes.MODEL_REQUIRED, null);
+    }
+
     /** Strict-mode unresolvable: the 400 {@code model_unresolvable} of REQ-S3-06. */
     public MissingModelException(String requested) {
         super("Model '" + requested + "' could not be resolved, and this key's resolution policy "

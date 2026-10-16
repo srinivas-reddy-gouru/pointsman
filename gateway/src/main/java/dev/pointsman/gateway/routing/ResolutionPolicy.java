@@ -10,7 +10,49 @@ import java.util.Locale;
  * {@code X-Routing-Mode} header (D-S3-2, ruled: the header expresses per-request intent and wins
  * WITHIN E(r) — it cannot escape the set anyway).
  */
-public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, String routingModeHeader) {
+public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, String routingModeHeader,
+                               OmittedModel omittedModel) {
+
+    /** Pre-omitted-model shape (16 Oct 2026): an omitted model is routed, as it always was. */
+    public ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, String routingModeHeader) {
+        this(unknownModel, onDenied, routingModeHeader, OmittedModel.DEFAULT);
+    }
+
+    public ResolutionPolicy {
+        omittedModel = omittedModel == null ? OmittedModel.DEFAULT : omittedModel;
+    }
+
+    /**
+     * {@code pointsman.resolution.omitted-model} - what a request that names NO model gets (16 Oct 2026). A separate
+     * question from an UNKNOWN name: no model means "choose for me".
+     */
+    public enum OmittedModel {
+        /** Fail safe (default, and the only behaviour before this setting): the blank flow - the key's default model,
+         *  then the semantic group match, then the smart-routing tier (when enabled and configured), then the cheapest
+         *  allowed model. Always inside the key's allowed set, disclosed in X-Model-Resolution / X-Resolved-Model. */
+        ROUTE,
+        /** Fail fast: 400 {@code model_required}; nothing is served and nothing is billed. */
+        REFUSE;
+
+        public static final OmittedModel DEFAULT = ROUTE;
+
+        public String wireName() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+
+        /** Blank = the default; an unknown value REFUSES THE BOOT (a typo must not silently mean the other mode). */
+        public static OmittedModel parse(String value) {
+            if (value == null || value.isBlank()) {
+                return DEFAULT;
+            }
+            return switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "route" -> ROUTE;
+                case "refuse" -> REFUSE;
+                default -> throw new IllegalArgumentException("pointsman.resolution.omitted-model must be route or "
+                        + "refuse, not '" + value + "'");
+            };
+        }
+    }
 
     /** {@code pointsman.resolution.unknown-model} — what an unresolvable name becomes (REQ-S3-06). */
     public enum UnknownModel {
@@ -83,5 +125,12 @@ public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, Str
         OnDenied denied = OnDenied.parse(
                 bundle == null ? null : bundle.resolutionOnDenied(), globalDenied);
         return new ResolutionPolicy(unknown, denied, routingModeHeader);
+    }
+
+    /** As {@link #effective(UnknownModel, OnDenied, IdentityBundle, String)} with the global omitted-model mode. */
+    public static ResolutionPolicy effective(UnknownModel globalUnknown, OnDenied globalDenied, OmittedModel omitted,
+                                             IdentityBundle bundle, String routingModeHeader) {
+        ResolutionPolicy p = effective(globalUnknown, globalDenied, bundle, routingModeHeader);
+        return new ResolutionPolicy(p.unknownModel(), p.onDenied(), p.routingModeHeader(), omitted);
     }
 }

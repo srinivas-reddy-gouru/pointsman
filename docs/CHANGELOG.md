@@ -6,6 +6,12 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — The bandit returns to a recovered provider, and can choose inside a qualified set
 
+### Fail fast or fail safe on an omitted model (16 October)
+
+- New `pointsman.resolution.omitted-model`: `route` (default, unchanged behaviour) serves a request that names no model
+  through the blank-model path. `refuse` answers it with `400 model_required` and serves and bills nothing. The tradeoffs
+  are in `docs/routing-strategies.md`.
+
 ### Bandit objective, and an omitted model (16 October)
 
 - A `strategy: bandit` group may declare `objective: cost`. Its bandit then picks the member with the lowest sampled

@@ -427,6 +427,11 @@ pointsman:
     # model_not_allowed — the permission signal is preserved. substitute (explicit opt-in):
     # trade the signal for availability via the fallback flow (disclosed as `substituted`).
     on-denied: reject
+    # What a request that names NO model gets (16 Oct 2026). route (default, fail safe): the blank flow - the key's
+    # default model, the semantic group match, the smart-routing tier (when smart-routing-enabled and tiers are set),
+    # then the cheapest allowed model; disclosed in X-Model-Resolution. refuse (fail fast): 400 model_required, nothing
+    # served or billed. An unknown value refuses the boot.
+    omitted-model: route
   lifecycle:
     # A RETIRED allow-list entry resolves through its one-hop registry successor edge (the Azure
     # auto-upgrade precedent: the admin contracted for a capability class; the provider destroyed

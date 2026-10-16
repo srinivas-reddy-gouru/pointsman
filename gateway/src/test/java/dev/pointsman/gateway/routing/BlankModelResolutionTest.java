@@ -62,6 +62,41 @@ class BlankModelResolutionTest {
         }
     }
 
+    private ResolutionOutcome resolve(String requested, ResolutionPolicy.UnknownModel mode,
+                                      ResolutionPolicy.OmittedModel omitted) {
+        return resolver.resolve(new ModelResolver.RawModel(requested, null, null), Requirements.none(), allowSet, snapshot,
+                new ResolutionPolicy(mode, ResolutionPolicy.OnDenied.REJECT, null, omitted));
+    }
+
+    @Test
+    void omittedModelRefuseFailsFastAndRouteIsTheDefault() {
+        for (ResolutionPolicy.UnknownModel mode : ResolutionPolicy.UnknownModel.values()) {
+            ResolutionOutcome refused = resolve("", mode, ResolutionPolicy.OmittedModel.REFUSE);
+            assertThat(refused).isInstanceOf(ResolutionOutcome.UnservableStrict.class);
+            assertThat(((ResolutionOutcome.UnservableStrict) refused).requested()).isEmpty();
+            assertThat(resolve(null, mode, ResolutionPolicy.OmittedModel.REFUSE))
+                    .isInstanceOf(ResolutionOutcome.UnservableStrict.class);
+            assertThat(resolve("", mode, ResolutionPolicy.OmittedModel.ROUTE)).isInstanceOf(ResolutionOutcome.Target.class);
+            // refuse changes nothing for a named model
+            assertThat(resolve("m-allowed", mode, ResolutionPolicy.OmittedModel.REFUSE))
+                    .isInstanceOf(ResolutionOutcome.Target.class);
+        }
+        assertThat(new ResolutionPolicy(ResolutionPolicy.UnknownModel.RESOLVE_ONLY, ResolutionPolicy.OnDenied.REJECT, null)
+                .omittedModel()).isEqualTo(ResolutionPolicy.OmittedModel.ROUTE);
+        assertThat(ResolutionPolicy.OmittedModel.parse("")).isEqualTo(ResolutionPolicy.OmittedModel.ROUTE);
+        assertThat(ResolutionPolicy.OmittedModel.parse(" Refuse ")).isEqualTo(ResolutionPolicy.OmittedModel.REFUSE);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> ResolutionPolicy.OmittedModel.parse("reject"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("route or refuse");
+    }
+
+    @Test
+    void theFailFastRefusalIsATyped400ModelRequired() {
+        var e = dev.pointsman.gateway.exception.MissingModelException.required();
+        assertThat(e.getHttpStatus()).isEqualTo(400);
+        assertThat(e.getCode()).isEqualTo("model_required");
+        assertThat(e.isRetryable()).isFalse();
+    }
+
     @Test
     void anUnknownNameIsRefusedUnderTheStrictPoliciesAndServedOnlyUnderFallback() {
         assertThat(resolve("no-such-model", ResolutionPolicy.UnknownModel.RESOLVE_ONLY))

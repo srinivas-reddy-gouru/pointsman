@@ -117,6 +117,7 @@ public class RequestAdmission {
     private final GatewayTracing tracing;
     private final boolean treeDecides;
     private final ResolutionPolicy.UnknownModel globalUnknownModel;
+    private final ResolutionPolicy.OmittedModel globalOmittedModel;
     private final ResolutionPolicy.OnDenied globalOnDenied;
     private final BigDecimal pricePer1kTokens;
 
@@ -150,6 +151,9 @@ public class RequestAdmission {
                             // parses to it (Phase 1, one truth).
                             @Value("${pointsman.resolution.unknown-model:}") String unknownModel,
                             @Value("${pointsman.resolution.on-denied:}") String onDenied,
+                            // What a request with NO model gets: route (fail safe, the blank flow) or refuse (fail
+                            // fast, 400 model_required). Blank = route; an unknown value refuses the boot.
+                            @Value("${pointsman.resolution.omitted-model:}") String omittedModel,
                             @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
                             // R9 (September 2026 review, G10): what the budget does when the
                             // counter store is down and an applicable cap cannot be proved from
@@ -179,6 +183,7 @@ public class RequestAdmission {
                 ResolutionPolicy.UnknownModel.DEFAULT);
         this.globalOnDenied = ResolutionPolicy.OnDenied.parse(onDenied,
                 ResolutionPolicy.OnDenied.DEFAULT);
+        this.globalOmittedModel = ResolutionPolicy.OmittedModel.parse(omittedModel);
         this.pricePer1kTokens = pricePer1kTokens;
     }
 
@@ -298,7 +303,7 @@ public class RequestAdmission {
                 throw allowSetExhausted(allowSet, tenantId);   // 403, two flavors (REQ-S2-06)
             }
             ResolutionPolicy policy = ResolutionPolicy.effective(
-                    globalUnknownModel, globalOnDenied, bundle, routingModeHeader);
+                    globalUnknownModel, globalOnDenied, globalOmittedModel, bundle, routingModeHeader);
             // THE BODY IS CARRIED, NEVER READ HERE, and it is not optional. RawModel tolerates a
             // null without throwing, which is what made passing one look safe - but the resolver's
             // two BLANK-MODEL rungs both guard on it: the semantic rung reads its messages, and
@@ -410,7 +415,7 @@ public class RequestAdmission {
                     return modelResolver.resolve(
                             new ModelResolver.RawModel(target, chain.defaultModel(), resolutionBody),
                             requirements, allowSet, snapshot,
-                            ResolutionPolicy.effective(globalUnknownModel, globalOnDenied, bundle,
+                            ResolutionPolicy.effective(globalUnknownModel, globalOnDenied, globalOmittedModel, bundle,
                                     routingModeHeader));
                 });
                 routeKey = routeKeyOf(substituted, allowSet, null);
@@ -573,6 +578,10 @@ public class RequestAdmission {
                         nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
             }
             case ResolutionOutcome.UnservableStrict us -> {
+                if (us.requested() == null || us.requested().isEmpty()) {
+                    GatewayTracing.tag(span, "pointsman.resolution.reason", "model_required");
+                    throw MissingModelException.required();
+                }
                 GatewayTracing.tag(span, "pointsman.resolution.reason", "unservable_strict");
                 throw new MissingModelException(us.requested());
             }

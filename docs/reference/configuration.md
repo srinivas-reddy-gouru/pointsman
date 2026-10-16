@@ -220,6 +220,10 @@ What an unresolvable model name becomes: fallback-to-allowed (collapse into the 
 - `POINTSMAN_RESOLUTION_UNKNOWN_MODEL` - defaults to `resolve-only`.
 - `POINTSMAN_RESOLUTION_ON_DENIED` - defaults to `reject`.
 
+What a request that names NO model gets: route (fail safe, the default: key default model, semantic group, smart-routing tier, then the cheapest allowed model - disclosed in headers) or refuse (fail fast: 400 model_required, nothing served or billed). Unknown values refuse the boot.
+
+- `POINTSMAN_RESOLUTION_OMITTED_MODEL` - defaults to `route`.
+
 Route filters run before selection. Name filters here (comma-separated) to skip them; every RouteFilter bean is otherwise auto-discovered.
 
 - `POINTSMAN_ROUTING_DISABLED_FILTERS` - defaults to empty.
