@@ -75,7 +75,8 @@ public class QualityConfiguration {
                                                       ObjectProvider<dev.pointsman.gateway.routing.jev.JevClassifier> jev,
                                                       dev.pointsman.gateway.quality.policy.QualityPipelines pipelines,
                                                       dev.pointsman.gateway.quality.routing.QualityServeDisclosure disclosure,
-                                                      ObjectProvider<dev.pointsman.gateway.routing.bandit.BanditStrategy> bandit) {
+                                                      ObjectProvider<dev.pointsman.gateway.routing.bandit.BanditStrategy> bandit,
+                                                      dev.pointsman.gateway.quality.routing.QualityCostSelector costSelector) {
             QualityGuardedStrategy strategy = new QualityGuardedStrategy(snapshot, registry, counts, meters, Instant::now,
                     ThreadLocalRandom::current);
             strategy.setPipelines(pipelines);
@@ -91,7 +92,14 @@ public class QualityConfiguration {
             }
             // The sampler for selection: bandit profiles; absent, those profiles rank by price (bandit_unavailable).
             strategy.setBandit(bandit.getIfAvailable());
+            strategy.setCostSelector(costSelector);
             return strategy;
+        }
+
+        /** The cost sampler for selection: cost profiles; the controller feeds it each request's realised cost. */
+        @Bean
+        dev.pointsman.gateway.quality.routing.QualityCostSelector qualityCostSelector(MeterRegistry meters) {
+            return new dev.pointsman.gateway.quality.routing.QualityCostSelector(meters, ThreadLocalRandom::current);
         }
 
         @Bean

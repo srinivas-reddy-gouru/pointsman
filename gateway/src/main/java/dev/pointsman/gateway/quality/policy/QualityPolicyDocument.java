@@ -56,6 +56,8 @@ public record QualityPolicyDocument(
 
         public static final String SELECTION_CHEAPEST = "cheapest";
         public static final String SELECTION_BANDIT = "bandit";
+        /** Thompson sampling on observed cost per successful answer ({@code QualityCostSelector}). */
+        public static final String SELECTION_COST = "cost";
 
         /** The pre-selection shape: every existing document and call site means {@code cheapest}. */
         public Profile(String id, String group, Boolean defaultForGroup, Rubric rubric, String baseline,

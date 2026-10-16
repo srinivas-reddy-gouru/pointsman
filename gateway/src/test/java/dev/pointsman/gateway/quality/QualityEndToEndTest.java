@@ -282,7 +282,9 @@ class QualityEndToEndTest {
                 .isEqualTo("bandit");
         assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview",
                 withSelection(draft(epochId), "fastest")).getBody().get("errors").toString())
-                .contains("selection must be cheapest or bandit");
+                .contains("selection must be cheapest, bandit or cost");
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview",
+                withSelection(draft(epochId), "cost")).getBody().get("valid")).isEqualTo(true);
         ResponseEntity<Map> v1 = admin("qadmin", HttpMethod.POST, "/admin/quality/policy/promote",
                 Map.of("document", draft(epochId), "reason", "first qualified model"));
         assertThat(v1.getStatusCode()).isEqualTo(HttpStatus.OK);

@@ -263,8 +263,9 @@ public class QualityPolicyService {
                 errors.add(where + ": exploration.epsilon must be in [0, " + QualityPolicyDocument.MAX_EPSILON + "]");
             }
             if (p.selection() != null && !QualityPolicyDocument.Profile.SELECTION_CHEAPEST.equals(p.selection())
-                    && !QualityPolicyDocument.Profile.SELECTION_BANDIT.equals(p.selection())) {
-                errors.add(where + ": selection must be cheapest or bandit");
+                    && !QualityPolicyDocument.Profile.SELECTION_BANDIT.equals(p.selection())
+                    && !QualityPolicyDocument.Profile.SELECTION_COST.equals(p.selection())) {
+                errors.add(where + ": selection must be cheapest, bandit or cost");
             }
             List<QualityPolicyDocument.Qualified> boundQualified = new ArrayList<>();
             for (QualityPolicyDocument.Qualified q : p.qualified() == null ? List.<QualityPolicyDocument.Qualified>of() : p.qualified()) {

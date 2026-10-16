@@ -103,6 +103,13 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         this.bandit = bandit;
     }
 
+    /** The cost sampler for profiles that declare {@code selection: cost}; absent, they rank by price. */
+    private volatile QualityCostSelector costSelector;
+
+    public void setCostSelector(QualityCostSelector costSelector) {
+        this.costSelector = costSelector;
+    }
+
     @Override
     public String name() {
         return NAME;
@@ -190,6 +197,17 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                     count("explore");
                     return decision(explored, c, "quality:explore");
                 }
+            }
+            if (c.costSelection()) {
+                var cs = costSelector;
+                if (cs != null) {
+                    int tokens = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.estimateTokens(context.messages());
+                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), eligible, registryOf(context), tokens);
+                    count("cost");
+                    return new RoutingDecision(chosen, c.decisionId(), NAME, null, "quality:cost",
+                            dev.pointsman.gateway.routing.strategy.DecisionContext.of(context.taskType(), tokens), c);
+                }
+                count("cost_unavailable");
             }
             if (c.banditSelection()) {
                 RoutingDecision learned = learned(context, eligible, c);

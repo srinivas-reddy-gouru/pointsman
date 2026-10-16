@@ -47,6 +47,10 @@ public class QualityPolicySnapshot {
             return QualityPolicyDocument.Profile.SELECTION_BANDIT.equals(selection);
         }
 
+        public boolean costSelection() {
+            return QualityPolicyDocument.Profile.SELECTION_COST.equals(selection);
+        }
+
         public boolean appliesTo(UUID org) {
             return orgs.isEmpty() || (org != null && orgs.contains(org));
         }

@@ -62,6 +62,11 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
         return "bandit".equals(selection);
     }
 
+    /** True when the profile hands the qualified candidates to the cost sampler ({@link QualityCostSelector}). */
+    public boolean costSelection() {
+        return "cost".equals(selection);
+    }
+
     @Override
     public boolean permits(RouteCandidate candidate) {
         return refusal == null && candidate != null
@@ -92,7 +97,7 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
      */
     @Override
     public Double loggedPropensity(dev.pointsman.gateway.routing.strategy.RoutingDecision decision) {
-        return epsilon == 0.0 && refusal == null && !banditSelection() ? 1.0 : null;
+        return epsilon == 0.0 && refusal == null && !banditSelection() && !costSelection() ? 1.0 : null;
     }
 
     @Override
@@ -101,6 +106,7 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
         String branch = provenance.equals("quality:explore") ? "explore"
                 : provenance.startsWith("quality:baseline") ? "baseline"
                 : provenance.startsWith("quality:bandit") ? "bandit"
+                : provenance.equals("quality:cost") ? "cost"
                 : provenance.equals("quality:qualified") ? "cost_first" : "shortcut";
         java.util.Map<String, Object> r = new java.util.LinkedHashMap<>();
         r.put("v", "quality-v1");
@@ -112,7 +118,8 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
         Double branchProbability = branch.equals("explore") ? Double.valueOf(epsilon)
                 : branch.equals("cost_first") ? Double.valueOf(1.0 - epsilon) : null;
         r.put("branch_probability", branchProbability);
-        r.put("propensity_kind", epsilon == 0.0 && !banditSelection() ? "deterministic" : "unknown_marginal");
+        r.put("propensity_kind", epsilon == 0.0 && !banditSelection() && !costSelection() ? "deterministic"
+                : "unknown_marginal");
         r.put("selection", selection);
         r.put("qualified", qualified.stream().sorted().toList());
         r.put("baseline_chain", baselineChain);
