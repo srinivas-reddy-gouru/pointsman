@@ -110,6 +110,10 @@ down because "learns which model works" is easy to over-read. Turning it on:
 
   An unknown objective, or `objective` on a group whose strategy is not `bandit`, refuses startup.
 
+  *Parameters in v1.* The objective is the one choice a group makes. Every other bandit and policy-service parameter
+  ships at its default and is not a supported tuning surface in v1. A dashboard playground for tuning, with a what-if
+  replay before a change takes effect, is planned after v1.0 ([roadmap](ROADMAP.md)).
+
 **`lints`** - Linear Thompson Sampling, the contextual variant: the bandit above, but the
 posterior conditions on request features. Same flag, same learner. (Earlier documents
 advertised this as `linucb`; that is a different algorithm and never existed here - the name
