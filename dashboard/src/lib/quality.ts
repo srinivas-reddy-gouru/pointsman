@@ -23,6 +23,10 @@ export interface QualityProfileStatus {
   orgs: "all" | string[];
   task_source: string;
   exploration_epsilon: number;
+  /** how the profile chooses among its qualified models (16 Oct 2026): cheapest (declared price), bandit, or cost */
+  selection?: "cheapest" | "bandit" | "cost";
+  /** with selection: cost, stop choosing a model whose quality labels confidently fall below this; null = none */
+  feedback_floor?: number | null;
   qualified: QualifiedEntry[];
 }
 
@@ -61,6 +65,8 @@ export interface QualityEpoch {
   registered_at: string;
   adjudicated_at: string | null;
   result_status: string | null;
+  /** the spec's tail-latency gate (16 Oct 2026); null = the spec gates on quality only */
+  latency_gate?: { quantile: number | null; ratio_max: number | null; max_ms: number | null } | null;
   result?: { status: string; refusal: string | null; candidates: Record<string, CandidateVerdict> } | null;
 }
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
 import { ApiError } from "@/lib/api";
-import { microsToUsd, quality, type PolicyPreview, type QualityProfileStatus } from "@/lib/quality";
+import { microsToUsd, quality, type PolicyPreview, type QualityEpoch, type QualityProfileStatus } from "@/lib/quality";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { Button } from "@/components/ui/button";
@@ -68,6 +68,12 @@ function StatusBanner({ s }: { s: import("@/lib/quality").QualityStatus }) {
   </div>;
 }
 
+const SELECTION: Record<string, string> = {
+  cheapest: "the lowest declared price.",
+  bandit: "a bandit that learns inside the qualified set.",
+  cost: "the lowest observed cost per completed call, the baseline included.",
+};
+
 function Profiles({ profiles }: { profiles: QualityProfileStatus[] }) {
   if (profiles.length === 0) {
     return <p role="status">The active policy has no profiles. Every quality group refuses (no_profile).</p>;
@@ -85,6 +91,10 @@ function Profiles({ profiles }: { profiles: QualityProfileStatus[] }) {
         {p.baseline_evidence === "baseline_unqualified" && <Badge variant="warn">baseline unqualified</Badge>}
       </p>
       <p className="text-xs text-ink-soft">Applies to {p.orgs === "all" ? "every organization" : `${p.orgs.length} organization(s)`}; exploration {p.exploration_epsilon === 0 ? "off" : `${(p.exploration_epsilon * 100).toFixed(0)}% inside the qualified set`}.</p>
+      {p.selection && <p data-testid={`selection-${p.id}`} className="mt-1 text-xs text-ink-soft">
+        Choosing among qualified models: <span className="font-data text-ink">{p.selection}</span> - {SELECTION[p.selection]}
+        {p.feedback_floor != null && <> Feedback floor <span className="font-data text-ink">{p.feedback_floor.toFixed(2)}</span>: a model whose quality labels confidently fall below it stops being chosen.</>}
+      </p>}
       {p.qualified.length === 0
         ? <p role="status" className="mt-3 text-sm">No qualified model: <strong>quality unknown</strong>. Every request is served by the baseline.</p>
         : <div className="overflow-x-auto"><table className="console-table mt-3 w-full text-left text-xs"><thead><tr><th>Model</th><th>Version</th><th>Evidence</th><th>Expires</th><th>Epoch</th></tr></thead>
@@ -153,12 +163,22 @@ function Epochs({ q }: { q: Q<import("@/lib/quality").QualityEpoch[]> }) {
     {q.isLoading && <QueryLoading label="Reading epochs..." />}
     {q.isError && <QueryProblem title="Could not load epochs" stale={!!q.data} onRetry={() => void q.refetch()} />}
     {q.data && q.data.length === 0 && <p role="status">No evaluation epoch has been registered, so nothing can be qualified yet.</p>}
-    {q.data && q.data.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Profile</th><th>Status</th><th>Result</th><th>Flags</th><th>Registered</th></tr></thead>
+    {q.data && q.data.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Profile</th><th>Status</th><th>Result</th><th>Latency gate</th><th>Flags</th><th>Registered</th></tr></thead>
       <tbody>{q.data.map(e => <tr key={e.id} className="border-t border-hairline">
         <td className="font-data">{e.profile_id}</td><td>{e.status}</td><td>{e.result_status ?? "awaiting batch"}</td>
+        <td data-testid={`latency-gate-${e.id}`} className="font-data">{latencyGate(e.latency_gate)}</td>
         <td>{e.illustrative && <Badge variant="warn">illustrative</Badge>} {e.respecified_after_look && <Badge variant="danger">re-specified after a look</Badge>}</td>
         <td>{e.registered_at}</td></tr>)}</tbody></table></div>}
   </section>;
+}
+
+/** The spec's latency gate in one line: "p95 <= 1.25x baseline, <= 3000 ms", or "none". */
+function latencyGate(g: QualityEpoch["latency_gate"]): string {
+  if (!g) return "none";
+  const q = g.quantile != null ? `p${Math.round(g.quantile * 100)}` : "tail";
+  const parts = [g.ratio_max != null ? `<= ${g.ratio_max}x baseline` : null, g.max_ms != null ? `<= ${g.max_ms} ms` : null]
+    .filter(Boolean);
+  return parts.length ? `${q} ${parts.join(", ")}` : "none";
 }
 
 function errorText(e: unknown): string {

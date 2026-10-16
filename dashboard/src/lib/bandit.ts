@@ -54,7 +54,36 @@ export interface BeliefState {
   lints_key_count: number;
 }
 
+/** One member of a cost-sampler state (16 Oct 2026). */
+export interface CostMember {
+  model: string;
+  /** decayed count the estimate rests on; 0 = the declared price alone */
+  observations: number;
+  /** learned multiplier on the declared-price estimate; 1.0 = as declared */
+  cost_vs_declared: number;
+  /** estimated share of calls that returned */
+  completed: number;
+}
+
+/** One cost-sampler state: a lowest-cost bandit group of one tenant, or a quality profile with selection: cost. */
+export interface CostScope {
+  kind: "group" | "profile";
+  tenant: string | null;
+  name: string;
+  members: CostMember[];
+}
+
+/** GET /admin/bandit/cost-state: the gateway's in-memory cost learning, tenant-scoped server-side. */
+export interface CostState {
+  learn_from_direct: "off" | "observe" | null;
+  page: number;
+  size: number;
+  total_items: number;
+  scopes: CostScope[];
+}
+
 export const bandit = {
+  costState: (org?: string) => api<CostState>(`/admin/bandit/cost-state?size=100${org ? `&org=${org}` : ""}`),
   /** `org` is an ADMIN-only narrowing; ignored server-side for a non-ADMIN. */
   state: (org?: string) => api<BeliefState>(`/admin/bandit/state${org ? `?org=${org}` : ""}`),
 };

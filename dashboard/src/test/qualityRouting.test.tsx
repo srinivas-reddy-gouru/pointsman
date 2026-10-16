@@ -161,4 +161,25 @@ describe("quality routing page", () => {
     expect(screen.getByText(/plain text chat to openai; anything else is refused before sending/)).toBeTruthy();
     expect(screen.getByText(/an estimate, not a hard limit/)).toBeTruthy();
   });
+
+  it("16 Oct 2026: a profile shows how it chooses and its feedback floor; an epoch shows its latency gate", async () => {
+    q.status.mockResolvedValue({ enabled: true, policy_loaded: true, last_problem: null, policy_version: 3,
+      policy_expires_at: "2026-12-31T00:00:00Z", policy_expired: false,
+      profiles: [{ ...PROFILE_NO_EVIDENCE, selection: "cost", feedback_floor: 0.8 }] });
+    q.epochs.mockResolvedValue([
+      { id: "e1", profile_id: "support", status: "ADJUDICATED", spec_sha256: "s", illustrative: false,
+        respecified_after_look: false, registered_at: "2026-10-16", adjudicated_at: "2026-10-16", result_status: "OK",
+        latency_gate: { quantile: 0.95, ratio_max: 1.25, max_ms: 3000 } },
+      { id: "e2", profile_id: "support", status: "REGISTERED", spec_sha256: "s", illustrative: false,
+        respecified_after_look: false, registered_at: "2026-10-16", adjudicated_at: null, result_status: null,
+        latency_gate: null },
+    ]);
+    renderPage();
+    const sel = await screen.findByTestId("selection-support");
+    expect(sel).toHaveTextContent("cost");
+    expect(sel).toHaveTextContent("the baseline included");
+    expect(sel).toHaveTextContent("Feedback floor 0.80");
+    expect(await screen.findByTestId("latency-gate-e1")).toHaveTextContent("p95 <= 1.25x baseline, <= 3000 ms");
+    expect(screen.getByTestId("latency-gate-e2")).toHaveTextContent("none");
+  });
 });

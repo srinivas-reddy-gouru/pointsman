@@ -386,6 +386,14 @@ class QualityEndToEndTest {
         Map profile = (Map) ((List) status.get("profiles")).get(0);
         assertThat(profile.get("qualified")).asList().isEmpty();
         assertThat(profile.get("baseline_evidence")).isEqualTo("baseline_unqualified");
+        // 16 Oct 2026: the profile's selection mode and feedback floor are reported, the default written out
+        assertThat(profile.get("selection")).isEqualTo("cheapest");
+        assertThat((Map<String, Object>) profile).containsKey("feedback_floor");
+        assertThat(profile.get("feedback_floor")).isNull();
+        // and each epoch says whether its spec gates on latency (these specs declare none)
+        Map epoch0 = (Map) ((List) adminList("/admin/quality/epochs").getBody()).get(0);
+        assertThat((Map<String, Object>) epoch0).containsKey("latency_gate");
+        assertThat(epoch0.get("latency_gate")).isNull();
         // Every version stays readable; every write is audited.
         assertThat(adminList("/admin/quality/policy/versions").getBody()).hasSizeGreaterThanOrEqualTo(3);
         assertThat(audits.findAll()).anyMatch(a -> a.getAction().equals("quality.policy.promote"))

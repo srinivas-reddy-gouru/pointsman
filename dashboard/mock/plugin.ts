@@ -52,6 +52,7 @@ export function mockApi(): Plugin {
         if (url === "/admin/control/effective") return send(F.CONTROL_EFFECTIVE);
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);
+        if (url === "/admin/bandit/cost-state") return send(F.COST_STATE);
         if (url === "/admin/ops/convergence") return send(F.CONVERGENCE);
         if (url === "/admin/registry/providers") return send(F.PROVIDERS);
         if (url === "/admin/registry/models") return send(F.MODELS);

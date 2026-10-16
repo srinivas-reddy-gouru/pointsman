@@ -335,4 +335,23 @@ class QualityCostSelectionTest {
         assertThat(d.provenance()).isEqualTo("quality:qualified");
         assertThat(meters.counter("pointsman.quality.decisions", "outcome", "cost_unavailable").count()).isEqualTo(1.0);
     }
+
+    @Test
+    void aStateKeyIsReadBackByTheSameRulesThatWroteIt() {
+        java.util.UUID org = java.util.UUID.randomUUID();
+        assertThat(QualityCostSelector.describe(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(
+                org.toString(), "cheap|group")))
+                .isEqualTo(new QualityCostSelector.ScopeName("group", org.toString(), "cheap|group"));
+        assertThat(QualityCostSelector.describe(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(null, "g")))
+                .isEqualTo(new QualityCostSelector.ScopeName("group", "_anon", "g"));
+        assertThat(QualityCostSelector.describe(QualityCostSelector.key(org, "extract")))
+                .isEqualTo(new QualityCostSelector.ScopeName("profile", org.toString(), "extract"));
+        assertThat(QualityCostSelector.describe(QualityCostSelector.key(null, "extract")))
+                .as("a profile serving every organisation belongs to no tenant")
+                .isEqualTo(new QualityCostSelector.ScopeName("profile", null, "extract"));
+        QualityCostSelector s = new QualityCostSelector(new SimpleMeterRegistry(), () -> java.util.random.RandomGenerator.of("L64X128MixRandom"));
+        s.failedObservedIn("group|b|g", "m");
+        s.failedObservedIn("-|p", "m");
+        assertThat(s.scopes()).containsExactly("-|p", "group|b|g");
+    }
 }

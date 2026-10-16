@@ -42,6 +42,18 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
         <label className="block text-sm font-medium">Selection strategy<select className="studio-select mt-2 block w-full" value={draft.strategy} onChange={e => change({ strategy: e.target.value })}>{STRATEGY_CATALOG.map(s => <option key={s.name}>{s.name}</option>)}</select></label>
         <p className="text-xs leading-6 text-ink-soft">{STRATEGY_CATALOG.find(s => s.name === draft.strategy)?.summary}</p>
         {STRATEGY_CATALOG.find(s => s.name === draft.strategy)?.kind === "external" && <p className="rounded-lg bg-warn/10 p-3 text-xs leading-6 text-warn">Jev also requires classifier configuration and tenant opt-in. This draft does not enable either or validate live classification.</p>}
+        {draft.strategy === "bandit" && <fieldset data-testid="objective-choice"><legend className="text-sm font-medium">Optimise for</legend>
+          <div role="radiogroup" aria-label="Optimise for" className="mt-2 inline-flex overflow-hidden rounded-(--radius-control) border border-hairline">
+            {([["balanced", "Balanced (default)"], ["cost", "Lowest cost"]] as const).map(([v, label]) => {
+              const on = (draft.objective ?? "balanced") === v;
+              return <label key={v} className={`cursor-pointer border-l border-hairline px-3 py-1.5 text-xs first:border-l-0 ${on ? "bg-primary-wash font-medium text-primary-deep" : "text-ink-soft"}`}>
+                <input type="radio" name="group-objective" value={v} checked={on} onChange={() => change({ objective: v })} className="sr-only" />{label}</label>;
+            })}
+          </div>
+          <p className="mt-2 text-xs leading-6 text-ink-soft">{(draft.objective ?? "balanced") === "cost"
+            ? "Lowest cost: the member with the lowest observed cost per completed call. Quality is not measured, so use members you already trust for this work."
+            : "Balanced: success, latency, length and relative cost together, learned through the policy service."}</p>
+        </fieldset>}
         <fieldset><legend className="text-sm font-medium">Models in this group</legend><p className="my-2 text-xs text-ink-faint">Selection order is priority order. Deselect and reselect to move a model to the end. Weights are relative, not guaranteed percentages.</p>
           {usable.map(m => { const selected = draft.candidates.find(c => c.modelId === m.id); return <div key={m.id} className="flex flex-wrap items-center gap-3 border-b border-hairline py-3">
             <label className="min-w-0 flex-1 text-xs"><input type="checkbox" checked={!!selected} onChange={e => change({ candidates: e.target.checked ? [...draft.candidates, { modelId: m.id, weight: "1" }] : draft.candidates.filter(c => c.modelId !== m.id) })} /> <span className="break-all">{m.provider_name} / {m.model_id}</span></label>

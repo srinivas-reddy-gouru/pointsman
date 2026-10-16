@@ -2,6 +2,7 @@ package dev.pointsman.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import dev.pointsman.gateway.quality.routing.QualityCostSelector;
 import dev.pointsman.gateway.routing.bandit.BanditParameters;
 import dev.pointsman.gateway.routing.bandit.BanditParametersRegistry;
 import dev.pointsman.gateway.routing.bandit.SamplingKey;
@@ -119,6 +120,60 @@ public class BanditStateController {
                 workloads, lintsCount);
     }
 
+    /**
+     * {@code GET /admin/bandit/cost-state} (16 Oct 2026): what the in-process cost sampler has learned - per state (a
+     * {@code strategy: bandit, objective: cost} group per tenant, or a quality profile with {@code selection: cost}),
+     * per member: observed cost against the declared price, the share of calls that completed, and how many
+     * observations (decayed) that rests on. An ADMIN sees every tenant; anyone else sees their own org's states only
+     * (server-injected, the same chokepoint as the belief read). A profile serving every organisation mixes tenants'
+     * observations, so only an ADMIN sees it. The numbers are this instance's memory: a restart starts again from
+     * declared prices, which the response says.
+     */
+    @GetMapping("/cost-state")
+    public CostStateResponse costState(@RequestParam(required = false) UUID org,
+                                       @RequestParam(defaultValue = "0") int page,
+                                       @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        UUID scope = resolveOrgScope(org);
+        authz.requireAtLeast("bandit.state",
+                scope == null ? TargetKind.ROOT : TargetKind.ORG, scope,
+                scope == null ? dev.pointsman.gateway.core.grant.Role.ADMIN
+                        : dev.pointsman.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER));
+        var direct = directLearning == null ? null : directLearning.getIfAvailable();
+        String learnFromDirect = direct == null ? null : direct.mode();
+        var sampler = costSampler == null ? null : costSampler.getIfAvailable();
+        int boundedPage = Math.max(0, page);
+        int boundedSize = Math.min(Math.max(1, size), AdminPaging.MAX_PAGE_SIZE);
+        if (sampler == null) {
+            return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, 0, List.of());
+        }
+        String tenant = scope == null ? null : scope.toString();
+        List<String> keys = sampler.scopes().stream()
+                .filter(k -> tenant == null || tenant.equals(QualityCostSelector.describe(k).tenant()))
+                .toList();
+        List<CostScope> rows = keys.stream().skip((long) boundedPage * boundedSize).limit(boundedSize)
+                .map(k -> {
+                    QualityCostSelector.ScopeName n = QualityCostSelector.describe(k);
+                    List<CostMember> members = sampler.snapshotOf(k).entrySet().stream()
+                            .map(e -> new CostMember(e.getKey(), e.getValue()[0], Math.exp(e.getValue()[1]), e.getValue()[2]))
+                            .sorted(Comparator.comparing(CostMember::model))
+                            .toList();
+                    return new CostScope(n.kind(), n.tenant(), n.name(), members);
+                })
+                .toList();
+        return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, keys.size(), rows);
+    }
+
+    private ObjectProvider<QualityCostSelector> costSampler;
+    private ObjectProvider<dev.pointsman.gateway.routing.bandit.DirectRequestLearning> directLearning;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setCostSources(ObjectProvider<QualityCostSelector> costSampler,
+                        ObjectProvider<dev.pointsman.gateway.routing.bandit.DirectRequestLearning> directLearning) {
+        this.costSampler = costSampler;
+        this.directLearning = directLearning;
+    }
+
     /** The isolation chokepoint — P6a's shape, adapted to the in-memory prefix predicate. */
     private UUID resolveOrgScope(UUID clientOrg) {
         GatewayUserPrincipal actor = principal();
@@ -224,6 +279,25 @@ public class BanditStateController {
      *       is real, fetched belief.)</li>
      * </ol>
      */
+    /**
+     * One cost-sampler member: {@code observations} is the decayed count its estimate rests on (0 = the declared price
+     * alone); {@code cost_vs_declared} is the learned multiplier on the declared-price estimate (1.0 = as declared,
+     * shrunk toward 1.0 while observations are few); {@code completed} is the estimated share of calls that returned.
+     */
+    public record CostMember(String model, double observations,
+                             @JsonProperty("cost_vs_declared") double costVsDeclared, double completed) { }
+
+    /** One cost-sampler state: a bandit group of one tenant ({@code group}) or a quality profile ({@code profile}). */
+    public record CostScope(String kind, String tenant, String name, List<CostMember> members) { }
+
+    /** {@code learn_from_direct} is the operator's setting (off | observe), null when the bean is absent. */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record CostStateResponse(
+            @JsonProperty("learn_from_direct") String learnFromDirect,
+            int page, int size,
+            @JsonProperty("total_items") int totalItems,
+            List<CostScope> scopes) { }
+
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record BeliefStateResponse(
             boolean enabled,

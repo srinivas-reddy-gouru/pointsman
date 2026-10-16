@@ -92,6 +92,32 @@ public class QualityCostSelector {
         return (org == null ? "-" : org.toString()) + "|" + profileId;
     }
 
+    /**
+     * What a state key names (16 Oct 2026), parsed beside the two builders of keys - {@link #key} for a quality profile and
+     * {@code CostObjectiveScope.scopeOf} for a bandit group - so the reading cannot drift from the writing.
+     *
+     * @param kind   {@code group} (a strategy: bandit, objective: cost group) or {@code profile} (a quality profile)
+     * @param tenant the tenant the state belongs to; null for a profile that serves every organisation
+     * @param name   the group or the profile id
+     */
+    public record ScopeName(String kind, String tenant, String name) { }
+
+    public static ScopeName describe(String scope) {
+        if (scope.startsWith("group|")) {
+            int i = scope.indexOf('|', 6);
+            return i < 0 ? new ScopeName("group", null, scope.substring(6))
+                    : new ScopeName("group", scope.substring(6, i), scope.substring(i + 1));
+        }
+        int i = scope.indexOf('|');
+        String org = i < 0 ? "-" : scope.substring(0, i);
+        return new ScopeName("profile", "-".equals(org) ? null : org, i < 0 ? scope : scope.substring(i + 1));
+    }
+
+    /** Every state key this instance holds, in key order (the cost-state read). */
+    public List<String> scopes() {
+        return state.keySet().stream().sorted().toList();
+    }
+
     /** The list-price estimate of one request on {@code model}; null when the model declares no price. */
     static Double estimate(RegistrySnapshot reg, String model, int promptTokens) {
         RegistrySnapshot.ModelEntry e = reg.entry(model);

@@ -72,7 +72,9 @@ public class ControlEffectiveService {
                            String when,
                            String description,
                            @JsonProperty("learned_weights") Boolean learnedWeights,
-                           @JsonProperty("session_affinity") Boolean sessionAffinity) { }
+                           @JsonProperty("session_affinity") Boolean sessionAffinity,
+                           /* what a strategy: bandit group optimises (balanced | cost); null for any other strategy */
+                           String objective) { }
 
     public record CandidateDto(String provider, String model, Integer weight) { }
 
@@ -196,6 +198,20 @@ public class ControlEffectiveService {
                         env.getProperty("pointsman.resolution.unknown-model"),
                         ResolutionPolicy.UnknownModel.DEFAULT).wireName(), "boot",
                 "what an unknown model name resolves to"));
+        // The other two resolution settings and learn-from-direct (16 Oct 2026): read from the beans that apply them,
+        // so this page reports what requests get, not a second parse of configuration.
+        var admission = admissionProvider == null ? null : admissionProvider.getIfAvailable();
+        if (admission != null) {
+            out.add(entry("pointsman.resolution.on-denied", admission.gatewayResolution().onDenied().wireName(), "boot",
+                    "what a request for a model outside the key's allowed set gets"));
+            out.add(entry("pointsman.resolution.omitted-model", admission.gatewayResolution().omittedModel().wireName(),
+                    "boot", "what a request that names no model gets: route (fail safe) or refuse (fail fast); a key may override it"));
+        }
+        var direct = directLearningProvider == null ? null : directLearningProvider.getIfAvailable();
+        if (direct != null) {
+            out.add(entry("pointsman.bandit.learn-from-direct", direct.mode(), "boot",
+                    "whether a request naming one model teaches the bandit groups holding it (cost and success, never quality)"));
+        }
         out.add(entry("pointsman.bandit.policy-service-url",
                 policyEndpoint.banditUrl(), "boot",
                 "the Thompson-sampling sidecar - 50ms budget, fail-static to yaml weights"));
@@ -239,11 +255,13 @@ public class ControlEffectiveService {
         return out;
     }
 
-    private static GroupDto toDto(RoutingProperties.ModelGroup g) {
+    /** Package-private for its pin: objective is a bandit property, so any other strategy reports none. */
+    static GroupDto toDto(RoutingProperties.ModelGroup g) {
         List<CandidateDto> candidates = g.candidates() == null ? List.of()
                 : g.candidates().stream().map(c -> new CandidateDto(c.provider(), c.model(), c.weight())).toList();
         return new GroupDto(g.strategy(), candidates, g.downgradeTo(), g.when(), g.description(),
-                g.learnedWeights(), g.sessionAffinity());
+                g.learnedWeights(), g.sessionAffinity(),
+                "bandit".equals(g.strategy()) ? g.objectiveOrDefault() : null);
     }
 
     // ── guardrails ─────────────────────────────────────────────────────────────
@@ -671,6 +689,17 @@ public class ControlEffectiveService {
     }
 
     // ── provenance ─────────────────────────────────────────────────────────────
+
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.pipeline.RequestAdmission> admissionProvider;
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.routing.bandit.DirectRequestLearning> directLearningProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setResolutionSources(
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.pipeline.RequestAdmission> admission,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.routing.bandit.DirectRequestLearning> direct) {
+        this.admissionProvider = admission;
+        this.directLearningProvider = direct;
+    }
 
     private Entry entry(String key, Object value, String mutability, String description) {
         return new Entry(key, value, sourceOf(key), mutability, description);

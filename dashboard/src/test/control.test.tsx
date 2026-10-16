@@ -409,6 +409,28 @@ describe("the four pages", () => {
     expect(urls.every((u) => u.includes("/admin/control/effective"))).toBe(true);
   });
 
+  it("Routing (16 Oct 2026): a bandit group's card says what it optimises; other strategies say nothing", async () => {
+    fetchMock.mockImplementation((url: string) => url.includes("/admin/control/effective")
+      ? Promise.resolve(json(200, { ...EFFECTIVE, routing: [
+          ...EFFECTIVE.routing,
+          entry("pointsman.routing.groups.cheap-chat", {
+            strategy: "bandit", objective: "cost", downgrade_to: null, when: null, description: null, learned_weights: false,
+            candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 }],
+          }, "boot"),
+          entry("pointsman.routing.groups.best-chat", {
+            strategy: "bandit", objective: "balanced", downgrade_to: null, when: null, description: null, learned_weights: false,
+            candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 }],
+          }, "boot")] }))
+      : Promise.resolve(json(200, [])));
+    flow();
+    await screen.findByTestId("routing-primer");
+    await userEvent.click(screen.getByRole("tab", { name: "Current settings" }));
+    expect(await screen.findByTestId("routing-objective-cheap-chat")).toHaveTextContent("optimises: lowest observed cost");
+    expect(screen.getByTestId("routing-objective-best-chat")).toHaveTextContent("optimises: balanced reward");
+    expect(screen.getByTestId("routing-group-cheap-chat")).toHaveTextContent("no decision id");
+    expect(screen.queryByTestId("routing-objective-chat-smart")).toBeNull();
+  });
+
   it("Routing: the tenant opt-in control is absent when no group asks an outside classifier", async () => {
     flow();
     await screen.findByTestId("routing-primer");

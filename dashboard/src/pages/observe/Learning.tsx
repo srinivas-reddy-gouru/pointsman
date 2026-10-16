@@ -24,6 +24,7 @@ const FILTERS: [Provenance | "all", string][] = [
   ["posterior", "Exploit"],
   ["exploration_floor", "Explore"],
   ["uniform_prior", "Cold-start"],
+  ["cost", "Lowest cost"],
 ];
 
 export default function Learning() {

@@ -173,10 +173,11 @@ two endpoints are the phase-1 way to establish one. Both are operator-only (root
 | `GET /admin/observe/metrics/overview` | The golden metrics, ADMIN-proxied. *From code.* |
 | `GET /admin/observe/analytics/overview` `/groupby` `/cache` `/errors` | Ledger-backed analytics per org: KPIs, group-bys, cache hit rate with hit-vs-miss latency and savings estimate, error breakdowns. *Run (the cache view).* |
 | `GET /admin/ops/spend?org=` | The flat ops spend view with as-of rollups. *Run.* |
-| `GET /admin/ops/decisions?org=` | The routing decision log - arm chosen, provenance, propensity. *Run.* |
+| `GET /admin/ops/decisions?org=` | The routing decision log - arm chosen, provenance, propensity. `provenance` filters by `posterior`, `exploration_floor`, `uniform_prior` or `cost` (16 October: a lowest-cost bandit group's decision, logged under its tenant with no posterior and no propensity); any other value is no filter. *Run.* |
 | `GET /admin/ops/convergence` | Registry convergence: whether every instance serves the current version. *Run.* |
 | `GET /admin/ops/guardrails/health` | Per rule: enabled/mode, fail posture, and degradation counts (`failed_open` / `failed_closed`) in 3-hour buckets - counts are audit-backed and exact, latency is instance-local. *Run.* |
 | `GET /admin/bandit/state` | The belief surface: per sampling key (tenant + task type), every arm's posterior, mean, and seeded-vs-live observation split, plus fetch staleness (`fetched`, `version`, `age_seconds`) and `lints_key_count`, the number of sampling keys routed by the contextual (LinTS) sampler, which are disclosed as a count rather than drawn as Beta rows. *Run.* |
+| `GET /admin/bandit/cost-state[?org=&page=&size=]` | What the in-process cost sampler has learned (16 October): per state (a `strategy: bandit, objective: cost` group of one tenant, `kind: group`; or a quality profile with `selection: cost`, `kind: profile`), per member `observations` (decayed; 0 = the declared price alone), `cost_vs_declared` (the learned multiplier on the declared-price estimate) and `completed` (share of calls that returned). Also `learn_from_direct` (the operator's setting). An ADMIN sees every tenant; anyone else sees their own org's states only, server-injected; a profile serving every organisation reaches an ADMIN only. In-memory on the instance: a restart starts again from declared prices. *From code.* |
 
 ## Quality-guarded routing (experimental)
 
@@ -187,14 +188,14 @@ organization endpoints need that organization's ADMIN (legacy TENANT_ADMIN) or r
 
 | Endpoint | Behaviour |
 |---|---|
-| `GET /admin/quality/status` | What this instance enforces: enabled, policy version, expiry, last refresh problem, every profile's baseline chain, baseline evidence (`baseline_unqualified` when none) and qualified models with evidence expiry. *From code.* |
+| `GET /admin/quality/status` | What this instance enforces: enabled, policy version, expiry, last refresh problem, every profile's baseline chain, baseline evidence (`baseline_unqualified` when none) and qualified models with evidence expiry. Each profile also reports `selection` (`cheapest`, `bandit` or `cost`) and `feedback_floor` (16 October). *From code.* |
 | `POST /admin/quality/orgs/{org}/validators` | Register a key of that organization as a trusted validator for listed rubrics: `key_id`, `name`, `rubrics`, `gold_allowed`. A key of another organization is `404`; a second registration `409`. Audit `quality.validator.register`. *From code.* |
 | `GET /admin/quality/orgs/{org}/validators` | The organization's validators. *From code.* |
 | `POST /admin/quality/orgs/{org}/validators/{id}/deactivate` | Deactivate (the row and its evidence stay). Audit `quality.validator.deactivate`. *From code.* |
 | `GET /admin/quality/orgs/{org}/evidence/{evidence_key}` | Derived counts per namespace (trusted, proxy, voluntary): independent, successes, failures, severe, conflicts, overridden. *From code.* |
 | `POST /admin/quality/epochs` | Register a frozen evaluation spec (body = spec). `201` new, `200` same spec again; `400 spec_invalid` / `422 spec_unsupported` with every reason. Audit `quality.epoch.register`. *From code.* |
 | `POST /admin/quality/epochs/{id}/adjudicate` | The one sealed batch for that epoch; the result is stored forever. A second batch is `409 epoch_already_adjudicated`; over `max-batch-rows` is `413`. Audit `quality.epoch.adjudicate`. *From code.* |
-| `GET /admin/quality/epochs[?profile_id=&limit=]`, `GET /admin/quality/epochs/{id}` | Every epoch, failed ones included, with spec, result and `respecified_after_look`. *From code.* |
+| `GET /admin/quality/epochs[?profile_id=&limit=]`, `GET /admin/quality/epochs/{id}` | Every epoch, failed ones included, with spec, result and `respecified_after_look`. Each epoch also reports `latency_gate` (`quantile`, `ratio_max`, `max_ms`), null when its spec gates on quality only (16 October). *From code.* |
 | `POST /admin/quality/policy/preview` | Validate a draft and bind its evidence: `valid`, `errors`, `warnings`, the bound document and the change against the active version. Writes nothing. *From code.* |
 | `POST /admin/quality/policy/promote` | `document`, `expected_version` (the active version, or null for the first), `reason`. Invalid: `400 policy_invalid`; stale expectation: `409 stale_expected_version`. Audit `quality.policy.promote`. *From code.* |
 | `POST /admin/quality/policy/rollback` | `target_version`, `expected_version`, `drop_expired`, `reason`: a NEW version from the old document, re-validated today; expired evidence or registry drift is `409 rollback_refused` unless dropped. Audit `quality.policy.rollback`. *From code.* |

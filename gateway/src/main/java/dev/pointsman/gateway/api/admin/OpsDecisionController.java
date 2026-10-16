@@ -42,7 +42,7 @@ import java.util.UUID;
 @RequestMapping("/admin/ops")
 public class OpsDecisionController {
 
-    private static final Set<String> PROVENANCES = Set.of("posterior", "exploration_floor", "uniform_prior");
+    private static final Set<String> PROVENANCES = Set.of("posterior", "exploration_floor", "uniform_prior", "cost");
     private static final Set<String> STRATEGIES = Set.of("bandit", "lints");
 
     private final OpsDecisionQueryService query;

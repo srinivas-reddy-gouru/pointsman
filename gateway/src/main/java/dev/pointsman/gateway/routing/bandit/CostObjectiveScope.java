@@ -18,10 +18,21 @@ import java.util.Map;
  *
  * @param scope           the sampler's state key: {@code group|<tenant>|<group>}
  * @param candidateModels the group members the choice was made among (every observation discounts these)
+ * @param tenant          the request's tenant, so the decision log attributes the row to it (null = anonymous)
  */
-public record CostObjectiveScope(String scope, List<String> candidateModels) implements RouteConstraint {
+public record CostObjectiveScope(String scope, List<String> candidateModels, String tenant) implements RouteConstraint {
 
     public static final String LABEL = "bandit-cost";
+
+    /** Pre-attribution shape: no tenant on the logged row. */
+    public CostObjectiveScope(String scope, List<String> candidateModels) {
+        this(scope, candidateModels, null);
+    }
+
+    @Override
+    public String loggedTenant() {
+        return tenant;
+    }
 
     public static String scopeOf(String tenant, String group) {
         return "group|" + (tenant == null ? "_anon" : tenant) + "|" + group;

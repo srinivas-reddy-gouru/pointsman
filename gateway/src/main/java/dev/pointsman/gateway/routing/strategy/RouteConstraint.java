@@ -35,4 +35,12 @@ public interface RouteConstraint {
     default java.util.Map<String, Object> decisionRecord(RoutingDecision decision) {
         return null;
     }
+
+    /**
+     * The tenant the decision log attributes this constrained decision to, or null (16 Oct 2026). A tenant reads only
+     * its own rows, so a decision made FOR a tenant that is logged without one is invisible to it.
+     */
+    default String loggedTenant() {
+        return null;
+    }
 }

@@ -33,6 +33,9 @@ export interface GroupValue {
   description: string | null;
   learned_weights: boolean | null;
   session_affinity?: boolean | null;
+  /** what a bandit group optimises: "balanced" (the learner's blended reward) or "cost" (observed cost per completed
+   *  call, in the gateway); null for every other strategy (16 Oct 2026) */
+  objective?: "balanced" | "cost" | null;
 }
 
 /** UX-4 — one param's server-side declaration, made beside the rule's read path. The editor

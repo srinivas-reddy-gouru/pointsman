@@ -106,6 +106,33 @@ class DecisionLogWriterTest {
     }
 
     @Test
+    void aCostObjectiveDecisionIsLoggedUnderItsTenantWithItsTaskTypeAndNoPropensity() {
+        var captured = new java.util.concurrent.atomic.AtomicReference<DecisionLogEntry>();
+        doAnswer(inv -> {
+            captured.set(inv.getArgument(0));
+            return inv.getArgument(0);
+        }).when(repository).save(any());
+        logger();
+        var ctx = dev.pointsman.gateway.routing.strategy.DecisionContext.of("chat", 120);
+        logger.logStatic(new RoutingDecision(CANDIDATES.get(0), "d-cost", "bandit", null, "cost", ctx,
+                new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|org-1|g", List.of("gpt-4o-mini"),
+                        "org-1")), CANDIDATES);
+        logger.awaitIdle(Duration.ofSeconds(5));
+        assertThat(captured.get().tenant()).as("the tenant reads its own row").isEqualTo("org-1");
+        assertThat(captured.get().taskType()).isEqualTo("chat");
+        assertThat(captured.get().provenance()).isEqualTo("cost");
+        assertThat(captured.get().propensity()).as("a posterior draw: unknown marginal").isNull();
+
+        // a constraint that names no tenant keeps the row tenant-less, as before
+        logger.logStatic(new RoutingDecision(CANDIDATES.get(0), "d-cost-2", "bandit", null, "cost", ctx,
+                new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|org-1|g", List.of("gpt-4o-mini"))),
+                CANDIDATES);
+        logger.awaitIdle(Duration.ofSeconds(5));
+        assertThat(captured.get().tenant()).isNull();
+        assertThat(captured.get().taskType()).isNull();
+    }
+
+    @Test
     void floorRowsLogExactlyOneOverNPropensityWithTheRealSnapshot() {
         var captured = new java.util.concurrent.atomic.AtomicReference<DecisionLogEntry>();
         doAnswer(inv -> {

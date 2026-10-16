@@ -94,6 +94,30 @@ class ControlEffectiveApiTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    @DisplayName("16 Oct 2026: the resolution settings and learn-from-direct are reported from the beans that apply "
+            + "them, and a bandit group reports its objective (null for any other strategy)")
+    void resolutionLearnFromDirectAndGroupObjective() {
+        Map<String, Object> body = get("/admin/control/effective");
+        List<Map<String, Object>> routing = (List<Map<String, Object>>) body.get("routing");
+        Map<String, Object> byKey = new java.util.HashMap<>();
+        routing.forEach(e -> byKey.put((String) e.get("key"), e.get("value")));
+        assertThat(byKey).containsEntry("pointsman.resolution.omitted-model", "route")
+                .containsEntry("pointsman.resolution.on-denied", "reject")
+                .containsEntry("pointsman.bandit.learn-from-direct", "off");
+        List<Map<String, Object>> groups = routing.stream()
+                .filter(e -> ((String) e.get("key")).startsWith("pointsman.routing.groups."))
+                .map(e -> (Map<String, Object>) e.get("value")).toList();
+        assertThat(groups).as("routing.yml ships at least one bandit group")
+                .anySatisfy(g -> assertThat(g).containsEntry("strategy", "bandit").containsEntry("objective", "balanced"));
+        assertThat(groups).allSatisfy(g -> {
+            if (!"bandit".equals(g.get("strategy"))) {
+                assertThat(g.get("objective")).as("objective is a bandit property").isNull();
+            }
+        });
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     @DisplayName("the capacity threshold is REPORTED as a value, from the registry that applies it")
     void capacityThresholdIsReportedNotDescribed() {
         Map<String, Object> body = get("/admin/control/effective");

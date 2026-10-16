@@ -46,6 +46,7 @@ const PROVENANCE: Record<Provenance, { label: string; cls: string }> = {
   posterior: { label: "exploit", cls: "bg-primary-wash text-primary-deep" },
   exploration_floor: { label: "explore", cls: "bg-warn/12 text-[#9a6516]" },
   uniform_prior: { label: "cold-start", cls: "bg-surface text-ink-soft" },
+  cost: { label: "cost", cls: "bg-[#e6f4ef] text-ok" },
 };
 
 /** The provenance chip — WHY the router picked this arm, in one glanceable word.

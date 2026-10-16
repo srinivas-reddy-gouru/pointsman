@@ -86,6 +86,41 @@ class BanditStateApiTest {
         return new BanditParameters(412L, keys, System.currentTimeMillis(), lints, seeded);
     }
 
+    // ── the cost sampler's state (16 Oct 2026) ─────────────────────────────────────
+
+    @Autowired dev.pointsman.gateway.quality.routing.QualityCostSelector costSampler;
+
+    @org.junit.jupiter.api.Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("M-COST-STATE-ISOLATION: the cost-state read shows a tenant only its own groups and profiles; "
+            + "a profile serving every org and other tenants' state reach an ADMIN only")
+    void costStateIsTenantScoped() {
+        String globalProfile = "-|global-" + orgA;
+        costSampler.failedObservedIn(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(orgA.toString(), "cheap"), "m-a");
+        costSampler.failedObservedIn(dev.pointsman.gateway.quality.routing.QualityCostSelector.key(orgA, "prof-a"), "m-a");
+        costSampler.failedObservedIn(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(orgB.toString(), "cheap"), "m-b");
+        costSampler.failedObservedIn(globalProfile, "m-g");
+
+        Map<String, Object> mine = get("tenantA", "/admin/bandit/cost-state?org=" + orgB).getBody();
+        List<Map<String, Object>> scopes = (List<Map<String, Object>>) mine.get("scopes");
+        assertThat(scopes).extracting(s -> s.get("kind") + ":" + s.get("name"))
+                .as("own group + own profile; a foreign ?org= is ignored")
+                .containsExactlyInAnyOrder("group:cheap", "profile:prof-a");
+        assertThat(scopes).allSatisfy(s -> assertThat(s.get("tenant")).isEqualTo(orgA.toString()));
+        assertThat(mine.get("total_items")).isEqualTo(2);
+        assertThat(mine.get("learn_from_direct")).isEqualTo("off");
+        Map<String, Object> member = ((List<Map<String, Object>>) scopes.get(0).get("members")).get(0);
+        assertThat(((Number) member.get("observations")).doubleValue()).as("a failure adds no cost observation").isZero();
+        assertThat(((Number) member.get("cost_vs_declared")).doubleValue()).as("no observation: as declared").isEqualTo(1.0);
+        assertThat(((Number) member.get("completed")).doubleValue()).isLessThan(0.9);
+
+        Map<String, Object> all = get("admin", "/admin/bandit/cost-state?size=100").getBody();
+        assertThat((List<Map<String, Object>>) all.get("scopes")).extracting(s -> String.valueOf(s.get("name")))
+                .contains("prof-a", "global-" + orgA);
+        assertThat((List<Map<String, Object>>) all.get("scopes"))
+                .anySatisfy(s -> assertThat(s).containsEntry("name", "global-" + orgA).containsEntry("tenant", null));
+    }
+
     // ── M-SEED-DISCLOSED ───────────────────────────────────────────────────────────
 
     @org.junit.jupiter.api.Test

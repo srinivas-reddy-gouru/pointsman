@@ -604,8 +604,20 @@ function GroupCard({ entry }: { entry: ConfigEntry }) {
             learned shares
           </span>
         )}
+        {g.objective && (
+          <span data-testid={`routing-objective-${name}`}
+            className="rounded-full bg-[#e6f4ef] px-2 py-0.5 text-[10.5px] font-medium text-ok">
+            optimises: {g.objective === "cost" ? "lowest observed cost" : "balanced reward"}
+          </span>
+        )}
       </div>
       {g.description && <p className="mt-1 text-[12px] text-ink-soft">{g.description}</p>}
+      {g.objective === "cost" && (
+        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-faint">
+          Picks the member with the lowest sampled cost per completed call, learned from real usage and started from
+          declared prices. It learns inside the gateway, so its responses carry no decision id and no rating attaches.
+        </p>
+      )}
 
       <p className="mt-2 text-[11.5px] text-ink-faint">
         {g.when

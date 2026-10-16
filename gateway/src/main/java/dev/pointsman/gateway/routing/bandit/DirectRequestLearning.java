@@ -85,6 +85,11 @@ public class DirectRequestLearning {
         return mode == Mode.OBSERVE;
     }
 
+    /** The configured mode as written in configuration: off or observe. */
+    public String mode() {
+        return mode.name().toLowerCase(Locale.ROOT);
+    }
+
     /**
      * The request's terminal exit: its failed attempts, then the serving attempt's usage (served) or failure
      * ({@code servedArmFailed}).
