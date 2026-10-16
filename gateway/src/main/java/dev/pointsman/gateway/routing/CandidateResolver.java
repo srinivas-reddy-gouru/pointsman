@@ -53,8 +53,14 @@ public class CandidateResolver {
             String downgradeTo,
             String description,
             boolean learnedWeights,  // R5: bandit-as-advisor flag, rides from the group config
-            boolean sessionAffinity  // keep a conversation on its provider; rides the same way
+            boolean sessionAffinity, // keep a conversation on its provider; rides the same way
+            boolean concrete         // 16 Oct 2026: a single concrete model (no configured group) - the direct route
     ) {
+        public ResolvedGroup(String name, List<RouteCandidate> candidates, String strategyName,
+                             String downgradeTo, String description, boolean learnedWeights, boolean sessionAffinity) {
+            this(name, candidates, strategyName, downgradeTo, description, learnedWeights, sessionAffinity, false);
+        }
+
         public ResolvedGroup(String name, List<RouteCandidate> candidates, String strategyName,
                              String downgradeTo, String description) {
             this(name, candidates, strategyName, downgradeTo, description, false, false);

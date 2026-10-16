@@ -33,7 +33,9 @@ public record OrganizationResponse(
         @JsonProperty("effective_limits") dev.pointsman.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
         // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window). The bar's
         // denominator is THIS effective, never the clamp's current one (M-BAR-DENOMINATOR-IS-ROLLUP).
-        @JsonProperty("rollup") dev.pointsman.gateway.tenancy.BudgetRollupReader.RollupView rollup
+        @JsonProperty("rollup") dev.pointsman.gateway.tenancy.BudgetRollupReader.RollupView rollup,
+        // V65: the tenant default model for requests that name none (null = none; a key's own default wins)
+        @JsonProperty("default_model") String defaultModel
 ) {
     /** Single-entity view (create/update/get) — no list counts, no effective, no rollup. */
     public static OrganizationResponse from(Organization org, dev.pointsman.gateway.identity.LimitRuleReads.LimitValues own) {
@@ -56,6 +58,6 @@ public record OrganizationResponse(
         return new OrganizationResponse(org.getId(), org.getName(), own.budget(),
                 own.rpm(), own.tpm(), org.getConcurrencyLimit(),
                 own.window(), org.getRetentionDays(), org.getStatus(), org.getCreatedAt(),
-                appsCount, keysCount, usersCount, effectiveLimits, rollup);
+                appsCount, keysCount, usersCount, effectiveLimits, rollup, org.getDefaultModel());
     }
 }

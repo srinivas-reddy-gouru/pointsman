@@ -1018,7 +1018,17 @@ public class IdentityAdminService {
     public ApiKey updateKeyPolicy(UUID keyId, String defaultModel, String unknownModel,
                                   String onDenied, Boolean successorInherits,
                                   String fallbackMode, String routePreference) {
+        return updateKeyPolicy(keyId, defaultModel, unknownModel, onDenied, successorInherits, fallbackMode,
+                routePreference, null);
+    }
+
+    /** V65: the full policy write including the omitted-model override (route | refuse; null = clear → global). */
+    @Transactional
+    public ApiKey updateKeyPolicy(UUID keyId, String defaultModel, String unknownModel,
+                                  String onDenied, Boolean successorInherits,
+                                  String fallbackMode, String routePreference, String omittedModel) {
         ApiKey key = requireKey(keyId);
+        key.setResolutionOmittedModel(closedVocab("omitted_model", blankToNull(omittedModel), "route", "refuse"));
         key.setDefaultModel(blankToNull(defaultModel));
         // Two of these four fields went through closedVocab and two did not (found by the
         // schema-provenance audit, 2026-09-04): a misspelled unknown_model reached the V11 CHECK
@@ -1038,8 +1048,31 @@ public class IdentityAdminService {
         auditor.record("key.update_policy", "API_KEY", keyId, detail("default_model", defaultModel,
                 "unknown_model", unknownModel, "on_denied", onDenied,
                 "successor_inherits", successorInherits,
-                "fallback_mode", fallbackMode, "route_preference", routePreference));
+                "fallback_mode", fallbackMode, "route_preference", routePreference,
+                "omitted_model", omittedModel));
         return key;
+    }
+
+    /**
+     * V65: the tenant's default model for requests that name none (null or blank clears it). A key's own default wins.
+     * The value is not checked against an allow-list here - like a key default, it is honoured per request only when it
+     * is in the key's allowed set and capable of the request, and skipped otherwise. Every bundle of the organisation's
+     * keys is invalidated, so the change applies on the next request.
+     */
+    @Transactional
+    public Organization updateOrganizationDefaultModel(UUID orgId, String defaultModel) {
+        Organization org = requireOrg(orgId);
+        String value = blankToNull(defaultModel == null ? null : defaultModel.strip());
+        if (value != null && value.length() > 200) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "default_model must be at most 200 characters");
+        }
+        org.setDefaultModel(value);
+        organizations.save(org);
+        invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
+        auditor.record("org.update_default_model", "ORGANIZATION", orgId,
+                detail("default_model", value == null ? "none" : value));
+        return org;
     }
 
     /** Closed-vocabulary guard for per-key directive writes: null passes (= clear), anything

@@ -562,6 +562,33 @@ class IdentityAdminServiceTest {
     }
 
     @Test
+    void theKeysOmittedModelOverrideIsAClosedVocabularyAndTheTenantDefaultInvalidatesEveryKeyOfTheTenant() {
+        Organization org = admin.createOrganization("v65-org", LimitSpec.NONE);
+        User user = admin.createUser(org.getId(), null, "v65@t.io", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
+        UUID keyId = key.key().getId();
+
+        assertThatThrownBy(() -> admin.updateKeyPolicy(keyId, null, null, null, null, null, null, "fail"))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("omitted_model");
+        admin.updateKeyPolicy(keyId, null, null, null, null, null, null, "Refuse");
+        assertThat(apiKeys.findById(keyId).orElseThrow().getResolutionOmittedModel()).isEqualTo("refuse");
+        admin.updateKeyPolicy(keyId, null, null, null, null, null, null, null);     // null clears: the global setting
+        assertThat(apiKeys.findById(keyId).orElseThrow().getResolutionOmittedModel()).isNull();
+
+        recording.hashes.clear();
+        admin.updateOrganizationDefaultModel(org.getId(), "  tenant-default ");
+        assertThat(orgs.findById(org.getId()).orElseThrow().getDefaultModel()).isEqualTo("tenant-default");
+        TestTransaction.flagForCommit();
+        TestTransaction.end();                                      // the fan-out is after commit
+        assertThat(recording.hashes).contains(key.key().getKeyHash());
+        assertThatThrownBy(() -> admin.updateOrganizationDefaultModel(org.getId(), "m".repeat(201)))
+                .isInstanceOf(AdminException.class).hasMessageContaining("200");
+        admin.updateOrganizationDefaultModel(org.getId(), " ");
+        assertThat(orgs.findById(org.getId()).orElseThrow().getDefaultModel()).isNull();
+    }
+
+    @Test
     void aGrantShadowedByTheLevelAboveWarnsButWrites() {
         // REQ-S2-09: hygiene, not rejection — the write lands, the warning names the shadowing
         // level, and the fan-out invalidation covers the user's keys (REQ-S2-10).

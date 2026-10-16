@@ -216,6 +216,39 @@ public class QualityCostSelector {
         count("served");
     }
 
+    /**
+     * An OBSERVATION from outside the scope's own decisions (a direct request that named {@code model}): its realised cost
+     * enters the model's estimate, but nothing else in the scope is discounted, because no choice among the scope's
+     * members was made.
+     */
+    public void observedIn(String scope, String model, Usage usage, RegistrySnapshot reg, int promptTokensAtDecision) {
+        Double est = estimate(reg, model, promptTokensAtDecision);
+        if (est == null || usage == null) {
+            return;
+        }
+        double realised = realisedCost(reg, model, usage).doubleValue();
+        Arm a = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>()).computeIfAbsent(model, m -> new Arm());
+        double lm = Math.log(Math.max(realised, 1e-9) / est);
+        synchronized (a) {
+            a.n = GAMMA * a.n + 1;
+            a.sumLog = GAMMA * a.sumLog + lm;
+            a.sumLog2 = GAMMA * a.sumLog2 + lm * lm;
+            a.ok = 1.0 + GAMMA * (a.ok - 1.0) + 1;
+            a.bad = 1.0 + GAMMA * (a.bad - 1.0);
+        }
+        count("observed_direct");
+    }
+
+    /** A failed attempt observed outside the scope's own decisions: the model's success estimate falls, nothing else. */
+    public void failedObservedIn(String scope, String model) {
+        Arm a = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>()).computeIfAbsent(model, m -> new Arm());
+        synchronized (a) {
+            a.ok = 1.0 + GAMMA * (a.ok - 1.0);
+            a.bad = 1.0 + GAMMA * (a.bad - 1.0) + 1;
+        }
+        count("observed_direct_failure");
+    }
+
     /** A quality label for an answer {@code model} served under this profile (first revision only). */
     public void labelledIn(String scope, String model, boolean success) {
         if (model == null || scope == null) {

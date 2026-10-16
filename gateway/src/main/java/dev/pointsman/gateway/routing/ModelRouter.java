@@ -1209,6 +1209,17 @@ public class ModelRouter {
             RoutingDecision decision = withAdvisedProvenance(
                     decide(request, group, candidates, outcome,
                             pipeline == null ? null : pipeline.snapshot()), advised);
+            // learn-from-direct: observe - a request routed to ONE concrete model carries a permit-all scope so the
+            // controller can teach every bandit group containing that model what it cost (never quality). Off: nothing
+            // is attached and this path is byte for byte what it was.
+            var direct = directLearning;
+            if (group.concrete() && direct != null && direct.enabled() && decision.constraint() == null) {
+                String hint = MDC.get(TASK_TYPE);
+                decision = decision.withConstraint(new dev.pointsman.gateway.routing.bandit.DirectObservationScope(
+                        currentTenant(),
+                        hint != null ? hint : dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.classify(request.messages()),
+                        dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.estimateTokens(request.messages())));
+            }
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
@@ -1396,6 +1407,14 @@ public class ModelRouter {
                     pipeline.outcome() == null ? "?" : pipeline.outcome().disclosure().requested());
             throw new dev.pointsman.gateway.exception.GateTwoBreachException(candidate.id(), violation);
         }
+    }
+
+    /** Learning from direct (concrete-model) requests; absent or off = no observation scope is attached. */
+    private volatile dev.pointsman.gateway.routing.bandit.DirectRequestLearning directLearning;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDirectLearning(dev.pointsman.gateway.routing.bandit.DirectRequestLearning directLearning) {
+        this.directLearning = directLearning;
     }
 
     /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */
@@ -1595,7 +1614,7 @@ public class ModelRouter {
                         candidates.add(RouteCandidate.of(p.name(), fallback));
                     }
                 });
-        return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null);
+        return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null, false, false, true);
     }
 
     /** Creates a copy of {@code req} with only the model field replaced. Delegates to the DTO's

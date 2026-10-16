@@ -131,6 +131,17 @@ public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, Str
     public static ResolutionPolicy effective(UnknownModel globalUnknown, OnDenied globalDenied, OmittedModel omitted,
                                              IdentityBundle bundle, String routingModeHeader) {
         ResolutionPolicy p = effective(globalUnknown, globalDenied, bundle, routingModeHeader);
-        return new ResolutionPolicy(p.unknownModel(), p.onDenied(), p.routingModeHeader(), omitted);
+        // V65: the key's override wins over the global setting. The column is CHECK-constrained to route|refuse; a
+        // value that is somehow neither falls back to the global setting rather than failing the request.
+        OmittedModel mode = omitted;
+        String keyValue = bundle == null ? null : bundle.resolutionOmittedModel();
+        if (keyValue != null && !keyValue.isBlank()) {
+            try {
+                mode = OmittedModel.parse(keyValue);
+            } catch (IllegalArgumentException e) {
+                mode = omitted;
+            }
+        }
+        return new ResolutionPolicy(p.unknownModel(), p.onDenied(), p.routingModeHeader(), mode);
     }
 }

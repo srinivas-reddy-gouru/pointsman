@@ -106,4 +106,21 @@ class BlankModelResolutionTest {
         assertThat(resolve("no-such-model", ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED))
                 .isInstanceOf(ResolutionOutcome.Target.class);
     }
+
+    @Test
+    void aKeysOmittedModelOverrideWinsOverTheGlobalSettingAndAnUnreadableOneFallsBackToIt() {
+        var route = ResolutionPolicy.OmittedModel.ROUTE;
+        var refuse = ResolutionPolicy.OmittedModel.REFUSE;
+        var unknown = ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED;
+        var denied = ResolutionPolicy.OnDenied.REJECT;
+        assertThat(ResolutionPolicy.effective(unknown, denied, route, bundle("refuse"), null).omittedModel()).isEqualTo(refuse);
+        assertThat(ResolutionPolicy.effective(unknown, denied, refuse, bundle("route"), null).omittedModel()).isEqualTo(route);
+        assertThat(ResolutionPolicy.effective(unknown, denied, refuse, bundle(null), null).omittedModel()).isEqualTo(refuse);
+        assertThat(ResolutionPolicy.effective(unknown, denied, route, bundle("nonsense"), null).omittedModel()).isEqualTo(route);
+        assertThat(ResolutionPolicy.effective(unknown, denied, refuse, null, null).omittedModel()).isEqualTo(refuse);
+    }
+
+    private static dev.pointsman.gateway.identity.IdentityBundle bundle(String omitted) {
+        return dev.pointsman.gateway.identity.TestBundles.omittedModel(omitted);
+    }
 }

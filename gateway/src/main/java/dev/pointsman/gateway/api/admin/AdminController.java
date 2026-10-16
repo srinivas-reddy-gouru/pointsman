@@ -336,15 +336,30 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("on_denied") String onDenied,
             @com.fasterxml.jackson.annotation.JsonProperty("successor_inherits_allowlist") Boolean successorInherits,
             @com.fasterxml.jackson.annotation.JsonProperty("fallback_mode") String fallbackMode,
-            @com.fasterxml.jackson.annotation.JsonProperty("route_preference") String routePreference) { }
+            @com.fasterxml.jackson.annotation.JsonProperty("route_preference") String routePreference,
+            @com.fasterxml.jackson.annotation.JsonProperty("omitted_model") String omittedModel) { }
 
     @PutMapping("/keys/{keyId}/policy")
     public KeyResponse updateKeyPolicy(@PathVariable UUID keyId, @RequestBody KeyPolicyRequest request) {
         authz.requireAtLeast("admin.keys.policy", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return KeyResponse.from(identityAdmin.updateKeyPolicy(keyId, request.defaultModel(),
                 request.unknownModel(), request.onDenied(), request.successorInherits(),
-                request.fallbackMode(), request.routePreference()),
+                request.fallbackMode(), request.routePreference(), request.omittedModel()),
                 limitReads.of("key", keyId));
+    }
+
+    /** V65: the tenant default model for requests that name none (null clears). */
+    public record OrgDefaultModelRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("default_model") String defaultModel) { }
+
+    @PutMapping("/organizations/{orgId}/default-model")
+    // Same gate as retention: ADMIN, or a TENANT_ADMIN of the org itself - a tenant governs its own default.
+    public OrganizationResponse updateOrganizationDefaultModel(@PathVariable UUID orgId,
+                                                               @RequestBody OrgDefaultModelRequest request) {
+        authz.requireAtLeast("admin.org.default_model", TargetKind.ORG, orgId, Role.ADMIN,
+                authz.oldOwnOrgRule(orgId, dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN));
+        return OrganizationResponse.from(identityAdmin.updateOrganizationDefaultModel(orgId, request.defaultModel()),
+                limitReads.of("org", orgId));
     }
 
     /**

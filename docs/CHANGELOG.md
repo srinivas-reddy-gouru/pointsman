@@ -6,6 +6,17 @@ a **caller** would notice. Newest first.
 
 ## Unreleased — The bandit returns to a recovered provider, and can choose inside a qualified set
 
+### Per-key omitted-model override, tenant default model, learning from direct requests (16 October)
+
+- A key may override `pointsman.resolution.omitted-model` with `omitted_model` (`route` or `refuse`) on its policy;
+  null returns it to the global setting.
+- A tenant may have a default model (`PUT /admin/organizations/{orgId}/default-model`). A request with no model
+  uses the key's default first, then the tenant's, then the rest of the blank-model path.
+- New `pointsman.bandit.learn-from-direct` (`off` by default). Under `observe`, a request routed to one concrete model
+  teaches the bandit groups containing that exact member what it cost and whether it returned, marked
+  `provenance: direct`. Never quality: a direct response carries no `X-Decision-Id`. Nothing changes for a caller
+  either way.
+
 ### Fail fast or fail safe on an omitted model (16 October)
 
 - New `pointsman.resolution.omitted-model`: `route` (default, unchanged behaviour) serves a request that names no model

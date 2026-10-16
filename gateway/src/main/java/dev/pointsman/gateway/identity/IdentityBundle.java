@@ -77,7 +77,25 @@ public record IdentityBundle(
          *  cannot outlive it by a cache TTL. Null means the key never expires. Null also on a
          *  pre-G09 serialized bundle, which the L2 prefix bump makes unreadable rather than
          *  silently immortal. */
-        java.time.Instant expiresAt) {
+        java.time.Instant expiresAt,
+        /** V65: the key's override of pointsman.resolution.omitted-model (route | refuse); null = the global setting.
+         *  Null also on a bundle serialized before the field existed, which reads as "the global setting". */
+        String resolutionOmittedModel) {
+
+    /** The pre-V65 canonical shape: no per-key omitted-model override. */
+    public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
+                          Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
+                          AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
+                          AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
+                          String resolutionOnDenied, Boolean successorInheritsAllowlist,
+                          String fallbackMode, String routePreference,
+                          java.time.Instant rotationExpiresAt, UUID scopeId,
+                          dev.pointsman.gateway.core.scope.ScopePath resolvedPath, java.time.Instant expiresAt) {
+        this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
+                orgAllow, appAllow, userAllow, keyAllow, defaultModel, resolutionUnknownModel,
+                resolutionOnDenied, successorInheritsAllowlist, fallbackMode, routePreference,
+                rotationExpiresAt, scopeId, resolvedPath, expiresAt, null);
+    }
 
     /** The pre-G09 canonical shape: every existing caller, and the L2 JSON of that era. */
     public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,

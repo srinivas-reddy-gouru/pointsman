@@ -120,6 +120,14 @@ public class ChatCompletionsController {
         this.qualityCostSelector = qualityCostSelector;
     }
 
+    /** Learning from direct (concrete-model) requests ({@code pointsman.bandit.learn-from-direct}). */
+    private dev.pointsman.gateway.routing.bandit.DirectRequestLearning directLearning;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDirectLearning(dev.pointsman.gateway.routing.bandit.DirectRequestLearning directLearning) {
+        this.directLearning = directLearning;
+    }
+
     /** The bounded cascade (S7); present only when pointsman.quality.cascade.enabled. */
     private dev.pointsman.gateway.quality.cascade.QualityCascade qualityCascade;
 
@@ -1088,6 +1096,16 @@ public class ChatCompletionsController {
      */
     private void observeCost(RoutingOutcome.Capture routing, ChatCompletionResponse response, boolean servedUpstream,
                              boolean servedArmFailed) {
+        // learn-from-direct: observe - a request routed to one concrete model teaches the bandit groups containing it.
+        // First, and independent of the cost sampler: a balanced group learns through the policy service.
+        if (routing != null
+                && routing.routeConstraint() instanceof dev.pointsman.gateway.routing.bandit.DirectObservationScope d) {
+            var direct = directLearning;
+            if (direct != null) {
+                direct.observe(d, routing, response, servedUpstream, servedArmFailed);
+            }
+            return;
+        }
         var cs = qualityCostSelector;
         if (cs == null || routing == null) {
             return;

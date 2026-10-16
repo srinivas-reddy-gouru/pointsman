@@ -118,6 +118,15 @@ class QualityObservationRouterTest {
         return r;
     }
 
+    @Test
+    void aGroupRequestIsNotDirectAndCarriesNoObservationScopeEvenWithLearnFromDirectOn() {
+        ModelRouter on = router("priority", null);
+        on.setDirectLearning(ModelRouterTest.observingDirectLearning());
+        RoutingOutcome.Capture c = new RoutingOutcome.Capture();
+        on.complete(req(1), Map.of(), c);
+        assertThat(c.routeConstraint()).isNull();
+    }
+
     static ChatCompletionRequest req(int i) {
         return new ChatCompletionRequest("plain", List.of(new ChatMessage("user", "q" + i)), null, null, false);
     }

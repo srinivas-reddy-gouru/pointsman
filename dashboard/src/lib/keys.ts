@@ -72,6 +72,8 @@ export interface KeyPolicyRequest {
   successor_inherits_allowlist?: boolean | null;
   fallback_mode?: string | null;
   route_preference?: string | null;
+  /** V65: overrides pointsman.resolution.omitted-model for this key; null = the global setting. */
+  omitted_model?: "route" | "refuse" | null;
 }
 
 export const keys = {

@@ -177,7 +177,8 @@ the response (`X-Attempted-Models`, `X-Model-Resolution`).
 ## When the caller sends no model
 
 A request that names no model still has to go somewhere, and the blank-model path is its own
-small ladder, tried in order: the key's configured default model, then **semantic routing**,
+small ladder, tried in order: the default model (the key's own, or when the key has none, its
+tenant's), then **semantic routing**,
 then the mode tiers, then the cheapest allowed model. Each rung only sees candidates the key is
 allowed to use - nothing on this path can escape the allow-set. The `unknown-model` policy does
 not govern this: even the fail-closed `resolve-only` refuses an *unknown* name, not an absent one.
@@ -196,9 +197,40 @@ chooses within it; when it lands on a single model, no strategy is involved.
 | Suits | exploration, internal tools, "just answer" clients | production clients with a strict contract |
 
 For fail safe to be *smart*, turn on `smart-routing-enabled` and name the tiers (see below). Without them the path is
-the key's default model, then the semantic group match, then **the cheapest allowed model**. That is safe in that it
-never leaves the key's allowed set, but it is not quality-aware. An unknown value refuses the boot. A per-key override
-is not available yet.
+the default model, then the semantic group match, then **the cheapest allowed model**. That is safe in that it never
+leaves the key's allowed set, but it is not quality-aware. An unknown value refuses the boot.
+
+**Per key and per tenant.** The setting above is the gateway-wide default. A key may override it with `omitted_model`
+(`route` or `refuse`) on `PUT /admin/keys/{keyId}/policy`; null clears the override back to the global setting. The
+default model is chosen the same way, nearest first: the key's `default_model`, else the tenant's (`PUT
+/admin/organizations/{orgId}/default-model`), else the rest of the ladder. A tenant default is a name like any other:
+it resolves through the key's allowed set, so a tenant default the key may not use is not served.
+
+## When the caller names a model
+
+A request that names one concrete model is served by that model (with the fallback ladder behind it). No strategy
+chooses, and by default no bandit hears of it.
+
+**Learning from it: `pointsman.bandit.learn-from-direct`** (`POINTSMAN_BANDIT_LEARN_FROM_DIRECT`), `off` by default.
+Under `observe`, every `strategy: bandit` group with that exact `provider:model` member is told what the call cost,
+how long it took and whether it returned:
+
+| Group objective | What a direct call teaches it |
+|---|---|
+| `cost` | the call's priced usage, or its failure, enters that member's cost estimate. The other members are not discounted, because no choice among them was made |
+| `balanced` | one completion or failure reward goes to the policy service under the request's tenant and task type, for that member, marked `provenance: direct` |
+
+The tradeoffs:
+
+| | `off` (default) | `observe` |
+|---|---|---|
+| Bandit groups warm up | only from their own traffic | also from direct traffic to their members |
+| What is learned | | cost, latency, length, success. **Never quality**: a direct response carries no `X-Decision-Id`, so no rating can attach to it, and quality-guarded profiles never see it |
+| Bias | none added | callers choose models for their hard prompts, so a member's direct calls describe those prompts as much as the model. A model used directly for long work looks dear and slow to a group that sends it short work |
+| Policy-service traffic | unchanged | one reward per direct call to a balanced group's member |
+
+A model behind another provider is not the member, and teaches the group nothing. Group requests are unaffected
+either way.
 
 ### Semantic routing
 

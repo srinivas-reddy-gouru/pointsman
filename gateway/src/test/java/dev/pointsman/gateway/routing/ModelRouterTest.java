@@ -374,6 +374,37 @@ class ModelRouterTest {
                 .hasMessageContaining("no registry record in the pinned snapshot");
     }
 
+    /** learn-from-direct: observe, with nothing behind it - the router only asks whether it is on. */
+    @SuppressWarnings("unchecked")
+    static dev.pointsman.gateway.routing.bandit.DirectRequestLearning observingDirectLearning() {
+        return new dev.pointsman.gateway.routing.bandit.DirectRequestLearning("observe",
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+    }
+
+    @Test
+    void aConcreteModelRequestCarriesTheDirectObservationScopeOnlyWhenLearnFromDirectIsOn() {
+        when(openAiProvider.complete(any())).thenReturn(dummyResponse("gpt-4o-mini"));
+        RoutingOutcome.Capture off = new RoutingOutcome.Capture();
+        router.complete(request("gpt-4o-mini"), Map.of(), off, pipeline("gpt-4o-mini"));
+        assertThat(off.routeConstraint()).isNull();                 // default: nothing attached, nothing changes
+
+        router.setDirectLearning(observingDirectLearning());
+        RoutingOutcome.Capture on = new RoutingOutcome.Capture();
+        assertThat(router.complete(request("gpt-4o-mini"), Map.of(), on, pipeline("gpt-4o-mini")).model())
+                .isEqualTo("gpt-4o-mini");                          // the same model serves
+        assertThat(on.routeConstraint()).isInstanceOfSatisfying(
+                dev.pointsman.gateway.routing.bandit.DirectObservationScope.class, d -> {
+                    assertThat(d.taskType()).isNotBlank();
+                    assertThat(d.promptTokens()).isPositive();
+                });
+        assertThat(on.get().decisionId()).isNull();                 // no decision id: nothing can rate it
+    }
+
     @Test
     void caplessRequestIsBoundedBeforeProviderDispatch() {
         var capless = new ChatCompletionRequest("gpt-4o-mini",

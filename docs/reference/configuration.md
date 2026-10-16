@@ -253,6 +253,10 @@ The bandit is ON in this stack: the learner is right here in the compose. The ba
 
 - `POINTSMAN_BANDIT_ENABLED` - defaults to `true`.
 
+Whether a request routed to ONE concrete model (named by the caller, or the key or tenant default) teaches the bandit groups that contain that model. off (default): it teaches nothing. observe: its cost, latency and whether it returned are recorded for every strategy: bandit group with that exact provider:model member, marked provenance direct. Never quality: a direct request gets no decision id, so no rating attaches to it. Callers pick models for their hard prompts, so what is learned carries that selection.
+
+- `POINTSMAN_BANDIT_LEARN_FROM_DIRECT` - defaults to `off`.
+
 The exploration floor, applied by the Thompson strategy (a LinTS group applies no floor). The router rolls once against this rate and, when the roll lands, picks uniformly among the candidates, so each arm's guaranteed share is the floor DIVIDED BY the candidate count, not the floor itself: at 0.05 with five arms a losing arm keeps about 1 percent of traffic. That share is what stops a losing arm being permanently abandoned, so a provider that improves can be noticed. It also sets how long a judged comparison takes to resolve. As an illustration under one assumed effect size and noise level, not a threshold: separating two arms at two sigma might need about 75 observations of the losing arm, which at a 1 percent share is about 7,500 requests.
 
 - `POINTSMAN_BANDIT_EXPLORATION_FLOOR` - defaults to `0.05`.

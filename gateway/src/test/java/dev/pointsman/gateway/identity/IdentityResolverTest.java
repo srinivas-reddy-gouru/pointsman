@@ -115,6 +115,38 @@ class IdentityResolverTest {
         assertThat(bundle.active()).isTrue();
     }
 
+    // V65 (16 Oct 2026): a key with no default model inherits its tenant's; a key's own default wins; the key's
+    // omitted-model override rides the bundle, through the L2 JSON round trip, and a pre-V65 bundle reads it as null.
+    @Test
+    void theTenantDefaultModelFillsAKeyWithoutOneAndTheOmittedModelOverrideRidesTheBundle() throws Exception {
+        Organization org = orgWithConcurrency("Defaults", 100);
+        org.setDefaultModel("tenant-default");
+        org = orgs.save(org);
+        ApiKey plain = new ApiKey("h-v65-plain", "p", KeyKind.SERVICE, null);
+        plain.setOrgId(org.getId());
+        plain.setResolutionOmittedModel("refuse");
+        apiKeys.saveAndFlush(plain);
+        ApiKey own = new ApiKey("h-v65-own", "p", KeyKind.SERVICE, null);
+        own.setOrgId(org.getId());
+        own.setDefaultModel("key-default");
+        apiKeys.saveAndFlush(own);
+        em.clear();
+
+        IdentityBundle inherits = resolver.buildBundle(reload(plain));
+        assertThat(inherits.defaultModel()).isEqualTo("tenant-default");
+        assertThat(inherits.resolutionOmittedModel()).isEqualTo("refuse");
+        IdentityBundle keeps = resolver.buildBundle(reload(own));
+        assertThat(keeps.defaultModel()).isEqualTo("key-default");
+        assertThat(keeps.resolutionOmittedModel()).isNull();
+
+        IdentityBundle round = json.readValue(json.writeValueAsString(inherits), IdentityBundle.class);
+        assertThat(round.resolutionOmittedModel()).isEqualTo("refuse");
+        com.fasterxml.jackson.databind.node.ObjectNode old = (com.fasterxml.jackson.databind.node.ObjectNode)
+                json.readTree(json.writeValueAsString(inherits));
+        old.remove("resolutionOmittedModel");
+        assertThat(json.treeToValue(old, IdentityBundle.class).resolutionOmittedModel()).isNull();
+    }
+
     // 1b. A service-account key (only app_id/org_id, no user) resolves through the identical path.
     @Test
     void serviceAccountKeyWithoutUserResolvesIdentically() {

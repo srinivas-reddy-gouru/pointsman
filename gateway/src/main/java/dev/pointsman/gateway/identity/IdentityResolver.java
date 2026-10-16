@@ -242,7 +242,9 @@ public class IdentityResolver {
                 user == null ? AllowPolicy.inherit()
                         : AllowPolicy.of(user.getAllowPolicy(), user.getAllowedModels()),
                 AllowPolicy.of(key.getAllowPolicy(), key.getAllowedModels()),
-                key.getDefaultModel(),
+                // V65: the key's own default wins; otherwise the tenant's (the organisation's) default
+                key.getDefaultModel() != null && !key.getDefaultModel().isBlank() ? key.getDefaultModel()
+                        : org == null ? null : org.getDefaultModel(),
                 key.getResolutionUnknownModel(), key.getResolutionOnDenied(),
                 key.getSuccessorInheritsAllowlist(),
                 key.getFallbackMode(), key.getRoutePreference(),
@@ -256,7 +258,9 @@ public class IdentityResolver {
                 // the derivation, counted at the consumer
                 resolvePath(key),
                 // G09: the deadline itself, judged on every authentication, not only here
-                key.getExpiresAt());
+                key.getExpiresAt(),
+                // V65: the per-key omitted-model override (null = the global setting)
+                key.getResolutionOmittedModel());
     }
 
     /**
