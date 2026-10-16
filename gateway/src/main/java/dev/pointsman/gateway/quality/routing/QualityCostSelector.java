@@ -16,14 +16,18 @@ import java.util.random.RandomGenerator;
 
 /**
  * {@code selection: cost}: inside a quality profile's QUALIFIED, already-filtered candidates, Thompson sampling on each
- * model's OBSERVED cost of a successful answer, started from the registry's declared prices.
+ * model's OBSERVED cost of a completed call, started from the registry's declared prices.
  *
  * <h2>Why a separate sampler</h2>
  * The blended bandit reward (latency, length, cost RELATIVE to the other candidates, a uniform exploration floor) is a
  * poor cost optimiser: replayed over a measured real-provider table it cost 1.9x a static "cheapest qualified" rule.
- * This sampler optimises one thing - expected cost per successful answer - and is otherwise inert: quality is the
+ * This sampler optimises one thing - expected cost per completed call - and is otherwise inert: quality is the
  * qualification's job (only qualified models are ever offered to it) and latency is the qualification's latency gate
  * ({@code latency.max_ms}). Design and development replay: adaptive-q1 {@code cost/STAGE0-FINDINGS.md}.
+ *
+ * <p>"Completed" means the provider returned an answer, NOT that the answer was correct: this sampler consumes no
+ * quality labels at all. Correctness is decided once, offline, by qualification; a qualified model that later gets
+ * worse is not detected here (live cost run, 16 Oct 2026: zero labels consumed during evaluation).
  *
  * <h2>The model, per (organisation, profile, candidate model)</h2>
  * <ul>
@@ -82,7 +86,7 @@ public class QualityCostSelector {
     }
 
     /**
-     * The candidate with the lowest SAMPLED expected cost per successful answer. A model without a declared price ranks
+     * The candidate with the lowest SAMPLED expected cost per completed call. A model without a declared price ranks
      * last (never as free); ties keep candidate order.
      */
     public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,

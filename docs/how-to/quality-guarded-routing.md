@@ -32,13 +32,16 @@ statistical qualification of any real model, enabled-mode endurance and release 
    price and counts `pointsman.quality.decisions{outcome="bandit_unavailable"}`. Rewards never
    qualify a model: qualification stays the manual, evidence-bound step above.
    `"selection":"cost"` instead hands them to the cost sampler: Thompson sampling on each qualified
-   model's OBSERVED cost of a successful answer (the registry's cache-aware price of the usage the
+   model's OBSERVED cost of a completed call (the registry's cache-aware price of the usage the
    provider reported), started from the declared prices. On day one it ranks as the prices do; when
    a model's bill drifts from its price (it writes or reasons more, a prompt-cache discount, repeated
    failures that are paid again on the fallback) it moves within a few hundred requests and comes
    back when that stops. State is per organisation and profile, in-process (one instance); a restart
    starts again from the prices. Latency is not in its score - use the qualification's
    `latency.max_ms` gate for that.
+   It consumes no quality labels: "completed" means the provider answered, not that the answer was
+   right, so a qualified model that later degrades is not detected - re-qualify on a schedule.
+   Experimental and opt-in.
 5. No qualified candidate survived: the **declared baseline**, then its declared fallbacks. None
    survived either: `503 quality_policy_unavailable`. Never a random or unqualified model.
 6. Session affinity, family preference and **every fallback hop** are held to the same boundary;
