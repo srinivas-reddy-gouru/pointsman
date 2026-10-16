@@ -41,7 +41,12 @@ statistical qualification of any real model, enabled-mode endurance and release 
    `latency.max_ms` gate for that.
    It consumes no quality labels: "completed" means the provider answered, not that the answer was
    right, so a qualified model that later degrades is not detected - re-qualify on a schedule.
-   Experimental and opt-in.
+   Experimental and opt-in. A cost profile may add `"feedback_floor": 0.8`: labels posted with a
+   response's `X-Quality-Receipt` to `POST /v1/quality/assessments` (first revisions only; voluntary
+   or trusted) are counted per model with forgetting, and a model with at least 8 recent labels
+   whose Wilson 95% upper bound on labelled accuracy is below the floor is no longer chosen (all of
+   them below: the declared baseline serves). Labels only ever remove a qualified model, only for
+   the labelling organisation's own profile; a removed model is probed again as its labels age.
 5. No qualified candidate survived: the **declared baseline**, then its declared fallbacks. None
    survived either: `503 quality_policy_unavailable`. Never a random or unqualified model.
 6. Session affinity, family preference and **every fallback hop** are held to the same boundary;

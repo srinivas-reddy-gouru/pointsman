@@ -285,6 +285,14 @@ class QualityEndToEndTest {
                 .contains("selection must be cheapest, bandit or cost");
         assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview",
                 withSelection(draft(epochId), "cost")).getBody().get("valid")).isEqualTo(true);
+        Map<String, Object> floored = withSelection(draft(epochId), "cost");
+        ((Map<String, Object>) ((List<?>) floored.get("profiles")).get(0)).put("feedback_floor", 0.8);
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", floored).getBody().get("valid"))
+                .isEqualTo(true);
+        Map<String, Object> misplaced = withSelection(draft(epochId), "cheapest");
+        ((Map<String, Object>) ((List<?>) misplaced.get("profiles")).get(0)).put("feedback_floor", 0.8);
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", misplaced).getBody()
+                .get("errors").toString()).contains("feedback_floor applies only to selection cost");
         ResponseEntity<Map> v1 = admin("qadmin", HttpMethod.POST, "/admin/quality/policy/promote",
                 Map.of("document", draft(epochId), "reason", "first qualified model"));
         assertThat(v1.getStatusCode()).isEqualTo(HttpStatus.OK);

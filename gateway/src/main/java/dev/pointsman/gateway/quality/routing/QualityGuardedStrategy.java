@@ -202,10 +202,16 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                 var cs = costSelector;
                 if (cs != null) {
                     int tokens = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.estimateTokens(context.messages());
-                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), eligible, registryOf(context), tokens);
-                    count("cost");
-                    return new RoutingDecision(chosen, c.decisionId(), NAME, null, "quality:cost",
-                            dev.pointsman.gateway.routing.strategy.DecisionContext.of(context.taskType(), tokens), c);
+                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), eligible, registryOf(context), tokens,
+                            feedbackFloor(c));
+                    if (chosen != null) {
+                        count("cost");
+                        return new RoutingDecision(chosen, c.decisionId(), NAME, null, "quality:cost",
+                                dev.pointsman.gateway.routing.strategy.DecisionContext.of(context.taskType(), tokens), c);
+                    }
+                    // every qualified candidate is below the profile's feedback floor: the declared baseline serves
+                    count("cost_all_below_feedback_floor");
+                    return baselineOrRefuse(candidates, c, "feedback_floor");
                 }
                 count("cost_unavailable");
             }
@@ -252,6 +258,28 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         }
         return new RoutingDecision(d.candidate(), d.decisionId(), NAME, d.samplingKey(),
                 "quality:bandit:" + d.provenance(), d.context(), c);
+    }
+
+    /** The profile's feedback floor, read from the same in-memory snapshot the constraint came from (no I/O). */
+    private Double feedbackFloor(QualityRouteConstraint c) {
+        return snapshot.current()
+                .map(l -> l.byGroup().getOrDefault(c.group(), List.of()).stream()
+                        .filter(p -> p.id().equals(c.profileId())).findFirst()
+                        .map(QualityPolicySnapshot.RuntimeProfile::feedbackFloor).orElse(null))
+                .orElse(null);
+    }
+
+    /** The declared baseline chain's first surviving candidate, or the typed refusal. */
+    private RoutingDecision baselineOrRefuse(List<RouteCandidate> candidates, QualityRouteConstraint c, String why) {
+        for (String model : c.baselineChain()) {
+            for (RouteCandidate x : candidates) {
+                if (model.equals(x.model())) {
+                    return decision(x, c, "quality:baseline:" + why);
+                }
+            }
+        }
+        count("refused_no_eligible_baseline");
+        throw new QualityPolicyUnavailableException(c.group(), "no_eligible_baseline");
     }
 
     private static RoutingDecision decision(RouteCandidate chosen, QualityRouteConstraint c, String provenance) {

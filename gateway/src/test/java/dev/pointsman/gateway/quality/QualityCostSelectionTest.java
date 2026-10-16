@@ -149,6 +149,85 @@ class QualityCostSelectionTest {
         assertThat(s.snapshot(UUID.randomUUID(), P)).isEmpty();
     }
 
+    // ── feedback floor (labels can only remove a qualified model) ─────────────────
+
+    @Test
+    void labelsConfidentlyBelowTheFloorRemoveAModelAndOnlyThatModel() {
+        for (int i = 0; i < 12; i++) {
+            selector.labelled(ORG, P, "cheap", false);
+            selector.labelled(ORG, P, "mid", true);
+        }
+        assertThat(selector.belowFloor(ORG, P, "cheap", 0.8)).isTrue();
+        assertThat(selector.belowFloor(ORG, P, "mid", 0.8)).isFalse();
+        for (int i = 0; i < 100; i++) {
+            assertThat(selector.choose(ORG, P, cands("cheap", "mid"), reg(), 1000, 0.8).model()).isEqualTo("mid");
+        }
+        // without a floor the labels are ignored: the cheap model is chosen as before
+        assertThat(share("cheap", 300, "cheap", "mid")).isGreaterThan(0.9);
+        // another organisation's labels never touch this one
+        assertThat(selector.belowFloor(UUID.randomUUID(), P, "cheap", 0.8)).isFalse();
+    }
+
+    @Test
+    void tooFewLabelsOrAnUnclearRateNeverRemoveAModel() {
+        for (int i = 0; i < 5; i++) selector.labelled(ORG, P, "cheap", false);   // 5 < MIN_LABELS
+        assertThat(selector.belowFloor(ORG, P, "cheap", 0.8)).isFalse();
+        QualityCostSelector s = new QualityCostSelector(meters, () -> rng);
+        for (int i = 0; i < 20; i++) s.labelled(ORG, P, "cheap", i % 10 != 0);   // 90% right: not below 0.8
+        assertThat(s.belowFloor(ORG, P, "cheap", 0.8)).isFalse();
+    }
+
+    @Test
+    void aRemovedModelIsReadmittedAsOtherLabelsAgeItsEvidence() {
+        for (int i = 0; i < 12; i++) selector.labelled(ORG, P, "cheap", false);
+        assertThat(selector.belowFloor(ORG, P, "cheap", 0.8)).isTrue();
+        int n = 0;
+        while (selector.belowFloor(ORG, P, "cheap", 0.8) && n < 500) {
+            selector.labelled(ORG, P, "mid", true);
+            n++;
+        }
+        // every label also discounts the labelled model's own history, so 12 failures weigh (1-0.97^12)/0.03 ~ 10.2;
+        // ln(8/10.2)/ln(0.97) ~ 8 further labels bring it under MIN_LABELS and it is probed again
+        assertThat(n).isBetween(6, 12);
+    }
+
+    @Test
+    void whenEveryQualifiedModelIsBelowTheFloorTheBaselineServes() {
+        installWithFloor(0.8);
+        strategy.setCostSelector(selector);
+        for (int i = 0; i < 30; i++) {   // interleaved: each model's discounted count tends to 1/(1-0.97^3) ~ 11.5 >= 8
+            for (String m : List.of("cheap", "mid", "dear")) selector.labelled(ORG, P, m, false);
+        }
+        RoutingDecision d = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
+        assertThat(d.candidate().model()).isEqualTo("base");
+        assertThat(d.provenance()).isEqualTo("quality:baseline:feedback_floor");
+        assertThat(meters.counter("pointsman.quality.decisions", "outcome", "cost_all_below_feedback_floor").count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    void theStrategyAppliesTheProfilesFloor() {
+        installWithFloor(0.8);
+        strategy.setCostSelector(selector);
+        for (int i = 0; i < 12; i++) selector.labelled(ORG, P, "cheap", false);
+        for (int i = 0; i < 40; i++) {
+            assertThat(strategy.select(ctx(), cands("cheap", "mid", "dear", "base")).candidate().model())
+                    .isNotEqualTo("cheap");
+        }
+    }
+
+    void installWithFloor(double floor) {
+        QualityPolicyDocument.Profile p = new QualityPolicyDocument.Profile(P, "support", true,
+                new QualityPolicyDocument.Rubric("r", "1"), "base", List.of(), List.of(),
+                new QualityPolicyDocument.Hints("none", List.of()), new QualityPolicyDocument.Pipeline("group_default", null),
+                new QualityPolicyDocument.Exploration(0.0), List.of(q("cheap"), q("mid"), q("dear")),
+                QualityPolicyDocument.Profile.SELECTION_COST, floor);
+        QualityPolicyDocument doc = new QualityPolicyDocument(QualityPolicyDocument.SCHEMA, NOW.plus(Duration.ofDays(20)), List.of(p));
+        long v = ++version;
+        snapshot.install(new QualityPolicyVersion(v, QualityTestPolicies.canonical(doc, registry.snapshot()), "sha" + v,
+                NOW.plus(Duration.ofDays(20)), "test", "test", null));
+    }
+
     // ── through the quality-guarded strategy ─────────────────────────────────────
 
     final QualityPolicySnapshot snapshot = new QualityPolicySnapshot(Mockito.mock(QualityPolicyVersionRepository.class),

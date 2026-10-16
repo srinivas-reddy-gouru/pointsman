@@ -53,6 +53,13 @@ public class QualityCostSelector {
     public static final double N0 = 3.0;
     public static final double PRIOR_SD = 0.7;
     public static final int C0 = 256;
+    /** Labels: each new label in a key discounts every model's label counts by this (a ~33-label memory). */
+    public static final double LABEL_GAMMA = 0.97;
+    /** A model is judged on its labels only once it has at least this many (discounted). */
+    public static final double MIN_LABELS = 8.0;
+
+    /** Per (organisation, profile, model): discounted label successes and failures. */
+    private final Map<String, Map<String, double[]>> labels = new ConcurrentHashMap<>();
 
     private final Map<String, Map<String, Arm>> state = new ConcurrentHashMap<>();
     private final MeterRegistry meters;
@@ -91,6 +98,30 @@ public class QualityCostSelector {
      */
     public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,
                                  int promptTokens) {
+        return choose(org, profileId, eligible, reg, promptTokens, null);
+    }
+
+    /**
+     * As {@link #choose(UUID, String, List, RegistrySnapshot, int)}, first removing every candidate whose quality
+     * LABELS show it below {@code feedbackFloor}: at least {@link #MIN_LABELS} (discounted) labels and a Wilson 95%
+     * upper bound on its labelled accuracy under the floor. Labels can only remove a qualified model, never add one.
+     * Null when every candidate was removed - the caller then serves the declared baseline. A removed model comes back
+     * on its own: other models' labels discount its counts until it no longer has {@link #MIN_LABELS}, and it is probed
+     * again.
+     */
+    public RouteCandidate choose(UUID org, String profileId, List<RouteCandidate> eligible, RegistrySnapshot reg,
+                                 int promptTokens, Double feedbackFloor) {
+        if (feedbackFloor != null) {
+            List<RouteCandidate> kept = eligible.stream()
+                    .filter(c -> !belowFloor(org, profileId, c.model(), feedbackFloor)).toList();
+            if (kept.size() < eligible.size()) {
+                count("label_excluded", eligible.size() - kept.size());
+            }
+            if (kept.isEmpty()) {
+                return null;
+            }
+            eligible = kept;
+        }
         Map<String, Arm> arms = state.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
         RandomGenerator r = rng.get();
         RouteCandidate best = null;
@@ -143,6 +174,48 @@ public class QualityCostSelector {
         count("served");
     }
 
+    /** A quality label for an answer {@code model} served under this profile (first revision only). */
+    public void labelled(UUID org, String profileId, String model, boolean success) {
+        if (model == null || profileId == null) {
+            return;
+        }
+        Map<String, double[]> m = labels.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
+        synchronized (m) {
+            for (double[] c : m.values()) {
+                c[0] *= LABEL_GAMMA;
+                c[1] *= LABEL_GAMMA;
+            }
+            double[] c = m.computeIfAbsent(model, x -> new double[2]);
+            c[success ? 0 : 1] += 1.0;
+        }
+        count(success ? "label_success" : "label_failure");
+    }
+
+    /** True when {@code model}'s labels put it below {@code floor} with confidence (Wilson 95% upper bound). */
+    public boolean belowFloor(UUID org, String profileId, String model, double floor) {
+        Map<String, double[]> m = labels.get(key(org, profileId));
+        if (m == null) {
+            return false;
+        }
+        double s;
+        double n;
+        synchronized (m) {
+            double[] c = m.get(model);
+            if (c == null) {
+                return false;
+            }
+            s = c[0];
+            n = c[0] + c[1];
+        }
+        if (n < MIN_LABELS) {
+            return false;
+        }
+        double p = s / n;
+        double z = 1.6448536;
+        double upper = (p + z * z / (2 * n) + z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n);
+        return upper < floor;
+    }
+
     /** A failed attempt on {@code model} (the ladder moved on): its success estimate falls. */
     public void failed(UUID org, String profileId, List<String> group, String model) {
         Map<String, Arm> arms = state.computeIfAbsent(key(org, profileId), k -> new ConcurrentHashMap<>());
@@ -191,8 +264,12 @@ public class QualityCostSelector {
     }
 
     private void count(String what) {
+        count(what, 1);
+    }
+
+    private void count(String what, int n) {
         if (meters != null) {
-            meters.counter("pointsman.quality.cost_selector.observations", "kind", what).increment();
+            meters.counter("pointsman.quality.cost_selector.observations", "kind", what).increment(n);
         }
     }
 

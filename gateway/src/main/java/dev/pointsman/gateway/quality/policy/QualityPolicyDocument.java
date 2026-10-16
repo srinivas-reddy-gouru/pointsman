@@ -52,7 +52,17 @@ public record QualityPolicyDocument(
             @JsonProperty("exploration") Exploration exploration,
             @JsonProperty("qualified") List<Qualified> qualified,
             @JsonProperty("selection") @com.fasterxml.jackson.annotation.JsonInclude(
-                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String selection) {
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String selection,
+            @JsonProperty("feedback_floor") @com.fasterxml.jackson.annotation.JsonInclude(
+                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Double feedbackFloor) {
+
+        /** Without a feedback floor (every document before 16 Oct 2026 and every non-cost profile). */
+        public Profile(String id, String group, Boolean defaultForGroup, Rubric rubric, String baseline,
+                       List<String> baselineFallbacks, List<String> orgs, Hints hints, Pipeline pipeline,
+                       Exploration exploration, List<Qualified> qualified, String selection) {
+            this(id, group, defaultForGroup, rubric, baseline, baselineFallbacks, orgs, hints, pipeline, exploration,
+                    qualified, selection, null);
+        }
 
         public static final String SELECTION_CHEAPEST = "cheapest";
         public static final String SELECTION_BANDIT = "bandit";
