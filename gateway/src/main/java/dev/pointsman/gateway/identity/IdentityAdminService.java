@@ -1075,6 +1075,19 @@ public class IdentityAdminService {
         return org;
     }
 
+    /** A tenant default model's reach over the organisation's ACTIVE keys (16 Oct 2026). */
+    public record DefaultModelReach(long active, long inheriting, long ownDefault, long refusing) { }
+
+    @Transactional(readOnly = true)
+    public DefaultModelReach defaultModelReach(UUID orgId) {
+        requireOrg(orgId);
+        List<Object[]> rows = apiKeys.defaultModelReach(orgId, KeyStatus.ACTIVE);
+        Object[] r = rows.isEmpty() ? new Object[] {0L, 0L, 0L} : rows.get(0);
+        long active = ((Number) r[0]).longValue();
+        long inheriting = ((Number) r[1]).longValue();
+        return new DefaultModelReach(active, inheriting, active - inheriting, ((Number) r[2]).longValue());
+    }
+
     /** Closed-vocabulary guard for per-key directive writes: null passes (= clear), anything
      *  else must match exactly — a silently stored typo would surface as a per-request 400
      *  on every call (the V12 CHECK would refuse it anyway; this gives the admin a clean 400). */

@@ -187,6 +187,15 @@ public class RequestAdmission {
         this.pricePer1kTokens = pricePer1kTokens;
     }
 
+    /**
+     * The gateway-wide resolution settings this admission applies (pointsman.resolution.*), parsed once in the
+     * constructor above. The admin read of a key's resolution shows these as the "gateway setting" source, so the page
+     * reports exactly what the request path uses rather than re-reading configuration.
+     */
+    public ResolutionPolicy gatewayResolution() {
+        return new ResolutionPolicy(globalUnknownModel, globalOnDenied, null, globalOmittedModel);
+    }
+
     /*
      * ── EXACT-TOKENIZER MODE: RESOLVE THE AUTHORISED ROUTE BEFORE COUNTING (batch 53, A2) ─────────────────────────
      *

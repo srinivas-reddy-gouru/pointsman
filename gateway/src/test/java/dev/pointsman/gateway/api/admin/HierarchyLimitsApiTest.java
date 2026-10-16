@@ -110,6 +110,55 @@ class HierarchyLimitsApiTest {
                 .as("foreign key").isEqualTo(HttpStatus.NOT_FOUND);
     }
 
+    // ── key model resolution and the tenant default (16 Oct 2026) ─────────────────────
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("M-TENANT-KEY-POLICY: a TENANT_ADMIN sets its own keys' resolution; a foreign key 404s; the read names each source")
+    void tenantAdminSetsOwnKeyResolutionAndTheReadNamesSources() {
+        UUID keyA = issueKeyUnderUser(userA);
+        Map<String, Object> body = new java.util.HashMap<>();
+        body.put("omitted_model", "refuse");
+        body.put("fallback_mode", "consistency");
+        assertThat(putLimits("tenantA", "/admin/keys/" + keyA + "/policy", body)).isEqualTo(HttpStatus.OK);
+        assertThat(putLimits("tenantA", "/admin/keys/" + keyB + "/policy", body))
+                .as("foreign key: 404-as-missing, like its limits").isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(putLimits("tenantA", "/admin/organizations/" + orgA + "/default-model",
+                Map.of("default_model", "tenant-model"))).isEqualTo(HttpStatus.OK);
+
+        Map<String, Object> r = get("tenantA", "/admin/keys/" + keyA + "/resolution");
+        assertThat((Map<String, Object>) r.get("omitted_model"))
+                .containsEntry("stored", "refuse").containsEntry("effective", "refuse").containsEntry("source", "key");
+        assertThat((Map<String, Object>) r.get("default_model"))
+                .containsEntry("effective", "tenant-model").containsEntry("source", "tenant");
+        assertThat((Map<String, Object>) r.get("unknown_model")).containsEntry("source", "gateway");
+        assertThat(r.get("fallback_mode")).isEqualTo("consistency");
+        assertThat(r.get("tenant_default_model")).isEqualTo("tenant-model");
+        assertThat(rest.withBasicAuth("tenantA", "pw").getForEntity(url("/admin/keys/" + keyB + "/resolution"), Map.class)
+                .getStatusCode()).as("a foreign key's resolution is not readable").isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("the tenant default's reach counts the org's active keys: inheriting, own default, refusing")
+    void tenantDefaultReach() {
+        UUID inherits = issueKeyUnderUser(userA);
+        UUID own = issueKeyUnderUser(userA);
+        assertThat(putLimits("admin", "/admin/keys/" + own + "/policy", Map.of("default_model", "key-model")))
+                .isEqualTo(HttpStatus.OK);
+        assertThat(putLimits("admin", "/admin/keys/" + inherits + "/policy", Map.of("omitted_model", "refuse")))
+                .isEqualTo(HttpStatus.OK);
+        Map<String, Object> r = get("tenantA", "/admin/organizations/" + orgA + "/default-model");
+        assertThat(((Number) r.get("keys_active")).intValue()).isEqualTo(2);
+        assertThat(((Number) r.get("keys_inheriting")).intValue()).isEqualTo(1);
+        assertThat(((Number) r.get("keys_own_default")).intValue()).isEqualTo(1);
+        assertThat(((Number) r.get("keys_refusing")).intValue()).isEqualTo(1);
+        assertThat(r.get("default_model")).isNull();
+        assertThat(r.get("known")).as("no default: nothing to judge").isNull();
+        assertThat(r.get("gateway_omitted_model")).isEqualTo("route");
+        assertThat(putLimits("tenantA", "/admin/organizations/" + orgB + "/default-model",
+                Map.of("default_model", "x"))).as("a foreign tenant's default").isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
     // ── the effective read ───────────────────────────────────────────────────────────
 
     @Test

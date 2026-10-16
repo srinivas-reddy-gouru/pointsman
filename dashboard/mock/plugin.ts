@@ -221,6 +221,15 @@ export function mockApi(): Plugin {
           });
           return;
         }
+        // key model resolution + the tenant default (16 Oct 2026), and the keys drill they live in
+        if (url.startsWith("/admin/keys/") && url.endsWith("/resolution")) return send(F.KEY_RESOLUTION);
+        if (url.startsWith("/admin/keys/") && url.endsWith("/policy")) return send({});
+        if (url.startsWith("/admin/organizations/") && url.endsWith("/default-model")) {
+          return req.method === "PUT" ? send(F.HIER_ORG) : send(F.ORG_DEFAULT_MODEL);
+        }
+        if (/^\/admin\/apps\/[^/]+\/keys$/.test(url)) return send(F.HIER_KEYS);
+        if (/^\/admin\/apps\/[^/]+$/.test(url)) return send(F.HIER_APP);
+        if (/^\/admin\/organizations\/[^/]+$/.test(url)) return send(F.HIER_ORG);
         if (url.startsWith("/admin/organizations/") && url.includes("/keys")) return send(F.CANVAS_KEYS);
         if (url.startsWith("/admin/keys/") && url.endsWith("/effective-limits")) return send(F.KEY_EFFECTIVE_LIMITS);
 

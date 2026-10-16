@@ -10,6 +10,7 @@ import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
 import AppsList from "@/pages/admin/hierarchy/AppsList";
 import UsersList from "@/pages/admin/hierarchy/UsersList";
 import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
+import ModelDefaults from "@/pages/control/ModelDefaults";
 
 
 /**
@@ -46,6 +47,7 @@ function Routed() {
             params). Kept outside the NAV loop, which stays flat for every other section. */}
         <Route path="/admin-area/orgs" element={<OrganizationsRoster />} />
         <Route path="/admin-area/orgs/:orgId/apps" element={<AppsList />} />
+        <Route path="/admin-area/orgs/:orgId/model-defaults" element={<ModelDefaults />} />
         <Route path="/admin-area/orgs/:orgId/apps/:appId/users" element={<UsersList />} />
         {/* the Keys leaf serves BOTH parents — an app (standalone keys) and a user (attributed) */}
         <Route path="/admin-area/orgs/:orgId/apps/:appId/keys" element={<KeysLeaf />} />

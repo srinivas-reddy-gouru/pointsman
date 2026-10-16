@@ -38,6 +38,7 @@ import ControlGuardrails from "@/pages/control/Guardrails";
 import ControlBudgets from "@/pages/control/Budgets";
 import ControlCache from "@/pages/control/Cache";
 import ControlRetention from "@/pages/control/Retention";
+import ModelDefaults from "@/pages/control/ModelDefaults";
 import Requests from "@/pages/observe/Requests";
 import Overview from "@/pages/observe/Overview";
 import Analytics from "@/pages/observe/Analytics";
@@ -73,6 +74,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/control/budgets": ControlBudgets,
   "/control/cache": ControlCache,
   "/control/retention": ControlRetention,
+  "/control/model-defaults": ModelDefaults,
   "/observe/requests": Requests,
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,

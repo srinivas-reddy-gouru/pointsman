@@ -589,6 +589,20 @@ class IdentityAdminServiceTest {
     }
 
     @Test
+    void theTenantDefaultReachCountsActiveKeysOnlyOnPostgres() {
+        Organization org = admin.createOrganization("v65-reach", LimitSpec.NONE);
+        User user = admin.createUser(org.getId(), null, "v65-reach@t.io", LimitSpec.NONE);
+        UUID a = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null)).key().getId();
+        UUID b = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null)).key().getId();
+        UUID c = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null)).key().getId();
+        admin.updateKeyPolicy(a, "own-model", null, null, null, null, null, "refuse");
+        admin.updateKeyPolicy(b, null, null, null, null, null, null, "refuse");
+        admin.revokeKey(c);                                         // revoked keys are not reached
+        assertThat(admin.defaultModelReach(org.getId()))
+                .isEqualTo(new IdentityAdminService.DefaultModelReach(2, 1, 1, 2));
+    }
+
+    @Test
     void aGrantShadowedByTheLevelAboveWarnsButWrites() {
         // REQ-S2-09: hygiene, not rejection — the write lands, the warning names the shadowing
         // level, and the fan-out invalidation covers the user's keys (REQ-S2-10).

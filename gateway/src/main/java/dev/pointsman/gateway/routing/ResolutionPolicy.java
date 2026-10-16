@@ -120,28 +120,63 @@ public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, Str
     /** Global defaults ⊕ per-key overrides ⊕ per-request header. */
     public static ResolutionPolicy effective(UnknownModel globalUnknown, OnDenied globalDenied,
                                              IdentityBundle bundle, String routingModeHeader) {
-        UnknownModel unknown = UnknownModel.parse(
-                bundle == null ? null : bundle.resolutionUnknownModel(), globalUnknown);
-        OnDenied denied = OnDenied.parse(
-                bundle == null ? null : bundle.resolutionOnDenied(), globalDenied);
-        return new ResolutionPolicy(unknown, denied, routingModeHeader);
+        return forKey(globalUnknown, globalDenied, OmittedModel.DEFAULT,
+                bundle == null ? null : bundle.resolutionUnknownModel(),
+                bundle == null ? null : bundle.resolutionOnDenied(), null, routingModeHeader);
     }
 
     /** As {@link #effective(UnknownModel, OnDenied, IdentityBundle, String)} with the global omitted-model mode. */
     public static ResolutionPolicy effective(UnknownModel globalUnknown, OnDenied globalDenied, OmittedModel omitted,
                                              IdentityBundle bundle, String routingModeHeader) {
-        ResolutionPolicy p = effective(globalUnknown, globalDenied, bundle, routingModeHeader);
-        // V65: the key's override wins over the global setting. The column is CHECK-constrained to route|refuse; a
-        // value that is somehow neither falls back to the global setting rather than failing the request.
-        OmittedModel mode = omitted;
-        String keyValue = bundle == null ? null : bundle.resolutionOmittedModel();
-        if (keyValue != null && !keyValue.isBlank()) {
+        return forKey(globalUnknown, globalDenied, omitted,
+                bundle == null ? null : bundle.resolutionUnknownModel(),
+                bundle == null ? null : bundle.resolutionOnDenied(),
+                bundle == null ? null : bundle.resolutionOmittedModel(), routingModeHeader);
+    }
+
+    /**
+     * THE precedence, written once (16 Oct 2026): per field, the key's stored override over the gateway setting, plus the
+     * request header. A null or unreadable stored value is the gateway setting. The request path (through the bundle
+     * overloads above) and the admin read of a key's resolution ({@code GET /admin/keys/{id}/resolution}) both answer
+     * through this one function, so a key's page cannot show a value its requests do not get.
+     *
+     * <p>V65: the omitted-model column is CHECK-constrained to route|refuse; a value that is somehow neither falls back to
+     * the gateway setting rather than failing the request.
+     */
+    public static ResolutionPolicy forKey(UnknownModel globalUnknown, OnDenied globalDenied, OmittedModel globalOmitted,
+                                          String keyUnknown, String keyDenied, String keyOmitted,
+                                          String routingModeHeader) {
+        UnknownModel unknown = UnknownModel.parse(keyUnknown, globalUnknown);
+        OnDenied denied = OnDenied.parse(keyDenied, globalDenied);
+        OmittedModel mode = globalOmitted;
+        if (keyOmitted != null && !keyOmitted.isBlank()) {
             try {
-                mode = OmittedModel.parse(keyValue);
+                mode = OmittedModel.parse(keyOmitted);
             } catch (IllegalArgumentException e) {
-                mode = omitted;
+                mode = globalOmitted;
             }
         }
-        return new ResolutionPolicy(p.unknownModel(), p.onDenied(), p.routingModeHeader(), mode);
+        return new ResolutionPolicy(unknown, denied, routingModeHeader, mode);
+    }
+
+    /** Whether a stored key value is one this policy READS (so the key, not the gateway, decides that field). */
+    public static boolean readsUnknownModel(String stored) {
+        return UnknownModel.parse(stored, null) != null;
+    }
+
+    public static boolean readsOnDenied(String stored) {
+        return OnDenied.parse(stored, null) != null;
+    }
+
+    public static boolean readsOmittedModel(String stored) {
+        if (stored == null || stored.isBlank()) {
+            return false;
+        }
+        try {
+            OmittedModel.parse(stored);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 }

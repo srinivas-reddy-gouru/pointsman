@@ -206,6 +206,11 @@ default model is chosen the same way, nearest first: the key's `default_model`, 
 /admin/organizations/{orgId}/default-model`), else the rest of the ladder. A tenant default is a name like any other:
 it resolves through the key's allowed set, so a tenant default the key may not use is not served.
 
+In the dashboard, a key's detail panel has a **Model resolution** section: each value, where it comes from (the key,
+the tenant or the gateway), and an editor for an admin or a tenant admin of the key's organisation. The tenant default
+is under **Control > Model defaults** for a tenant admin, and behind **Model defaults** on the organisation roster for
+an admin, with how many keys use it.
+
 ## When the caller names a model
 
 A request that names one concrete model is served by that model (with the fallback ladder behind it). No strategy

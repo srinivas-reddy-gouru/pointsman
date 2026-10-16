@@ -18,6 +18,21 @@ export interface Organization {
   budget_window: BudgetWindow | null;
   status: string;
   created_at: string;
+  /** V65: the tenant default model for requests that name none; a key's own default wins. */
+  default_model?: string | null;
+}
+
+/** GET /admin/organizations/{id}/default-model: the tenant default and its reach over the org's ACTIVE keys. */
+export interface OrgDefaultModel {
+  org_id: string;
+  default_model: string | null;
+  /** a registered model, alias or routing group; null = no default, or the registry could not be read */
+  known: boolean | null;
+  gateway_omitted_model: "route" | "refuse";
+  keys_active: number;
+  keys_inheriting: number;
+  keys_own_default: number;
+  keys_refusing: number;
 }
 
 /** The four-metric REPLACE (null = uncapped) — rides the audited, fan-out-invalidating service.
@@ -63,6 +78,10 @@ export const orgs = {
     api<Organization>(`/admin/organizations/${orgId}/limits`, { method: "PUT", body: limits }),
   retentionEffective: (orgId: string) =>
     api<RetentionEffective>(`/admin/organizations/${orgId}/retention/effective`),
+  defaultModel: (orgId: string) => api<OrgDefaultModel>(`/admin/organizations/${orgId}/default-model`),
+  updateDefaultModel: (orgId: string, model: string | null) =>
+    api<Organization>(`/admin/organizations/${orgId}/default-model`,
+        { method: "PUT", body: { default_model: model } }),
   updateRetention: (orgId: string, retentionDays: number | null) =>
     api<Organization>(`/admin/organizations/${orgId}/retention`,
         { method: "PUT", body: { retention_days: retentionDays } }),

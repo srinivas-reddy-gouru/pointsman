@@ -90,6 +90,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // (an ADMIN variant belongs in the org drill, a named follow-on, not here).
       { label: "Data retention", path: "/control/retention",
         visible: (me) => me.role === "TENANT_ADMIN" && !!me.orgId },
+      // 16 Oct 2026: the tenant's default model, org-voiced like retention; an ADMIN reaches it from the org roster
+      { label: "Model defaults", path: "/control/model-defaults",
+        visible: (me) => me.role === "TENANT_ADMIN" && !!me.orgId },
     ],
   },
   {

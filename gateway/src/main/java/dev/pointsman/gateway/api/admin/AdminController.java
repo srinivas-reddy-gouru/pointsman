@@ -339,13 +339,97 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("route_preference") String routePreference,
             @com.fasterxml.jackson.annotation.JsonProperty("omitted_model") String omittedModel) { }
 
+    /**
+     * A key's resolution policy write. Scoped like the key's limits (16 Oct 2026, ruled: a tenant admin governs the keys
+     * inside its own boundary): ADMIN, or a TENANT_ADMIN of the key's own org; a foreign-org key 404s exactly like a
+     * missing one. The allowed set stays clamped by the levels above, so no value here widens what a key may call.
+     */
     @PutMapping("/keys/{keyId}/policy")
     public KeyResponse updateKeyPolicy(@PathVariable UUID keyId, @RequestBody KeyPolicyRequest request) {
-        authz.requireAtLeast("admin.keys.policy", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        dev.pointsman.gateway.identity.ApiKey key = apiKeys.findById(keyId).orElse(null);
+        if (key == null) {
+            // a MISSING key keeps the limits write's refusal order: a VIEWER is refused before anything loads
+            if (!authz.oldAnyRoleRule(dev.pointsman.gateway.tenancy.Role.ADMIN, dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN)) {
+                throw new org.springframework.security.access.AccessDeniedException("Access denied");
+            }
+            throw dev.pointsman.gateway.tenancy.AdminException.notFound("unknown key " + keyId);
+        }
+        authz.requireAtLeastLayered("admin.keys.policy",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                Role.ADMIN,   // floor ADMIN either way - the ruled null-org degradation coincides
+                authz.oldAnyRoleRule(dev.pointsman.gateway.tenancy.Role.ADMIN, dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN),
+                authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
         return KeyResponse.from(identityAdmin.updateKeyPolicy(keyId, request.defaultModel(),
                 request.unknownModel(), request.onDenied(), request.successorInherits(),
                 request.fallbackMode(), request.routePreference(), request.omittedModel()),
                 limitReads.of("key", keyId));
+    }
+
+    /**
+     * A key's model resolution: per field, the stored value, what requests get, and its source (16 Oct 2026). Read
+     * like the key's effective limits: visible = readable.
+     */
+    @GetMapping("/keys/{keyId}/resolution")
+    public KeyResolutionResponse keyResolution(@PathVariable UUID keyId) {
+        dev.pointsman.gateway.identity.ApiKey key = apiKeys.findById(keyId)
+                .orElseThrow(() -> dev.pointsman.gateway.tenancy.AdminException.notFound("unknown key " + keyId));
+        authz.requireAtLeastOrNotFound("admin.keys.read",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                key.getOrgId() == null ? Role.ADMIN : Role.VIEWER,   // the ruled null-org degradation
+                authz.oldAnyRoleRule(dev.pointsman.gateway.tenancy.Role.ADMIN, dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN,
+                        dev.pointsman.gateway.tenancy.Role.VIEWER)
+                        && authz.oldOrgVisibilityRule(key.getOrgId()),
+                "unknown key " + keyId);
+        dev.pointsman.gateway.identity.Organization org = key.getOrgId() == null ? null
+                : identityAdmin.getOrganization(key.getOrgId());
+        return KeyResolutionResponse.of(key, org, gatewayResolution());
+    }
+
+    /** The tenant's default model and its reach over the org's active keys. Read like the org itself. */
+    @GetMapping("/organizations/{orgId}/default-model")
+    public OrgDefaultModelResponse organizationDefaultModel(@PathVariable UUID orgId) {
+        authz.requireAtLeast("admin.org.read", TargetKind.ORG, orgId, Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN,
+                        dev.pointsman.gateway.tenancy.Role.VIEWER));
+        String model = identityAdmin.getOrganization(orgId).getDefaultModel();
+        IdentityAdminService.DefaultModelReach reach = identityAdmin.defaultModelReach(orgId);
+        return new OrgDefaultModelResponse(orgId, model, known(model),
+                gatewayResolution().omittedModel().wireName(),
+                reach.active(), reach.inheriting(), reach.ownDefault(), reach.refusing());
+    }
+
+    /** Whether a name is a registered model, an alias or a routing group (null when there is no name). */
+    private Boolean known(String model) {
+        if (model == null) {
+            return null;
+        }
+        var reg = modelRegistry == null ? null : modelRegistry.getIfAvailable();
+        var routing = routingProperties == null ? null : routingProperties.getIfAvailable();
+        if (reg == null) {
+            return null;   // cannot tell: say nothing rather than warn wrongly
+        }
+        var snapshot = reg.snapshot();
+        return snapshot.models().containsKey(model) || snapshot.aliases().containsKey(model)
+                || (routing != null && routing.groups() != null && routing.groups().containsKey(model));
+    }
+
+    /** The gateway-wide resolution settings, from the admission that applies them (one parse, one truth). */
+    private dev.pointsman.gateway.routing.ResolutionPolicy gatewayResolution() {
+        return admission.getObject().gatewayResolution();
+    }
+
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.pipeline.RequestAdmission> admission;
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> modelRegistry;
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.config.RoutingProperties> routingProperties;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setResolutionSources(
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.pipeline.RequestAdmission> admission,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> modelRegistry,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.config.RoutingProperties> routingProperties) {
+        this.admission = admission;
+        this.modelRegistry = modelRegistry;
+        this.routingProperties = routingProperties;
     }
 
     /** V65: the tenant default model for requests that name none (null clears). */

@@ -242,9 +242,7 @@ public class IdentityResolver {
                 user == null ? AllowPolicy.inherit()
                         : AllowPolicy.of(user.getAllowPolicy(), user.getAllowedModels()),
                 AllowPolicy.of(key.getAllowPolicy(), key.getAllowedModels()),
-                // V65: the key's own default wins; otherwise the tenant's (the organisation's) default
-                key.getDefaultModel() != null && !key.getDefaultModel().isBlank() ? key.getDefaultModel()
-                        : org == null ? null : org.getDefaultModel(),
+                effectiveDefaultModel(key, org),
                 key.getResolutionUnknownModel(), key.getResolutionOnDenied(),
                 key.getSuccessorInheritsAllowlist(),
                 key.getFallbackMode(), key.getRoutePreference(),
@@ -261,6 +259,18 @@ public class IdentityResolver {
                 key.getExpiresAt(),
                 // V65: the per-key omitted-model override (null = the global setting)
                 key.getResolutionOmittedModel());
+    }
+
+    /**
+     * V65: the default model a request with no model starts from - the key's own, else its tenant's (the organisation's),
+     * else none. Written once: the bundle the request path reads and the admin read of a key's resolution both use it.
+     */
+    public static String effectiveDefaultModel(ApiKey key, Organization org) {
+        if (key.getDefaultModel() != null && !key.getDefaultModel().isBlank()) {
+            return key.getDefaultModel();
+        }
+        return org == null || org.getDefaultModel() == null || org.getDefaultModel().isBlank() ? null
+                : org.getDefaultModel();
     }
 
     /**
