@@ -16,14 +16,15 @@ import type { Me } from "@/lib/api";
 import type { BeliefState as BeliefStateData } from "@/lib/bandit";
 import { convergence } from "@/lib/beta";
 
-const { mockAuth, stateMock } = vi.hoisted(() => ({
+const { mockAuth, stateMock, costStateMock } = vi.hoisted(() => ({
   mockAuth: { me: null as Me | null },
   stateMock: vi.fn(),
+  costStateMock: vi.fn(),
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
 vi.mock("@/lib/bandit", async (orig) => ({
   ...(await orig<typeof import("@/lib/bandit")>()),
-  bandit: { state: stateMock },
+  bandit: { state: stateMock, costState: costStateMock },
 }));
 
 import BeliefStatePage from "@/pages/observe/BeliefState";
@@ -57,7 +58,39 @@ function renderPage() {
 
 beforeEach(() => {
   stateMock.mockReset();
+  costStateMock.mockReset();
+  costStateMock.mockResolvedValue({ learn_from_direct: "off", page: 0, size: 100, total_items: 0, scopes: [] });
   mockAuth.me = ADMIN;
+});
+
+// ── cost learning (16 Oct 2026) ────────────────────────────────────────────────────────
+
+describe("cost learning - the gateway's own cost belief, never drawn as a Beta", () => {
+  it("M-COST-LEARNING-SHOWN: each lowest-cost member shows its learned multiplier, completion and evidence", async () => {
+    stateMock.mockResolvedValue(base({}));
+    costStateMock.mockResolvedValue({ learn_from_direct: "observe", page: 0, size: 100, total_items: 1, scopes: [
+      { kind: "group", tenant: "org-a", name: "support-cheap", members: [
+        { model: "deepseek-flash", observations: 412.4, cost_vs_declared: 1.8612, completed: 0.991 },
+        { model: "gpt-5-mini", observations: 0, cost_vs_declared: 1, completed: 0.9 },
+      ] },
+    ] });
+    renderPage();
+    const card = await screen.findByTestId("cost-scope-support-cheap");
+    expect(card).toHaveTextContent("lowest-cost group");
+    expect(card).toHaveTextContent("1.86x");
+    expect(card).toHaveTextContent("99%");
+    expect(card).toHaveTextContent("412.4");
+    expect(card).toHaveTextContent("none yet");          // no observation: the declared price alone, said plainly
+    expect(card).toHaveTextContent("org-a");             // an operator sees whose state it is
+    expect(screen.getByTestId("learn-from-direct")).toHaveTextContent("observe");
+  });
+
+  it("with no cost state it says so, and a tenant is told it is their organization", async () => {
+    mockAuth.me = { ...ADMIN, role: "TENANT_ADMIN", orgId: "org-a" } as Me;
+    stateMock.mockResolvedValue(base({}));
+    renderPage();
+    expect(await screen.findByTestId("cost-learning-empty")).toHaveTextContent("for your organization");
+  });
 });
 
 // ── the convergence rule (the unit) ────────────────────────────────────────────────

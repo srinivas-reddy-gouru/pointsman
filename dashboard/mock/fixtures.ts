@@ -31,13 +31,21 @@ export const CONTROL_EFFECTIVE = {
       strategy: "bandit", downgrade_to: "chat-balanced",
       when: "#headers['X-Priority'] == 'high'",
       description: "High-priority work, routed by outcome",
-      learned_weights: true,
+      learned_weights: true, objective: "balanced",
       candidates: [
         { provider: "openai", model: "gpt-4o", weight: null },
         { provider: "anthropic", model: "claude-sonnet-4-6", weight: null },
       ],
     }, "boot", "model group - the strategy ladder's unit of routing"),
     // Weights declared under a strategy that ignores them: the page must call this out.
+    entry("pointsman.routing.groups.support-cheap", {
+      strategy: "bandit", objective: "cost", downgrade_to: null, when: null,
+      description: "Support answers at the lowest observed cost", learned_weights: false,
+      candidates: [
+        { provider: "deepseek", model: "deepseek-flash", weight: null },
+        { provider: "openai", model: "gpt-5-mini", weight: null },
+      ],
+    }, "boot", "model group - the strategy ladder's unit of routing"),
     entry("pointsman.routing.groups.batch-cheap", {
       strategy: "round-robin", downgrade_to: null, when: "#headers['X-Batch'] == 'true'",
       description: "Overnight batch work", learned_weights: false,
@@ -668,7 +676,7 @@ export const QUALITY_STATUS = {
   profiles: [
     { id: "invoice-extract", group: "support-extract", default_for_group: true, rubric: "fields@3",
       baseline_chain: ["gpt-4o"], baseline_evidence: "baseline_unqualified", orgs: "all", task_source: "group_default",
-      exploration_epsilon: 0,
+      exploration_epsilon: 0, selection: "cost", feedback_floor: 0.8,
       qualified: [
         { model: "gpt-4o-mini", model_version: "2024-07-18", epoch_id: "7f3c2a10-sample", evidence_expires_at: "2026-10-28T00:00:00Z", state: "qualified" },
         { model: "claude-haiku", model_version: "2025-10-01", epoch_id: "1b9e44d0-sample", evidence_expires_at: "2026-09-30T00:00:00Z", state: "stale" }] },
@@ -680,7 +688,8 @@ export const QUALITY_STATUS = {
 };
 export const QUALITY_EPOCHS = [
   { id: "7f3c2a10-sample", profile_id: "invoice-extract", status: "ADJUDICATED", spec_sha256: "a".repeat(64), illustrative: false,
-    respecified_after_look: false, registered_at: "2026-09-28T10:00:00Z", adjudicated_at: "2026-09-28T12:00:00Z", result_status: "COMPLETE" },
+    respecified_after_look: false, registered_at: "2026-09-28T10:00:00Z", adjudicated_at: "2026-09-28T12:00:00Z", result_status: "COMPLETE",
+    latency_gate: { quantile: 0.95, ratio_max: 1.25, max_ms: null } },
   { id: "c0ffee00-sample", profile_id: "refund-triage", status: "REGISTERED", spec_sha256: "b".repeat(64), illustrative: true,
     respecified_after_look: false, registered_at: "2026-09-29T09:00:00Z", adjudicated_at: null, result_status: null },
 ];
@@ -693,3 +702,38 @@ export const QUALITY_AUX = { enabled: true, account_id: "ops-eval", calls_used: 
   max_attempt_micros: 20_000, in_flight: 2, fenced: false, fence_reason: null, billing_owner: "operator" };
 export const QUALITY_AUDIT = { enabled: true, sample_rate: 0.02, queued: 3, dropped_since_process_start: 0,
   jobs_by_status: { SELECTED: 12, LABELLED: 30, EXPIRED: 2 } };
+
+// ── key model resolution + tenant default (16 Oct 2026; dev preview only, illustrative values) ──
+export const HIER_ORG = { id: "org-acme", name: "Acme Corp", status: "ACTIVE", created_at: ago(60 * 24 * 120),
+  apps_count: 1, users_count: 3, keys_count: 2, max_budget: null, rpm_limit: null, tpm_limit: null,
+  concurrency_limit: null, budget_window: null, default_model: "claude-haiku-4-5" };
+export const HIER_APP = { id: "app-support", org_id: "org-acme", name: "support", status: "ACTIVE",
+  created_at: ago(60 * 24 * 90), users_count: 3, keys_count: 2, max_budget: null, rpm_limit: null, tpm_limit: null,
+  concurrency_limit: null, budget_window: null };
+export const HIER_KEYS = { items: [
+  { id: "key-support-prod", key_prefix: "sk-live-8f2c", label: "support-prod", status: "ACTIVE", kind: "SERVICE",
+    allowed_models: null, budget_usd: 250, rate_limit_rpm: 600, rate_limit_tpm: 200000, expires_at: null,
+    created_at: ago(60 * 24 * 30), last_used_at: ago(5), owner_account_id: null, owner_username: null },
+  { id: "key-support-ci", key_prefix: "sk-live-41ab", label: "support-ci", status: "ACTIVE", kind: "SERVICE",
+    allowed_models: ["gpt-5-mini", "claude-haiku-4-5"], budget_usd: null, rate_limit_rpm: null, rate_limit_tpm: null,
+    expires_at: null, created_at: ago(60 * 24 * 10), last_used_at: ago(60), owner_account_id: null, owner_username: null },
+], page: 0, size: 25, total_items: 2, total_pages: 1, rollup_as_of: null };
+export const KEY_RESOLUTION = {
+  key_id: "key-support-prod",
+  default_model: { stored: null, effective: "claude-haiku-4-5", source: "tenant", inherited: "claude-haiku-4-5" },
+  omitted_model: { stored: "refuse", effective: "refuse", source: "key", inherited: "route" },
+  unknown_model: { stored: null, effective: "resolve-only", source: "gateway", inherited: "resolve-only" },
+  on_denied: { stored: null, effective: "reject", source: "gateway", inherited: "reject" },
+  fallback_mode: null, route_preference: null, successor_inherits_allowlist: null,
+  tenant_default_model: "claude-haiku-4-5",
+};
+export const ORG_DEFAULT_MODEL = { org_id: "org-acme", default_model: "claude-haiku-4-5", known: true,
+  gateway_omitted_model: "route", keys_active: 41, keys_inheriting: 27, keys_own_default: 14, keys_refusing: 3 };
+
+// ── D2 (16 Oct 2026; dev preview only, illustrative values) ──
+export const COST_STATE = { learn_from_direct: "off", page: 0, size: 100, total_items: 1, scopes: [
+  { kind: "group", tenant: "org-acme", name: "support-cheap", members: [
+    { model: "deepseek-flash", observations: 412.4, cost_vs_declared: 1.86, completed: 0.99 },
+    { model: "gpt-5-mini", observations: 388.1, cost_vs_declared: 0.94, completed: 1.0 },
+  ] },
+] };

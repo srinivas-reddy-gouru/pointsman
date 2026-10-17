@@ -40,7 +40,15 @@ export default function OrganizationsRoster() {
     { key: "users", label: "Users", align: "right", render: (o) => <CountCell n={o.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (o) => <CountCell n={o.keys_count} /> },
     { key: "limits", label: "Limits", render: (o) => <LimitCell eff={o.effective_limits} rollup={o.rollup} jobRan={!!q.data?.rollup_as_of} /> },
-    { key: "edit", label: "", align: "right", render: (o) => <EditLimitsButton onEdit={() => setEditing(o)} /> },
+    { key: "edit", label: "", align: "right", render: (o) => (
+      <span className="inline-flex gap-1.5">
+        <EditLimitsButton onEdit={() => setEditing(o)} />
+        {/* 16 Oct 2026: the tenant default model - the ADMIN's way in (a TENANT_ADMIN has it in Control) */}
+        <button data-testid="model-defaults" onClick={(e) => { e.stopPropagation(); nav(`/admin-area/orgs/${o.id}/model-defaults`); }}
+          className="inline-flex items-center rounded-lg border border-hairline bg-ground px-2.5 py-1 text-[11.5px] font-medium
+                     text-ink-soft opacity-0 transition-opacity duration-(--duration-fast) hover:bg-surface hover:text-ink
+                     group-hover:opacity-100 focus-visible:opacity-100">Model defaults</button>
+      </span>) },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (o) => <span className="text-[12.5px] text-ink-soft">{o.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (o) => <StatusChip status={o.status} /> },

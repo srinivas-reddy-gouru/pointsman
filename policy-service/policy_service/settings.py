@@ -77,7 +77,9 @@ class LearnerSettings(BaseSettings):
     #: The ceiling on alpha+beta per arm after discounting.
     bandit_posterior_cap: float = Field(default=1000.0, gt=0.0)
     #: Page-Hinkley change-point detection and its two parameters.
-    bandit_changepoint_enabled: bool = False
+    #: ON by default since 15 Oct 2026: in the drift replays it cut the exit from a degraded arm to near-immediate and
+    #: failed calls 4-6x further, with ~0 false resets on stationary data (adaptive-q1 cpcontrol).
+    bandit_changepoint_enabled: bool = True
     bandit_changepoint_delta: float = Field(default=0.02, ge=0.0)
     bandit_changepoint_lambda: float = Field(default=5.0, gt=0.0)
 

@@ -112,6 +112,22 @@ public class ChatCompletionsController {
         this.qualityServe = qualityServe;
     }
 
+    /** The cost sampler behind quality profiles with {@code selection: cost} and bandit groups with {@code objective: cost}. */
+    private dev.pointsman.gateway.quality.routing.QualityCostSelector qualityCostSelector;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setQualityCostSelector(dev.pointsman.gateway.quality.routing.QualityCostSelector qualityCostSelector) {
+        this.qualityCostSelector = qualityCostSelector;
+    }
+
+    /** Learning from direct (concrete-model) requests ({@code pointsman.bandit.learn-from-direct}). */
+    private dev.pointsman.gateway.routing.bandit.DirectRequestLearning directLearning;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDirectLearning(dev.pointsman.gateway.routing.bandit.DirectRequestLearning directLearning) {
+        this.directLearning = directLearning;
+    }
+
     /** The bounded cascade (S7); present only when pointsman.quality.cascade.enabled. */
     private dev.pointsman.gateway.quality.cascade.QualityCascade qualityCascade;
 
@@ -558,12 +574,14 @@ public class ChatCompletionsController {
                                 gOutcome, billed, admission, genScope);
                     } catch (RuntimeException e) {
                         reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
+                        observeCost(routing, null, false, false);
                         throw e;                          // the admission catch settles a bill, else refunds
                     }
                     ChatCompletionResponse full = executed.response();
                     auditLogger.logResponse(req, full, 0);
                     reportAttemptFailures(routing);       // hops that failed before the serving arm
                     reportReward(routing.get(), full, executed.result().upstream(), bundle);
+                    observeCost(routing, full, executed.result().upstream(), false);
                     decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome, bundle);
                     // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
                     // input AND output outcomes (the pin the live stream can't match).
@@ -619,6 +637,7 @@ public class ChatCompletionsController {
                         gOutcome, billed, admission, genScope);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
+                observeCost(routing, null, false, false);
                 throw e;                          // the admission catch settles a bill, else refunds
             }
             ChatCompletionResponse response = executed.response();
@@ -640,6 +659,9 @@ public class ChatCompletionsController {
             // hidden success assumption, so the decision teaches nothing.
             if (cascaded == null || !cascaded.escalated()) {
                 reportReward(routing.get(), executed.response(), executed.result().upstream(), bundle);
+                observeCost(routing, executed.response(), executed.result().upstream(), false);
+            } else {
+                observeCost(routing, null, false, true);   // the verifier rejected the paid answer: no success
             }
             decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome, bundle);
             // The synchronous SUCCESS exit, through the ONE settlement, from the ONE value: reconcile
@@ -1064,6 +1086,74 @@ public class ChatCompletionsController {
         for (RoutingOutcome failed : routing.failedAttempts()) {
             rewardReporter.reportFailure(failed);
         }
+    }
+
+    /**
+     * {@code selection: cost}: teach the cost sampler what this request's attempts did - every qualified model that
+     * failed before the serving one, the serving one's realised cost (cache-aware registry price of the usage the
+     * provider reported) when it served, or its failure when it broke mid-serve. Called exactly once per request, at
+     * the request's terminal exit. Only models of the request's qualified set are ever observed.
+     */
+    private void observeCost(RoutingOutcome.Capture routing, ChatCompletionResponse response, boolean servedUpstream,
+                             boolean servedArmFailed) {
+        // learn-from-direct: observe - a request routed to one concrete model teaches the bandit groups containing it.
+        // First, and independent of the cost sampler: a balanced group learns through the policy service.
+        if (routing != null
+                && routing.routeConstraint() instanceof dev.pointsman.gateway.routing.bandit.DirectObservationScope d) {
+            var direct = directLearning;
+            if (direct != null) {
+                direct.observe(d, routing, response, servedUpstream, servedArmFailed);
+            }
+            return;
+        }
+        var cs = qualityCostSelector;
+        if (cs == null || routing == null) {
+            return;
+        }
+        // Two kinds of cost scope share the sampler: a quality profile with selection: cost (observed models = the
+        // qualified set plus the declared baseline chain it may also choose), and a bandit group with objective: cost
+        // (observed models = the group members the choice was made among).
+        String scope;
+        java.util.Set<String> observed;
+        if (routing.routeConstraint() instanceof dev.pointsman.gateway.quality.routing.QualityRouteConstraint q
+                && q.costSelection() && q.refusal() == null) {
+            scope = dev.pointsman.gateway.quality.routing.QualityCostSelector.key(q.orgId(), q.profileId());
+            observed = new java.util.TreeSet<>(q.qualified());
+            observed.addAll(q.baselineChain());
+        } else if (routing.routeConstraint() instanceof dev.pointsman.gateway.routing.bandit.CostObjectiveScope s) {
+            scope = s.scope();
+            observed = new java.util.TreeSet<>(s.candidateModels());
+        } else {
+            return;
+        }
+        java.util.List<String> group = java.util.List.copyOf(observed);
+        for (RoutingOutcome failed : routing.failedAttempts()) {
+            String m = modelOfArm(failed.armId());
+            if (observed.contains(m)) {
+                cs.failedIn(scope, group, m);
+            }
+        }
+        RoutingOutcome served = routing.get();
+        String m = served == null ? null : modelOfArm(served.armId());
+        if (m == null || !observed.contains(m)) {
+            return;
+        }
+        if (servedArmFailed) {
+            cs.failedIn(scope, group, m);
+        } else if (servedUpstream && response != null && response.usage() != null) {
+            int tokens = served.decisionContext() == null ? 1
+                    : (int) Math.max(1, Math.round(Math.exp(served.decisionContext().logPromptLength())));
+            cs.servedIn(scope, group, m, response.usage(), modelRegistry.snapshot(), tokens);
+        }
+    }
+
+    /** The model of a {@code provider:model} arm id. */
+    private static String modelOfArm(String armId) {
+        if (armId == null) {
+            return null;
+        }
+        int i = armId.indexOf(':');
+        return i < 0 ? armId : armId.substring(i + 1);
     }
 
     /** R3 error_penalty: report the FLOOR reward for a failed request's bandit decision. */
@@ -1677,6 +1767,7 @@ public class ChatCompletionsController {
                             restoreMdc(mdcSnapshot);
                             try {
                                 reportAttemptFailures(routing);       // pre-first-byte hops (REQ-S9-07)
+                                observeCost(routing, null, false, firstChunk.get());
                                 if (firstChunk.get()) {
                                     // Post-first-chunk failure: the SERVING arm failed mid-serve
                                     // (REQ-S9-05) — routing.get() holds it (re-recorded at first chunk).
@@ -1761,6 +1852,7 @@ public class ChatCompletionsController {
                                             - (served != null && served.decisionId() != null
                                                     ? served.callStartMs() : startMs.get());
                                     reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle);
+                                    observeCost(routing, assembledOnComplete.get(), true, false);
                                 }
                             } catch (IOException e) {
                                 subscription.dispose();

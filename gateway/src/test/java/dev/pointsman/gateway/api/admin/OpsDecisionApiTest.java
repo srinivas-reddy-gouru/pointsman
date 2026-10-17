@@ -108,6 +108,8 @@ class OpsDecisionApiTest {
         // orgB — the cross-tenant row tenantA must NEVER see.
         insert("dB-settled", orgB, "summarize", "bandit", "posterior", "claude-sonnet-4-6",
                 "[{\"arm\":\"claude-sonnet-4-6\",\"a\":1,\"b\":1}]", 0.62, Instant.now(), "{\"latency\":0.55}");
+        // orgA - a cost-objective bandit decision (16 Oct 2026): logged under its tenant, no posteriors
+        insert("dA-cost", orgA, "chat", "bandit", "cost", "gpt-5-mini", "[{\"arm\":\"gpt-5-mini\"}]", null, null, null);
         // a STATIC-strategy row (null tenant): the operator sees it; no tenant view ever does.
         insert("dStatic", null, null, "static", null, "claude-haiku-4-5",
                 "[{\"arm\":\"claude-haiku-4-5\"}]", null, null, null);
@@ -119,19 +121,27 @@ class OpsDecisionApiTest {
     @DisplayName("M-CROSS-ORG-ISOLATION: a TENANT_ADMIN sees only their org — a foreign ?org= is ignored")
     void tenantSeesOnlyOwnOrg() {
         List<String> own = ids(rows(get("tenantA", "/admin/ops/decisions")));
-        assertThat(own).containsExactlyInAnyOrder("dA-settled", "dA-pending", "dA-zero");
+        assertThat(own).containsExactlyInAnyOrder("dA-settled", "dA-pending", "dA-zero", "dA-cost");
         assertThat(own).doesNotContain("dB-settled", "dStatic");   // no cross-org, no null-tenant static
 
         List<String> spoofed = ids(rows(get("tenantA", "/admin/ops/decisions?org=" + orgB)));
         assertThat(spoofed).as("client-supplied foreign org must be ignored")
-                .doesNotContain("dB-settled").containsExactlyInAnyOrder("dA-settled", "dA-pending", "dA-zero");
+                .doesNotContain("dB-settled").containsExactlyInAnyOrder("dA-settled", "dA-pending", "dA-zero", "dA-cost");
+    }
+
+    @Test
+    @DisplayName("16 Oct 2026: provenance=cost filters to the tenant's cost-objective decisions (it was ignored before)")
+    void costProvenanceFilters() {
+        assertThat(ids(rows(get("tenantA", "/admin/ops/decisions?provenance=cost")))).containsExactly("dA-cost");
+        assertThat(ids(rows(get("tenantA", "/admin/ops/decisions?provenance=posterior"))))
+                .doesNotContain("dA-cost");
     }
 
     @Test
     @DisplayName("VIEWER gets the same org-scoped read; an ADMIN reads cross-tenant and narrows with ?org=")
     void viewerScopedAdminCrossTenant() {
         assertThat(ids(rows(get("viewerA", "/admin/ops/decisions"))))
-                .containsExactlyInAnyOrder("dA-settled", "dA-pending", "dA-zero");
+                .containsExactlyInAnyOrder("dA-settled", "dA-pending", "dA-zero", "dA-cost");
 
         List<String> all = ids(rows(get("admin", "/admin/ops/decisions")));
         assertThat(all).contains("dA-settled", "dB-settled", "dStatic");   // operator sees every tenant + static

@@ -58,6 +58,8 @@ public final class ErrorCodes {
     public static final String NO_CAPABLE_MODEL_ALLOWED     = "no_capable_model_allowed";
     /** Strict resolution modes only: the name resolved to nothing and blank-collapse is off. */
     public static final String MODEL_UNRESOLVABLE           = "model_unresolvable";
+    /** No model in the request, and pointsman.resolution.omitted-model is refuse (fail fast). */
+    public static final String MODEL_REQUIRED               = "model_required";
     /** A_eff = â by intersection â disjoint scope levels (admin misconfiguration). */
     public static final String ALLOWLIST_INTERSECTION_EMPTY = "allowlist_intersection_empty";
     /** A_eff non-empty but every effective entry RETIRED with no applicable successor. */

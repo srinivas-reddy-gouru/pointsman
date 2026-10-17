@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bandit and resolution controls - prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ground:#ffffff; --surface:#f5f7fb; --hairline:#e3e7ef;
+    --ink:#182132; --ink-soft:#5a5e6e; --ink-faint:#686d7d;
+    --primary:#4f46e5; --primary-deep:#4338ca; --primary-wash:#eeedff;
+    --ok:#08785b; --ok-bg:#e6f4ef; --warn:#925a0a; --warn-bg:#fbf0dc; --danger:#c32c38; --danger-bg:#fcebeb;
+    --lock:#4a3a9c; --lock-bg:#f2f0fb; --radius:8px;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--ground);color:var(--ink);font-family:'Geist',system-ui,sans-serif;font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .bar{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--hairline);padding:10px 16px;display:flex;gap:6px;flex-wrap:wrap;z-index:2;}
+  .bar button{font:inherit;font-size:12.5px;border:1px solid var(--hairline);background:#fff;border-radius:999px;padding:5px 12px;cursor:pointer;color:var(--ink-soft);}
+  .bar button.on{background:var(--primary-wash);border-color:var(--primary);color:var(--primary-deep);}
+  .note{font-size:11.5px;color:var(--ink-faint);margin-left:auto;align-self:center;}
+  .wrap{max-width:760px;margin:0 auto;padding:28px 16px 80px;}
+  section{display:none;} section.on{display:block;}
+  h1{font-size:20px;font-weight:500;margin:0;}
+  h2{font-size:15px;font-weight:500;margin:0;}
+  .scope{font-size:13px;color:var(--ink-soft);margin-top:4px;}
+  .fine{font-size:11.5px;color:var(--ink-faint);}
+  .card{border:1px solid var(--hairline);border-radius:12px;padding:16px 18px;margin-top:16px;background:#fff;}
+  .sect-t{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-faint);margin:22px 2px 6px;}
+  .rows{border:1px solid var(--hairline);border-radius:12px;overflow:hidden;}
+  .r{display:grid;grid-template-columns:1fr auto;gap:12px;padding:11px 14px;border-top:1px solid var(--hairline);align-items:center;}
+  .r:first-child{border-top:none;}
+  .rname{font-size:13px;}
+  .rsub{font-size:11.5px;color:var(--ink-faint);margin-top:1px;line-height:1.5;}
+  .rval{font-family:'Geist Mono',monospace;font-size:13px;text-align:right;}
+  .chip{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:5px;margin-left:6px;vertical-align:1px;font-family:'Geist',sans-serif;}
+  .src-key{background:var(--primary-wash);color:var(--primary-deep);}
+  .src-tenant{background:var(--ok-bg);color:var(--ok);}
+  .src-gw{background:var(--surface);color:var(--ink-soft);border:1px solid var(--hairline);}
+  .lockc{background:var(--lock-bg);color:var(--lock);}
+  .btn{font:inherit;font-size:12.5px;padding:7px 14px;border-radius:var(--radius);border:1px solid var(--primary);background:var(--primary);color:#fff;cursor:pointer;}
+  .btn.ghost{background:#fff;color:var(--primary-deep);border-color:var(--hairline);}
+  .btn:disabled{opacity:.45;cursor:not-allowed;}
+  select,input[type=text]{font:inherit;font-size:13px;border:1px solid var(--hairline);border-radius:var(--radius);padding:6px 9px;background:#fff;color:var(--ink);}
+  .modal{border:1px solid var(--hairline);border-radius:14px;box-shadow:0 18px 50px rgba(24,33,50,.12);padding:20px 22px;margin-top:8px;}
+  .mhead{display:flex;align-items:center;gap:8px;}
+  .pill{font-size:11px;padding:1px 8px;border-radius:999px;background:var(--ok-bg);color:var(--ok);}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px;}
+  .fact{background:var(--surface);border-radius:var(--radius);padding:8px 10px;}
+  .fact b{display:block;font-weight:400;font-size:11px;color:var(--ink-faint);}
+  .fact span{font-family:'Geist Mono',monospace;font-size:13px;}
+  .effect{background:var(--surface);border-radius:var(--radius);padding:9px 12px;font-size:12.5px;color:var(--ink-soft);margin-top:10px;line-height:1.6;}
+  .effect strong{color:var(--ink);font-weight:500;}
+  .warnbox{background:var(--warn-bg);color:var(--warn);border-radius:var(--radius);padding:9px 12px;font-size:12.5px;margin-top:10px;line-height:1.55;}
+  .edit{display:none;margin-top:12px;border-top:1px solid var(--hairline);padding-top:12px;}
+  .editing .edit{display:block;} .editing .view{display:none;}
+  .field{display:grid;grid-template-columns:190px 1fr;gap:10px;align-items:start;padding:8px 0;}
+  .field label{font-size:13px;padding-top:6px;}
+  .field .help{font-size:11.5px;color:var(--ink-faint);margin-top:4px;line-height:1.5;}
+  .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;}
+  table{width:100%;border-collapse:collapse;font-size:13px;}
+  th{text-align:left;font-weight:400;font-size:11.5px;color:var(--ink-faint);padding:6px 8px;border-bottom:1px solid var(--hairline);}
+  td{padding:8px;border-bottom:1px solid var(--hairline);}
+  td.num{font-family:'Geist Mono',monospace;text-align:right;}
+  .seg{display:inline-flex;border:1px solid var(--hairline);border-radius:var(--radius);overflow:hidden;}
+  .seg label{font-size:12.5px;padding:6px 12px;cursor:pointer;border-left:1px solid var(--hairline);}
+  .seg label:first-child{border-left:none;}
+  .seg input{display:none;} .seg input:checked + span{color:var(--primary-deep);font-weight:500;}
+  .seg label:has(input:checked){background:var(--primary-wash);}
+  .bars{display:flex;align-items:center;gap:8px;}
+  .bar-in{height:6px;border-radius:3px;background:var(--primary);}
+  .bar-out{height:6px;border-radius:3px;background:var(--hairline);flex:1;position:relative;}
+  .ann{font-size:11.5px;color:var(--ink-soft);}
+  .callout{border-left:3px solid var(--primary);padding:4px 12px;margin-top:14px;font-size:12.5px;color:var(--ink-soft);}
+  @media (max-width:560px){ .grid{grid-template-columns:1fr 1fr;} .field{grid-template-columns:1fr;} .field label{padding-top:0;} }
+</style>
+</head>
+<body>
+<div class="bar" role="tablist">
+  <button class="on" data-tab="key">1. Key: model resolution</button>
+  <button data-tab="tenant">2. Tenant: model defaults</button>
+  <button data-tab="group">3. Routing: group objective</button>
+  <button data-tab="learn">4. Learning: cost and direct</button>
+  <button data-tab="quality">5. Quality: profile selection</button>
+  <span class="note">Prototype. Static data. Not wired.</span>
+</div>
+<div class="wrap">
+
+<!-- 1. KEY DETAIL ------------------------------------------------------------------------------>
+<section id="key" class="on">
+  <div class="fine">Admin area / acme / support-app / keys</div>
+  <div class="modal" id="keymodal">
+    <div class="mhead"><h2 class="mono">pm_test_8f2c</h2><span class="pill">active</span><span class="fine" style="margin-left:auto">service key</span></div>
+    <div class="grid">
+      <div class="fact"><b>RPM</b><span>600</span></div>
+      <div class="fact"><b>TPM</b><span>200,000</span></div>
+      <div class="fact"><b>Expires</b><span>never</span></div>
+    </div>
+
+    <div class="sect-t">Model resolution</div>
+    <div class="view">
+      <div class="rows">
+        <div class="r"><div><div class="rname">Default model</div><div class="rsub">Used when a request names no model and the key or tenant has a default.</div></div>
+          <div class="rval">claude-haiku-4-5<span class="chip src-tenant">from tenant</span></div></div>
+        <div class="r"><div><div class="rname">Request with no model</div><div class="rsub">Route it (fail safe) or refuse it with 400 model_required (fail fast).</div></div>
+          <div class="rval">refuse<span class="chip src-key">set on this key</span></div></div>
+        <div class="r"><div><div class="rname">Unknown model name</div><div class="rsub">A name the gateway cannot resolve.</div></div>
+          <div class="rval">resolve-only<span class="chip src-gw">gateway setting</span></div></div>
+        <div class="r"><div><div class="rname">Model outside the allowed set</div><div class="rsub">A real model this key may not use.</div></div>
+          <div class="rval">reject<span class="chip src-gw">gateway setting</span></div></div>
+      </div>
+      <div class="effect">What this key does today: a request with <strong>no model gets 400 model_required</strong>, and nothing is sent or billed. The tenant default <span class="mono">claude-haiku-4-5</span> is not used while this key refuses.</div>
+      <div class="foot"><button class="btn ghost" onclick="toggleEdit(true)">Edit resolution</button></div>
+    </div>
+
+    <div class="edit">
+      <div class="field"><label for="dm">Default model</label>
+        <div><select id="dm"><option value="">Use the tenant default (claude-haiku-4-5)</option><option>gpt-5-mini</option><option>claude-haiku-4-5</option><option>deepseek-flash</option></select>
+          <div class="help">Only models this key may use are listed. The key's own default wins over the tenant's.</div></div></div>
+      <div class="field"><label>Request with no model</label>
+        <div><div class="seg">
+          <label><input type="radio" name="om" value="" onchange="omit(this)"><span>Gateway setting (route)</span></label>
+          <label><input type="radio" name="om" value="route" onchange="omit(this)"><span>Route</span></label>
+          <label><input type="radio" name="om" value="refuse" checked onchange="omit(this)"><span>Refuse</span></label></div>
+          <div class="help" id="omhelp">Refuse: 400 model_required, nothing served or billed. Suits clients with a strict contract; a client bug that drops the model surfaces at once.</div></div></div>
+      <div class="field"><label for="um">Unknown model name</label>
+        <div><select id="um"><option>Gateway setting (resolve-only)</option><option>reject</option><option>resolve-only</option><option>fallback-to-allowed</option></select></div></div>
+      <div class="field"><label for="od">Model outside the allowed set</label>
+        <div><select id="od"><option>Gateway setting (reject)</option><option>reject</option><option>substitute</option></select></div></div>
+      <div class="fine" style="margin-top:6px">Saving writes all four together and keeps the fallback mode and route preference already on the key. A field set to the gateway or tenant setting stores nothing on the key.</div>
+      <div class="foot"><button class="btn ghost" onclick="toggleEdit(false)">Cancel</button><button class="btn" onclick="toggleEdit(false)">Save</button></div>
+    </div>
+    <div class="foot" style="border-top:1px solid var(--hairline);padding-top:12px;margin-top:16px"><button class="btn ghost">Edit limits</button><button class="btn ghost">Test</button><button class="btn ghost">Rotate</button><button class="btn ghost" style="color:var(--danger)">Revoke</button></div>
+  </div>
+  <div class="callout">Read and write go through one server field set: the key response gains a <span class="mono">resolution</span> object with each value and where it comes from, so the form never clears what it did not show.</div>
+</section>
+
+<!-- 2. TENANT DEFAULTS -------------------------------------------------------------------------->
+<section id="tenant">
+  <h1>Model defaults</h1>
+  <div class="scope">Scope: acme. What a request that names no model gets.</div>
+  <div class="card">
+    <div class="rname" style="font-weight:500">Tenant default model</div>
+    <p class="rsub" style="font-size:12.5px">Used for a request with no model when the key has no default of its own. Each key still resolves it inside its own allowed set.</p>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
+      <select><option>claude-haiku-4-5</option><option>gpt-5-mini</option><option>deepseek-flash</option><option value="">No tenant default</option></select>
+      <button class="btn">Save</button>
+    </div>
+    <div class="warnbox">3 of 41 keys may not use claude-haiku-4-5. A no-model request on those keys continues down the path (semantic match, then the cheapest model they may use).</div>
+  </div>
+  <div class="sect-t">Who uses it</div>
+  <div class="rows">
+    <div class="r"><div><div class="rname">Keys with no default of their own</div><div class="rsub">These use the tenant default.</div></div><div class="rval">27</div></div>
+    <div class="r"><div><div class="rname">Keys with their own default</div><div class="rsub">Their default wins.</div></div><div class="rval">11</div></div>
+    <div class="r"><div><div class="rname">Keys that refuse a request with no model</div><div class="rsub">The default is never used on these.</div></div><div class="rval">3</div></div>
+  </div>
+  <div class="sect-t">Set by the operator</div>
+  <div class="rows">
+    <div class="r"><div><div class="rname">Request with no model, gateway-wide</div><div class="rsub">A key may override it.</div></div><div class="rval">route<span class="chip lockc">operator</span></div></div>
+  </div>
+</section>
+
+<!-- 3. GROUP OBJECTIVE -------------------------------------------------------------------------->
+<section id="group">
+  <h1>Routing</h1>
+  <div class="scope">Groups as configured. Read-only here; the builder drafts YAML.</div>
+  <div class="card">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h2 class="mono">support-cheap</h2><span class="chip src-key">bandit</span><span class="chip src-tenant">optimises: lowest observed cost</span></div>
+    <p class="rsub" style="font-size:12.5px;margin-top:8px">Picks the member with the lowest sampled cost per completed call, learned from real usage and started from declared prices. Learns inside the gateway; no decision id is returned, so no rating attaches.</p>
+    <table style="margin-top:8px"><tr><th>Member</th><th style="text-align:right">Declared price, 1k in / out</th></tr>
+      <tr><td class="mono">deepseek / deepseek-flash</td><td class="num">0.00030 / 0.0012</td></tr>
+      <tr><td class="mono">openai / gpt-5-mini</td><td class="num">0.00025 / 0.0020</td></tr></table>
+  </div>
+  <div class="card">
+    <div class="rname" style="font-weight:500">Create group (local draft)</div>
+    <div class="field"><label>Strategy</label><div><select><option>bandit</option><option>priority</option><option>weighted-random</option></select></div></div>
+    <div class="field"><label>Optimise for</label>
+      <div><div class="seg"><label><input type="radio" name="obj" checked><span>Balanced (default)</span></label><label><input type="radio" name="obj"><span>Lowest cost</span></label></div>
+      <div class="help">Balanced: success, latency, length and relative cost together, through the policy service. Lowest cost: observed cost per completed call only; quality is not measured, so pair it with members you already trust. Shown only for the bandit strategy.</div></div></div>
+    <div class="fine">The draft YAML gains <span class="mono">objective: cost</span> only when Lowest cost is chosen.</div>
+  </div>
+</section>
+
+<!-- 4. LEARNING --------------------------------------------------------------------------------->
+<section id="learn">
+  <h1>Belief state</h1>
+  <div class="scope">What each bandit currently believes. Read-only.</div>
+  <div class="card">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h2>Cost learning</h2><span class="fine">groups with objective: cost, this tenant</span></div>
+    <table style="margin-top:8px"><tr><th>support-cheap</th><th style="text-align:right">Observed cost vs declared</th><th style="text-align:right">Completed</th><th style="text-align:right">Observations</th></tr>
+      <tr><td class="mono">deepseek-flash</td><td class="num">1.86x</td><td class="num">99%</td><td class="num">412</td></tr>
+      <tr><td class="mono">gpt-5-mini</td><td class="num">0.94x</td><td class="num">100%</td><td class="num">388</td></tr></table>
+    <p class="ann" style="margin-top:8px">deepseek-flash costs 1.86 times what its declared price predicts (it writes longer answers), so the group now prefers gpt-5-mini. Observations decay with age; the numbers are this instance's memory and restart from declared prices after a restart.</p>
+  </div>
+  <div class="card">
+    <div class="rname" style="font-weight:500">Learning from direct requests</div>
+    <div class="r" style="padding:8px 0;border:none"><div class="rsub">Requests that name one model directly. Teach cost, latency and success to groups holding that exact model; never quality.</div><div class="rval">off<span class="chip lockc">operator</span></div></div>
+  </div>
+  <div class="sect-t">Recent decisions</div>
+  <div class="rows">
+    <div class="r"><div class="mono" style="font-size:12.5px">support-cheap / gpt-5-mini</div><div><span class="chip src-tenant">cost</span></div></div>
+    <div class="r"><div class="mono" style="font-size:12.5px">support-best / claude-haiku-4-5</div><div><span class="chip src-key">exploit</span></div></div>
+    <div class="r"><div class="mono" style="font-size:12.5px">support-best / gpt-5-mini</div><div><span class="chip" style="background:var(--warn-bg);color:var(--warn)">explore</span></div></div>
+  </div>
+  <p class="fine" style="margin-top:6px">New chip: cost, a lowest-cost bandit decision. The provenance filter gains it.</p>
+</section>
+
+<!-- 5. QUALITY ---------------------------------------------------------------------------------->
+<section id="quality">
+  <h1>Quality routing</h1>
+  <div class="scope">Profiles in the active policy, version 7.</div>
+  <div class="card">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h2 class="mono">extract-v1</h2><span class="fine">group extract</span></div>
+    <div class="rows" style="margin-top:10px">
+      <div class="r"><div><div class="rname">Choosing among qualified models</div><div class="rsub">cheapest: lowest declared price. bandit: learns inside the qualified set. cost: lowest observed cost, the baseline included.</div></div><div class="rval">cost</div></div>
+      <div class="r"><div><div class="rname">Feedback floor</div><div class="rsub">Stop choosing a model whose quality labels confidently fall below this.</div></div><div class="rval">0.80</div></div>
+      <div class="r"><div><div class="rname">Qualified</div><div class="rsub">by epoch evidence, Clopper-Pearson with Bonferroni.</div></div><div class="rval">3 models</div></div>
+    </div>
+    <p class="fine" style="margin-top:8px">Latency gates belong to the evaluation spec, so they appear on each epoch, not here. Editing stays in the reviewed JSON draft; this view only shows what is enforced.</p>
+  </div>
+</section>
+</div>
+<script>
+  document.querySelectorAll('.bar button').forEach(function(b){ b.addEventListener('click', function(){
+    document.querySelectorAll('.bar button').forEach(function(x){ x.classList.toggle('on', x===b); });
+    document.querySelectorAll('section').forEach(function(s){ s.classList.toggle('on', s.id===b.dataset.tab); });
+  }); });
+  function toggleEdit(on){ document.getElementById('keymodal').classList.toggle('editing', on); }
+  var HELP = {'': 'Gateway setting: route today. Follows the operator if it changes.',
+    route: 'Route: the default model (key, then tenant), then semantic match, then the cheapest model the key may use. Always answered; the gateway chooses and says so in X-Model-Resolution.',
+    refuse: 'Refuse: 400 model_required, nothing served or billed. Suits clients with a strict contract; a client bug that drops the model surfaces at once.'};
+  function omit(el){ document.getElementById('omhelp').textContent = HELP[el.value]; }
+</script>
+</body>
+</html>

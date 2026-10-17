@@ -25,6 +25,28 @@ statistical qualification of any real model, enabled-mode endurance and release 
    budget) and are qualified now, it picks the **lowest declared price**; an undeclared price ranks
    last, never as free. Optional exploration (at most 20%, off by default) samples among qualified
    models only, from trusted label counts; unknown counts switch it off.
+   A profile may instead declare `"selection":"bandit"`: the qualified candidates (and only those)
+   go to the reward-learning bandit, which prefers among them by observed outcomes - success,
+   latency, cost, ratings - and adapts when a provider degrades or recovers. The quality boundary
+   still binds every fallback hop. Without `pointsman.bandit.enabled=true` the profile ranks by
+   price and counts `pointsman.quality.decisions{outcome="bandit_unavailable"}`. Rewards never
+   qualify a model: qualification stays the manual, evidence-bound step above.
+   `"selection":"cost"` instead hands them to the cost sampler: Thompson sampling on each qualified
+   model's OBSERVED cost of a completed call (the registry's cache-aware price of the usage the
+   provider reported), started from the declared prices. On day one it ranks as the prices do; when
+   a model's bill drifts from its price (it writes or reasons more, a prompt-cache discount, repeated
+   failures that are paid again on the fallback) it moves within a few hundred requests and comes
+   back when that stops. State is per organisation and profile, in-process (one instance); a restart
+   starts again from the prices. Latency is not in its score - use the qualification's
+   `latency.max_ms` gate for that.
+   It consumes no quality labels: "completed" means the provider answered, not that the answer was
+   right, so a qualified model that later degrades is not detected - re-qualify on a schedule.
+   Experimental and opt-in. A cost profile may add `"feedback_floor": 0.8`: labels posted with a
+   response's `X-Quality-Receipt` to `POST /v1/quality/assessments` (first revisions only; voluntary
+   or trusted) are counted per model with forgetting, and a model with at least 8 recent labels
+   whose Wilson 95% upper bound on labelled accuracy is below the floor is no longer chosen (all of
+   them below: the declared baseline serves). Labels only ever remove a qualified model, only for
+   the labelling organisation's own profile; a removed model is probed again as its labels age.
 5. No qualified candidate survived: the **declared baseline**, then its declared fallbacks. None
    survived either: `503 quality_policy_unavailable`. Never a random or unqualified model.
 6. Session affinity, family preference and **every fallback hop** are held to the same boundary;
@@ -132,8 +154,23 @@ within `delta` of the baseline's upper bound, and its severe-error upper bound i
 `severe_max`. It is REJECTED when the evidence shows it fails; INSUFFICIENT when the evidence cannot
 tell (an empty group is never a pass); INCOMPLETE when any selected row has no label. Duplicated
 tasks, declared clusters and weighted or sequential designs are refused as UNSUPPORTED rather than
-counted as independent. Price and speed are not inputs: a cheap model qualifies exactly when its
-labels support it.
+counted as independent. Price is never an input: a cheap model qualifies exactly when its labels
+support it.
+
+**Optional latency gate.** Add `"latency":{"quantile":0.95,"ratio_max":1.5}` to the spec and every
+labelled row carries `latency_ms` (end-to-end; a batch missing one is refused). The candidate then
+also needs its p95 (here) proved within 1.5x the baseline's, on the same frozen tasks: the upper
+bound of its p95 must be at most `ratio_max` times the LOWER bound of the baseline's. It is REJECTED
+when its lower bound already exceeds `ratio_max` times the baseline's upper bound, and INSUFFICIENT
+in between. `"max_ms":5000` instead (or as well) is an absolute SLO for the surface: the candidate's
+upper p95 bound must be at most 5 s, and a lower bound above 5 s rejects it - no baseline interval is
+needed for that part. The bounds are exact, distribution-free order-statistic intervals counted in the same
+Bonferroni family (one per candidate plus one for the baseline), so the spec's confidence still
+covers every bound at once. Latency only ever removes a qualification; a fast model with failing
+labels stays REJECTED. It is a gate, not a learning signal: the bandit (with `selection: bandit`)
+then adapts only among models that already met it. Audit windows cannot declare it (routing chose
+who answered what, so the two latency populations are not comparable). Without `latency` the spec,
+its hash and the verdict are exactly what they were.
 
 One adjudication per epoch, ATOMICALLY: two submissions that race are finalized once (an optimistic lock on
 the epoch); the other - like any later submission - gets 409 `epoch_already_adjudicated`, which says
@@ -312,9 +349,10 @@ operator account, a rate of at most 0.1 and a per-minute cap): for sampled disag
 model is asked too, in the background, through the provider adapter. Only its cost and status are kept - the
 content is dropped, so it can never leak into evidence, learning, the cache or a held-out set.
 
-**Off-policy evaluation.** A quality decision logs propensity 1.0 when it is deterministic (exploration 0) and
-NULL otherwise, with `propensity_kind: unknown_marginal`, the branch, epsilon and the qualified set in its
-decision record. The offline estimator (`policy_service/ope.py`) refuses those rows and also refuses the legacy
+**Off-policy evaluation.** A quality decision logs propensity 1.0 when it is deterministic (exploration 0, price
+selection) and NULL otherwise, with `propensity_kind: unknown_marginal`, the branch, epsilon and the qualified set in its
+decision record. Under `selection: bandit` the bandit logs the decision itself, with its sampled snapshot, as it does
+for any bandit decision. The offline estimator (`policy_service/ope.py`) refuses those rows and also refuses the legacy
 bandit exploration-floor rows' logged `1/n`, which is conditional on the floor branch; `marginal_propensity`
 reconstructs the policy's marginal `eps/n + (1 - eps) * P_thompson` from the logged snapshot and labels it
 `reconstructed_mc`.

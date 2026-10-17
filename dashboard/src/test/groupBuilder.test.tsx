@@ -34,3 +34,17 @@ it("blocks review when the provider registry cannot be verified", async () => {
   expect(screen.getByRole("button", { name: "Review configuration" })).toBeDisabled();
   expect(screen.queryByLabelText("provider / model")).not.toBeInTheDocument();
 });
+
+it("16 Oct 2026: the objective choice appears only for the bandit strategy and reaches the draft", async () => {
+  mount();
+  const candidate = await screen.findByLabelText("provider / model");
+  expect(screen.queryByTestId("objective-choice")).not.toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Group name"), "cheap");
+  await userEvent.click(candidate);
+  await userEvent.selectOptions(screen.getByLabelText("Selection strategy"), "bandit");
+  expect(screen.getByTestId("objective-choice")).toBeInTheDocument();
+  await userEvent.click(screen.getByText("Lowest cost"));
+  expect(screen.getByText(/Quality is not measured/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Review configuration" }));
+  expect((screen.getByLabelText("Group configuration") as HTMLTextAreaElement).value).toContain("objective: cost");
+});

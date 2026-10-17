@@ -209,6 +209,15 @@ class QualityEndToEndTest {
                 "profiles", List.of(profile));
     }
 
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> withSelection(Map<String, Object> draft, String selection) {
+        Map<String, Object> profile = new LinkedHashMap<>((Map<String, Object>) ((List<?>) draft.get("profiles")).get(0));
+        profile.put("selection", selection);
+        Map<String, Object> out = new LinkedHashMap<>(draft);
+        out.put("profiles", List.of(profile));
+        return out;
+    }
+
     // ── the scenario ───────────────────────────────────────────────────────────
 
     @Test
@@ -262,6 +271,28 @@ class QualityEndToEndTest {
         // Preview, then promote v1.
         Map preview = admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", draft(epochId)).getBody();
         assertThat(preview.get("valid")).isEqualTo(true);
+        // selection: absent from a draft that does not declare it (the canonical bytes, and so every profile digest,
+        // are what they were before the field existed); declared, it survives the server's re-binding; any other value
+        // is refused.
+        assertThat((Map) ((List) ((Map) preview.get("bound")).get("profiles")).get(0)).doesNotContainKey("selection");
+        Map<String, Object> banditDraft = withSelection(draft(epochId), "bandit");
+        Map banditPreview = admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", banditDraft).getBody();
+        assertThat(banditPreview.get("valid")).isEqualTo(true);
+        assertThat(((Map) ((List) ((Map) banditPreview.get("bound")).get("profiles")).get(0)).get("selection"))
+                .isEqualTo("bandit");
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview",
+                withSelection(draft(epochId), "fastest")).getBody().get("errors").toString())
+                .contains("selection must be cheapest, bandit or cost");
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview",
+                withSelection(draft(epochId), "cost")).getBody().get("valid")).isEqualTo(true);
+        Map<String, Object> floored = withSelection(draft(epochId), "cost");
+        ((Map<String, Object>) ((List<?>) floored.get("profiles")).get(0)).put("feedback_floor", 0.8);
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", floored).getBody().get("valid"))
+                .isEqualTo(true);
+        Map<String, Object> misplaced = withSelection(draft(epochId), "cheapest");
+        ((Map<String, Object>) ((List<?>) misplaced.get("profiles")).get(0)).put("feedback_floor", 0.8);
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", misplaced).getBody()
+                .get("errors").toString()).contains("feedback_floor applies only to selection cost");
         ResponseEntity<Map> v1 = admin("qadmin", HttpMethod.POST, "/admin/quality/policy/promote",
                 Map.of("document", draft(epochId), "reason", "first qualified model"));
         assertThat(v1.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -355,6 +386,14 @@ class QualityEndToEndTest {
         Map profile = (Map) ((List) status.get("profiles")).get(0);
         assertThat(profile.get("qualified")).asList().isEmpty();
         assertThat(profile.get("baseline_evidence")).isEqualTo("baseline_unqualified");
+        // 16 Oct 2026: the profile's selection mode and feedback floor are reported, the default written out
+        assertThat(profile.get("selection")).isEqualTo("cheapest");
+        assertThat((Map<String, Object>) profile).containsKey("feedback_floor");
+        assertThat(profile.get("feedback_floor")).isNull();
+        // and each epoch says whether its spec gates on latency (these specs declare none)
+        Map epoch0 = (Map) ((List) adminList("/admin/quality/epochs").getBody()).get(0);
+        assertThat((Map<String, Object>) epoch0).containsKey("latency_gate");
+        assertThat(epoch0.get("latency_gate")).isNull();
         // Every version stays readable; every write is audited.
         assertThat(adminList("/admin/quality/policy/versions").getBody()).hasSizeGreaterThanOrEqualTo(3);
         assertThat(audits.findAll()).anyMatch(a -> a.getAction().equals("quality.policy.promote"))

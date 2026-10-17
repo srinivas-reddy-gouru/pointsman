@@ -77,6 +77,18 @@ public class QualityEvidenceService {
         this.windows = Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(100_000).build();
     }
 
+    /**
+     * The cost sampler, told about each NEW first-revision label so a {@code selection: cost} profile with a
+     * {@code feedback_floor} can stop choosing a qualified model whose labels show it below that floor. Absent when
+     * quality routing is off. It only ever narrows a qualified set, for the labelling organisation's own profile.
+     */
+    private volatile dev.pointsman.gateway.quality.routing.QualityCostSelector costSelector;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCostSelector(dev.pointsman.gateway.quality.routing.QualityCostSelector costSelector) {
+        this.costSelector = costSelector;
+    }
+
     public Result submit(Submission s, Caller caller) {
         if (!props.enabled()) {
             throw refuse(503, "quality_disabled", "quality-guarded routing is not enabled on this gateway");
@@ -140,6 +152,13 @@ public class QualityEvidenceService {
                     payloadHash, observed));
             meters.counter("pointsman.quality.evidence", "source", s.source().wire(),
                     "disposition", r.disposition().name().toLowerCase(java.util.Locale.ROOT)).increment();
+            var cs = costSelector;
+            if (cs != null && r.disposition() == Disposition.CREATED && r.event() != null
+                    && r.event().getStatus() == QualityEvent.Status.OBSERVED && s.revision() == 0
+                    && receipt.profileId() != null && s.outcome() != QualityOutcome.UNKNOWN) {
+                cs.labelled(receipt.orgId(), receipt.profileId(), receipt.servedModel(),
+                        s.outcome() == QualityOutcome.SUCCESS);
+            }
             return r;
         } catch (DataIntegrityViolationException race) {
             // A concurrent post of the same identity won the insert: answer as that row says.

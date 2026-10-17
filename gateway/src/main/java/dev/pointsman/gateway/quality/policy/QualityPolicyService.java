@@ -274,6 +274,18 @@ public class QualityPolicyService {
             if (!Double.isFinite(eps) || eps < 0.0 || eps > QualityPolicyDocument.MAX_EPSILON) {
                 errors.add(where + ": exploration.epsilon must be in [0, " + QualityPolicyDocument.MAX_EPSILON + "]");
             }
+            if (p.selection() != null && !QualityPolicyDocument.Profile.SELECTION_CHEAPEST.equals(p.selection())
+                    && !QualityPolicyDocument.Profile.SELECTION_BANDIT.equals(p.selection())
+                    && !QualityPolicyDocument.Profile.SELECTION_COST.equals(p.selection())) {
+                errors.add(where + ": selection must be cheapest, bandit or cost");
+            }
+            if (p.feedbackFloor() != null) {
+                if (!QualityPolicyDocument.Profile.SELECTION_COST.equals(p.selection())) {
+                    errors.add(where + ": feedback_floor applies only to selection cost");
+                } else if (!Double.isFinite(p.feedbackFloor()) || p.feedbackFloor() <= 0.0 || p.feedbackFloor() > 1.0) {
+                    errors.add(where + ": feedback_floor must be in (0, 1]");
+                }
+            }
             List<QualityPolicyDocument.Qualified> boundQualified = new ArrayList<>();
             for (QualityPolicyDocument.Qualified q : p.qualified() == null ? List.<QualityPolicyDocument.Qualified>of() : p.qualified()) {
                 List<String> qErrors = new ArrayList<>();
@@ -296,7 +308,8 @@ public class QualityPolicyService {
                     List.copyOf(orgs), new QualityPolicyDocument.Hints(trust,
                     p.hints() == null || p.hints().taskTypes() == null ? List.of() : List.copyOf(p.hints().taskTypes())),
                     new QualityPolicyDocument.Pipeline(taskSource, classifier),
-                    new QualityPolicyDocument.Exploration(eps), List.copyOf(boundQualified)));
+                    new QualityPolicyDocument.Exploration(eps), List.copyOf(boundQualified), p.selection(),
+                    p.feedbackFloor()));
         }
         Set<String> profiledGroups = new HashSet<>();
         boundProfiles.forEach(p -> profiledGroups.add(p.group()));
@@ -446,7 +459,8 @@ public class QualityPolicyService {
                         q.registryDigest(), null));
             }
             ps.add(new QualityPolicyDocument.Profile(p.id(), p.group(), p.defaultForGroup(), p.rubric(), p.baseline(),
-                    p.baselineFallbacks(), p.orgs(), p.hints(), p.pipeline(), p.exploration(), qs));
+                    p.baselineFallbacks(), p.orgs(), p.hints(), p.pipeline(), p.exploration(), qs, p.selection(),
+                    p.feedbackFloor()));
         }
         return new QualityPolicyDocument(doc.schema(), doc.expiresAt(), ps);
     }

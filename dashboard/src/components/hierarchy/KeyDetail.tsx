@@ -14,7 +14,7 @@ import type { Key } from "@/lib/keys";
  * glanceable; the complete detail lives here, one click deep. Lifecycle actions (Test / Rotate /
  * Revoke) move here too, so the list row is uncluttered.
  */
-export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, onClassify, rotating, jobRan = false }: {
+export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, onClassify, rotating, jobRan = false, resolution }: {
   keyRow: Key | null;
   onClose: () => void;
   onTest: (k: Key) => void;
@@ -25,6 +25,8 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
   onEditLimits?: (k: Key) => void;   // Slice 2b — opens the shared limit editor at the key level
   rotating: boolean;
   jobRan?: boolean;                  // Slice 3c — did the rollup run this window (page-level)
+  /** 16 Oct 2026: the key's model resolution section, rendered by the page that owns the queries */
+  resolution?: React.ReactNode;
 }) {
   const [filter, setFilter] = useState("");
   const models = keyRow?.allowed_models ?? null;
@@ -65,6 +67,8 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
               <Fact label="Created" value={keyRow.created_at ? new Date(keyRow.created_at).toLocaleDateString() : "-"} />
               <Fact label="Key id" value={<span className="font-data text-xs">{keyRow.id.slice(0, 8)}...</span>} />
             </dl>
+
+            {resolution && <div className="mt-5 border-t border-hairline pt-4">{resolution}</div>}
 
             {/* the allow-list — bounded, scrollable, searchable at scale */}
             <div className="mt-5 border-t border-hairline pt-4">

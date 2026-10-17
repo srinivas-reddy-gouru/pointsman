@@ -4,7 +4,8 @@ One-sided, DOWNWARD shifts only — a degrading arm is the actionable direction.
 reward values (pre-binarization: less noise than the Bernoulli draws). Standard formulation:
 track the cumulative deviation of observations below the running mean minus a tolerance δ;
 alarm when it exceeds λ. In-memory state (resets on learner restart — an acceptable property
-for an optional backstop, documented). Off by default: false positives reset real learning.
+for a backstop, documented). ON by default since 15 Oct 2026: in the drift replays it made the exit from a degraded
+arm near-immediate with ~0 false resets on stationary data; a false positive costs a re-learn, not a wrong route.
 """
 from __future__ import annotations
 

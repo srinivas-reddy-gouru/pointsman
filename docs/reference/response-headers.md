@@ -51,7 +51,10 @@ The parenthetical is one of `alias`, `prefix`, `normalized`, `redirect`, `defaul
 the first space, or read `X-Provider-Model` instead, which is always the bare identifier the
 provider itself reported.
 
-- `X-Model-Resolution` - the same event in one word, absent under the same conditions. A request
+- `X-Model-Resolution` - the same event in one word, absent under the same conditions. The value
+  `fallback (unresolvable "<name>")` appears only where unresolvable names are opted in to
+  `fallback-to-allowed` (globally or per key): the shipped Compose profiles refuse such a name
+  with `400 model_unresolvable` instead. A request
   that laddered through a fallback overwrites it with
   `fallback(<primary> -> <served>, rung <n>, <error>)`. A request whose model was excluded
   before any attempt, because its provider's breaker was open or every key was cooling, and

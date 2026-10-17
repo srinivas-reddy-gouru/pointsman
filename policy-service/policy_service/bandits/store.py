@@ -390,6 +390,10 @@ class BanditStore:
         conn.execute("INSERT INTO reward_evidence_mass VALUES (?, ?, ?, ?, ?, ?)",
                      (decision_id, signal_kind, revision, log_scale, multiplier, epoch))
 
+    def save_arm_mass(self, key: str, arm: str, log_scale: float, epoch: int, conn: sqlite3.Connection) -> None:
+        """The arm's evidence-mass scale WITHOUT an event row: R4 forgetting of an arm that was not observed."""
+        conn.execute("INSERT OR REPLACE INTO arm_evidence_mass VALUES (?, ?, ?, ?)", (key, arm, log_scale, epoch))
+
     def active_decision_events(self, decision_id: str, conn: sqlite3.Connection) -> list[RewardEventRow]:
         return [self._row(row) for row in conn.execute(
             f"SELECT {self._EVENT_COLUMNS} FROM reward_events WHERE decision_id = ? AND applied = 1",

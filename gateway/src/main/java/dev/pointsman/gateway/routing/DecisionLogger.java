@@ -123,7 +123,11 @@ public class DecisionLogger implements SmartLifecycle {
             // logs 1.0; with exploration the marginal is unknown (null) and the record carries the branch, its
             // probability and the snapshot identity, so nothing downstream mistakes a branch probability for it.
             var record = decision.constraint().decisionRecord(decision);
-            offer(new Op.Insert(entry(decision.decisionId(), null, null, decision.strategy(),
+            // a constraint may attribute its row to the request's tenant (the cost objective does), so the tenant's own
+            // decision feed shows it; the task type then comes from the decision's own context
+            String tenant = decision.constraint().loggedTenant();
+            String taskType = tenant == null || decision.context() == null ? null : decision.context().taskType();
+            offer(new Op.Insert(entry(decision.decisionId(), tenant, taskType, decision.strategy(),
                     decision.provenance(), decision.candidate().id(), candidates, record == null ? null : json(record),
                     decision.constraint().loggedPropensity(decision), null, null)));
             return;

@@ -142,6 +142,8 @@ public class QualityAdminController {
                 m.put("orgs", p.orgs().isEmpty() ? "all" : p.orgs());
                 m.put("task_source", p.taskSource());
                 m.put("exploration_epsilon", p.epsilon());
+                m.put("selection", p.selection());
+                m.put("feedback_floor", p.feedbackFloor());
                 List<Map<String, Object>> q = new ArrayList<>();
                 p.qualified().values().forEach(x -> {
                     Map<String, Object> e = new LinkedHashMap<>();
@@ -540,11 +542,30 @@ public class QualityAdminController {
         m.put("adjudicated_at", e.getAdjudicatedAt());
         m.put("result_status", e.getResultStatus());
         m.put("batch_sha256", e.getBatchSha256());
+        m.put("latency_gate", latencyGate(e));
         if (full) {
             m.put("spec", epochs.spec(e));
             m.put("result", epochs.result(e));
         }
         return m;
+    }
+
+    /** The epoch spec's tail-latency gate, or null when it has none (or the spec does not parse: said nothing, not "none"). */
+    private Map<String, Object> latencyGate(QualityEpoch e) {
+        try {
+            var spec = epochs.spec(e);
+            var l = spec == null ? null : spec.latency();
+            if (l == null) {
+                return null;
+            }
+            Map<String, Object> g = new LinkedHashMap<>();
+            g.put("quantile", l.quantile());
+            g.put("ratio_max", l.ratioMax());
+            g.put("max_ms", l.maxMs());
+            return g;
+        } catch (RuntimeException ex) {
+            return null;
+        }
     }
 
     private static Map<String, Object> versionView(QualityPolicyVersion v) {

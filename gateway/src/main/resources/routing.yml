@@ -240,6 +240,12 @@ pointsman:
     #   economy:
     #     strategy: cost
     #     candidates: [ { provider: ollama, model: llama3.3 } ]
+    # A bandit group may choose what it optimises: objective: balanced (default; the learner's blended reward) or
+    # objective: cost (lowest observed cost per completed call; in-process, no learner traffic). For example:
+    #   cost-aware:
+    #     strategy: bandit
+    #     objective: cost
+    #     candidates: [ { provider: openai, model: gpt-4o-mini }, { provider: deepseek, model: deepseek-chat } ]
     groups:
       test-arena:
         strategy: bandit

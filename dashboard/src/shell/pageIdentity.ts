@@ -22,6 +22,7 @@ export const PAGE_IDENTITY: Record<string, Identity> = {
   budgets: { icon: Gauge, eyebrow: "Spend & capacity" },
   cache: { icon: DatabaseZap, eyebrow: "Answer reuse" },
   retention: { icon: Timer, eyebrow: "Data lifecycle" },
+  "model-defaults": { icon: Route, eyebrow: "Request defaults" },
   overview: { icon: Activity, eyebrow: "Operating picture" },
   analytics: { icon: BarChart3, eyebrow: "Usage intelligence" },
   "budget-usage": { icon: CircleGauge, eyebrow: "Spend intelligence" },

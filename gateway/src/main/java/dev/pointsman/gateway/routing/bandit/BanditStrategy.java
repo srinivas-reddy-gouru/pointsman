@@ -65,6 +65,8 @@ public class BanditStrategy implements RoutingStrategy {
     public static final String PROVENANCE_UNIFORM_PRIOR = "uniform_prior";
     /** R4: an exploration-floor pick — deliberately uniform-random, propensity exactly 1/n. */
     public static final String PROVENANCE_EXPLORATION_FLOOR = "exploration_floor";
+    /** A group with {@code objective: cost}: chosen by the in-process cost sampler (no learner traffic). */
+    public static final String PROVENANCE_COST = "cost";
 
     private final BanditParametersRegistry parameters;
     private final WeightedRandomStrategy fallback;
@@ -75,6 +77,8 @@ public class BanditStrategy implements RoutingStrategy {
     private final Counter posteriorDecisions;
     private final Counter uniformPriorDecisions;
     private final Counter floorDecisions;
+    private final Counter costDecisions;
+    private final Counter costUnavailable;
     /** Global-blindness latch: no snapshot at all while decisions are being made. WARN once. */
     private final java.util.concurrent.atomic.AtomicBoolean servingBlind =
             new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -125,6 +129,14 @@ public class BanditStrategy implements RoutingStrategy {
                 .description("R4 exploration-floor picks (uniform-random backstop) — this rate IS "
                         + "the floor-activation monitoring signal")
                 .register(meters);
+        this.costDecisions = Counter.builder("gateway.bandit.decisions")
+                .tag("provenance", PROVENANCE_COST)
+                .description("objective: cost decisions (in-process cost sampler, no learner traffic)")
+                .register(meters);
+        this.costUnavailable = Counter.builder("gateway.bandit.cost_objective_unavailable")
+                .description("objective: cost requests decided by the balanced bandit because the cost sampler "
+                        + "or the registry was not available")
+                .register(meters);
     }
 
     @Override
@@ -132,8 +144,94 @@ public class BanditStrategy implements RoutingStrategy {
         return NAME;
     }
 
+    /**
+     * The group objectives (16 Oct 2026). {@code balanced} (the default, and the only behaviour before this) is the
+     * Thompson sampler below on the learner's blended reward. {@code cost} hands the group's already-filtered members
+     * to the in-process cost sampler: lowest sampled cost per completed call, started from declared prices, no
+     * learner traffic. Absent wiring (no routing properties or no sampler) = balanced, counted.
+     */
+    private volatile org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.config.RoutingProperties> routing;
+    private volatile dev.pointsman.gateway.quality.routing.QualityCostSelector costSampler;
+    private volatile org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setObjectiveWiring(
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.config.RoutingProperties> routing,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.quality.routing.QualityCostSelector> costSampler,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry) {
+        this.routing = routing;
+        this.costSampler = costSampler.getIfAvailable();
+        this.registry = registry;
+    }
+
+    /** For tests: the sampler and a fixed objective lookup. */
+    public void setCostObjective(dev.pointsman.gateway.quality.routing.QualityCostSelector costSampler,
+                                 java.util.function.Function<String, String> objectiveOfGroup,
+                                 java.util.function.Supplier<dev.pointsman.gateway.registry.RegistrySnapshot> registry) {
+        this.costSampler = costSampler;
+        this.objectiveOverride = objectiveOfGroup;
+        this.registryOverride = registry;
+    }
+
+    private volatile java.util.function.Function<String, String> objectiveOverride;
+    private volatile java.util.function.Supplier<dev.pointsman.gateway.registry.RegistrySnapshot> registryOverride;
+
+    /** The objective of the request's group: {@code balanced} unless the group declares {@code cost}. */
+    String objectiveOf(RoutingContext context) {
+        String group = context == null ? null : context.groupName();
+        if (group == null) {
+            return dev.pointsman.gateway.config.RoutingProperties.ModelGroup.OBJECTIVE_BALANCED;
+        }
+        var override = objectiveOverride;
+        if (override != null) {
+            String o = override.apply(group);
+            return o == null ? dev.pointsman.gateway.config.RoutingProperties.ModelGroup.OBJECTIVE_BALANCED : o;
+        }
+        var props = routing == null ? null : routing.getIfAvailable();
+        var g = props == null || props.groups() == null ? null : props.groups().get(group);
+        return g == null ? dev.pointsman.gateway.config.RoutingProperties.ModelGroup.OBJECTIVE_BALANCED
+                : g.objectiveOrDefault();
+    }
+
+    private dev.pointsman.gateway.registry.RegistrySnapshot registryOf(RoutingContext context) {
+        if (context.pinnedRegistry() != null) {
+            return context.pinnedRegistry();
+        }
+        var override = registryOverride;
+        if (override != null) {
+            return override.get();
+        }
+        var r = registry == null ? null : registry.getIfAvailable();
+        return r == null ? null : r.snapshot();
+    }
+
+    /** {@code objective: cost}; null = not applicable here (no sampler or registry), the balanced path decides. */
+    private RoutingDecision costDecision(RoutingContext context, List<RouteCandidate> candidates) {
+        var sampler = costSampler;
+        var reg = registryOf(context);
+        if (sampler == null || reg == null || candidates.isEmpty()) {
+            costUnavailable.increment();
+            return null;
+        }
+        int tokens = TaskTypeClassifier.estimateTokens(context.messages());
+        String taskType = context.taskType() != null ? context.taskType() : TaskTypeClassifier.classify(context.messages());
+        String scope = CostObjectiveScope.scopeOf(context.tenantId(), context.groupName());
+        RouteCandidate chosen = sampler.chooseIn(scope, candidates, reg, tokens);
+        costDecisions.increment();
+        return new RoutingDecision(chosen, UUID.randomUUID().toString(), NAME, null, PROVENANCE_COST,
+                dev.pointsman.gateway.routing.strategy.DecisionContext.of(taskType, tokens),
+                new CostObjectiveScope(scope, candidates.stream().map(RouteCandidate::model).distinct().toList(),
+                        context.tenantId()));
+    }
+
     @Override
     public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
+        if (dev.pointsman.gateway.config.RoutingProperties.ModelGroup.OBJECTIVE_COST.equals(objectiveOf(context))) {
+            RoutingDecision d = costDecision(context, candidates);
+            if (d != null) {
+                return d;
+            }
+        }
         try {
             // The caller's validated X-Task-Type hint outranks the regex classifier: the caller
             // knows what workload this is, the regexes only guess - and the guess collapsed a

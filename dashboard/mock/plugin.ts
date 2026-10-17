@@ -62,6 +62,7 @@ export function mockApi(): Plugin {
         if (url === "/admin/control/effective") return send(F.CONTROL_EFFECTIVE);
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);
+        if (url === "/admin/bandit/cost-state") return send(F.COST_STATE);
         if (url === "/admin/ops/convergence") return send(F.CONVERGENCE);
         if (url === "/admin/registry/models/availability") {
           let body = "";
@@ -272,6 +273,15 @@ export function mockApi(): Plugin {
           return send({ items: matches.slice(page * size, (page + 1) * size), total: matches.length, page, size,
             unclassified_total: source.filter(k => k.kind === "UNCLASSIFIED").length });
         }
+        // key model resolution + the tenant default (16 Oct 2026), and the keys drill they live in
+        if (url.startsWith("/admin/keys/") && url.endsWith("/resolution")) return send(F.KEY_RESOLUTION);
+        if (url.startsWith("/admin/keys/") && url.endsWith("/policy")) return send({});
+        if (url.startsWith("/admin/organizations/") && url.endsWith("/default-model")) {
+          return req.method === "PUT" ? send(F.HIER_ORG) : send(F.ORG_DEFAULT_MODEL);
+        }
+        if (/^\/admin\/apps\/[^/]+\/keys$/.test(url)) return send(F.HIER_KEYS);
+        if (/^\/admin\/apps\/[^/]+$/.test(url)) return send(F.HIER_APP);
+        if (/^\/admin\/organizations\/[^/]+$/.test(url)) return send(F.HIER_ORG);
         if (url.startsWith("/admin/organizations/") && url.includes("/keys")) return send(F.CANVAS_KEYS);
         if (url.startsWith("/admin/keys/") && url.endsWith("/effective-limits")) return send(F.KEY_EFFECTIVE_LIMITS);
 

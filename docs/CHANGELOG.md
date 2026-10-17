@@ -4,6 +4,60 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — The bandit returns to a recovered provider, and can choose inside a qualified set
+
+### Per-key omitted-model override, tenant default model, learning from direct requests (16 October)
+
+- A key may override `pointsman.resolution.omitted-model` with `omitted_model` (`route` or `refuse`) on its policy;
+  null returns it to the global setting.
+- A tenant may have a default model (`PUT /admin/organizations/{orgId}/default-model`). A request with no model
+  uses the key's default first, then the tenant's, then the rest of the blank-model path.
+- New `pointsman.bandit.learn-from-direct` (`off` by default). Under `observe`, a request routed to one concrete model
+  teaches the bandit groups containing that exact member what it cost and whether it returned, marked
+  `provenance: direct`. Never quality: a direct response carries no `X-Decision-Id`. Nothing changes for a caller
+  either way.
+
+### Fail fast or fail safe on an omitted model (16 October)
+
+- New `pointsman.resolution.omitted-model`: `route` (default, unchanged behaviour) serves a request that names no model
+  through the blank-model path. `refuse` answers it with `400 model_required` and serves and bills nothing. The tradeoffs
+  are in `docs/routing-strategies.md`.
+
+### Bandit objective, and an omitted model (16 October)
+
+- A `strategy: bandit` group may declare `objective: cost`. Its bandit then picks the member with the lowest sampled
+  observed cost per completed call (cache-aware list price on reported usage, started from declared prices) instead
+  of the blended reward. The default objective, `balanced`, is the bandit as before. An unknown objective, or one on a
+  non-bandit group, refuses startup. Cost-objective responses carry no `X-Decision-Id` (nothing is learned through
+  the policy service).
+- Quality-guarded `selection: cost` may now also choose the declared baseline, so a qualified model that costs more
+  than the baseline is never forced.
+- Documentation corrected: a request with no `model` is served by the blank-model path under every resolution
+  policy; `resolve-only` refuses unknown names only.
+
+### Bandit routing (15 October)
+
+- A group with `strategy: bandit` now forgets every provider it stops choosing, not only the one it observed, and
+  change-point detection is on by default (`BANDIT_CHANGEPOINT_ENABLED`). A provider that slowed down and recovered is
+  chosen again within minutes; before, a stale confident posterior kept it abandoned.
+- Quality-guarded routing (experimental, off by default): a profile may declare `"selection": "bandit"` to let the
+  bandit choose among its qualified models. Responses then carry `X-Decision-Id` for feedback. Without the field the
+  cheapest qualified model is chosen, as before.
+- Evaluation specs may declare a tail-latency gate, `latency.max_ms` and/or `latency.ratio_max`.
+
+## Unreleased — Unknown model names fail closed in the shipped profiles
+
+### A model name that resolves to nothing the key may use is refused (15 October)
+
+- In the shipped Compose profiles, a request whose `model` is unknown, or names a group whose members are all outside
+  the key's allowed models, now returns `400 model_unresolvable` instead of a disclosed 200 from the cheapest allowed
+  model. Aliases, retirement successors, case/whitespace normalisation and version-suffix prefixes still resolve.
+- Opt back in with `POINTSMAN_RESOLUTION_UNKNOWN_MODEL=fallback-to-allowed`, or per key with
+  `PUT /admin/keys/{keyId}/policy` `{"unknown_model": "fallback-to-allowed"}`. The bare application default is
+  unchanged in this release.
+- Unchanged: a real model outside the key's allowed set is still `403 model_not_allowed` with no upstream call, and the
+  provider-failure fallback ladder still moves a known model to another provider, disclosed.
+
 ## Unreleased — Settlement failures are attributable, and a shutdown waits for accepted accounting work
 
 ### A cancelled stream settles even when its upstream cancel throws (7 October)

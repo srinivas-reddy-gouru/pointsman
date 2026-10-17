@@ -16,7 +16,8 @@ import type { PageData } from "@/components/hierarchy/PaginatedTable";
  *     the UI shows an honest absence, never a fabricated belief.
  */
 
-export type Provenance = "posterior" | "exploration_floor" | "uniform_prior";
+/** cost (16 Oct 2026): a bandit group with objective: cost, sampled from observed cost per completed call. */
+export type Provenance = "posterior" | "exploration_floor" | "uniform_prior" | "cost";
 
 /** One arm's Beta belief at decision time (Thompson). LinTS rows self-describe differently. */
 export interface PosteriorArm {

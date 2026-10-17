@@ -215,10 +215,14 @@ The fallback ladder: how many deployments one request may try, and whether it ma
 - `POINTSMAN_FALLBACK_ALLOW_TIER_UP` - defaults to `true`.
 - `POINTSMAN_FALLBACK_ALLOW_TIER_DOWN` - defaults to `true`.
 
-What an unresolvable model name becomes: fallback-to-allowed (collapse into the blank-model flow), resolve-only (400 model_unresolvable), or reject (only exact ids accepted). And what an evidently-intended but not-permitted model does: reject (403) or substitute.
+What an unresolvable model name becomes: fallback-to-allowed (collapse into the blank-model flow), resolve-only (400 model_unresolvable), or reject (only exact ids accepted). And what an evidently-intended but not-permitted model does: reject (403) or substitute. The shipped Compose profiles set resolve-only (fail closed); the bare-jar application default is still fallback-to-allowed.
 
-- `POINTSMAN_RESOLUTION_UNKNOWN_MODEL` - defaults to `fallback-to-allowed`.
+- `POINTSMAN_RESOLUTION_UNKNOWN_MODEL` - defaults to `resolve-only`.
 - `POINTSMAN_RESOLUTION_ON_DENIED` - defaults to `reject`.
+
+What a request that names NO model gets: route (fail safe, the default: key default model, semantic group, smart-routing tier, then the cheapest allowed model - disclosed in headers) or refuse (fail fast: 400 model_required, nothing served or billed). Unknown values refuse the boot.
+
+- `POINTSMAN_RESOLUTION_OMITTED_MODEL` - defaults to `route`.
 
 Route filters run before selection. Name filters here (comma-separated) to skip them; every RouteFilter bean is otherwise auto-discovered.
 
@@ -248,6 +252,10 @@ How much a deployment marked deprecated is down-weighted rather than excluded.
 The bandit is ON in this stack: the learner is right here in the compose. The bare-jar default is off, because a gateway without a learner beside it should not pretend to learn.
 
 - `POINTSMAN_BANDIT_ENABLED` - defaults to `true`.
+
+Whether a request routed to ONE concrete model (named by the caller, or the key or tenant default) teaches the bandit groups that contain that model. off (default): it teaches nothing. observe: its cost, latency and whether it returned are recorded for every strategy: bandit group with that exact provider:model member, marked provenance direct. Never quality: a direct request gets no decision id, so no rating attaches to it. Callers pick models for their hard prompts, so what is learned carries that selection.
+
+- `POINTSMAN_BANDIT_LEARN_FROM_DIRECT` - defaults to `off`.
 
 The exploration floor, applied by the Thompson strategy (a LinTS group applies no floor). The router rolls once against this rate and, when the roll lands, picks uniformly among the candidates, so each arm's guaranteed share is the floor DIVIDED BY the candidate count, not the floor itself: at 0.05 with five arms a losing arm keeps about 1 percent of traffic. That share is what stops a losing arm being permanently abandoned, so a provider that improves can be noticed. It also sets how long a judged comparison takes to resolve. As an illustration under one assumed effect size and noise level, not a threshold: separating two arms at two sigma might need about 75 observations of the losing arm, which at a 1 percent share is about 7,500 requests.
 
@@ -911,9 +919,9 @@ The ceiling on alpha+beta per arm after discounting, so a long-lived arm cannot 
 
 - `BANDIT_POSTERIOR_CAP` - defaults to `1000`.
 
-Page-Hinkley change-point detection: on a detected shift the arm's posterior is reset so the learner relearns rather than averaging two regimes. Off by default. delta is the tolerated drift per observation, lambda the alarm threshold; smaller lambda alarms sooner and more often.
+Page-Hinkley change-point detection: on a detected shift the arm's posterior is reset so the learner relearns rather than averaging two regimes. On by default (since 15 Oct 2026). delta is the tolerated drift per observation, lambda the alarm threshold; smaller lambda alarms sooner and more often.
 
-- `BANDIT_CHANGEPOINT_ENABLED` - defaults to `false`.
+- `BANDIT_CHANGEPOINT_ENABLED` - defaults to `true`.
 - `BANDIT_CHANGEPOINT_DELTA` - defaults to `0.02`.
 - `BANDIT_CHANGEPOINT_LAMBDA` - defaults to `5.0`.
 

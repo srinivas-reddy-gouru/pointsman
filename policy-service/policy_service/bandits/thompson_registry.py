@@ -308,7 +308,7 @@ class ThompsonRegistry:
                         - prior.delta_uniform, 0)
                     self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
 
-                # R4 change-point (config-gated OFF): Page-Hinkley on the RAW reward stream,
+                # R4 change-point (ON by default since 15 Oct 2026): Page-Hinkley on the RAW reward stream,
                 # one-sided downward. Detection resets the ARM to the prior for a fast re-learn.
                 # The detector is advanced on a COPY and installed after the commit.
                 alpha0, beta0, pulls0 = current(key, arm)
@@ -338,6 +338,24 @@ class ThompsonRegistry:
                 mass_scale += math.log(sampler._gamma) + math.log(multiplier)
                 self._store.save_evidence_mass(key, arm, mass_scale, multiplier, mass_epoch,
                                               decision_id, signal_kind, revision, conn)
+                # R4 forgetting applies to EVERY arm of the key on each observation, as the setting has always said
+                # ("the per-observation discount on every arm's posterior"). Until 15 Oct 2026 only the observed arm
+                # was discounted, so an arm the policy stopped choosing kept a confident, stale posterior forever: in
+                # the live drift run aqd1 the bandit never returned to a recovered provider and paid 2.5x for it.
+                # An unobserved arm decays TOWARD THE PRIOR, alpha <- 1 + gamma*(alpha - 1) (and beta), never toward
+                # zero mass: a long-abandoned arm ends genuinely uncertain, so Thompson sampling re-probes it on its
+                # own. Every contribution in (alpha - 1, beta - 1) shrinks by exactly gamma, so the arm's evidence-mass
+                # scale advances by log(gamma) and a later revision still removes exactly its surviving delta.
+                if sampler._gamma < 1.0:
+                    for sib in list(sampler._alpha):
+                        if sib == arm or (key, sib) in proposed:
+                            continue
+                        s_alpha, s_beta, s_pulls = current(key, sib)
+                        proposed[(key, sib)] = (1.0 + sampler._gamma * (s_alpha - 1.0),
+                                                1.0 + sampler._gamma * (s_beta - 1.0), s_pulls)
+                        s_scale, s_epoch = self._store.evidence_mass(key, sib, conn)
+                        self._store.save_arm_mass(key, sib, s_scale + math.log(sampler._gamma), s_epoch, conn)
+                        uniform.setdefault((key, sib), self._uniform_pulls.get((key, sib), 0))
                 delta_uniform = 1 if provenance == "uniform_prior" else 0
                 uniform[(key, arm)] = uniform.get(
                     (key, arm), self._uniform_pulls.get((key, arm), 0)) + delta_uniform

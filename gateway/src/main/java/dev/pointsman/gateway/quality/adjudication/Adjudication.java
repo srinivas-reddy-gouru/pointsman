@@ -21,7 +21,22 @@ public record Adjudication(
         @JsonProperty("baseline") Map<String, Cell> baseline,
         @JsonProperty("candidates") Map<String, CandidateResult> candidates,
         @JsonProperty("illustrative") boolean illustrative,
-        @JsonProperty("statement") String statement) {
+        @JsonProperty("statement") String statement,
+        @JsonProperty("latency") @com.fasterxml.jackson.annotation.JsonInclude(
+                com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Map<String, LatencyBound> latency) {
+
+    /** Without a latency gate: the result as it was before the gate existed. */
+    public Adjudication(String schema, String specSha256, String batchSha256, Status status, String refusal,
+                        int familySize, double alphaPerInterval, Map<String, Cell> baseline,
+                        Map<String, CandidateResult> candidates, boolean illustrative, String statement) {
+        this(schema, specSha256, batchSha256, status, refusal, familySize, alphaPerInterval, baseline, candidates,
+                illustrative, statement, null);
+    }
+
+    /** One model's pooled latency quantile interval (milliseconds); a null side is unbounded (too few rows). */
+    public record LatencyBound(@JsonProperty("n") long n, @JsonProperty("quantile") double quantile,
+                               @JsonProperty("lower_ms") Double lowerMs, @JsonProperty("upper_ms") Double upperMs) {
+    }
 
     public static final String SCHEMA = "pointsman.quality-adjudication/v1";
 

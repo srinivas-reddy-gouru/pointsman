@@ -409,6 +409,28 @@ describe("the four pages", () => {
     expect(urls.every((u) => u.includes("/admin/control/effective"))).toBe(true);
   });
 
+  it("Routing (16 Oct 2026): a bandit group's card says what it optimises; other strategies say nothing", async () => {
+    fetchMock.mockImplementation((url: string) => url.includes("/admin/control/effective")
+      ? Promise.resolve(json(200, { ...EFFECTIVE, routing: [
+          ...EFFECTIVE.routing,
+          entry("pointsman.routing.groups.cheap-chat", {
+            strategy: "bandit", objective: "cost", downgrade_to: null, when: null, description: null, learned_weights: false,
+            candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 }],
+          }, "boot"),
+          entry("pointsman.routing.groups.best-chat", {
+            strategy: "bandit", objective: "balanced", downgrade_to: null, when: null, description: null, learned_weights: false,
+            candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 }],
+          }, "boot")] }))
+      : Promise.resolve(json(200, [])));
+    flow();
+    await screen.findByTestId("routing-primer");
+    await userEvent.click(screen.getByRole("tab", { name: "Current settings" }));
+    expect(await screen.findByTestId("routing-objective-cheap-chat")).toHaveTextContent("optimises: lowest observed cost");
+    expect(screen.getByTestId("routing-objective-best-chat")).toHaveTextContent("optimises: balanced reward");
+    expect(screen.getByTestId("routing-group-cheap-chat")).toHaveTextContent("no decision id");
+    expect(screen.queryByTestId("routing-objective-chat-smart")).toBeNull();
+  });
+
   it("Routing: the tenant opt-in control is absent when no group asks an outside classifier", async () => {
     flow();
     await screen.findByTestId("routing-primer");
@@ -595,17 +617,19 @@ describe("the four pages", () => {
 
 describe("the nav gate (the section 5 ruling + P5c amendment)", () => {
   const base = { accountId: "a", username: "u", workspaces: [] };
-  it("ADMIN sees the studio and Control pages; TENANT_ADMIN sees Guardrails + Data retention (P5c, amended by retention-b)", () => {
+  it("ADMIN sees the studio and Control pages; TENANT_ADMIN sees Guardrails + Data retention + Model defaults (P5c, amended by retention-b and D1)", () => {
     const admin = visibleSections({ ...base, role: "ADMIN", orgId: null } as unknown as Me);
     const controlSection = admin.find((s) => s.key === "control");
     expect(controlSection?.pages.map((p) => p.label)).toEqual(
       ["Configuration delivery", "Jev setup", "Quality routing", "Configuration studio", "Canvas", "Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org; Studio leads; Canvas remains the request walkthrough
 
     // P5c gave the tenant exactly one Control page (Guardrails); retention-b DELIBERATELY adds
-    // the second — the tenant's own data-retention page (conscious pin amendment, named).
+    // the second — the tenant's own data-retention page (conscious pin amendment, named). The
+    // third, Model defaults (16 Oct 2026, D1), is the tenant's own default model: same ruling,
+    // org-voiced, a second conscious amendment.
     const ta = visibleSections({ ...base, role: "TENANT_ADMIN", orgId: "o1" } as unknown as Me);
     expect(ta.find((s) => s.key === "control")?.pages.map((p) => p.label))
-      .toEqual(["Guardrails", "Data retention"]);
+      .toEqual(["Guardrails", "Data retention", "Model defaults"]);
   });
 });
 

@@ -83,6 +83,16 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
     @Query("select k.userId, count(k) from ApiKey k where k.userId in :userIds group by k.userId")
     List<Object[]> countByUserIdIn(@Param("userIds") Collection<UUID> userIds);
 
+    /**
+     * A tenant default model's reach over the organisation's keys of one status: how many there are, how many have no
+     * default of their own (they use the tenant's), and how many refuse a request with no model by their own override.
+     * One aggregate over idx_api_keys_org (16 Oct 2026).
+     */
+    @Query("select count(k), coalesce(sum(case when k.defaultModel is null then 1 else 0 end), 0), "
+            + "coalesce(sum(case when k.resolutionOmittedModel = 'refuse' then 1 else 0 end), 0) "
+            + "from ApiKey k where k.orgId = :orgId and k.status = :status")
+    List<Object[]> defaultModelReach(@Param("orgId") UUID orgId, @Param("status") KeyStatus status);
+
     /** Hashes of every key under an organization (any status) — the org-mutation fan-out set. */
     @Query("select k.keyHash from ApiKey k where k.orgId = :orgId")
     List<String> findKeyHashesByOrgId(@Param("orgId") UUID orgId);

@@ -183,20 +183,26 @@ about what ran; the gateway forwards it rather than papering over it.
   `https://api.deepseek.com`, not `https://api.deepseek.com/v1/chat/completions`. Vendors differ
   on whether `/v1` belongs in the base (Groq wants `https://api.groq.com/openai`); the vendor's
   own curl example is the reference.
-- **Enabled, but traffic goes somewhere else** - a request for a model the registry does not
-  know is *not* refused. It falls into the cost tier and a cheap default answers, disclosed on
-  the response rather than hidden. Asking for `no-such-model` while writing this page returned
-  200 with:
+- **A request for your new model returns `400 model_unresolvable`** - the name your client sent
+  matches nothing this key may use: a typo, a missing or disabled model row, or a `provider_name`
+  that does not exactly match the provider's `name`. The shipped Compose profiles **fail closed**
+  here (`POINTSMAN_RESOLUTION_UNKNOWN_MODEL=resolve-only`), as OpenAI, Bedrock, LiteLLM and
+  OpenRouter do, so a typo is an error you see rather than answers from another model.
+
+  If you deliberately want availability over refusal, opt in - globally with
+  `POINTSMAN_RESOLUTION_UNKNOWN_MODEL=fallback-to-allowed`, or for one key with
+  `PUT /admin/keys/{keyId}/policy` and `{"unknown_model": "fallback-to-allowed"}`. Then the same
+  request is answered by an allowed model (the key's default, else the cheapest allowed) and
+  disclosed - asking for `no-such-model` that way returned 200 with:
 
   ```
   X-Model-Resolution: fallback (unresolvable "no-such-model")
   X-Resolved-Model: gpt-4o-mini (smart:cost)
   ```
 
-  So if your new model's name has a typo in your client, you get answers - from the wrong
-  model, at whatever the default costs. `X-Served-Provider` on the first few responses is the
-  check that costs nothing; a missing or disabled model row, or a `provider_name` that does not
-  exactly match the provider's `name`, all land in this same disclosed-fallback state.
+  The fallback never leaves the key's allowed models, and the response body's `model` and the
+  ledger name the model that actually served. The bare application (outside the Compose
+  profiles) still defaults to `fallback-to-allowed` in this release.
 
 ## Turning it off again
 
@@ -212,8 +218,9 @@ X-Model-Resolution: fallback(demo-model -> gpt-4o-mini, rung 3, upstream_error)
 
 That is the designed behaviour - availability over refusal - but it means disabling a provider
 moves its spend to whatever the ladder lands on rather than stopping it. Disabling the model
-rows does not stop it either; the name just becomes unresolvable, and an unresolvable name is
-answered by the cost tier's default, disclosed the same way. Both were run while writing this.
+rows behaves differently: the name just becomes unresolvable, which the shipped profiles refuse
+with `400 model_unresolvable` (with `fallback-to-allowed` opted in, it is answered by an allowed
+model, disclosed the same way). Both were run while writing this.
 
 **The registry cannot make a name refuse.** If you mean *this key must not generate this
 traffic at all*, that is admission control, not registry state: restrict the key's allowed

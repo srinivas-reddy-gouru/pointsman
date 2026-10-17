@@ -61,9 +61,7 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
     /** Preferred shape: carries the decision-time candidate set for R3's relative-cost component. */
     public static RoutingOutcome from(RoutingDecision decision, long callStartMs,
                                       java.util.List<String> candidateArms) {
-        // Learning strategies mint reward-correlatable ids: Thompson (1b) and LinTS (R5).
-        boolean rewardCorrelatable = BanditStrategy.NAME.equals(decision.strategy())
-                || dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy());
+        boolean rewardCorrelatable = learned(decision);
         return new RoutingOutcome(
                 rewardCorrelatable ? decision.decisionId() : null,
                 callStartMs,
@@ -73,6 +71,20 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 decision.provenance(),
                 candidateArms,
                 decision.context());
+    }
+
+    /**
+     * Whether a decision was made by a learning sampler, whose id is reward-correlatable and which logs its own
+     * decision record: Thompson (1b), LinTS (R5), and quality-guarded when a {@code selection: bandit} profile handed
+     * its qualified candidates to Thompson (the sampling key is then set; never otherwise for quality-guarded).
+     */
+    public static boolean learned(RoutingDecision decision) {
+        // Every learner decision carries the key it sampled under; a bandit group with objective: cost does not (its
+        // sampler is in-process and the learner never hears of it), and neither does any static strategy.
+        return decision.samplingKey() != null
+                && (BanditStrategy.NAME.equals(decision.strategy())
+                    || dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy())
+                    || dev.pointsman.gateway.routing.strategy.RoutingStrategies.QUALITY_GUARDED.equals(decision.strategy()));
     }
 
     /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */

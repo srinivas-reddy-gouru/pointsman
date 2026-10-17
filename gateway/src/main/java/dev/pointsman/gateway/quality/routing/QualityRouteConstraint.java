@@ -33,15 +33,39 @@ import java.util.UUID;
  * @param profileReason  how the profile was chosen: {@code default}, {@code hint}, {@code jev:<task>} or the closed
  *                       reason the default applied instead ({@code jev_unavailable}, {@code jev_<jev reason>},
  *                       {@code classifier_version_mismatch}, {@code jev_no_profile})
+ * @param selection      how a model is chosen inside the qualified set: {@code cheapest} (declared price, the default)
+ *                       or {@code bandit} (the reward-learning sampler, only ever over qualified candidates)
  */
 public record QualityRouteConstraint(String decisionId, String group, String profileId, String profileDigest,
                                      String pipelineDigest, Long policyVersion, Set<String> qualified,
                                      java.util.Map<String, String> modelVersions, List<String> baselineChain,
                                      String baselineReason, String refusal, double epsilon, UUID orgId,
-                                     String rubricId, String rubricVersion, String profileReason)
+                                     String rubricId, String rubricVersion, String profileReason,
+                                     String selection)
         implements RouteConstraint {
 
     public static final String LABEL = "quality-guarded";
+
+    /** Pre-selection shape: cost-first inside the qualified set. */
+    public QualityRouteConstraint(String decisionId, String group, String profileId, String profileDigest,
+                                  String pipelineDigest, Long policyVersion, Set<String> qualified,
+                                  java.util.Map<String, String> modelVersions, List<String> baselineChain,
+                                  String baselineReason, String refusal, double epsilon, UUID orgId,
+                                  String rubricId, String rubricVersion, String profileReason) {
+        this(decisionId, group, profileId, profileDigest, pipelineDigest, policyVersion, qualified, modelVersions,
+                baselineChain, baselineReason, refusal, epsilon, orgId, rubricId, rubricVersion, profileReason,
+                "cheapest");
+    }
+
+    /** True when the profile hands the qualified candidates to the bandit instead of ranking them by price. */
+    public boolean banditSelection() {
+        return "bandit".equals(selection);
+    }
+
+    /** True when the profile hands the qualified candidates to the cost sampler ({@link QualityCostSelector}). */
+    public boolean costSelection() {
+        return "cost".equals(selection);
+    }
 
     @Override
     public boolean permits(RouteCandidate candidate) {
@@ -68,11 +92,12 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
     /**
      * Deterministic cost-first (epsilon 0) is 1.0. With exploration the whole policy picks an action with probability
      * (1 - epsilon) * [action is the cost-first pick] + epsilon * P_thompson(action), and P_thompson has no closed form,
-     * so the marginal is UNKNOWN: null, never the branch probability.
+     * so the marginal is UNKNOWN: null, never the branch probability. Bandit selection is a posterior draw, so it is
+     * never deterministic either (the bandit's own decision log carries its sampling record).
      */
     @Override
     public Double loggedPropensity(dev.pointsman.gateway.routing.strategy.RoutingDecision decision) {
-        return epsilon == 0.0 && refusal == null ? 1.0 : null;
+        return epsilon == 0.0 && refusal == null && !banditSelection() && !costSelection() ? 1.0 : null;
     }
 
     @Override
@@ -80,6 +105,8 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
         String provenance = decision.provenance() == null ? "" : decision.provenance();
         String branch = provenance.equals("quality:explore") ? "explore"
                 : provenance.startsWith("quality:baseline") ? "baseline"
+                : provenance.startsWith("quality:bandit") ? "bandit"
+                : provenance.equals("quality:cost") ? "cost"
                 : provenance.equals("quality:qualified") ? "cost_first" : "shortcut";
         java.util.Map<String, Object> r = new java.util.LinkedHashMap<>();
         r.put("v", "quality-v1");
@@ -91,7 +118,9 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
         Double branchProbability = branch.equals("explore") ? Double.valueOf(epsilon)
                 : branch.equals("cost_first") ? Double.valueOf(1.0 - epsilon) : null;
         r.put("branch_probability", branchProbability);
-        r.put("propensity_kind", epsilon == 0.0 ? "deterministic" : "unknown_marginal");
+        r.put("propensity_kind", epsilon == 0.0 && !banditSelection() && !costSelection() ? "deterministic"
+                : "unknown_marginal");
+        r.put("selection", selection);
         r.put("qualified", qualified.stream().sorted().toList());
         r.put("baseline_chain", baselineChain);
         r.put("policy_version", policyVersion);

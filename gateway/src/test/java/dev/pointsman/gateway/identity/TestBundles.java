@@ -33,4 +33,13 @@ public final class TestBundles {
                 null, null, null, null, null, null, null, null, null, null,
                 null, null, null, expiresAt);
     }
+
+    /** V65: an ACTIVE, otherwise-empty bundle whose key overrides the omitted-model setting (null: no override). */
+    public static IdentityBundle omittedModel(String override) {
+        return new IdentityBundle(UUID.randomUUID(), true, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, override);
+    }
 }

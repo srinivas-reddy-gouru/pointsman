@@ -19,4 +19,10 @@ describe("group export contract", () => {
     const when = "#headers['X-Mode'] == 'batch'\n# still one value";
     expect(parse(exportGroupDraft(draft({ when }), models, [])).pointsman.routing.groups["support-chat"].when).toBe(when);
   });
+  it("16 Oct 2026: exports objective only for a bandit group choosing lowest cost (balanced is the default)", () => {
+    const g = (patch: Partial<GroupDraft>) => parse(exportGroupDraft(draft(patch), models, [])).pointsman.routing.groups["support-chat"];
+    expect(g({ strategy: "bandit", objective: "cost" }).objective).toBe("cost");
+    expect(g({ strategy: "bandit", objective: "balanced" })).not.toHaveProperty("objective");
+    expect(g({ strategy: "priority", objective: "cost" })).not.toHaveProperty("objective");   // the server would refuse it
+  });
 });

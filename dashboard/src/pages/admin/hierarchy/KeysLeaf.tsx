@@ -14,6 +14,7 @@ import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
 import { LimitCell, ModelsSummary, RollupFreshness } from "@/components/hierarchy/cells";
 import { KeyDetail } from "@/components/hierarchy/KeyDetail";
+import { KeyResolutionSection } from "@/components/hierarchy/KeyResolutionSection";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy } from "@/lib/hierarchy";
@@ -208,6 +209,11 @@ export default function KeysLeaf() {
         onRevoke={(k) => { setDetail(null); setRevoking(k); }}
         onClassify={(k) => { setDetail(null); setClassifying(k); }}
         onEditLimits={(k) => { setDetail(null); setEditingLimits(k); }}
+        resolution={detail && (
+          <KeyResolutionSection keyId={detail.id}
+            modelOptions={detail.allowed_models && detail.allowed_models.length > 0 ? detail.allowed_models : modelOptions}
+            canEdit={me?.role === "ADMIN" || me?.role === "TENANT_ADMIN"} />
+        )}
       />
 
       {editingLimits && (

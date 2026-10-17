@@ -2,7 +2,8 @@ import { stringify } from "yaml";
 import type { Model } from "@/lib/registry";
 import { STRATEGY_CATALOG } from "@/pages/control/strategyCatalog";
 
-export interface GroupDraft { name: string; strategy: string; description: string; when: string; downgradeTo: string; learnedWeights: boolean; sessionAffinity: boolean; candidates: { modelId: string; weight: string }[] }
+/** objective: what a bandit group optimises (16 Oct 2026). Ignored, and never exported, for any other strategy. */
+export interface GroupDraft { name: string; strategy: string; description: string; when: string; downgradeTo: string; learnedWeights: boolean; sessionAffinity: boolean; candidates: { modelId: string; weight: string }[]; objective?: "balanced" | "cost" }
 export function groupDraftErrors(draft: GroupDraft, models: Model[], groupNames: string[]): string[] {
   const errors: string[] = [];
   if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(draft.name)) errors.push("Use 1-64 letters, numbers, hyphens or underscores, starting with a letter.");
@@ -28,6 +29,8 @@ export function exportGroupDraft(draft: GroupDraft, models: Model[], groupNames:
     "downgrade-to": draft.downgradeTo || undefined,
     "learned-weights": draft.learnedWeights,
     "session-affinity": draft.sessionAffinity,
+    // the server refuses an objective on a non-bandit group, and "balanced" is the default: written only when it matters
+    objective: draft.strategy === "bandit" && draft.objective === "cost" ? "cost" : undefined,
     candidates: draft.candidates.map(c => { const m = models.find(m => m.id === c.modelId)!; return { provider: m.provider_name, model: m.model_id, weight: Number(c.weight) }; }),
   };
   return "# LOCAL DRAFT - NOT APPLIED\n# Merge this group into your existing configuration; do not replace the file.\n# Validate on your gateway version, restart, and verify the effective group.\n" + stringify({ pointsman: { routing: { groups: { [draft.name]: group } } } });

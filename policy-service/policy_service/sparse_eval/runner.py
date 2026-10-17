@@ -144,7 +144,10 @@ def run(cfg: RunConfig) -> RunResult:
 
     workdir = Path(tempfile.mkdtemp(prefix="sparse-eval-"))
     try:
-        registry = ThompsonRegistry(BanditStore(str(workdir / "learner.db")), LearnerSettings())
+        # The preregistered S1 spec says "change-point off" (spec.v1.json): pinned here, so the shipped default turning
+        # on (15 Oct 2026) does not silently change what the registered matrix measures.
+        registry = ThompsonRegistry(BanditStore(str(workdir / "learner.db")),
+                                    LearnerSettings(bandit_changepoint_enabled=False))
         learner = RegistryLearner(registry, cfg.tenant)
         policy: ThompsonPolicy | LinTSPolicy
         if cfg.learner == "thompson":

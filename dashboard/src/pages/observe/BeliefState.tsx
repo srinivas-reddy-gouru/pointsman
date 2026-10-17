@@ -11,7 +11,7 @@ import { plainBelief } from "@/lib/plainLearning";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import { convergence, type ConvergenceState } from "@/lib/beta";
-import { bandit, type Workload } from "@/lib/bandit";
+import { bandit, type CostScope, type Workload } from "@/lib/bandit";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import { THIN_EVIDENCE_BELOW } from "@/lib/beta";
 
@@ -155,6 +155,8 @@ export default function BeliefState() {
         </Note>
       )}
 
+      <CostLearning showTenant={isOperator} />
+
       {/* Ruling H — LinTS is disclosed, never drawn as Beta. */}
       {!!s?.lints_key_count && s.lints_key_count > 0 && (
         <Note icon={<Triangle className="size-4" />} tone="violet">
@@ -162,6 +164,87 @@ export default function BeliefState() {
           (contextual). Their state isn't a single Beta per arm - it's a linear model per arm - so it
           renders differently and isn't shown in this Beta view.
         </Note>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What the lowest-cost groups (objective: cost) and cost-selected quality profiles have learned (16 Oct 2026). Not a
+ * Beta: each member carries a learned multiplier on its declared-price estimate, the share of calls that completed and
+ * the decayed observation count behind them. In-memory on this instance, so a restart begins again from declared
+ * prices - the card says so rather than pretending to history.
+ */
+function CostLearning({ showTenant }: { showTenant: boolean }) {
+  const q = useQuery({ queryKey: ["bandit-cost-state"], queryFn: () => bandit.costState(), refetchInterval: 10_000 });
+  if (q.isLoading) return null;
+  if (q.isError || !q.data) {
+    return <div className="mt-4"><QueryProblem title="Could not load cost learning" onRetry={() => void q.refetch()} /></div>;
+  }
+  const c = q.data;
+  return (
+    <section data-testid="cost-learning" className="mt-6">
+      <div className="flex flex-wrap items-baseline gap-2.5">
+        <h2 className="text-[15px] font-semibold text-ink">Cost learning</h2>
+        <span className="text-[12px] text-ink-faint">lowest-cost groups and cost-selected quality profiles | in-memory</span>
+      </div>
+      <p className="mt-1 max-w-[68ch] text-[13px] leading-relaxed text-ink-soft">
+        These learn inside the gateway, not in the policy service: each model's cost per completed call against what its
+        declared price predicts. A restart starts again from declared prices.
+      </p>
+      <p data-testid="learn-from-direct" className="mt-1 text-[12px] text-ink-faint">
+        Learning from direct model requests: <span className="font-data text-ink-soft">{c.learn_from_direct ?? "unknown"}</span>
+        <span className="ml-1.5 rounded-[5px] bg-[#f2f0fb] px-1.5 py-px text-[9.5px] text-[#4a3a9c]">operator</span>
+      </p>
+      {c.scopes.length === 0 ? (
+        <p data-testid="cost-learning-empty" className="mt-3 text-[13px] text-ink-soft">
+          No lowest-cost group or cost-selected profile has served traffic {showTenant ? "on this instance" : "for your organization"} yet.
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {c.scopes.map((s) => <CostScopeCard key={`${s.kind}|${s.tenant}|${s.name}`} scope={s} showTenant={showTenant} />)}
+          {c.total_items > c.scopes.length && (
+            <p className="text-[12px] text-ink-faint">Showing {c.scopes.length} of {c.total_items}.</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: boolean }) {
+  const cheapest = [...scope.members].sort((a, b) => a.cost_vs_declared - b.cost_vs_declared)[0];
+  return (
+    <div data-testid={`cost-scope-${scope.name}`} className="rounded-(--radius-control) border border-hairline bg-ground px-4 py-3">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <span className="font-data text-[13px] font-medium text-ink">{scope.name}</span>
+        <span className="rounded-full bg-surface px-2 py-0.5 text-[10.5px] text-ink-soft">
+          {scope.kind === "group" ? "lowest-cost group" : "quality profile, selection: cost"}
+        </span>
+        {showTenant && <span className="font-data text-[11px] text-ink-faint">{scope.tenant ?? "every organization"}</span>}
+      </div>
+      <table className="mt-2 w-full text-left text-[12.5px]">
+        <thead><tr className="text-[11px] text-ink-faint">
+          <th className="py-1 font-normal">Model</th>
+          <th className="py-1 text-right font-normal">Cost vs declared</th>
+          <th className="py-1 text-right font-normal">Completed</th>
+          <th className="py-1 text-right font-normal">Observations</th>
+        </tr></thead>
+        <tbody>{scope.members.map((m) => (
+          <tr key={m.model} className="border-t border-hairline">
+            <td className="py-1.5 font-data">{m.model}</td>
+            <td className="py-1.5 text-right font-data">{m.cost_vs_declared.toFixed(2)}x</td>
+            <td className="py-1.5 text-right font-data">{Math.round(m.completed * 100)}%</td>
+            <td className="py-1.5 text-right font-data">{m.observations < 0.05 ? "none yet" : m.observations.toFixed(1)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      {cheapest && cheapest.observations >= 0.05 && (
+        <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-faint">
+          A multiplier above 1 means calls to that model cost more than its declared price predicts (longer answers, more
+          reasoning); below 1, less. Choices weigh this with each model's declared price, so the cheapest multiplier is not
+          necessarily the model chosen.
+        </p>
       )}
     </div>
   );

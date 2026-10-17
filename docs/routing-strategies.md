@@ -74,6 +74,46 @@ correctness - [what it optimises, exactly](explanation/how-the-router-learns.md)
 down because "learns which model works" is easy to over-read. Turning it on:
 [the how-to](how-to/turn-on-outcome-learning.md).
 
+  *Objective.* A bandit group optimises one of two objectives, chosen per group:
+
+  ```yaml
+  pointsman:
+    routing:
+      groups:
+        support:
+          strategy: bandit
+          objective: cost        # or balanced (the default; omit the line for it)
+          candidates: [ ... ]
+  ```
+
+  - `balanced` (default): the behaviour described above. It is Thompson sampling on the learner's blended reward
+    (success, latency, answer length, cost relative to the other candidates, and ratings when you send them).
+  - `cost`: Thompson sampling on each member's **observed cost per completed call**. That is the registry's
+    cache-aware price applied to the usage the provider reported, started from the declared prices. On day one it
+    ranks as the prices do. When a model's real cost per request drifts from its price (it writes or reasons more, a
+    prompt-cache discount), it moves within a few hundred requests and comes back when that stops. It runs in-process
+    and sends nothing to the learner. The group still needs `pointsman.bandit.enabled`, because that flag creates the
+    bandit strategy.
+
+  Not the same as the static **`cost`** strategy below: that one always takes the lowest *declared* price and never
+  looks at a bill.
+
+  *What `objective: cost` does not do:* judge answers. It optimises cost per completed call, so it will happily buy
+  cheap wrong answers if the group contains models that are not good enough for the work. Put only models you trust
+  for that work in such a group, or use quality-guarded routing with `selection: cost`, which restricts the same
+  sampler to models qualified on your own labelled data.
+
+  Measured in two pre-registered live runs on 16 October 2026, as `selection: cost` inside quality-guarded routing
+  (gateway-priced cost estimates, not invoices; see the adaptive-q1 cost reports):
+  - 0.33x and 0.48x a pinned Haiku 4.5;
+  - 0.72x a static cheapest-qualified rule once a model's real cost rose about 1.9x without its price changing.
+
+  An unknown objective, or `objective` on a group whose strategy is not `bandit`, refuses startup.
+
+  *Parameters in v1.* The objective is the one choice a group makes. Every other bandit and policy-service parameter
+  ships at its default and is not a supported tuning surface in v1. A dashboard playground for tuning, with a what-if
+  replay before a change takes effect, is planned after v1.0 ([roadmap](ROADMAP.md)).
+
 **`lints`** - Linear Thompson Sampling, the contextual variant: the bandit above, but the
 posterior conditions on request features. Same flag, same learner. (Earlier documents
 advertised this as `linucb`; that is a different algorithm and never existed here - the name
@@ -137,9 +177,65 @@ the response (`X-Attempted-Models`, `X-Model-Resolution`).
 ## When the caller sends no model
 
 A request that names no model still has to go somewhere, and the blank-model path is its own
-small ladder, tried in order: the key's configured default model, then **semantic routing**,
-then the mode tiers. Each rung only sees candidates the key is allowed to use - nothing on
-this path can escape the allow-set.
+small ladder, tried in order: the default model (the key's own, or when the key has none, its
+tenant's), then **semantic routing**,
+then the mode tiers, then the cheapest allowed model. Each rung only sees candidates the key is
+allowed to use - nothing on this path can escape the allow-set. The `unknown-model` policy does
+not govern this: even the fail-closed `resolve-only` refuses an *unknown* name, not an absent one.
+When the rung lands on a group, that group's strategy - a bandit with its objective, for example -
+chooses within it; when it lands on a single model, no strategy is involved.
+
+**Fail safe or fail fast: `pointsman.resolution.omitted-model`** (`POINTSMAN_RESOLUTION_OMITTED_MODEL`).
+
+| | `route` - fail safe (default) | `refuse` - fail fast |
+|---|---|---|
+| A request with no model | is answered, by the path above | gets `400 model_required`; nothing served, nothing billed |
+| Which model | one **the gateway chose**, named in `X-Model-Resolution` and `X-Resolved-Model` | always exactly the one the client names |
+| Cost | billed as the model that served, which may be cheaper or dearer than the client would have chosen | none for the refused request |
+| Quality | whatever the path picks; "cheapest allowed" may be weaker than the work needs | not applicable |
+| A client bug that drops the model field | silently served | surfaces immediately as an error |
+| Suits | exploration, internal tools, "just answer" clients | production clients with a strict contract |
+
+For fail safe to be *smart*, turn on `smart-routing-enabled` and name the tiers (see below). Without them the path is
+the default model, then the semantic group match, then **the cheapest allowed model**. That is safe in that it never
+leaves the key's allowed set, but it is not quality-aware. An unknown value refuses the boot.
+
+**Per key and per tenant.** The setting above is the gateway-wide default. A key may override it with `omitted_model`
+(`route` or `refuse`) on `PUT /admin/keys/{keyId}/policy`; null clears the override back to the global setting. The
+default model is chosen the same way, nearest first: the key's `default_model`, else the tenant's (`PUT
+/admin/organizations/{orgId}/default-model`), else the rest of the ladder. A tenant default is a name like any other:
+it resolves through the key's allowed set, so a tenant default the key may not use is not served.
+
+In the dashboard, a key's detail panel has a **Model resolution** section: each value, where it comes from (the key,
+the tenant or the gateway), and an editor for an admin or a tenant admin of the key's organisation. The tenant default
+is under **Control > Model defaults** for a tenant admin, and behind **Model defaults** on the organisation roster for
+an admin, with how many keys use it.
+
+## When the caller names a model
+
+A request that names one concrete model is served by that model (with the fallback ladder behind it). No strategy
+chooses, and by default no bandit hears of it.
+
+**Learning from it: `pointsman.bandit.learn-from-direct`** (`POINTSMAN_BANDIT_LEARN_FROM_DIRECT`), `off` by default.
+Under `observe`, every `strategy: bandit` group with that exact `provider:model` member is told what the call cost,
+how long it took and whether it returned:
+
+| Group objective | What a direct call teaches it |
+|---|---|
+| `cost` | the call's priced usage, or its failure, enters that member's cost estimate. The other members are not discounted, because no choice among them was made |
+| `balanced` | one completion or failure reward goes to the policy service under the request's tenant and task type, for that member, marked `provenance: direct` |
+
+The tradeoffs:
+
+| | `off` (default) | `observe` |
+|---|---|---|
+| Bandit groups warm up | only from their own traffic | also from direct traffic to their members |
+| What is learned | | cost, latency, length, success. **Never quality**: a direct response carries no `X-Decision-Id`, so no rating can attach to it, and quality-guarded profiles never see it |
+| Bias | none added | callers choose models for their hard prompts, so a member's direct calls describe those prompts as much as the model. A model used directly for long work looks dear and slow to a group that sends it short work |
+| Policy-service traffic | unchanged | one reward per direct call to a balanced group's member |
+
+A model behind another provider is not the member, and teaches the group nothing. Group requests are unaffected
+either way.
 
 ### Semantic routing
 

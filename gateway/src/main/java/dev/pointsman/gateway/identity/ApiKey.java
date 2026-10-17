@@ -121,6 +121,13 @@ public class ApiKey {
     @Column(name = "resolution_on_denied")
     private String resolutionOnDenied;
 
+    /** V65: what a request with NO model gets for this key (route | refuse); null = pointsman.resolution.omitted-model. */
+    @Column(name = "resolution_omitted_model")
+    private String resolutionOmittedModel;
+
+    public String getResolutionOmittedModel() { return resolutionOmittedModel; }
+    public void setResolutionOmittedModel(String resolutionOmittedModel) { this.resolutionOmittedModel = resolutionOmittedModel; }
+
     @Column(name = "successor_inherits_allowlist")
     private Boolean successorInheritsAllowlist;
 

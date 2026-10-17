@@ -112,6 +112,8 @@ public class DecisionLogEntry {
     }
 
     public String decisionId() { return decisionId; }
+    public String tenant() { return tenant; }
+    public String taskType() { return taskType; }
     public String strategy() { return strategy; }
     public String provenance() { return provenance; }
     public String action() { return action; }

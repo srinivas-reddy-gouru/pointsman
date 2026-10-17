@@ -121,6 +121,10 @@ function narrate(d: Decision): string {
       return `The exploration floor forced a non-greedy pick: the router chose ${d.action} to keep learning, even though it was not the highest-mean arm.`;
     case "posterior":
       return `The router sampled one draw per arm from its current belief and took the highest - ${d.action}.`;
+    case "cost":
+      return `A lowest-cost group: the gateway sampled each member's observed cost per completed call and took the `
+        + `cheapest draw - ${d.action}. This belief lives in the gateway, not the policy service, so no posterior `
+        + "snapshot or reward is recorded for it.";
     default:
       return "This decision was made by a static strategy, so there is no bandit belief behind it.";
   }

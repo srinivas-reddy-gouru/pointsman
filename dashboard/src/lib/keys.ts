@@ -72,9 +72,37 @@ export interface KeyPolicyRequest {
   successor_inherits_allowlist?: boolean | null;
   fallback_mode?: string | null;
   route_preference?: string | null;
+  /** V65: overrides pointsman.resolution.omitted-model for this key; null = the global setting. */
+  omitted_model?: "route" | "refuse" | null;
+}
+
+/**
+ * One field of a key's model resolution (16 Oct 2026): what the key stores, what its requests get, and where that
+ * comes from. The server computes `effective` with the request path's own precedence; this client never recomputes it.
+ */
+export interface ResolutionField {
+  stored: string | null;
+  effective: string | null;
+  source: "key" | "tenant" | "gateway" | "none";
+  /** what requests would get with nothing stored on the key: the tenant default, or the gateway setting */
+  inherited: string | null;
+}
+
+/** GET /admin/keys/{id}/resolution. Carries every field the full-replace policy PUT needs, so an edit drops nothing. */
+export interface KeyResolution {
+  key_id: string;
+  default_model: ResolutionField;
+  omitted_model: ResolutionField;
+  unknown_model: ResolutionField;
+  on_denied: ResolutionField;
+  fallback_mode: string | null;
+  route_preference: string | null;
+  successor_inherits_allowlist: boolean | null;
+  tenant_default_model: string | null;
 }
 
 export const keys = {
+  resolution: (keyId: string) => api<KeyResolution>(`/admin/keys/${keyId}/resolution`),
   // Slice 1a made this endpoint paginated ({items,…}); unwrap the first page to keep the Key[]
   // contract for the existing Connect-keys / Analytics consumers (size=100 bound, same as orgs.list).
   list: (orgId: string) =>

@@ -27,6 +27,14 @@ public record EvaluationBatch(
                       @JsonProperty("model_version") String modelVersion,
                       @JsonProperty("outcome") String outcome,
                       @JsonProperty("severe") Boolean severe,
-                      @JsonProperty("cluster") String cluster) {
+                      @JsonProperty("cluster") String cluster,
+                      @JsonProperty("latency_ms") @com.fasterxml.jackson.annotation.JsonInclude(
+                              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Double latencyMs) {
+
+        /** A row without a latency observation (required only when the spec declares a latency gate). */
+        public Row(String taskId, String group, String model, String modelVersion, String outcome, Boolean severe,
+                   String cluster) {
+            this(taskId, group, model, modelVersion, outcome, severe, cluster, null);
+        }
     }
 }

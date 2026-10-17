@@ -51,7 +51,7 @@ def test_a_valid_partial_override_still_inherits_the_defaults(tmp_path):
     r = ThompsonRegistry(BanditStore(str(tmp_path / "t.db")), s)
     assert r._gamma_for("tenant:chat") == 0.5
     assert r._cap_for("tenant:chat") == 500.0
-    assert r._changepoint_for("tenant:chat") is False
+    assert r._changepoint_for("tenant:chat") is True    # inherits the default (on since 15 Oct 2026)
     assert r._gamma_for("other:chat") == 1.0
 
 

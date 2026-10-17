@@ -51,6 +51,10 @@ public class Organization {
     @Column(name = "retention_days")
     private Integer retentionDays;
 
+    /** V65: the tenant default for a request that names no model; a key's own default_model wins. Null = none. */
+    @Column(name = "default_model")
+    private String defaultModel;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private AccountStatus status = AccountStatus.ACTIVE;
@@ -92,6 +96,8 @@ public class Organization {
     public Integer getConcurrencyLimit() { return concurrencyLimit; }
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
     public Integer getRetentionDays() { return retentionDays; }
+    public String getDefaultModel() { return defaultModel; }
+    public void setDefaultModel(String defaultModel) { this.defaultModel = defaultModel; }
     public void setRetentionDays(Integer retentionDays) { this.retentionDays = retentionDays; }
     public AccountStatus getStatus() { return status; }
     public void setStatus(AccountStatus status) { this.status = status; }
