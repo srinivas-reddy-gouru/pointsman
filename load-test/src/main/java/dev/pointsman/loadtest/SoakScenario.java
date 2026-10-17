@@ -1501,10 +1501,12 @@ public final class SoakScenario {
     }
 
     /**
-     * The adaptive packet's second deployment of the one stub model: provider {@code openai-b}, a copy of the
-     * {@code openai} row (adapter, credential reference, quirks, headers, timeout) at {@code SOAK_PROVIDER_B_BASE_URL}
-     * (the same stub under the /b prefix). The groups name (openai, gpt-load) and (openai-b, gpt-load); the model row's
-     * price serves both, so every group call costs what the reconciler expects of one stub call.
+     * The adaptive packet's second deployment of the one stub model: provider {@code openai-b}, an
+     * {@code openai_compatible} row at {@code SOAK_PROVIDER_B_BASE_URL} (the same stub under /b/v1) with the fixture's
+     * OpenAI credential, carrying the {@code openai} row's quirks, headers and timeout. The groups name (openai,
+     * gpt-load) and (openai-b, gpt-load); the model row's price serves both, so every group call costs what the
+     * reconciler expects of one stub call. (The {@code openai} row is code-backed: its client is configured from the
+     * environment, so a second {@code openai} row would not reach a second endpoint.)
      */
     static void registerSecondDeployment(String auth) throws Exception {
         String base = env("SOAK_PROVIDER_B_BASE_URL", "");
@@ -1513,18 +1515,27 @@ public final class SoakScenario {
                         + "/admin/registry/providers/entry?name=openai")).timeout(Duration.ofSeconds(15))
                 .header("Authorization", auth).GET().build(), HttpResponse.BodyHandlers.ofString());
         if (got.statusCode() != 200) throw new IllegalStateException("GET provider openai -> " + got.statusCode());
-        JsonNode a = JSON.readTree(got.body());
+        postJsonTolerating409(GATEWAY_A + "/admin/registry/providers", auth,
+                secondDeploymentBody(JSON.readTree(got.body()), base), 201);
+        log("adaptive packet: provider openai-b registered at " + base + " (a copy of openai)");
+    }
+
+    /**
+     * The openai-b row. A JSON null is never copied as text - rehearsal ar2 copied {@code credential_ref: null} as the
+     * STRING "null" ({@code asText()} of a null node), so openai-b's credential never resolved, the gateway filtered it
+     * out, and both groups ran on one deployment.
+     */
+    static Map<String, Object> secondDeploymentBody(JsonNode a, String base) {
         Map<String, Object> b = new java.util.LinkedHashMap<>();
         b.put("name", "openai-b");
-        b.put("adapter_type", a.path("adapter_type").asText());
+        b.put("adapter_type", "openai_compatible");
         b.put("base_url", base);
-        b.put("credential_ref", a.path("credential_ref").asText());
-        b.put("quirks", JSON.convertValue(a.path("quirks"), Map.class));
-        b.put("extra_headers", JSON.convertValue(a.path("extra_headers"), Map.class));
+        b.put("credential_ref", "env:OPENAI_API_KEY");
+        b.put("quirks", a.hasNonNull("quirks") ? JSON.convertValue(a.path("quirks"), Map.class) : null);
+        b.put("extra_headers", a.hasNonNull("extra_headers") ? JSON.convertValue(a.path("extra_headers"), Map.class) : null);
         if (a.hasNonNull("timeout_ms")) b.put("timeout_ms", a.path("timeout_ms").asInt());
         b.put("enabled", true);
-        postJsonTolerating409(GATEWAY_A + "/admin/registry/providers", auth, b, 201);
-        log("adaptive packet: provider openai-b registered at " + base + " (a copy of openai)");
+        return b;
     }
 
     static void postJsonTolerating409(String url, String auth, Map<String, ?> body, int expected) throws Exception {
