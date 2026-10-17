@@ -33,6 +33,22 @@ describe("operator-facing configuration language", () => {
     expect(readableValue(e)).toBe(expected);
     expect(e.value).toBe(value);
   });
+  it.each([
+    ["global-rpm", "request"], ["global-tpm", "token"],
+    ["global-budget-micros", "spending"], ["global-concurrency", "concurrency"],
+  ])("explains %s as shared gateway scope while keeping exact identity", async (suffix, label) => {
+    const e = entry(`pointsman.ratelimit.${suffix}`, 100);
+    render(<ConfigRow entry={e} />);
+    expect(screen.getByText(`Gateway-wide ${label} ceiling`)).toBeVisible();
+    expect(screen.getByText(/shared across organizations/i)).toBeVisible();
+    expect(screen.getByText(/organization\/application\/user\/key limits/i)).toBeVisible();
+    if (suffix === "global-rpm") {
+      expect(screen.getByText(/Example:.*100 requests per minute.*organizations A and B.*100 each/i)).toBeVisible();
+    }
+    await userEvent.click(screen.getByText("Technical details"));
+    expect(screen.getByText(e.key)).toBeVisible();
+    expect(e.value).toBe(100);
+  });
   it("preserves user-defined group identities and does not turn friendly labels into write permissions", () => {
     expect(settingTitle("pointsman.routing.groups.chat.quality")).toBe("Routing group: chat.quality");
     expect(settingTitle("pointsman.jev.allowed-tenant-count")).toBe("Organizations opted into Jev");

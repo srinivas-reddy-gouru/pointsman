@@ -1,3 +1,4 @@
+import { gatewayCeilingGuidance } from "@/lib/settingPresentation";
 import { releaseFromDrafts, downloadText } from "@/lib/delivery";
 import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { useEffect, useMemo, useState } from "react";
@@ -154,6 +155,7 @@ function SettingDetail({ entry, draft, onChange, onRemove }: { entry: ConfigEntr
       {draft && <Button variant="ghost" size="sm" className="mt-2" onClick={onRemove}><RotateCcw aria-hidden />Reset to current value</Button>}
       <p className="mt-4 border-t border-hairline pt-3 text-xs leading-5 text-ink-faint">{entry.mutability === "boot" ? "Apply through operator configuration and restart the gateway." : entry.mutability === "refreshable" ? "Apply through operator configuration and the documented refresh procedure." : "This value supports an operator runtime update. This studio prepares a file; it does not call management endpoints."} Fetch current values after applying to verify the result.</p>
     </div> : <div className="mt-5"><p className="text-xs leading-5 text-ink-soft">This setting is inspect-only in the studio. Use its dedicated tools to understand or configure it.</p><Button asChild variant="link" className="mt-2 px-0"><Link to={path}>Open dedicated tools<ArrowRight aria-hidden /></Link></Button></div>}
+    {gatewayCeilingGuidance(entry.key) && <p className="mt-3 text-sm leading-6 text-ink-soft">{gatewayCeilingGuidance(entry.key)}</p>}
     <SettingTechnicalDetails entry={entry} includeDescription />
   </div>;
 }

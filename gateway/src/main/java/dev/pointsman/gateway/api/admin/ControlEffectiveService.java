@@ -456,13 +456,13 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.ratelimit.budget-window-millis", rateLimit.getBudgetWindowMillis(), "refreshable",
                 "the spend reset window"));
         out.add(entry("pointsman.ratelimit.global-rpm", rateLimit.getGlobalRpm(), "refreshable",
-                "tenant-wide RPM ceiling - null means uncapped"));
+                "Gateway-wide RPM ceiling shared across organizations - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-tpm", rateLimit.getGlobalTpm(), "refreshable",
-                "tenant-wide TPM ceiling - null means uncapped"));
+                "Gateway-wide TPM ceiling shared across organizations - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-budget-micros", rateLimit.getGlobalBudgetMicros(), "refreshable",
-                "tenant-wide spend ceiling in micro-dollars - null means uncapped"));
+                "Gateway-wide spend ceiling in micro-dollars shared across organizations - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-concurrency", rateLimit.getGlobalConcurrency(), "refreshable",
-                "tenant-wide in-flight ceiling - null means uncapped"));
+                "Gateway-wide in-flight ceiling shared across organizations - null means uncapped"));
         // The number TPM admission actually reserves with. This entry displayed 500 for as long
         // as it existed while the estimator reserved 512, because the key is in no shipped yaml
         // and the display's own fallback was the only value it could find.
