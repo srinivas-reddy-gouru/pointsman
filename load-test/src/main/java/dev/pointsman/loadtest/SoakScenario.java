@@ -1502,7 +1502,8 @@ public final class SoakScenario {
 
     /**
      * The adaptive packet's second deployment of the one stub model: provider {@code openai-b}, an
-     * {@code openai_compatible} row at {@code SOAK_PROVIDER_B_BASE_URL} (the same stub under /b/v1) with the fixture's
+     * {@code openai_compatible} row at {@code SOAK_PROVIDER_B_BASE_URL} (the same stub's host under /b: the client
+     * appends /v1/chat/completions, so the base carries no /v1 - rehearsal ar3 sent /b/v1/v1) with the fixture's
      * OpenAI credential, carrying the {@code openai} row's quirks, headers and timeout. The groups name (openai,
      * gpt-load) and (openai-b, gpt-load); the model row's price serves both, so every group call costs what the
      * reconciler expects of one stub call. (The {@code openai} row is code-backed: its client is configured from the

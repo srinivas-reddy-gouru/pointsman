@@ -9,13 +9,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RatingSidecarTest {
 
     @Test
-    @DisplayName("the second deployment is an openai_compatible row at the stub's /b/v1; a null is never copied as text")
+    @DisplayName("the second deployment is an openai_compatible row at the stub's /b; a null is never copied as text")
     void theSecondDeploymentCopiesNullsAsNulls() throws Exception {
         var openai = SoakScenario.JSON.readTree("{\"name\":\"openai\",\"adapter_type\":\"openai\",\"base_url\":null,"
                 + "\"credential_ref\":null,\"credential_resolves\":true,\"quirks\":{},\"extra_headers\":{},\"timeout_ms\":null}");
-        var b = SoakScenario.secondDeploymentBody(openai, "http://wiremock:8080/b/v1");
+        var b = SoakScenario.secondDeploymentBody(openai, "http://wiremock:8080/b");
         assertThat(b).containsEntry("name", "openai-b").containsEntry("adapter_type", "openai_compatible")
-                .containsEntry("base_url", "http://wiremock:8080/b/v1").containsEntry("enabled", true)
+                .containsEntry("base_url", "http://wiremock:8080/b").containsEntry("enabled", true)
                 .containsEntry("credential_ref", "env:OPENAI_API_KEY").doesNotContainKey("timeout_ms");
         assertThat(b.values()).as("no JSON null is ever copied as the text \"null\"").doesNotContain("null");
         assertThat(b.get("quirks")).isEqualTo(java.util.Map.of());
