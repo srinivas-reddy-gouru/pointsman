@@ -24,7 +24,7 @@ const { mockAuth, stateMock, costStateMock } = vi.hoisted(() => ({
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
 vi.mock("@/lib/bandit", async (orig) => ({
   ...(await orig<typeof import("@/lib/bandit")>()),
-  bandit: { state: stateMock, costState: costStateMock },
+  bandit: { page: async () => { const p = await stateMock(); return { ...p, items: p.workloads, total: p.workloads.length }; }, costState: costStateMock },
 }));
 
 import BeliefStatePage from "@/pages/observe/BeliefState";

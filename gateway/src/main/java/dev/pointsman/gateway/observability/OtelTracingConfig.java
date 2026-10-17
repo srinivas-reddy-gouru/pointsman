@@ -91,11 +91,12 @@ public class OtelTracingConfig {
      * trace — replaces Spring AI's uncapped {@code ChatModelPromptContentObservationHandler} /
      * {@code ChatModelCompletionObservationHandler} pair.
      */
-    static final class CappedContentLoggingHandler
+    public static final class CappedContentLoggingHandler
             implements ObservationHandler<ChatModelObservationContext> {
 
         private static final Logger content = LoggerFactory.getLogger("pointsman.content-capture");
 
+        public int configuredMaxBytes() { return maxBytes; }
         private final int maxBytes;
 
         CappedContentLoggingHandler(int maxBytes) {

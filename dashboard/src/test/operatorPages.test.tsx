@@ -8,13 +8,13 @@ import BudgetTrust from "@/pages/observe/BudgetTrust";
 import { operator } from "@/lib/operator";
 const { auth } = vi.hoisted(() => ({ auth: { role: "ADMIN" } }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ me: auth }) }));
-vi.mock("@/lib/operator", () => ({ operator: { audit: vi.fn(), trust: vi.fn() } }));
+vi.mock("@/lib/operator", () => ({ operator: { audit: vi.fn(), trustPage: vi.fn() } }));
 function mount(page: React.ReactNode) { return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>); }
 beforeEach(() => { vi.resetAllMocks(); auth.role = "ADMIN"; });
 describe("operator read surfaces", () => {
   it("does not fetch privileged endpoints for a tenant", () => {
     auth.role = "TENANT_ADMIN"; mount(<><AuditLog /><BudgetTrust /></>);
-    expect(operator.audit).not.toHaveBeenCalled(); expect(operator.trust).not.toHaveBeenCalled();
+    expect(operator.audit).not.toHaveBeenCalled(); expect(operator.trustPage).not.toHaveBeenCalled();
     expect(screen.getAllByRole("alert")).toHaveLength(2);
   });
   it("applies audit filters explicitly and resets pagination", async () => {
@@ -33,14 +33,14 @@ describe("operator read surfaces", () => {
     expect(screen.queryByText(/No audit events/)).not.toBeInTheDocument();
   });
   it("shows raw trust state and never presents an attestation control", async () => {
-    vi.mocked(operator.trust).mockResolvedValue([{ tag: "t1", generation: 3, state: "FENCED", activation: "PENDING" }]);
+    vi.mocked(operator.trustPage).mockResolvedValue({ items: [{ tag: "t1", generation: 3, state: "FENCED", activation: "PENDING" }], total:1, inventory_total:1,fenced_total:1,recovering_total:0 });
     mount(<BudgetTrust />); expect(await screen.findByText("t1")).toBeInTheDocument();
-    expect(screen.getByText("FENCED")).toBeInTheDocument(); expect(screen.getByText("PENDING")).toBeInTheDocument();
+    expect(screen.getByRole("cell",{name:"FENCED"})).toBeInTheDocument(); expect(screen.getByText("PENDING")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /attest|reopen|reset/i })).not.toBeInTheDocument();
     expect(screen.getByText(/trusted row alone does not prove/)).toBeInTheDocument();
   });
   it("does not report an unavailable trust inventory as zero fenced tags", async () => {
-    vi.mocked(operator.trust).mockRejectedValue(new Error("offline")); mount(<BudgetTrust />);
+    vi.mocked(operator.trustPage).mockRejectedValue(new Error("offline")); mount(<BudgetTrust />);
     expect(await screen.findByText("Could not load budget trust")).toBeInTheDocument();
     expect(screen.queryByText("Recorded tags")).not.toBeInTheDocument();
   });

@@ -1,10 +1,14 @@
+import { useCollection } from "@/lib/useCollection";
+import { catalogLookup } from "@/lib/catalog";
+import { QueryProblem } from "@/components/observe/QueryStatus";
+import { useCatalogPage } from "@/lib/useCatalogPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { ApiError } from "@/lib/api";
 import { keys, type IssuedKey, type IssueKeyRequest } from "@/lib/keys";
 
 /**
@@ -18,7 +22,6 @@ export function KeyForm({
   orgId,
   appId,
   userId,
-  modelOptions,
   onIssued,
   onCancel,
 }: {
@@ -34,13 +37,19 @@ export function KeyForm({
   const [label, setLabel] = useState("");
   const [kind, setKind] = useState<"personal" | "service" | "">("");
   const [allowed, setAllowed] = useState<string[]>([]);
+  const scope = { orgId, appId, userId };
+  const catalog = useCatalogPage(undefined,true,"all",scope);
+  const selected = useCollection(allowed,m => m);
+  const modelChoices = { ...catalog, visible: catalog.visible.map(m => m.id) };
   const [budget, setBudget] = useState("");
   const [rpm, setRpm] = useState("");
   const [tpm, setTpm] = useState("");
   const [expires, setExpires] = useState("");
 
   const create = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      const found = new Set((await catalogLookup(allowed,scope)).map(m => m.id));
+      if (allowed.some(id => !found.has(id))) throw new Error("A selected model is unavailable in this configuration scope. Review all selected IDs before creating the key.");
       const body: IssueKeyRequest = {
         kind: kind as "personal" | "service",   // submit is gated until chosen
         label: label.trim() || null,
@@ -96,8 +105,12 @@ export function KeyForm({
 
       <div className="space-y-1.5">
         <Label>Allowed models</Label>
+        <CollectionBrowser collection={modelChoices} label="allowed models" />
+        <p className="text-xs text-ink-soft">{allowed.length} selected across all pages. Choices are for this configuration placement; they are not an access grant.</p>
+        {catalog.query.isError && <QueryProblem title="Could not load model choices" onRetry={() => void catalog.query.refetch()} />}
+        {allowed.length > 0 && <div className="space-y-2"><CollectionBrowser collection={selected} label="selected allowed models" />{selected.visible.map(id => <button type="button" className="mr-2 text-xs text-primary-deep" key={id} onClick={() => toggle(id)}>Remove {id}</button>)}</div>}
         <div className="flex flex-wrap gap-1.5">
-          {modelOptions.map((m) => {
+          {modelChoices.visible.map((m) => {
             const on = allowed.includes(m);
             return (
               <button key={m} type="button" onClick={() => toggle(m)} aria-pressed={on}
@@ -108,7 +121,7 @@ export function KeyForm({
               </button>
             );
           })}
-          {modelOptions.length === 0 && (
+          {catalog.countKnown && catalog.count === 0 && (
             <p className="text-xs text-ink-faint">No enabled models yet - add one under Connect -&gt; Models.</p>
           )}
         </div>
@@ -153,7 +166,7 @@ export function KeyForm({
           {create.isPending ? "Creating..." : "Create key"}
         </Button>
       </div>
-      {create.error instanceof ApiError && <p role="alert" className="text-sm text-danger">{create.error.message}</p>}
+      {create.error instanceof Error && <p role="alert" className="text-sm text-danger">{create.error.message}</p>}
     </form>
   );
 }

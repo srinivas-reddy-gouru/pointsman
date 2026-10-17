@@ -235,3 +235,5 @@ registry, effective-limit or guardrail-specific read APIs.
 - [Admin API](../reference/admin-api.md): authentication, request shapes and mutations.
 - [Deployment guide](deploy.md): networking, persistence and rollout requirements.
 - [Dashboard walkthrough](../tutorial/dashboard.md): screens and task explanations.
+
+See [Dashboard configuration ownership](../reference/dashboard-configuration.md) for conditional registry edits, Jev partial deployment drafts, operational observations and intentional API/deployment-only scope.

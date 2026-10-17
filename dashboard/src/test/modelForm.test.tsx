@@ -51,8 +51,8 @@ describe("the regex field is gone", () => {
     await user.type(screen.getByLabelText(/output \$\/1k/i), "0.01");
     await user.click(screen.getByRole("button", { name: /add model/i }));
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    await waitFor(() => expect(fetchMock.mock.calls.some(c=>c[1]?.method==="POST")).toBe(true));
+    const body = JSON.parse(fetchMock.mock.calls.find(c=>c[1]?.method==="POST")![1].body as string);
     expect(body.model_id).toBe("gpt-4o");
     // routing_patterns is retired server-side; the request must not mention it at all
     // (the door refuses any write that sets it).

@@ -118,6 +118,17 @@ class OpsDecisionApiTest {
     // ── M-CROSS-ORG-ISOLATION ──────────────────────────────────────────────────────
 
     @Test
+    void metadataFeedAndExplicitDetailPreserveTenantIsolationOnPostgres() {
+        var metadata=get("tenantA","/admin/ops/decisions/page?size=1");
+        assertThat(metadata.getStatusCode().value()).isEqualTo(200);
+        var first=rows(metadata).getFirst();
+        assertThat(first.get("posteriors")).isNull();assertThat(first.get("candidates")).isNull();
+        assertThat(get("tenantA","/admin/ops/decisions/entry?id=dB-settled").getStatusCode().value()).isEqualTo(404);
+        assertThat(get("tenantA","/admin/ops/decisions/entry?id=dA-settled").getBody().get("posteriors")).isNotNull();
+        assertThat(get("tenantA","/admin/ops/decisions/page?size=101").getStatusCode().value()).isEqualTo(400);
+    }
+
+    @Test
     @DisplayName("M-CROSS-ORG-ISOLATION: a TENANT_ADMIN sees only their org — a foreign ?org= is ignored")
     void tenantSeesOnlyOwnOrg() {
         List<String> own = ids(rows(get("tenantA", "/admin/ops/decisions")));

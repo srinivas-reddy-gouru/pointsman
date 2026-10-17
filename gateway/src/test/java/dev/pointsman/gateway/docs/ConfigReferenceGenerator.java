@@ -199,6 +199,7 @@ public final class ConfigReferenceGenerator {
 
     private static String header() {
         return "# Configuration reference\n\n"
+                + "For feature ownership, bound types, database settings and dashboard edit/read/deployment scope, see [Dashboard configuration ownership](dashboard-configuration.md).\n\n"
                 + "<!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.\n"
                 + "     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true\n"
                 + "     Guarded by ConfigReferenceTest, which fails the build when this page and\n"

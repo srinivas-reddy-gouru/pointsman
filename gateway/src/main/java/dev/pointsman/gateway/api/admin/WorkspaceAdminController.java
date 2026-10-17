@@ -164,6 +164,14 @@ public class WorkspaceAdminController {
         return members.list(workspace.getId()).stream().map(MembershipResponse::from).toList();
     }
 
+    @GetMapping("/apps/{appId}/members/page")
+    public PageResponse<MembershipResponse> memberPage(@PathVariable UUID appId,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "") String search) {
+        App workspace = workspaceScope.requireVisible(appId);
+        return PageResponse.of(members.page(workspace.getId(), page, size, search), MembershipResponse::from);
+    }
+
     @PostMapping("/apps/{appId}/members")
     @ResponseStatus(HttpStatus.CREATED)
     public MembershipResponse addMember(@PathVariable UUID appId,

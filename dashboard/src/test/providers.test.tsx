@@ -1,3 +1,4 @@
+import { providerPage } from "./registryPageFixture";
 /**
  * Providers page + wizard + quirks, driven against a stubbed fetch:
  *  · credential_resolves=false → amber chip naming the env var;
@@ -38,7 +39,7 @@ function json(status: number, body: unknown) {
 }
 
 const PROVIDER = (over: Record<string, unknown> = {}) => ({
-  id: "p1", name: "deepseek", adapter_type: "openai_compatible", base_url: "https://api.deepseek.com",
+  revision: "0", id: "p1", name: "deepseek", adapter_type: "openai_compatible", base_url: "https://api.deepseek.com",
   credential_ref: "env:DEEPSEEK_API_KEY", credential_resolves: true, quirks: {}, extra_headers: null,
   timeout_ms: 30000, enabled: false, probe_status: null, probe_at: null, ...over,
 });
@@ -54,7 +55,7 @@ function stub(provs: unknown[], onMutate?: (url: string, init: RequestInit) => R
   fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = (init.method ?? "GET").toUpperCase();
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
-    if (url.endsWith("/admin/registry/providers") && method === "GET") return Promise.resolve(json(200, provs));
+    if (url.includes("/admin/registry/providers/page?") && method === "GET") return Promise.resolve(json(200, providerPage(url, provs)));
     if (onMutate) return Promise.resolve(onMutate(url, init));
     return Promise.resolve(json(200, {}));
   });
@@ -100,8 +101,8 @@ describe("the Test button re-probes", () => {
     fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
       const method = (init.method ?? "GET").toUpperCase();
       if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
-      if (url.endsWith("/admin/registry/providers") && method === "GET")
-        return Promise.resolve(json(200, [PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() })]));
+      if (url.includes("/admin/registry/providers/page?") && method === "GET")
+        return Promise.resolve(json(200, providerPage(url, [PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() })])));
       if (url.endsWith("/probe")) { probeCalled = true; return Promise.resolve(json(200, {})); }
       return Promise.resolve(json(200, {}));
     });
@@ -119,13 +120,13 @@ describe("Ruling A - the first-provider wizard", () => {
       const method = (init.method ?? "GET").toUpperCase();
       const body = init.body ? JSON.parse(init.body as string) : {};
       if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
-      if (url.endsWith("/admin/registry/providers") && method === "GET") return Promise.resolve(json(200, []));
+      if (url.includes("/admin/registry/providers/page?") && method === "GET") return Promise.resolve(json(200, providerPage(url, [])));
       calls.push({ url, method, body });
       if (method === "POST" && url.endsWith("/admin/registry/providers"))
         return Promise.resolve(json(201, PROVIDER({ enabled: false, probe_status: null })));
       if (url.endsWith("/probe"))
         return Promise.resolve(json(200, PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() })));
-      if (method === "PUT")
+      if (method === "PATCH")
         return Promise.resolve(json(200, PROVIDER({ enabled: true, probe_status: "ok" })));
       return Promise.resolve(json(200, {}));
     });
@@ -147,9 +148,9 @@ describe("Ruling A - the first-provider wizard", () => {
     expect(await screen.findByText(/is live/i)).toBeInTheDocument();
     // create was disabled, PUT enabled it
     const create = calls.find((c) => c.method === "POST" && c.url.endsWith("/providers"));
-    const enable = calls.find((c) => c.method === "PUT");
+    const enable = calls.find((c) => c.method === "PATCH");
     expect(create?.body.enabled).toBe(false);
-    expect(enable?.body.enabled).toBe(true);
+    expect(enable?.body).toEqual({expected_revision:"0",enabled:true});
   });
 });
 
@@ -228,11 +229,22 @@ describe("provider workspace views", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Configure deepseek" }));
     expect(screen.getByRole("heading", { name: "Edit deepseek" })).toBeInTheDocument();
   });
-  it("reports unavailable model counts instead of inventing zero on a failed inventory read", async () => {
-    stub([PROVIDER()]);
-    const original = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation((url: string, init: RequestInit = {}) => url.endsWith("/admin/registry/models") ? Promise.resolve(json(503, {})) : original(url, init));
-    renderWith(<Providers />);
-    expect(await screen.findByText("Unavailable")).toBeInTheDocument();
+  it("shows the paged count without fetching the full model inventory", async () => {
+    stub([PROVIDER()]); renderWith(<Providers />);
+    await screen.findByText("Registered models");
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/admin/registry/models"))).toBe(false);
+    expect(screen.getByText("Registered models").nextElementSibling).toHaveTextContent("0");
   });
+});
+
+it("uses a bounded table for 200 providers and finds a provider beyond the first page", async () => {
+  stub(Array.from({ length: 200 }, (_, i) => PROVIDER({ id: `p${i}`, name: `provider-${String(i).padStart(3, "0")}` })));
+  renderWith(<Providers />);
+  await screen.findByText("provider-000");
+  expect(screen.getAllByRole("row")).toHaveLength(26);
+  expect(screen.queryByText("provider-199")).not.toBeInTheDocument();
+  await userEvent.type(screen.getByRole("searchbox", { name: "Search providers" }), "provider-199");
+  expect(await screen.findByText("provider-199")).toBeInTheDocument();
+  expect(screen.getAllByRole("row")).toHaveLength(2);
+  expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 });

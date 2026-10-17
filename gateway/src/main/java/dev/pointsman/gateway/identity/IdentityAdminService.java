@@ -303,6 +303,17 @@ public class IdentityAdminService {
         return apiKeys.pageByOrgId(orgId, searchTerm(search), pageable);
     }
 
+    public record KeyInventory(Page<ApiKey> page, long unclassified) { }
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public KeyInventory browseKeys(UUID orgId, int page, int size, String search, boolean unclassified) {
+        requireOrg(orgId);
+        var request = dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt", "id"));
+        return new KeyInventory(apiKeys.browseByOrg(orgId, search.strip().toLowerCase(java.util.Locale.ROOT), unclassified, request),
+                apiKeys.countByOrgIdAndKind(orgId, KeyKind.UNCLASSIFIED));
+    }
+
     /** An app's STANDALONE (user-less) keys — paginated + searched. Slice 1b: attributed keys have
      *  their one home under their user, so the app-keys leaf shows only {@code user_id IS NULL} keys
      *  (the "Standalone keys" affordance). App visibility is checked at the REST layer
@@ -1450,6 +1461,37 @@ public class IdentityAdminService {
             out.add(new ScopedRule(i.rule(), i.from(), null));
         }
         return out;
+    }
+
+    public record RulePage(java.util.List<ScopedRule> items, long total, int page, int size,
+                           java.util.List<ScopedRule> references) { }
+
+    /** Database-backed browse; composure enrichment is limited to shapes named on the current page. */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public RulePage pageLimitRules(String level, UUID rowId, int page, int size, String search) {
+        DoorScope door = doorScope(level, rowId);
+        var request = dev.pointsman.gateway.api.admin.AdminPaging.browse(page,size,search,org.springframework.data.domain.Sort.unsorted());
+        var scopes = new java.util.ArrayList<UUID>(); scopes.add(door.scopeId());
+        var labels = new java.util.HashMap<UUID,String>();
+        door.ancestors().forEach(a -> { scopes.add(a.getValue()); labels.put(a.getValue(),a.getKey()); });
+        var rows = limitRules.browse(scopes,door.scopeId(),search.strip().toLowerCase(java.util.Locale.ROOT),request);
+        var localIds = rows.stream().map(dev.pointsman.gateway.core.store.LimitRuleEntity::toDomain)
+                .filter(r -> r.scopeId().equals(door.scopeId())).map(dev.pointsman.gateway.core.limit.LimitRule::id).toList();
+        var ancestors = door.ancestors().stream().map(java.util.Map.Entry::getValue).toList();
+        var refs = java.util.List.<dev.pointsman.gateway.core.limit.LimitRule>of();
+        if (!localIds.isEmpty() && !ancestors.isEmpty()) {
+            var found = limitRules.matchingAncestors(ancestors,localIds,org.springframework.data.domain.PageRequest.of(0,1000));
+            if (found.getTotalElements() > 1000) throw AdminException.badRequest("Too many matching inherited rules for one page; reduce page size");
+            refs = found.stream().map(dev.pointsman.gateway.core.store.LimitRuleEntity::toDomain).toList();
+        }
+        var inherited = refs;
+        var items = rows.stream().map(dev.pointsman.gateway.core.store.LimitRuleEntity::toDomain).map(r -> {
+            UUID binding = r.scopeId().equals(door.scopeId()) ? inherited.stream().filter(r::composesAcrossScopes)
+                    .min(java.util.Comparator.comparing(dev.pointsman.gateway.core.limit.LimitRule::budget)
+                    .thenComparing(r2 -> r2.id().toString())).map(dev.pointsman.gateway.core.limit.LimitRule::id).orElse(null) : null;
+            return new ScopedRule(r,labels.get(r.scopeId()),binding);
+        }).toList();
+        return new RulePage(items,rows.getTotalElements(),page,size,refs.stream().map(r -> new ScopedRule(r,labels.get(r.scopeId()),null)).toList());
     }
 
     /** The door's create: construction refusals (400), same-shape conflict (409, naming the

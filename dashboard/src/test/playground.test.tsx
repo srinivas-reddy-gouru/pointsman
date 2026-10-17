@@ -40,8 +40,8 @@ beforeEach(() => {
   COMPLETION_HEADERS = { ...BASE_HEADERS };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
-    if (url === "/v1/models") {
-      return { ok: true, json: async () => CATALOG } as Response;
+    if (url.startsWith("/v1/catalog/page")) {
+      return { ok: true, json: async () => ({ items: CATALOG.data, total: CATALOG.data.length }) } as Response;
     }
     return {
       ok: true, status: 200,
@@ -85,7 +85,7 @@ describe("the model list is what the key can reach", () => {
   it("reads the catalog WITH the key, not the anonymous one", async () => {
     await withKey();
     await screen.findByRole("option", { name: /gpt-4o-mini/ });
-    const keyed = calls.filter((c) => c.url === "/v1/models" && c.init?.headers);
+    const keyed = calls.filter((c) => c.url.startsWith("/v1/catalog/page") && c.init?.headers);
     expect(keyed.some((c) => (c.init!.headers as Record<string, string>).Authorization
       === "Bearer sk-test-123")).toBe(true);
   });

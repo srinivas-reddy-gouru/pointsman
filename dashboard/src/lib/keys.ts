@@ -102,11 +102,17 @@ export interface KeyResolution {
 }
 
 export const keys = {
+  labels: (orgId: string, ids: string[]) => api<{ id: string; label: string | null; key_prefix: string }[]>(`/admin/organizations/${encodeURIComponent(orgId)}/keys/labels`, { method: "POST", body: ids }),
   resolution: (keyId: string) => api<KeyResolution>(`/admin/keys/${keyId}/resolution`),
   // Slice 1a made this endpoint paginated ({items,…}); unwrap the first page to keep the Key[]
   // contract for the existing Connect-keys / Analytics consumers (size=100 bound, same as orgs.list).
   list: (orgId: string) =>
     api<{ items: Key[] }>(`/admin/organizations/${orgId}/keys?size=100`).then((p) => p.items),
+  page: (orgId: string, page: number, size: number, search: string, unclassified = false) =>
+    api<{ items: Key[]; total: number; page: number; size: number; unclassified_total: number }>(
+      `/admin/organizations/${encodeURIComponent(orgId)}/keys/browse?${new URLSearchParams({
+        page: String(page), size: String(size), search, unclassified: String(unclassified),
+      })}`),
   create: (orgId: string, body: IssueKeyRequest) =>
     api<IssuedKey>(`/admin/organizations/${orgId}/keys`, { method: "POST", body }),
   /** Slice 1a — issue a STANDALONE key under an app (no user attribution; server sets app + org). */

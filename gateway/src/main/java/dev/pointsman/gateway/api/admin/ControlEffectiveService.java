@@ -189,6 +189,10 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.fallback.allow-tier-up",
                 ladder.allowTierUp(), "boot",
                 "may the ladder escalate to a pricier tier"));
+        out.add(entry("pointsman.fallback.allow-tier-down", ladder.allowTierDown(), "boot", "may the ladder use a lower fallback tier"));
+        out.add(entry("pointsman.routing.default-tier", routing.defaultTier(), "boot", "cost/default tier group mapping"));
+        out.add(entry("pointsman.routing.balanced-tier", routing.balancedTier(), "boot", "balanced tier group mapping"));
+        out.add(entry("pointsman.routing.quality-tier", routing.qualityTier(), "boot", "quality tier group mapping"));
         // The one key with no bean to read: the value is parsed into a field on the request
         // controller, which an admin projection has no business holding. The default it parses
         // against lives once, on the enum, and this reads the same constant through the same
@@ -507,7 +511,23 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.cache.refresh-on-hit",
                 exactCache.refreshOnHit(), "boot",
                 "does a hit extend the entry's life"));
+        var context=contextPolicy==null?null:contextPolicy.getIfAvailable();
+        var temperature=temperaturePolicy==null?null:temperaturePolicy.getIfAvailable();
+        var verify=verifier==null?null:verifier.getIfAvailable();
+        out.add(entry("pointsman.cache.context-mode",context==null?null:context.effectiveMode(null).name(),"live","actual global context policy; per-request override may differ; deployment/API managed"));
+        out.add(entry("pointsman.cache.temperature-mode",temperature==null?null:temperature.effectiveMode(null).name(),"live","actual global temperature policy; generation identity stays in cache keys; deployment/API managed"));
+        out.add(entry("pointsman.cache.verification",verify==null?null:verify.getClass().getSimpleName(),"boot","actual verifier implementation, not a correctness probability"));
         return out;
+    }
+
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.cache.ContextCachePolicy> contextPolicy;
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.cache.TemperatureCachePolicy> temperaturePolicy;
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.cache.verify.HitVerifier> verifier;
+    @org.springframework.beans.factory.annotation.Autowired
+    void cacheReadHolders(org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.cache.ContextCachePolicy> context,
+                          org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.cache.TemperatureCachePolicy> temperature,
+                          org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.cache.verify.HitVerifier> verifier) {
+        this.contextPolicy=context;this.temperaturePolicy=temperature;this.verifier=verifier;
     }
 
     // ── P5c: the tenant view (global floor → tenant override → effective, per rule) ──

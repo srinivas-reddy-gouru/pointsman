@@ -1,5 +1,7 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
+import { RemoteSelect } from "@/components/workspace/RemoteSelect";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
 import { operator } from "@/lib/operator";
 import { reviewAttestation, type Attestation } from "@/lib/recovery";
@@ -8,13 +10,10 @@ import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 export default function RecoveryAssistant() {
   const { me } = useAuth();
-  const q = useQuery({
-    queryKey: ["budget-trust"],
-    queryFn: operator.trust,
-    enabled: me?.role === "ADMIN",
-    refetchOnWindowFocus: false,
-  });
+  const qc = useQueryClient();
   const [tag, setTag] = useState("");
+  const q = useQuery({ queryKey: ["budget-trust-entry", me?.accountId, tag], queryFn: () => operator.trustEntry(tag),
+    enabled: me?.role === "ADMIN" && !!tag, refetchOnWindowFocus: false });
   const [evidence, setEvidence] = useState("");
   const [balances, setBalances] = useState("");
   const [review, setReview] = useState<Attestation | null>(null);
@@ -25,7 +24,7 @@ export default function RecoveryAssistant() {
   const [notice, setNotice] = useState("");
   if (me?.role !== "ADMIN")
     return <p role="alert">Recovery requires a gateway administrator.</p>;
-  const row = q.data?.find((r) => r.tag === tag);
+  const row = q.data;
   const invalidate = () => {
     setReview(null);
     setAck(false);
@@ -38,8 +37,7 @@ export default function RecoveryAssistant() {
     setBusy(true);
     setError("");
     try {
-      const fresh = await operator.trust();
-      const current = fresh.find((r) => r.tag === tag);
+      const current = await operator.trustEntry(tag);
       if (
         !current ||
         current.generation !== review.expected_generation ||
@@ -103,7 +101,8 @@ export default function RecoveryAssistant() {
           disabled={busy}
           onClick={() => {
             invalidate();
-            void q.refetch();
+            if (tag) void q.refetch();
+            void qc.invalidateQueries({ queryKey: ["budget-trust-choices"] });
           }}
         >
           Refresh trust inventory
@@ -121,28 +120,12 @@ export default function RecoveryAssistant() {
         </p>
       )}
       <section className="collection-toolbar space-y-4">
-        <label className="block text-sm">
+        <div className="block text-sm">
           Fenced budget tag
-          <select
-            className="studio-select mt-2 block w-full"
-            disabled={busy}
-            value={tag}
-            onChange={(e) => {
-              setTag(e.target.value);
-              invalidate();
-            }}
-          >
-            <option value="">Choose a tag</option>
-            {q.data
-              ?.filter((r) => ["FENCED", "RECOVERING"].includes(r.state))
-              .map((r) => (
-                <option key={r.tag} value={r.tag}>
-                  {r.tag} | generation {r.generation} | {r.state} /{" "}
-                  {r.activation}
-                </option>
-              ))}
-          </select>
-        </label>
+          <RemoteSelect scope={["budget-trust-choices", me?.accountId]} label="Fenced budget tag" disabled={busy} value={tag}
+            onChange={v => { setTag(v); invalidate(); }}
+            load={async (page, size, search) => { const p = await operator.trustPage(page, size, search); return { total: p.total, items: p.items.map(r => ({ value: r.tag, label: `${r.tag} | generation ${r.generation} | ${r.state} / ${r.activation}` })) }; }} />
+        </div>
         <label className="block text-sm">
           Durable evidence reference
           <input
@@ -197,9 +180,9 @@ export default function RecoveryAssistant() {
       {review && (
         <section className="collection-toolbar space-y-4">
           <h2 className="font-semibold">Final review</h2>
-          <pre className="overflow-auto text-xs">
-            {JSON.stringify(review, null, 2)}
-          </pre>
+          <p className="text-xs">Expected generation: {review.expected_generation}</p>
+          <p className="break-all text-xs">Evidence: {review.evidence_ref}</p>
+          <LocalReview rows={Object.entries(review.balances)} label="reviewed counter balances" describe={([key])=>({id:key,text:key})}>{([key,amount])=><p className="break-all font-data text-xs">{key}: {amount} micros</p>}</LocalReview>
           <label className="block text-sm">
             <input
               type="checkbox"

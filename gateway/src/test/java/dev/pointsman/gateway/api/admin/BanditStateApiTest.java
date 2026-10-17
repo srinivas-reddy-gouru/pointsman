@@ -86,6 +86,30 @@ class BanditStateApiTest {
         return new BanditParameters(412L, keys, System.currentTimeMillis(), lints, seeded);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void workloadAndArmPagesAreBoundedScopedAndDeterministic() {
+        var keys = new java.util.HashMap<String,Map<String,Beta>>();
+        var arms = new java.util.HashMap<String,Beta>();
+        for (int i=0;i<61;i++) arms.put("arm-"+String.format("%03d",i),new Beta(2,2));
+        for (int i=0;i<61;i++) keys.put(orgA+":task-"+String.format("%03d",i),Map.copyOf(arms));
+        keys.put(orgB+":foreign",Map.of("secret",new Beta(3,1)));
+        registry.swap(new BanditParameters(55L,keys,System.currentTimeMillis(),Map.of()));
+        var first=get("viewerA","/admin/bandit/state/page?size=25&org="+orgB).getBody();
+        assertThat(((Number)first.get("total")).intValue()).isEqualTo(61);
+        assertThat((List<?>)first.get("workloads")).hasSize(25);
+        assertThat(first.toString()).doesNotContain("secret");
+        assertThat((List<Map>)first.get("workloads")).allSatisfy(w -> assertThat((List<?>)w.get("arms")).isEmpty());
+        var detail=get("tenantA","/admin/bandit/state/arms?sampling_key="+orgA+":task-000&page=2&size=25").getBody();
+        assertThat((List<?>)detail.get("items")).hasSize(11);
+        assertThat(((List<Map>)detail.get("items")).getFirst().get("arm")).isEqualTo("arm-050");
+        assertThat(get("tenantA","/admin/bandit/state/arms?sampling_key="+orgB+":foreign").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(get("viewerA","/admin/bandit/state/page?size=101").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat((List<?>)get("tenantA","/admin/bandit/state/page?search=_%").getBody().get("workloads")).isEmpty();
+        registry.swap(null);
+        assertThat(get("viewerA","/admin/bandit/state/page").getBody()).containsEntry("fetched",false);
+    }
+
     // ── the cost sampler's state (16 Oct 2026) ─────────────────────────────────────
 
     @Autowired dev.pointsman.gateway.quality.routing.QualityCostSelector costSampler;

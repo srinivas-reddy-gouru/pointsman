@@ -81,6 +81,11 @@ public class TokenEstimator {
         return defaultOutputTokens;
     }
 
+    public java.util.Map<String,Object> admissionReadiness() {
+        if(tokenizerAdmission == null) return java.util.Map.of("mode", tokenizerMode()?"tokenizer":"estimate", "capacity", "unknown");
+        return java.util.Map.of("mode", tokenizerMode()?"tokenizer":"estimate", "activeCapacity",tokenizerAdmission.activeCapacity(),"waitingCapacity",tokenizerAdmission.waitingCapacity(),"waitMs",tokenizerAdmission.waitMillis(),"active",tokenizerAdmission.active(),"waiting",tokenizerAdmission.waiting());
+    }
+
     public long estimate(ChatCompletionRequest request) {
         return promptEstimate(request) + outputEstimate(request);
     }

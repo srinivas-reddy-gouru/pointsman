@@ -43,6 +43,8 @@ public class StreamIdleTimeout {
      * Wrap {@code source} with the post-first-chunk idle timeout; a fired timeout surfaces as a typed
      * {@link ProviderTimeoutException} on {@code servedModel}. No-op when disabled ({@code idleTimeoutMs <= 0}).
      */
+    public long configuredIdleTimeoutMs() { return idleTimeoutMs; }
+
     public <T> Flux<T> apply(Flux<T> source, String servedModel) {
         if (idleTimeoutMs <= 0) {
             return source;   // disabled

@@ -1,10 +1,10 @@
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { useState } from "react";
 import { Check, ArrowRight } from "lucide-react";
 import { AuroraWash } from "@/components/AuroraWash";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { sendCompletion, reconstructFlow, type CompletionResult, type FlowStage } from "@/lib/completions";
 import { cn } from "@/lib/utils";
 
@@ -88,12 +88,7 @@ export function SendFirstRequest({
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">
               <Label htmlFor="sfr-model" className="sr-only">Model</Label>
-              <Select value={model} onValueChange={setModel}>
-                <SelectTrigger id="sfr-model" className="font-data"><SelectValue placeholder="Pick a model" /></SelectTrigger>
-                <SelectContent>
-                  {models.map((m) => <SelectItem key={m} value={m} className="font-data">{m}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <CatalogPicker id="sfr-model" label="Model" value={model} onChange={setModel} rawKey={key} enabled={!!key} />
               {allowedModels && allowedModels.length > 0 && (
                 <p className="mt-1 text-[11.5px] text-ink-faint">
                   This list is the key's own grants. The gateway intersects it with the org,

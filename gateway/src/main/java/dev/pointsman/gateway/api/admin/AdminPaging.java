@@ -37,6 +37,15 @@ public final class AdminPaging {
         return PageRequest.of(boundedPage, boundedSize, resolveSort(sort, whitelist, defaultSort));
     }
 
+    /** Strict bounds for additive inventory APIs; legacy hierarchy clamping stays compatible. */
+    public static Pageable browse(int page, int size, String search, Sort sort) {
+        if (page < 0 || page > 100000 || size < 1 || size > MAX_PAGE_SIZE || search.length() > 200) {
+            throw dev.pointsman.gateway.tenancy.AdminException.badRequest(
+                    "page must be 0..100000, size 1..100 and search at most 200 characters");
+        }
+        return PageRequest.of(page, size, sort);
+    }
+
     private static Sort resolveSort(String sort, Map<String, String> whitelist, Sort defaultSort) {
         if (sort == null || sort.isBlank()) {
             return defaultSort;

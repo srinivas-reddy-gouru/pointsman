@@ -15,6 +15,7 @@ export const PAGE_IDENTITY: Record<string, Identity> = {
   playground: { icon: Play, eyebrow: "Request workspace" },
   keys: { icon: KeyRound, eyebrow: "Application access" },
   import: { icon: FileInput, eyebrow: "Registry setup" },
+  readiness: { icon: ShieldCheck, eyebrow: "Instance operations" },
   studio: { icon: SlidersHorizontal, eyebrow: "Configuration workspace" },
   canvas: { icon: Workflow, eyebrow: "Request intelligence" },
   routing: { icon: Route, eyebrow: "Traffic control" },

@@ -118,6 +118,23 @@ public class CoreStore {
         return scopes.findByParentId(parentId).stream().map(CoreStore::toDetails).toList();
     }
 
+    /** Control-plane browsing only; filters and limits run in the database before mapping. */
+    @Transactional(readOnly = true)
+    public org.springframework.data.domain.Page<ScopeDetails> browseScopes(UUID parent, String search,
+            org.springframework.data.domain.Pageable page, boolean descendants) {
+        if (!descendants) return scopes.browseChildren(parent, search, page).map(CoreStore::toDetails);
+        var row = scopes.findById(parent).orElseThrow(() -> new IllegalArgumentException("unknown scope"));
+        return scopes.browsePath(row.getPath(), search, page).map(CoreStore::toDetails);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ScopeDetails> scopePathDetails(UUID id) {
+        var target = scopes.findById(id).orElseThrow(() -> new IllegalArgumentException("unknown scope"));
+        var ids = Arrays.stream(target.getPath().split(PATH_SEPARATOR)).map(UUID::fromString).toList();
+        var found = scopes.findAllById(ids).stream().collect(Collectors.toMap(ScopeEntity::getId, Function.identity()));
+        return ids.stream().map(found::get).map(CoreStore::toDetails).toList();
+    }
+
     /** The single platform root, if projected - the tree UI's entry point. */
     public Optional<ScopeDetails> root() {
         return scopes.findByParentIdIsNull().map(CoreStore::toDetails);
@@ -321,6 +338,12 @@ public class CoreStore {
     @Transactional(readOnly = true)
     public List<PolicyRow> policiesAt(UUID scopeId) {
         return policyValues.findByScopeId(scopeId).stream().map(CoreStore::toPolicyRow).toList();
+    }
+
+    /** Only the requested subject/key on the path; avoids loading unrelated credential policies. */
+    @Transactional(readOnly = true)
+    public List<PolicyRow> policiesOnSubject(List<UUID> scopes, String key, String kind, UUID subject) {
+        return policyValues.forSubject(scopes,key,kind,subject).stream().map(CoreStore::toPolicyRow).toList();
     }
 
     /** Every row on the given scopes - the preview's one read for a whole path. */

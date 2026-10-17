@@ -5,7 +5,7 @@ import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 import { orgs, type OrgDefaultModel } from "@/lib/orgs";
-import { models as modelsClient } from "@/lib/registry";
+import { useCatalogPage } from "@/lib/useCatalogPage";
 import { ApiError } from "@/lib/api";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -39,7 +39,7 @@ export default function ModelDefaults() {
 function DefaultsPage({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["org-default-model", orgId], queryFn: () => orgs.defaultModel(orgId) });
-  const modelQ = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });
+  const catalog = useCatalogPage(undefined,true,"all",{ orgId });
   const [input, setInput] = useState<string | null>(null);   // null = not yet touched
   const [serverError, setServerError] = useState<string | null>(null);
   const save = useMutation({
@@ -57,7 +57,7 @@ function DefaultsPage({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   if (q.isLoading || !q.data) return <QueryLoading label="Loading model defaults..." />;
   const d: OrgDefaultModel = q.data;
   const shown = input ?? d.default_model ?? "";
-  const options = (modelQ.data ?? []).filter((m) => m.enabled).map((m) => m.model_id);
+  const options = catalog.visible.map(m => m.id);
   const refuseAll = d.gateway_omitted_model === "refuse";
 
   return (
@@ -73,7 +73,7 @@ function DefaultsPage({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2.5">
           <Input value={shown} list="model-default-options" aria-label="Tenant default model" disabled={!canEdit}
-            placeholder="No tenant default" onChange={(e) => setInput(e.target.value)}
+            placeholder="No tenant default" onChange={(e) => { setInput(e.target.value); catalog.setSearch(e.target.value); }}
             className={cn("h-8 w-64 font-data text-[13px]", serverError && "border-[#e9b4b4] bg-[#fffafa]")} />
           <datalist id="model-default-options">{options.map((m) => <option key={m} value={m} />)}</datalist>
           {canEdit && (

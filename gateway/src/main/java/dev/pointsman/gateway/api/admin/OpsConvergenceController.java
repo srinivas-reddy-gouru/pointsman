@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import org.springframework.data.domain.Sort;
 import java.util.UUID;
 
 /**
@@ -84,6 +85,24 @@ public class OpsConvergenceController {
         List<Bucket> items = query.aggregate(orgScope, task, granularity, boundedDays);
         return new ConvergenceResponse(boundedDays, granularity.toString(), items,
                 new OpsDecisionController.Disclosures(sampleRate, droppedTotal()));
+    }
+
+    @GetMapping("/convergence/page")
+    public java.util.Map<String,Object> page(@RequestParam(defaultValue="12") int days,
+            @RequestParam(name="task_type",required=false) String taskType, @RequestParam(required=false) UUID org,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="100") int size,
+            @RequestParam(defaultValue="") String search) {
+        AdminPaging.browse(page,size,search,Sort.unsorted());
+        if (days<1 || days>30 || taskType != null && taskType.length()>200) throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Invalid convergence range or task");
+        UUID scope=resolveOrgScope(org);
+        if (scope == null && principal().getRole() != Role.ADMIN) throw new AccessDeniedException("no tenant scope");
+        authz.requireAtLeast("ops.convergence",scope==null?TargetKind.ROOT:TargetKind.ORG,scope,
+                scope==null?dev.pointsman.gateway.core.grant.Role.ADMIN:dev.pointsman.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN,Role.TENANT_ADMIN,Role.VIEWER));
+        Granularity granularity=days<=HOURLY_AT_OR_BELOW_DAYS?Granularity.HOUR:Granularity.DAY;
+        var result=query.aggregatePage(scope,taskType==null||taskType.isBlank()?null:taskType.strip(),granularity,days,page,size,search);
+        return java.util.Map.of("items",result.items(),"total",result.total(),"page",page,"size",size,"range_days",days,
+                "granularity",granularity.toString(),"disclosures",new OpsDecisionController.Disclosures(sampleRate,droppedTotal()));
     }
 
     /** The isolation chokepoint — identical to P6a's: ADMIN cross-tenant (or explicit narrow), others pinned. */

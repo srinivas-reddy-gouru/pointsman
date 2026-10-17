@@ -11,6 +11,10 @@ import java.util.UUID;
 /** Spring Data repository for {@link Organization} (the tenant roster). */
 public interface OrganizationRepository extends JpaRepository<Organization, UUID> {
 
+    interface NameRow { UUID getId(); String getName(); }
+    @Query("select o.id as id, o.name as name from Organization o where lower(o.name) in :names")
+    Page<NameRow> lookupNames(@Param("names") java.util.Collection<String> names, Pageable page);
+
     /**
      * Slice 1a — the paginated, searchable roster. The org roster is the one UNSCOPED list (ADMIN
      * only). {@code search} null/blank returns all; otherwise a case-insensitive name contains. The

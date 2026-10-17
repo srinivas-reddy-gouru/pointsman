@@ -1,3 +1,7 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
+import { ScopeBrowser } from "@/components/workspace/ScopeBrowser";
+import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
+import { accountNames, organizationNames } from "@/lib/identityLookup";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,12 +10,11 @@ import {
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { accounts } from "@/lib/accounts";
 import { orgs as orgsApi } from "@/lib/orgs";
 import { scopes, type GrantRole } from "@/lib/scopes";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import {
-  ACCOUNT_ROLES, derivesNothingReason, exampleRoster, flattenScopes, generatePassword,
+  ACCOUNT_ROLES, derivesNothingReason, exampleRoster, generatePassword,
   onboarding, outcomeSentence, parseRoster, planOnboarding,
   type AccountRole, type AppliedRow, type DraftPerson,
 } from "@/lib/onboarding";
@@ -57,36 +60,38 @@ export default function OnboardPeople() {
   const [results, setResults] = useState<AppliedRow[]>([]);
   const [running, setRunning] = useState(false);
 
-  const accountsQ = useQuery({ queryKey: ["accounts"], queryFn: accounts.list });
-  const orgsQ = useQuery({ queryKey: ["orgs-all"], queryFn: orgsApi.list });
-  const rootQ = useQuery({ queryKey: ["scope-root"], queryFn: scopes.root });
-  const treeQ = useQuery({
-    queryKey: ["scope-tree", rootQ.data?.id],
-    queryFn: () => scopes.tree(rootQ.data!.id),
-    enabled: !!rootQ.data,
-  });
-
-  const orgList = useMemo(
-    () => (orgsQ.data ?? []).map((o) => ({ id: o.id, name: o.name })),
-    [orgsQ.data]);
-
+  const orgsQ = useQuery({ queryKey: ["orgs-first"], queryFn: orgsApi.first });
+  const [resolvedOrgs, setResolvedOrgs] = useState<{ id: string; name: string }[]>([]);
+  const [scopeNode, setScopeNode] = useState<{ id: string; name: string; kind: string } | null>(null);
+  const [knownAccounts, setKnownAccounts] = useState<{ id: string; username: string }[]>([]);
+  const [reviewError, setReviewError] = useState("");
+  const orgList = useMemo(() => [...new Map([...(orgsQ.data ?? []), ...resolvedOrgs].map(o => [o.id, o])).values()], [orgsQ.data, resolvedOrgs]);
   // The first organisation stands in until they choose. The old default - viewer with no
   // organisation - is one of the shapes that derives NO access, so the page opened on a warning
   // the reader had not caused and could not interpret. Derived rather than synced into state:
   // null means "has not chosen", "" means "deliberately none".
   const orgId = chosenOrg ?? orgList[0]?.id ?? "";
-  const scopeList = useMemo(() => flattenScopes(treeQ.data), [treeQ.data]);
+  const scopeList = useMemo(() => scopeNode ? [{ node: scopeNode, path: scopeNode.name }] : [], [scopeNode]);
   const scopeName = (id: string) =>
     scopeList.find((s) => s.node.id === id)?.node.name ?? null;
 
   const plan = useMemo(
-    () => planOnboarding(people, accountsQ.data ?? [], scopeName),
+    () => planOnboarding(people, knownAccounts as import("@/lib/accounts").Account[], scopeName),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- scopeName reads scopeList
-    [people, accountsQ.data, scopeList]);
+    [people, knownAccounts, scopeList]);
 
-  function review() {
-    setPeople(parseRoster(text, { role, orgId, scopeId, scopeRole }, orgList));
-    setStep("review");
+  async function review() {
+    setReviewError("");
+    try {
+      const names = text.split("\n").map(line => line.split(/[,\t]/)[2]?.trim()).filter((n): n is string => !!n);
+      const found = await organizationNames(names);
+      const unambiguous = found.filter(o => found.filter(x => x.name.toLowerCase() === o.name.toLowerCase()).length === 1);
+      const requested = new Set(names.map(n => n.toLowerCase()));
+      const all = [...orgList.filter(o => !requested.has(o.name.toLowerCase())), ...unambiguous];
+      const parsed = parseRoster(text, { role, orgId, scopeId, scopeRole }, all);
+      const accounts = await accountNames(parsed.map(p => p.username));
+      setKnownAccounts(accounts); setResolvedOrgs(unambiguous); setPeople(parsed); setStep("review");
+    } catch (e) { setReviewError(e instanceof Error ? e.message : "Could not verify the complete roster"); }
   }
 
   /**
@@ -142,6 +147,7 @@ export default function OnboardPeople() {
       </header>
 
       <Rail step={step} />
+      {reviewError && <p role="alert">{reviewError}</p>}
 
       {step === "compose" && (
         <Compose
@@ -153,7 +159,7 @@ export default function OnboardPeople() {
           orgList={orgList} scopeList={scopeList}
           onReview={review}
           scopeName={scopeName}
-          accountsUnavailable={accountsQ.isError}
+          accountsUnavailable={!!reviewError} onScopeNode={setScopeNode}
         />
       )}
 
@@ -195,8 +201,8 @@ function Rail({ step }: { step: Step }) {
 /* ── step 1 ─────────────────────────────────────────────────────────────── */
 
 function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setScopeId,
-                   scopeRole, setScopeRole, orgList, scopeList, onReview, scopeName,
-                   accountsUnavailable }: {
+                   scopeRole, setScopeRole, orgList, onReview, scopeName,
+                   accountsUnavailable, onScopeNode }: {
   text: string; setText: (v: string) => void;
   role: AccountRole; setRole: (v: AccountRole) => void;
   orgId: string; setOrgId: (v: string) => void;
@@ -207,6 +213,7 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
   onReview: () => void;
   scopeName: (id: string) => string | null;
   accountsUnavailable: boolean;
+  onScopeNode: (node: { id: string; name: string; kind: string }) => void;
 }) {
   const nothingDerived = derivesNothingReason(role, !!orgId);
   const orgName = orgList.find((o) => o.id === orgId)?.name ?? null;
@@ -269,14 +276,10 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
               {ACCOUNT_ROLES.map((r) => <option key={r} value={r}>{r.toLowerCase().replace("_", " ")}</option>)}
             </select>
           </label>
-          <label className="block">
+          <div className="block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">Organisation</span>
-            <select value={orgId} onChange={(e) => setOrgId(e.target.value)}
-              className="w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-              <option value="">none - platform staff</option>
-              {orgList.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-            </select>
-          </label>
+            <OrganizationPicker label="Organisation" value={orgId} onChange={setOrgId} empty="none - platform staff" />
+          </div>
         </div>
 
         <p data-testid="onboard-outcome"
@@ -298,19 +301,13 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
         )}
 
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <label className="block">
+          <div className="block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
               Also place them at
             </span>
-            <select value={scopeId} onChange={(e) => setScopeId(e.target.value)}
-              data-testid="onboard-scope"
-              className="w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-              <option value="">nowhere in particular</option>
-              {scopeList.map(({ node, path }) => (
-                <option key={node.id} value={node.id}>{path}</option>
-              ))}
-            </select>
-          </label>
+            <button type="button" className="text-xs text-primary-deep" onClick={() => setScopeId("")}>Clear placement</button>
+            <ScopeBrowser value={scopeId} onSelect={node => { onScopeNode(node); setScopeId(node.id); }} />
+          </div>
           <label className={cn("block", !scopeId && "opacity-50")}>
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">as</span>
             <select value={scopeRole} disabled={!scopeId}
@@ -382,7 +379,7 @@ function Review({ plan, running, onBack, onApply, orgName }: {
         </header>
 
         <div className="divide-y divide-hairline">
-          {plan.rows.map((row) => (
+          <LocalReview rows={plan.rows} label="onboarding rows" describe={row=>({id:row.key,text:row.person.username,operation:row.status,blocking:row.status==="invalid"})}>{row=>(
             <div key={row.key} data-testid={`plan-row-${row.person.username}`}
               className="flex items-start gap-3 px-4 py-2.5">
               <span aria-hidden className={cn("mt-0.5 flex size-5 flex-none items-center justify-center rounded-full",
@@ -418,7 +415,7 @@ function Review({ plan, running, onBack, onApply, orgName }: {
                 )}
               </div>
             </div>
-          ))}
+          )}</LocalReview>
         </div>
       </section>
 
@@ -480,7 +477,7 @@ function Done({ results, onAgain }: { results: AppliedRow[]; onAgain: () => void
         </p>
 
         <div className="mt-3 space-y-1">
-          {ok.map((r) => (
+          <LocalReview rows={ok} label="created sign-ins" describe={r=>({id:r.key,text:r.username})}>{r => (
             <div key={r.key} data-testid={`result-${r.username}`}
               className="flex flex-wrap items-center gap-2 rounded-(--radius-control) bg-surface px-2.5 py-2">
               <span className="w-40 flex-none truncate text-[12.5px] font-medium text-ink">{r.username}</span>
@@ -502,7 +499,7 @@ function Done({ results, onAgain }: { results: AppliedRow[]; onAgain: () => void
                 {copied === r.username ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
               </button>
             </div>
-          ))}
+          )}</LocalReview>
         </div>
       </section>
 

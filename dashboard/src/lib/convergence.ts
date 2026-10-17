@@ -36,6 +36,8 @@ export interface ConvergenceResponse {
 }
 
 export const convergence = {
+  page: (days: number, page: number, size: number, search: string, task = "") => api<ConvergenceResponse & { total: number }>(
+    `/admin/ops/convergence/page?${new URLSearchParams({ days: String(days), page: String(page), size: String(size), search, task_type: task })}`),
   /** `org` is ADMIN-only narrowing; ignored server-side for a non-ADMIN. */
   get: (days: number, org?: string) =>
     api<ConvergenceResponse>(`/admin/ops/convergence?days=${days}${org ? `&org=${org}` : ""}`),

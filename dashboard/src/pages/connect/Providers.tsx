@@ -1,8 +1,10 @@
+import { useRegistryPage } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { EntityMark, InventorySummary } from "@/components/workspace/InventorySummary";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LayoutGrid, List, Plus } from "lucide-react";
 import { AuroraWash } from "@/components/AuroraWash";
 import { Button } from "@/components/ui/button";
@@ -13,7 +15,7 @@ import { CredentialChip, ProbeChip } from "@/components/registry/StatusChip";
 import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
 import { ProviderForm, emptyDraft, fromProvider } from "@/pages/connect/ProviderForm";
 import { ProviderWizard } from "@/pages/connect/ProviderWizard";
-import { providers, models, type Provider } from "@/lib/registry";
+import { providers, type Provider } from "@/lib/registry";
 
 /**
  * Connect → Providers (ADMIN-only, D1). Working table with the credential and
@@ -22,21 +24,19 @@ import { providers, models, type Provider } from "@/lib/registry";
  */
 export default function Providers() {
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: ["providers"], queryFn: providers.list });
-  const modelList = useQuery({ queryKey: ["models"], queryFn: models.list });
+  const collection = useRegistryPage("providers", providers.page);
+  const list = collection.query;
 
-  const [view, setView] = useState<"cards" | "table">("cards");
+  const [chosenView, setView] = useState<"cards" | "table" | null>(null);
   const [mode, setMode] = useState<"list" | "wizard">("list");
   const [editing, setEditing] = useState<Provider | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Provider | null>(null);
 
+
+
   const toggle = useMutation({
-    mutationFn: (p: Provider) => providers.update(p.id, {
-      name: p.name, adapter_type: p.adapter_type, base_url: p.base_url,
-      credential_ref: p.credential_ref, quirks: p.quirks ?? {}, timeout_ms: p.timeout_ms,
-      enabled: !p.enabled,
-    }),
+    mutationFn: (p: Provider) => providers.edit(p.id, p.revision, { enabled: !p.enabled }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["providers"] }),
   });
 
@@ -47,18 +47,20 @@ export default function Providers() {
 
   const del = useMutation({
     mutationFn: (p: Provider) => providers.remove(p.id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["providers"] }); setDeleting(null); },
+    onSuccess: () => { collection.setPage(0); qc.invalidateQueries({ queryKey: ["providers"] }); setDeleting(null); },
   });
 
-  if (list.isLoading) return <QueryLoading label="Loading providers..." />;
+  if (list.isLoading && !collection.search && collection.page === 0) return <QueryLoading label="Loading providers..." />;
   if (list.isError) return <div><PageTitle page="providers" className="text-2xl font-semibold">Providers</PageTitle>
-    <QueryProblem title="Could not load providers" onRetry={() => void list.refetch()} /></div>;
+    <CollectionBrowser collection={collection} label="providers" /><QueryProblem title="Could not load providers" onRetry={() => void list.refetch()} /></div>;
 
-  const rows = list.data ?? [];
+  const rows = collection.visible;
+  const view = chosenView ?? (collection.count > 25 ? "table" : "cards");
+  if (chosenView === null && list.data) setView(view);
 
   // Empty state → the wizard moment.
-  if (mode === "wizard" || (rows.length === 0 && mode === "list")) {
-    if (rows.length === 0 && mode === "list") {
+  if (mode === "wizard" || (!collection.pending && collection.count === 0 && !collection.search && !list.isLoading && collection.page === 0 && mode === "list")) {
+    if (!collection.pending && collection.count === 0 && !collection.search && !list.isLoading && collection.page === 0 && mode === "list") {
       return (
         <div>
           <PageHeader onAdd={() => setMode("wizard")} addLabel="Add your first provider" />
@@ -85,17 +87,18 @@ export default function Providers() {
     );
   }
 
+  const deletingCount = deleting ? list.data?.modelCounts?.[deleting.name] : undefined;
   const modelCount = (providerName: string) =>
-    (modelList.data ?? []).filter((m) => m.provider_name === providerName).length;
+    list.data?.modelCounts?.[providerName] ?? "Unavailable";
 
   return (
     <div>
       <PageHeader onAdd={() => setCreating(true)} addLabel="Add provider" />
 
       <InventorySummary items={[
-        { label: "Registered providers", value: rows.length, note: "Your upstream inventory" },
-        { label: "Enabled for routing", value: rows.filter(p => p.enabled).length, note: "Configured state, not a health verdict" },
-        { label: "Previously probed", value: rows.filter(p => p.probe_status != null).length, note: "Inspect the recorded result below" },
+        { label: "Matching providers", value: collection.count, note: "Providers matching this search" },
+        { label: "Enabled on this page", value: rows.filter(p => p.enabled).length, note: "Configured state, not a health verdict" },
+        { label: "Probed on this page", value: rows.filter(p => p.probe_status != null).length, note: "Inspect the recorded result below" },
       ]} />
       <div className="collection-toolbar mt-6 flex flex-wrap items-center justify-between gap-3">
         <div><h2 className="text-sm font-semibold">Provider library</h2><p className="mt-1 text-xs text-ink-faint">Endpoints, credentials and connection checks</p></div>
@@ -104,9 +107,11 @@ export default function Providers() {
           <Button variant="ghost" size="sm" aria-pressed={view === "table"} onClick={() => setView("table")}><List aria-hidden />Table</Button>
         </div>
       </div>
+      <CollectionBrowser collection={collection} label="providers" placeholder="Search provider, adapter or endpoint" />
+      {list.isFetching && <p role="status">Loading providers...</p>}
       {view === "cards" ? (
         <div className="provider-grid mt-4">
-          {rows.map(p => (
+          {collection.visible.map(p => (
             <article className="provider-card" key={p.id}>
               <div className="flex items-start justify-between gap-3">
                 <EntityMark name={p.name} />
@@ -121,16 +126,16 @@ export default function Providers() {
               <div className="provider-facts">
                 <div><span>Adapter</span><strong>{p.adapter_type}</strong></div>
                 <div><span>Registered models</span>
-                  <strong>{modelList.isError || !modelList.data ? "Unavailable" : modelCount(p.name)}</strong>
+                  <strong>{!list.data ? "Unavailable" : modelCount(p.name)}</strong>
                 </div>
               </div>
               <div className="provider-status flex flex-wrap gap-2">
-                <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} />
-                <ProbeChip status={p.probe_status} probedAt={p.probe_at} />
+                {p.adapter_type === "openai_compatible" ? <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} /> : <span className="text-xs text-ink-soft">Deployment-owned credential</span>}
+                {p.adapter_type === "openai_compatible" ? <ProbeChip status={p.probe_status} probedAt={p.probe_at} /> : <span className="text-xs text-ink-soft">Deployment health</span>}
               </div>
               <div className="provider-actions">
                 <Button variant="outline" size="sm"
-                  disabled={probe.isPending && probe.variables?.id === p.id} onClick={() => probe.mutate(p)}>
+                  disabled={p.adapter_type !== "openai_compatible" || (probe.isPending && probe.variables?.id === p.id)} onClick={() => probe.mutate(p)}>
                   {probe.isPending && probe.variables?.id === p.id ? "Testing..." : "Test"}
                 </Button>
                 <Button variant="ghost" size="sm" aria-label={`Configure ${p.name}`}
@@ -152,7 +157,7 @@ export default function Providers() {
           <Th className="text-center">Enabled</Th><Th />
         </>
       }>
-        {rows.map((p) => (
+        {collection.visible.map((p) => (
           <tr key={p.id} className="hover:bg-surface/50">
             <Td>
               <button className="font-medium text-ink hover:text-primary-deep" onClick={() => setEditing(p)}>
@@ -161,11 +166,11 @@ export default function Providers() {
               {p.base_url && <div className="font-data text-xs text-ink-faint">{p.base_url}</div>}
             </Td>
             <Td><span className="font-data text-xs text-ink-soft">{p.adapter_type}</span></Td>
-            <Td><CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} /></Td>
+            <Td>{p.adapter_type === "openai_compatible" ? <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} /> : <span className="text-xs text-ink-soft">Deployment-owned credential</span>}</Td>
             <Td>
               <div className="flex items-center gap-2">
-                <ProbeChip status={p.probe_status} probedAt={p.probe_at} />
-                <Button variant="ghost" size="sm" disabled={probe.isPending && probe.variables?.id === p.id}
+                {p.adapter_type === "openai_compatible" ? <ProbeChip status={p.probe_status} probedAt={p.probe_at} /> : <span className="text-xs text-ink-soft">Deployment health</span>}
+                <Button variant="ghost" size="sm" disabled={p.adapter_type !== "openai_compatible" || (probe.isPending && probe.variables?.id === p.id)}
                   onClick={() => probe.mutate(p)}>
                   {probe.isPending && probe.variables?.id === p.id ? "Testing..." : "Test"}
                 </Button>
@@ -212,10 +217,10 @@ export default function Providers() {
         onOpenChange={(o) => { if (!o) setDeleting(null); }}
         title={`Delete ${deleting?.name}?`}
         description={
-          deleting && modelCount(deleting.name) > 0 ? (
+          deletingCount === undefined ? "Model reference count unavailable. The gateway checks references before deletion." : deletingCount > 0 ? (
             <>
-              <span className="font-medium text-warn">{modelCount(deleting.name)} model{modelCount(deleting.name) === 1 ? "" : "s"}</span>
-              {" "}reference this provider and will stop resolving. This can't be undone.
+              <span className="font-medium text-warn">{deletingCount} model{deletingCount === 1 ? "" : "s"}</span>
+              {" "}reference this provider. Delete or repoint them before deleting the provider.
             </>
           ) : "This can't be undone."
         }

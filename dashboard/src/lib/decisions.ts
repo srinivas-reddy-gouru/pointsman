@@ -148,7 +148,8 @@ function qs(p: DecisionParams): string {
 }
 
 export const decisions = {
-  list: (p: DecisionParams = {}) => api<DecisionPage>(`/admin/ops/decisions${qs(p)}`),
+  detail: (id:string)=>api<Decision>(`/admin/ops/decisions/entry?${new URLSearchParams({id})}`),
+  list: (p: DecisionParams = {}) => api<DecisionPage>(`/admin/ops/decisions/page${qs(p)}`),
 };
 
 /** The posterior mean of a Beta(a,b). Re-exported from @/lib/beta (P6b lifted the belief math into

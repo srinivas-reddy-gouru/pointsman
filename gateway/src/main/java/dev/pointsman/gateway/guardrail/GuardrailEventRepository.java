@@ -9,6 +9,11 @@ import java.util.UUID;
 /** Spring Data repository for the {@link GuardrailEvent} evidence trail. */
 public interface GuardrailEventRepository extends JpaRepository<GuardrailEvent, UUID> {
 
+    interface Degradation { String getGuardrailName(); Instant getOccurredAt(); java.util.Map<String,Object> getDetail(); }
+    @org.springframework.data.jpa.repository.Query("select e.guardrailName as guardrailName, e.occurredAt as occurredAt, e.detail as detail from GuardrailEvent e where e.guardrailName in :names and e.action = 'degraded' and e.occurredAt >= :since and e.occurredAt <= :until order by e.occurredAt, e.id")
+    org.springframework.data.domain.Slice<Degradation> degradationPage(@org.springframework.data.repository.query.Param("since") Instant since,
+            @org.springframework.data.repository.query.Param("until") Instant until, @org.springframework.data.repository.query.Param("names") java.util.Collection<String> names, org.springframework.data.domain.Pageable page);
+
     /**
      * GR-7: the health page's window scan — degradation rows since {@code since}. Deliberately a
      * row fetch with the failed/via split done in Java, NOT JSON-extraction SQL: the split lives in
@@ -28,23 +33,26 @@ public interface GuardrailEventRepository extends JpaRepository<GuardrailEvent, 
     @org.springframework.data.jpa.repository.Query("""
             select e.guardrailName, e.action, e.stage, count(e)
             from GuardrailEvent e
-            where e.action in :actions and e.occurredAt >= :since
+            where e.guardrailName in :names and e.action in :actions and e.occurredAt >= :since
             group by e.guardrailName, e.action, e.stage""")
-    List<Object[]> countByRuleActionStage(java.util.Collection<String> actions, Instant since);
+    List<Object[]> countByRuleActionStage(java.util.Collection<String> actions, Instant since, java.util.Collection<String> names);
 
     /** UX-1: flag attribution — {@code (rule, tenant) → count} for ruling B's per-org concentration. */
-    @org.springframework.data.jpa.repository.Query("""
-            select e.guardrailName, e.tenantId, count(e)
-            from GuardrailEvent e
-            where e.action = 'flag' and e.occurredAt >= :since
-            group by e.guardrailName, e.tenantId""")
-    List<Object[]> flagCountsByRuleAndTenant(Instant since);
+    @org.springframework.data.jpa.repository.Query(value = """
+            select guardrail_name, tenant_id, n from (
+              select guardrail_name, tenant_id, count(*) as n,
+                row_number() over (partition by guardrail_name order by count(*) desc, coalesce(tenant_id, '~')) as rank_no
+              from guardrail_events where guardrail_name in (:names) and action = 'flag' and occurred_at >= :since
+              group by guardrail_name, tenant_id
+            ) ranked where rank_no <= 3
+            """, nativeQuery = true)
+    List<Object[]> flagCountsByRuleAndTenant(Instant since, java.util.Collection<String> names);
 
     /** UX-1: the earliest flag per rule in the window — ruling A's "evidence since" datum. */
     @org.springframework.data.jpa.repository.Query("""
             select e.guardrailName, min(e.occurredAt)
             from GuardrailEvent e
-            where e.action = 'flag' and e.occurredAt >= :since
+            where e.guardrailName in :names and e.action = 'flag' and e.occurredAt >= :since
             group by e.guardrailName""")
-    List<Object[]> earliestFlagByRule(Instant since);
+    List<Object[]> earliestFlagByRule(Instant since, java.util.Collection<String> names);
 }

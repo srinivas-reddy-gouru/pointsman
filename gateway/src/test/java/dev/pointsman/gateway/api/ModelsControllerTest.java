@@ -29,6 +29,28 @@ class ModelsControllerTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void boundedCatalogKeepsLegacyKindsAndExactLookup() {
+        Map body = rest.getForObject(url("/v1/catalog/page?size=2"), Map.class);
+        assertThat((List<?>) body.get("items")).hasSize(2);
+        assertThat(((Number) body.get("total")).intValue()).isGreaterThan(2);
+        Map last = rest.getForObject(url("/v1/catalog/page?size=1&search=gpt-4o-mini"), Map.class);
+        assertThat((List<?>) last.get("items")).isNotEmpty();
+        Map exact = rest.getForObject(url("/v1/catalog/entry?id=gpt-4o-mini"), Map.class);
+        assertThat(exact.get("id")).isEqualTo("gpt-4o-mini");
+        assertThat(rest.getForEntity(url("/v1/catalog/entry?id=not-a-model"), Map.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void boundedCatalogRejectsInvalidBoundsAndLiteralWildcardsDoNotMatchEverything() {
+        for (String query : List.of("page=-1", "size=0", "size=101", "page=100001", "kind=unknown")) {
+            assertThat(rest.getForEntity(url("/v1/catalog/page?" + query), Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        Map body = rest.getForObject(url("/v1/catalog/page?search=_"), Map.class);
+        assertThat((List<?>) body.get("items")).isEmpty();
+    }
+
     // ── GET /v1/models ────────────────────────────────────────────────────────
 
     @Test

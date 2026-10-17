@@ -1,3 +1,4 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useMemo, useState } from "react";
 import { Plus, RotateCcw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -86,14 +87,11 @@ export default function RehearseTab({ entries }: { entries: ConfigEntry[] }) {
               )}
             </div>
 
-            <label className="mb-2 block">
+            <div className="mb-2 block">
               <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-faint">Group</span>
-              <select data-testid="rehearse-group" value={editing}
-                onChange={(e) => setEditing(e.target.value)}
-                className="mt-1 w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-                {groups.map((g) => <option key={g.name} value={g.name}>{g.name}</option>)}
-              </select>
-            </label>
+              <SearchableSelect label="Rehearsal group" testId="rehearse-group" value={editing} onChange={setEditing}
+                options={groups.map(g => ({ value: g.name, label: g.name }))} />
+            </div>
 
             {group && draftedValue && (
               <div className="space-y-2.5">

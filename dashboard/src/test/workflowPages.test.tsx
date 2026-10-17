@@ -1,3 +1,5 @@
+import {verifyJevReferences} from "@/lib/jevConfiguration";
+vi.mock("@/lib/jevConfiguration", async importOriginal=>({...await importOriginal<typeof import("@/lib/jevConfiguration")>(), verifyJevReferences:vi.fn().mockResolvedValue(["model-a"])}));
 import Delivery from "@/pages/control/Delivery";
 import JevSetup from "@/pages/control/JevSetup";
 import { control } from "@/lib/control";
@@ -24,14 +26,14 @@ const { me } = vi.hoisted(() => ({
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ me }) }));
 vi.mock("@/lib/accounts", () => ({
-  accounts: { list: vi.fn(), update: vi.fn() },
+  accounts: { list: vi.fn(), page: vi.fn(), update: vi.fn() },
 }));
 vi.mock("@/lib/memberships", () => ({
-  memberships: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+  memberships: { list: vi.fn(), page: vi.fn(), add: vi.fn(), remove: vi.fn() },
 }));
 vi.mock("@/lib/hierarchy", () => ({ hierarchy: { app: vi.fn() } }));
 vi.mock("@/lib/operator", () => ({
-  operator: { trust: vi.fn(), attest: vi.fn() },
+  operator: { trust: vi.fn(), trustPage: vi.fn(), trustEntry: vi.fn(), attest: vi.fn() },
 }));
 function mount(page: React.ReactNode, url = "/") {
   return render(
@@ -54,11 +56,14 @@ const row = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(verifyJevReferences).mockResolvedValue(["model-a"]);
   me.role = "ADMIN";
-  vi.mocked(accounts.list).mockResolvedValue([
+  vi.mocked(accounts.page).mockResolvedValue({ items: [
     { id: "self", username: "operator", role: "ADMIN", enabled: true },
     { id: "target", username: "target", role: "VIEWER", enabled: true },
-  ]);
+  ], total: 2, total_items: 2, page: 0, size: 25 });
+  vi.mocked(operator.trustPage).mockResolvedValue({ items:[row],total:1,inventory_total:1,fenced_total:1,recovering_total:0 });
+  vi.mocked(operator.trustEntry).mockResolvedValue(row);
   vi.mocked(operator.trust).mockResolvedValue([row]);
 });
 it("does not fetch privileged account or recovery data for a tenant", () => {
@@ -69,7 +74,7 @@ it("does not fetch privileged account or recovery data for a tenant", () => {
       <RecoveryAssistant />
     </>,
   );
-  expect(accounts.list).not.toHaveBeenCalled();
+  expect(accounts.page).not.toHaveBeenCalled();
   expect(operator.trust).not.toHaveBeenCalled();
 });
 it("disables self-disable and confirms a target change before sending it", async () => {
@@ -148,7 +153,7 @@ it("requires reviewed evidence and typed tag; refuses generation drift without s
     screen.getByLabelText("Type the exact tag to confirm"),
     "sample",
   );
-  vi.mocked(operator.trust).mockResolvedValue([{ ...row, generation: 4 }]);
+  vi.mocked(operator.trustEntry).mockResolvedValue({ ...row, generation: 4 });
   await userEvent.click(
     screen.getByRole("button", { name: "Attest reviewed balances" }),
   );
@@ -189,7 +194,7 @@ it("does not allow a workspace MEMBER to manage memberships", async () => {
     org_id: "org-1",
     name: "Workspace",
   } as Awaited<ReturnType<typeof hierarchy.app>>);
-  vi.mocked(memberships.list).mockResolvedValue([
+  vi.mocked(memberships.page).mockResolvedValue({ total: 1, total_items: 1, items: [
     {
       id: "member",
       workspace_id: "app-1",
@@ -197,7 +202,7 @@ it("does not allow a workspace MEMBER to manage memberships", async () => {
       workspace_role: "MEMBER",
       created_at: "2026-09-27T00:00:00Z",
     },
-  ]);
+  ] });
   mount(<Memberships />, "/admin-area/members?app=app-1");
   await screen.findByText("target");
   expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
@@ -207,7 +212,7 @@ it("does not allow a workspace MEMBER to manage memberships", async () => {
 });
 
 vi.mock("@/lib/control", () => ({ control: { effective: vi.fn() } }));
-vi.mock("@/lib/registry", () => ({ models: { list: vi.fn() } }));
+vi.mock("@/lib/registry", () => ({ models: { list: vi.fn(), page: vi.fn(), availableIds: vi.fn() } }));
 it("does not fetch configuration or registry data for tenant-only setup access", () => {
   me.role = "TENANT_ADMIN";
   mount(
@@ -251,20 +256,16 @@ it("reviews file-managed configuration and compares fresh observed values", asyn
   await userEvent.click(
     screen.getByRole("button", { name: "Fetch and compare" }),
   );
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "Configuration differs",
-  );
+  expect(await screen.findByText(/Configuration differs/)).toBeInTheDocument();
   await userEvent.selectOptions(
     screen.getByLabelText("Compare against"),
     "before",
   );
-  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Configuration differs/)).not.toBeInTheDocument();
   await userEvent.click(
     screen.getByRole("button", { name: "Fetch and compare" }),
   );
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "All reviewed values match",
-  );
+  expect(await screen.findByText(/All reviewed values match/)).toBeInTheDocument();
 });
 it("uses ordered model selection for Jev and invalidates an edited review", async () => {
   vi.mocked(control.effective).mockResolvedValue({
@@ -273,28 +274,42 @@ it("uses ordered model selection for Jev and invalidates an edited review", asyn
     budgets: [],
     guardrails: [],
   });
-  vi.mocked(models.list).mockResolvedValue([
-    { id: "1", model_id: "model-a", enabled: true },
-  ] as Awaited<ReturnType<typeof models.list>>);
+  vi.mocked(models.page).mockResolvedValue({ items: [
+    { id: "1", model_id: "model-a", provider_name: "provider-a", enabled: true },
+  ] as Awaited<ReturnType<typeof models.list>>, total: 1, page: 0, size: 25, modelCounts: {} });
+  vi.mocked(models.availableIds).mockImplementation(async ids => ids.filter(id => id === "model-a"));
   mount(<JevSetup />);
-  await screen.findAllByRole("option", { name: "model-a" });
+  await screen.findByRole("button", { name: "Add model-a to code" });
   await userEvent.type(
     screen.getByLabelText("Allowed tenant identifiers"),
     "tenant-a",
   );
-  await userEvent.selectOptions(
-    screen.getByLabelText("Add model for code"),
-    "model-a",
-  );
-  await userEvent.click(screen.getByRole("checkbox"));
+  await userEvent.click(screen.getByRole("button", { name: "Add model-a to code" }));
+  await userEvent.click(screen.getByRole("checkbox", {name:/I have reviewed classifier data transfer/}));
   await userEvent.click(
     screen.getByRole("button", { name: "Review Jev configuration" }),
   );
   expect(
-    (screen.getByLabelText("Jev YAML") as HTMLTextAreaElement).value,
+    ((await screen.findByLabelText("Jev YAML")) as HTMLTextAreaElement).value,
   ).toContain("JEV_API_KEY");
   await userEvent.click(
     screen.getByRole("button", { name: "Remove model-a from code" }),
   );
   expect(screen.queryByLabelText("Jev YAML")).not.toBeInTheDocument();
+});
+
+it("browses accounts beyond page one and searches on the server", async () => {
+  vi.mocked(accounts.page).mockImplementation(async (page, size, search) => ({
+    items: [{ id: "target", username: search ? "needle" : `page-${page}`, role: "VIEWER", enabled: true }],
+    total: search ? 1 : 60, total_items: search ? 1 : 60, page, size,
+  }));
+  mount(<Accounts />);
+  await screen.findByText("page-0");
+  await userEvent.click(screen.getByRole("button", { name: "Next accounts page" }));
+  await screen.findByText("page-1");
+  expect(accounts.page).toHaveBeenLastCalledWith(1, 25, "");
+  await userEvent.type(screen.getByRole("searchbox", { name: "Search accounts" }), "needle");
+  await screen.findByText("needle");
+  expect(accounts.page).toHaveBeenLastCalledWith(0, 25, "needle");
+  expect(screen.getByRole("button", { name: "Next accounts page" })).toBeDisabled();
 });

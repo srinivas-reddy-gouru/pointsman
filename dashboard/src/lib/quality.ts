@@ -28,6 +28,7 @@ export interface QualityProfileStatus {
   /** with selection: cost, stop choosing a model whose quality labels confidently fall below this; null = none */
   feedback_floor?: number | null;
   qualified: QualifiedEntry[];
+  qualified_total?: number; policy_version?: number;
 }
 
 export interface CascadeStatus {
@@ -66,6 +67,7 @@ export interface QualityEpoch {
   adjudicated_at: string | null;
   result_status: string | null;
   /** the spec's tail-latency gate (16 Oct 2026); null = the spec gates on quality only */
+  latency_gate_status?: "declared" | "none" | "unknown";
   latency_gate?: { quantile: number | null; ratio_max: number | null; max_ms: number | null } | null;
   result?: { status: string; refusal: string | null; candidates: Record<string, CandidateVerdict> } | null;
 }
@@ -117,8 +119,18 @@ export interface AuditStatus {
   jobs_by_status: Record<string, number>;
 }
 
+async function historyPage<T>(path: string, page: number, size: number, search: string) {
+  const response = await api<{ items: T[]; total_items: number }>(
+    `${path}/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`);
+  return { ...response, total: response.total_items };
+}
+
 export const quality = {
-  status: () => api<QualityStatus>("/admin/quality/status"),
+  profilePage:(page:number,size:number,search:string)=>api<{items:QualityProfileStatus[];total:number}>(`/admin/quality/profiles/page?${new URLSearchParams({page:String(page),size:String(size),search})}`),
+  qualifiedPage:(id:string,version:number,page:number,size:number,search:string)=>api<{items:QualifiedEntry[];total:number}>(`/admin/quality/profiles/qualified/page?${new URLSearchParams({id,version:String(version),page:String(page),size:String(size),search})}`),
+  epochPage: (page: number, size: number, search: string) => historyPage<QualityEpoch>("/admin/quality/epochs", page, size, search),
+  versionPage: (page: number, size: number, search: string) => historyPage<PolicyVersion>("/admin/quality/policy/versions", page, size, search),
+  status: () => api<QualityStatus>("/admin/quality/status/summary"),
   epochs: () => api<QualityEpoch[]>("/admin/quality/epochs?limit=50"),
   epoch: (id: string) => api<QualityEpoch>(`/admin/quality/epochs/${encodeURIComponent(id)}`),
   versions: () => api<PolicyVersion[]>("/admin/quality/policy/versions?limit=50"),

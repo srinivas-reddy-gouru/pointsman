@@ -23,11 +23,23 @@ import java.util.UUID;
  */
 public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
 
+    interface LabelRow { UUID getId(); String getLabel(); @com.fasterxml.jackson.annotation.JsonProperty("key_prefix") String getKeyPrefix(); }
+    @Query("select k.id as id, k.label as label, k.keyPrefix as keyPrefix from ApiKey k where k.orgId = :org and k.id in :ids")
+    List<LabelRow> labels(@Param("org") UUID org, @Param("ids") java.util.Collection<UUID> ids);
+
     /** Look up a key by the SHA-256 hash of the presented bearer token (unique). */
     Optional<ApiKey> findByKeyHash(String keyHash);
 
     /** All keys under an organization, any status (the admin listing). */
     List<ApiKey> findByOrgId(UUID orgId);
+
+    @Query("select k from ApiKey k where k.orgId = :orgId "
+            + "and (:unclassified = false or k.kind = dev.pointsman.gateway.identity.KeyKind.UNCLASSIFIED) "
+            + "and locate(:search, lower(concat(coalesce(k.keyPrefix, ''), ' ', coalesce(k.label, '')))) > 0")
+    Page<ApiKey> browseByOrg(@Param("orgId") UUID orgId, @Param("search") String search,
+                            @Param("unclassified") boolean unclassified, Pageable pageable);
+
+    long countByOrgIdAndKind(UUID orgId, KeyKind kind);
 
     /** All keys under a workspace (app), any status — the workspace-scoped admin listing. */
     List<ApiKey> findByAppId(UUID appId);

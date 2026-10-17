@@ -120,6 +120,8 @@ public class IntakeBackpressureFilter extends OncePerRequestFilter {
      * can be bound to the stream with no window: the {@link AsyncContext} exists, the caller has
      * not received it yet, and this is still the request thread.
      */
+    public int configuredMaxInFlight() { return maxInFlight; }
+
     private final class PermitBoundRequest extends HttpServletRequestWrapper {
 
         private final AtomicBoolean released;

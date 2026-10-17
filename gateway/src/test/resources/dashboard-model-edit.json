@@ -1,0 +1,38 @@
+{
+  "capabilities": {
+    "input_modalities": [
+      "text"
+    ],
+    "output_modalities": [
+      "text"
+    ],
+    "token_encoding": "o200k_base",
+    "reasoning_effort": "high",
+    "features": [
+      "reasoning"
+    ],
+    "tier": "premium"
+  },
+  "max_input": 120000,
+  "context_overflow": "TRUNCATE",
+  "family": "r1",
+  "deprecated_at": "2026-10-01T12:34:56Z",
+  "provider_name": "fake",
+  "model_id": "reasoner",
+  "aliases": [
+    "new-alias"
+  ],
+  "input_per1k": 0,
+  "output_per1k": 0.1,
+  "cache_read_per1k": 0,
+  "cache_write_per1k": null,
+  "context_window": 128000,
+  "max_output": 8000,
+  "fallback_model": null,
+  "tags": [],
+  "lifecycle": "ACTIVE",
+  "retirement_date": null,
+  "successor_model": null,
+  "no_successor_ack": false,
+  "enabled": true
+}

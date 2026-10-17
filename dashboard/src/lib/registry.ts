@@ -33,6 +33,7 @@ export interface Quirks {
 }
 
 export interface Provider {
+  revision?: string;
   id: string;
   name: string;
   adapter_type: AdapterType;
@@ -41,7 +42,7 @@ export interface Provider {
   /** Computed server-side: does the env var behind credential_ref exist? */
   credential_resolves: boolean;
   quirks: Quirks | null;
-  extra_headers: Record<string, string> | null;
+  extra_headers: Record<string, unknown> | null;
   timeout_ms: number | null;
   enabled: boolean;
   /** "ok" | "failed: <reason>" | null (never probed) */
@@ -55,7 +56,7 @@ export interface ProviderRequest {
   base_url?: string | null;
   credential_ref?: string | null;
   quirks?: Quirks;
-  extra_headers?: Record<string, string>;
+  extra_headers?: Record<string, unknown>;
   timeout_ms?: number | null;
   enabled: boolean;
 }
@@ -65,6 +66,7 @@ export interface ProviderRequest {
 export type Lifecycle = "ACTIVE" | "DEPRECATED" | "RETIRED";
 
 export interface Model {
+  revision?: string;
   id: string;
   provider_name: string;
   model_id: string;
@@ -79,6 +81,8 @@ export interface Model {
   cache_write_per1k: number | null;
   context_window: number | null;
   max_output: number | null;
+  max_input?: number | null;
+  context_overflow?: "REFUSE" | "TRUNCATE" | null;
   capabilities: Record<string, unknown> | null;
   fallback_model: string | null;
   enabled: boolean;
@@ -106,7 +110,9 @@ export interface ModelRequest {
   cache_write_per1k?: number | null;
   context_window?: number | null;
   max_output?: number | null;
-  capabilities?: Record<string, unknown>;
+  max_input?: number | null;
+  context_overflow?: "REFUSE" | "TRUNCATE" | null;
+  capabilities?: Record<string, unknown> | null;
   fallback_model?: string | null;
   enabled: boolean;
   deprecated_at?: string | null;
@@ -126,11 +132,19 @@ export interface ModelRequest {
 const PROVIDERS = "/admin/registry/providers";
 const MODELS = "/admin/registry/models";
 
+export interface RegistryPage<T> { items: T[]; total: number; page: number; size: number; modelCounts: Record<string, number> }
+
 export const providers = {
+  entry: (name: string) => api<Provider>(`${PROVIDERS}/entry?${new URLSearchParams({name})}`),
+  page: (page = 0, size = 25, search = "") => api<RegistryPage<Provider>>(`${PROVIDERS}/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`),
   list: () => api<Provider[]>(PROVIDERS),
   create: (body: ProviderRequest) => api<Provider>(PROVIDERS, { method: "POST", body }),
   update: (id: string, body: ProviderRequest) =>
     api<Provider>(`${PROVIDERS}/${id}`, { method: "PUT", body }),
+  edit: (id: string, revision: string | undefined, body: Partial<ProviderRequest>) => {
+    if (!revision) return Promise.reject(new Error("Reload this row to obtain its edit revision."));
+    return api<Provider>(`${PROVIDERS}/${id}`, { method: "PATCH", body: { ...body, expected_revision: revision } });
+  },
   remove: (id: string) => api<void>(`${PROVIDERS}/${id}`, { method: "DELETE" }),
   /** 1-token health probe; returns the updated row (probe_status/probe_at). */
   probe: (id: string, model?: string) =>
@@ -139,9 +153,40 @@ export const providers = {
 };
 
 export const models = {
+  entry: (id: string) => api<Model>(`${MODELS}/${id}`),
+  availableIds: async (ids: string[]) => {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return api<string[]>(`${MODELS}/availability`, { method: "POST", body: [] });
+    const found: string[] = [];
+    // Bound each request and allow only one lookup in flight, even for a large draft.
+    for (let offset = 0; offset < unique.length; offset += 1000) {
+      found.push(...await api<string[]>(`${MODELS}/availability`, { method: "POST", body: unique.slice(offset, offset + 1000) }));
+    }
+    return found;
+  },
+  page: (page = 0, size = 25, search = "", enabledOnly = false) => api<RegistryPage<Model>>(`${MODELS}/page?${new URLSearchParams({ page: String(page), size: String(size), search, enabledOnly: String(enabledOnly) })}`),
   list: () => api<Model[]>(MODELS),
   create: (body: ModelRequest) => api<Model>(MODELS, { method: "POST", body }),
   update: (id: string, body: ModelRequest) =>
     api<Model>(`${MODELS}/${id}`, { method: "PUT", body }),
+  edit: (id: string, revision: string | undefined, body: Partial<ModelRequest>) => {
+    if (!revision) return Promise.reject(new Error("Reload this row to obtain its edit revision."));
+    return api<Model>(`${MODELS}/${id}`, { method: "PATCH", body: { ...body, expected_revision: revision } });
+  },
   remove: (id: string) => api<void>(`${MODELS}/${id}`, { method: "DELETE" }),
 };
+
+/** Authorized registration identities; missing/disabled references stay distinct from unloaded pages. */
+export type GroupReference = Pick<Model, "id" | "provider_name" | "model_id" | "enabled">;
+export const groupDrafts = {
+  references: (ids: string[]) => api<GroupReference[]>("/admin/registry/group-drafts/references", { method: "POST", body: ids }),
+  validate: (draft: import("./groupDraft").GroupDraft) => api<{ errors: string[]; models: GroupReference[] }>("/admin/registry/group-drafts/validate", {
+    method: "POST", body: { ...draft, objective: draft.strategy === "bandit" ? draft.objective : undefined },
+  }),
+};
+
+export interface RegistrySummary { providers: number; enabledProviders: number; models: number; enabledModels: number; runtimeModels: number; runtimeTools: number; missingCredentials: number; registryVersion: number }
+export const registrySummary = () => api<RegistrySummary>("/admin/registry/summary");
+
+/** Send only deliberate form changes; a conflict still requires current-row review and manual Save. */
+export function changedRegistryFields<T extends object>(before:T,proposed:T):Partial<T>{return Object.fromEntries(Object.entries(proposed).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(before[key as keyof T]))) as Partial<T>;}

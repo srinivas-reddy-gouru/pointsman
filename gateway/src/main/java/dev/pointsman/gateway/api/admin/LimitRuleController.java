@@ -61,6 +61,25 @@ public class LimitRuleController {
                 .map(LimitRuleResponse::from).toList();
     }
 
+    public record RulePage(List<LimitRuleResponse> items, long total, int page, int size, List<LimitRuleResponse> references) { }
+    private RulePage page(String level, UUID id, int page, int size, String search) {
+        var p = identityAdmin.pageLimitRules(level,id,page,size,search);
+        return new RulePage(p.items().stream().map(LimitRuleResponse::from).toList(),p.total(),p.page(),p.size(),p.references().stream().map(LimitRuleResponse::from).toList());
+    }
+    @GetMapping("/organizations/{orgId}/rules/page")
+    public RulePage orgPage(@PathVariable UUID orgId, @org.springframework.web.bind.annotation.RequestParam(defaultValue="0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue="25") int size, @org.springframework.web.bind.annotation.RequestParam(defaultValue="") String search) {
+        authz.requireAtLeast("admin.org.read",TargetKind.ORG,orgId,Role.VIEWER,
+                authz.oldOwnOrgRule(orgId,dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN,dev.pointsman.gateway.tenancy.Role.VIEWER));
+        return page("org",orgId,page,size,search);
+    }
+    @GetMapping("/apps/{appId}/rules/page")
+    public RulePage appPage(@PathVariable UUID appId, @org.springframework.web.bind.annotation.RequestParam(defaultValue="0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue="25") int size, @org.springframework.web.bind.annotation.RequestParam(defaultValue="") String search) {
+        workspaceScope.requireVisible(appId);
+        return page("app",appId,page,size,search);
+    }
+
     @PostMapping("/organizations/{orgId}/rules")
     @ResponseStatus(HttpStatus.CREATED)
     public LimitRuleResponse createOrgRule(@PathVariable UUID orgId,

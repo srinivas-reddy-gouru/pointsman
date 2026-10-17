@@ -1,8 +1,12 @@
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import { Camera, CloudOff, PowerOff, Triangle } from "lucide-react";
 import { BetaOverlay, OverlayLegend } from "@/components/observe/BetaOverlay";
 import { ScoreLine } from "@/components/observe/ScoreLine";
@@ -34,13 +38,11 @@ const STATE_CHIP: Record<ConvergenceState, { label: string; cls: string }> = {
 
 export default function BeliefState() {
   const { me } = useAuth();
+  const qc=useQueryClient();
   const isOperator = me?.role === "ADMIN";
 
-  const q = useQuery({
-    queryKey: ["bandit-state"],
-    queryFn: () => bandit.state(),
-    refetchInterval: 10_000,        // matches the registry's own poll cadence
-  });
+  const collection = useServerCollection(["bandit-state", me?.accountId, me?.orgId], bandit.page);
+  const q = collection.query;
 
   const s = q.data;
 
@@ -70,7 +72,9 @@ export default function BeliefState() {
 
       {s && <LivenessStrip state={s} loading={q.isLoading} />}
 
+      <Button variant="outline" size="sm" disabled={q.isFetching} onClick={()=>{void q.refetch();void qc.invalidateQueries({queryKey:["bandit-arms"]});}}>Refresh learning snapshot</Button>
       <HowItLearns />
+      <CollectionBrowser collection={collection} label="learning workloads" placeholder="Search sampling key or task" />
 
       <ReadingGuide summary="The words on this page, in plain terms">
         <Term label="Model, or arm">
@@ -133,7 +137,7 @@ export default function BeliefState() {
           null until the first successful poll of the policy service. No belief has been fetched, so
           there is nothing to draw. This is distinct from every arm sitting at a flat prior.
         </Panel>
-      ) : s && s.workloads.length === 0 ? (
+      ) : s && !collection.pending && collection.visible.length === 0 ? (
         <Panel icon={<CloudOff className="size-5" />} title="No bandit-routed workloads yet">
           The router is learning, but nothing in {isOperator ? "any organization" : "your organization"} has
           been routed by a bandit strategy yet - so there are no workloads to believe anything about.
@@ -141,12 +145,12 @@ export default function BeliefState() {
         </Panel>
       ) : (
         <div className="space-y-3">
-          {s?.workloads.map((w) => <WorkloadCard key={w.sampling_key} workload={w} showTenant={isOperator} />)}
+          {collection.visible.map((w) => <WorkloadCard key={w.sampling_key} workload={w} showTenant={isOperator} />)}
         </div>
       )}
 
       {/* The honest ceiling — stated, not worked around with an invented chart. */}
-      {s?.fetched && s.workloads.length > 0 && (
+      {s?.fetched && collection.visible.length > 0 && (
         <Note icon={<Camera className="size-4" />} tone="mute">
           This is the belief <em>right now</em> - a single snapshot from the in-memory registry, not a
           history. How each score got here is not stored, so this page cannot chart the journey.
@@ -176,7 +180,11 @@ export default function BeliefState() {
  * prices - the card says so rather than pretending to history.
  */
 function CostLearning({ showTenant }: { showTenant: boolean }) {
-  const q = useQuery({ queryKey: ["bandit-cost-state"], queryFn: () => bandit.costState(), refetchInterval: 10_000 });
+  const { me } = useAuth();
+  const collection = useServerCollection(["bandit-cost-state", me?.accountId, me?.orgId], async (page, size) => {
+    const p = await bandit.costState(undefined, page, size); return { ...p, items: p.scopes, total: p.total_items };
+  });
+  const q = collection.query;
   if (q.isLoading) return null;
   if (q.isError || !q.data) {
     return <div className="mt-4"><QueryProblem title="Could not load cost learning" onRetry={() => void q.refetch()} /></div>;
@@ -196,15 +204,16 @@ function CostLearning({ showTenant }: { showTenant: boolean }) {
         Learning from direct model requests: <span className="font-data text-ink-soft">{c.learn_from_direct ?? "unknown"}</span>
         <span className="ml-1.5 rounded-[5px] bg-[#f2f0fb] px-1.5 py-px text-[9.5px] text-[#4a3a9c]">operator</span>
       </p>
-      {c.scopes.length === 0 ? (
+      <CollectionBrowser collection={collection} label="cost learning scopes" hideSearch />
+      {!collection.pending && collection.visible.length === 0 ? (
         <p data-testid="cost-learning-empty" className="mt-3 text-[13px] text-ink-soft">
           No lowest-cost group or cost-selected profile has served traffic {showTenant ? "on this instance" : "for your organization"} yet.
         </p>
       ) : (
         <div className="mt-3 space-y-3">
-          {c.scopes.map((s) => <CostScopeCard key={`${s.kind}|${s.tenant}|${s.name}`} scope={s} showTenant={showTenant} />)}
-          {c.total_items > c.scopes.length && (
-            <p className="text-[12px] text-ink-faint">Showing {c.scopes.length} of {c.total_items}.</p>
+          {collection.visible.map((s) => <CostScopeCard key={`${s.kind}|${s.tenant}|${s.name}`} scope={s} showTenant={showTenant} />)}
+          {c.total_items > collection.visible.length && (
+            <p className="text-[12px] text-ink-faint">Showing {collection.visible.length} of {c.total_items}.</p>
           )}
         </div>
       )}
@@ -221,6 +230,8 @@ function costCell(m: CostMember): string {
 
 function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: boolean }) {
   const learned = scope.members.filter((m) => m.cost_vs_declared != null && m.observations >= 0.05);
+  // one row per DEPLOYMENT (provider and model), paged and searchable
+  const members = useCollection(scope.members, m => `${m.provider}:${m.model}`);
   return (
     <div data-testid={`cost-scope-${scope.name}`} className="rounded-(--radius-control) border border-hairline bg-ground px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-2">
@@ -230,6 +241,7 @@ function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: bo
         </span>
         {showTenant && <span className="font-data text-[11px] text-ink-faint">{scope.tenant ?? "every organization"}</span>}
       </div>
+      <CollectionBrowser collection={members} label={`members of ${scope.name}`} />
       <table className="mt-2 w-full text-left text-[12.5px]">
         <thead><tr className="text-[11px] text-ink-faint">
           <th className="py-1 font-normal">Provider</th>
@@ -238,7 +250,7 @@ function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: bo
           <th className="py-1 text-right font-normal">Completed</th>
           <th className="py-1 text-right font-normal">Observations</th>
         </tr></thead>
-        <tbody>{scope.members.map((m) => (
+        <tbody>{members.visible.map((m) => (
           <tr key={`${m.provider}:${m.model}`} className="border-t border-hairline">
             <td className="py-1.5 font-data">{m.provider}</td>
             <td className="py-1.5 font-data">{m.model}</td>
@@ -265,15 +277,32 @@ function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: bo
   );
 }
 
-function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant: boolean }) {
+function WorkloadCard({ workload: summary, showTenant }: { workload: Workload; showTenant: boolean }) {
+  const { me } = useAuth();
+  const [expanded,setExpanded]=useState((summary.arm_total??0)<=25);
+  const c = useServerCollection(["bandit-arms", me?.accountId, summary.sampling_key], (page, size, search) =>
+    bandit.arms(summary.sampling_key, page, size, search), summary.arm_total != null&&expanded);
+  const workload = { ...summary, arms: c.query.data?.items ?? summary.arms };
+  const incomplete = summary.arm_total != null && (!c.query.isSuccess || c.query.data.arm_total !== workload.arms.length);
   const conv = convergence(workload.arms);
   const chip = STATE_CHIP[conv.state];
   const reading = plainBelief(workload.arms, conv.state);
   const [showCurves, setShowCurves] = useState(false);
 
+  if(!expanded) return <section className="rounded-(--radius-card) border border-hairline bg-ground p-4"><h2 className="font-medium">{summary.task_type}</h2><p className="break-all text-xs text-ink-faint">{showTenant?summary.sampling_key:summary.reward_composition}</p><p className="mt-2 text-xs">{summary.arm_total} arms. Inspect a bounded page to see their recorded scores.</p><Button className="mt-2" size="sm" variant="outline" onClick={()=>setExpanded(true)}>Inspect arms for {summary.task_type}</Button></section>;
+  if (incomplete) return <section data-testid={`workload-${summary.task_type}`} className="rounded-(--radius-card) border border-hairline bg-ground p-4 space-y-3">
+    <h2 className="font-medium">{summary.task_type}</h2>
+    <p className="break-all text-xs text-ink-faint">{showTenant ? summary.sampling_key : summary.reward_composition}</p>
+    {summary.learning_semantics === "ts1" && <p data-testid="legacy-belief" className="text-xs text-ink-faint">Legacy (ts1) belief: frozen, kept for the record, not sampled by this gateway.</p>}
+    <CollectionBrowser collection={c} label={`arms for ${summary.task_type}`} />
+    {c.query.isError && <QueryProblem title="Could not load arm details" onRetry={() => void c.query.refetch()} />}
+    <p className="text-xs text-ink-soft">{c.query.data?.arm_total??summary.arm_total} arms in this workload. Scores below cover this page; whole-workload convergence is not inferred from a partial page.</p>
+    <ul className="space-y-2">{c.visible.map(a => <li key={a.arm} className="flex flex-wrap justify-between gap-2 text-xs"><span className="break-all font-data">{a.arm}</span><span>score {a.mean.toFixed(3)}  |  live observations ≥ {a.live_observations.toFixed(1)}{a.observed_decisions != null ? `  |  observed ${a.observed_decisions}, rated ${a.rated_decisions ?? 0}` : ""}</span></li>)}</ul>
+  </section>;
   return (
     <section className="rounded-(--radius-card) border border-hairline bg-ground p-4"
       data-testid={`workload-${workload.task_type}`}>
+      {summary.arm_total != null && <CollectionBrowser collection={c} label={`arms for ${summary.task_type}`} />}
       <header className="mb-2 flex items-start justify-between gap-3">
         <div className="flex items-baseline gap-2.5 flex-wrap">
           <span className="text-[14px] font-medium text-ink">{workload.task_type}</span>

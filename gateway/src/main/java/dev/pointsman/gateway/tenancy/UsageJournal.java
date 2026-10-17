@@ -209,6 +209,11 @@ public class UsageJournal implements AutoCloseable {
         }
     }
 
+    public java.util.Map<String,Object> configuredReadiness() {
+        if (!enabled()) return java.util.Map.of("enabled",false,"durableState","disabled");
+        return java.util.Map.of("enabled",true,"durableState","journal enabled; volume durability requires deployment verification", "maxEntries",maxEntries,"ioConcurrency",store.limiter.concurrency(),"admissionWaitingQ",store.limiter.admissionWaiting(),"active",store.limiter.active(),"queued",store.limiter.queued());
+    }
+
     public boolean enabled() { return directory != null; }
 
     public UUID begin(IdentityBundle bundle, String model, String provider, UUID credential) {

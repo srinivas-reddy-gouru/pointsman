@@ -27,12 +27,14 @@ const { listMock, createMock, updateMock, removeMock, modelsMock } = vi.hoisted(
 }));
 vi.mock("@/lib/rules", async (orig) => {
   const actual = await orig<typeof import("@/lib/rules")>();
-  return { ...actual, rules: { list: listMock, create: createMock, update: updateMock, remove: removeMock } };
+  return { ...actual, rules: { page: async () => { const items = await listMock(); return { items, total: items.length, references: [] }; }, list: listMock, create: createMock, update: updateMock, remove: removeMock } };
 });
 vi.mock("@/lib/registry", async (orig) => {
   const actual = await orig<typeof import("@/lib/registry")>();
   return { ...actual, models: { ...actual.models, list: modelsMock } };
 });
+
+vi.mock("@/lib/catalog", async orig => ({ ...(await orig<typeof import("@/lib/catalog")>()), catalogPage: async () => { const rows = await modelsMock(); return { items: rows.map((m: { model_id: string }) => ({ id:m.model_id,object:"model",created:0 })),total:rows.length }; } }));
 
 import { RulesSection } from "@/components/control/RulesSection";
 import { ApiError } from "@/lib/api";

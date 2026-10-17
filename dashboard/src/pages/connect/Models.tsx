@@ -1,3 +1,5 @@
+import { useRegistryPage } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { InventorySummary } from "@/components/workspace/InventorySummary";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
@@ -13,7 +15,6 @@ import { LifecycleBadge } from "@/components/registry/StatusChip";
 import { NarrowingDisclosure } from "@/components/registry/NarrowingChip";
 import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
 import { ModelForm, emptyModelDraft, fromModel } from "@/pages/connect/ModelForm";
-import { draftToRequest, fromModel as draftFromModel } from "@/pages/connect/modelLifecycle";
 import { models, providers, type Model } from "@/lib/registry";
 
 /**
@@ -24,41 +25,43 @@ import { models, providers, type Model } from "@/lib/registry";
  */
 export default function Models() {
   const qc = useQueryClient();
-  const modelList = useQuery({ queryKey: ["models"], queryFn: models.list });
-  const providerList = useQuery({ queryKey: ["providers"], queryFn: providers.list });
+  const collection = useRegistryPage("models", models.page);
+  const modelList = collection.query;
+  const providerList = useQuery({ queryKey: ["providers", "first"], queryFn: () => providers.page(0, 1) });
 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Model | null>(null);
   const [deleting, setDeleting] = useState<Model | null>(null);
 
+
+
   const toggle = useMutation({
     mutationFn: (m: Model) => {
-      const draft = { ...draftFromModel(m), enabled: !m.enabled };
-      return models.update(m.id, draftToRequest(draft));
+      return models.edit(m.id, m.revision, { enabled: !m.enabled });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["models"] }),
   });
 
   const del = useMutation({
     mutationFn: (m: Model) => models.remove(m.id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["models"] }); setDeleting(null); },
+    onSuccess: () => { collection.setPage(0); qc.invalidateQueries({ queryKey: ["models"] }); setDeleting(null); },
   });
 
-  if (modelList.isError) return <QueryProblem title="Could not load models" onRetry={() => void modelList.refetch()} />;
+  if (modelList.isError) return <><CollectionBrowser collection={collection} label="models" /><QueryProblem title="Could not load models" onRetry={() => void modelList.refetch()} /></>;
   if (providerList.isError) return <QueryProblem title="Could not load providers" onRetry={() => void providerList.refetch()} />;
-  if (modelList.isLoading || providerList.isLoading) return <QueryLoading label="Loading models..." />;
+  if ((modelList.isLoading && !collection.search && collection.page === 0) || providerList.isLoading) return <QueryLoading label="Loading models..." />;
 
-  const rows = modelList.data ?? [];
-  const providerNames = (providerList.data ?? []).map((p) => p.name);
+  const rows = collection.visible;
+  const providerNames = (providerList.data?.items ?? []).map((p) => p.name);
   const noProviders = providerNames.length === 0;
 
   // Grouped by provider_name.
-  const grouped = rows.reduce<Record<string, Model[]>>((acc, m) => {
+  const grouped = collection.visible.reduce<Record<string, Model[]>>((acc, m) => {
     (acc[m.provider_name] ??= []).push(m);
     return acc;
   }, {});
 
-  if (rows.length === 0) {
+  if (!collection.pending && collection.count === 0 && !collection.search && !modelList.isLoading && collection.page === 0) {
     return (
       <div>
         <Header onAdd={() => setCreating(true)} disabled={noProviders} />
@@ -87,10 +90,12 @@ export default function Models() {
       <Header onAdd={() => setCreating(true)} disabled={noProviders} />
 
       <InventorySummary items={[
-        { label: "Registered models", value: rows.length, note: "Models in the gateway registry" },
-        { label: "Enabled models", value: rows.filter(m => m.enabled).length, note: "Access and lifecycle rules still apply" },
-        { label: "Provider coverage", value: Object.keys(grouped).length, note: "Providers represented in this inventory" },
+        { label: "Matching models", value: collection.count, note: "Models matching this search" },
+        { label: "Enabled on this page", value: rows.filter(m => m.enabled).length, note: "Access and lifecycle rules still apply" },
+        { label: "Providers on this page", value: new Set(rows.map(m => m.provider_name)).size, note: "Providers represented on this page" },
       ]} />
+      <CollectionBrowser collection={collection} label="models" placeholder="Search model ID, provider or family" />
+      {modelList.isFetching && <p role="status">Loading models...</p>}
       <div className="mt-6 space-y-8">
         {Object.entries(grouped).map(([providerName, group]) => (
           <div key={providerName}>
@@ -150,7 +155,7 @@ export default function Models() {
         <DialogContent>
           <DialogHeader><DialogTitle>Edit {editing?.model_id}</DialogTitle></DialogHeader>
           {editing && (
-            <ModelForm initial={fromModel(editing)} editing={editing} providerNames={providerNames}
+            <ModelForm initial={fromModel(editing)} editing={editing} providerNames={providerNames} remoteProviders
               onDone={() => setEditing(null)} />
           )}
         </DialogContent>
@@ -173,7 +178,7 @@ export default function Models() {
       <Dialog open={creating} onOpenChange={setCreating}>
         <DialogContent>
           <DialogHeader><DialogTitle>Add model</DialogTitle></DialogHeader>
-          <ModelForm initial={emptyModelDraft(providerNames[0] ?? "")} providerNames={providerNames}
+          <ModelForm initial={emptyModelDraft(providerNames[0] ?? "")} providerNames={providerNames} remoteProviders
             onDone={() => setCreating(false)} />
         </DialogContent>
       </Dialog>

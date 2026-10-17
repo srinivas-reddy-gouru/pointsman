@@ -1,3 +1,4 @@
+import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
 import { Link } from "react-router-dom";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
@@ -28,7 +29,7 @@ export default function Requests() {
   const { me } = useAuth();
 
   // org resolution mirrors Keys.tsx: TENANT_ADMIN/VIEWER use their own; ADMIN picks.
-  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
+  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.first, enabled: me?.orgId == null });
   const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
@@ -69,15 +70,10 @@ export default function Requests() {
           <PageTitle page="requests" className="text-2xl font-semibold tracking-tight text-ink">Requests</PageTitle>
           <p className="mt-1 text-sm text-ink-soft">Every request, from the usage ledger - what ran, what it cost, what failed.</p>
         </div>
-        {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
+        {me?.orgId == null && (
           <div className="w-56">
             <Label htmlFor="rq-org" className="sr-only">Organization</Label>
-            <Select value={orgId ?? undefined} onValueChange={(v) => { setPickedOrg(v); setPage(0); }}>
-              <SelectTrigger id="rq-org"><SelectValue placeholder="Organization" /></SelectTrigger>
-              <SelectContent>
-                {(orgList.data ?? []).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
+            <OrganizationPicker label="Organization" value={orgId ?? ""} onChange={v => { setPickedOrg(v); setPage(0); }} />
           </div>
         )}
       </div>

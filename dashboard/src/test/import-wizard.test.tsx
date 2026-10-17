@@ -218,3 +218,15 @@ describe("the nav gate (D1)", () => {
     }
   });
 });
+
+it("keeps a last-page error blocking apply and navigates directly to it in a 2000-entry plan", async () => {
+  const entries=Array.from({length:2000},(_,i)=>({kind:"model",key:`sample-${i}`,action:i===1999?"ERROR":"CREATE",diff:null,message:i===1999?"last reference is unavailable":null,suggestion:null}));
+  fetchMock.mockResolvedValueOnce(json(200,{...LIVE_PLAN,plan:{entries,creates:1999,updates:0,unchanged:0,errors:1}}));
+  renderWizard();await checkWith("models: []");
+  expect(await screen.findByTestId("apply-button")).toBeDisabled();
+  expect(screen.queryByText("last reference is unavailable")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button",{name:"Go to blocking errors (1)"}));
+  expect(screen.getByText("last reference is unavailable")).toBeInTheDocument();
+  expect(screen.getByTestId("apply-button")).toBeDisabled();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});

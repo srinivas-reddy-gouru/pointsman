@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { auth, type Me, ApiError } from "@/lib/api";
 
@@ -23,6 +24,7 @@ type AuthContextValue = AuthState & {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const qc=useQueryClient();
   const [state, setState] = useState<AuthState>({ status: "booting", me: null });
 
   useEffect(() => {
@@ -39,8 +41,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (username: string, password: string) => {
     // Login failure (opaque 401) propagates as ApiError to the form.
     const me = await auth.login(username, password);
+    await qc.cancelQueries(); qc.clear();
     setState({ status: "authenticated", me });
-  }, []);
+  }, [qc]);
 
   const logout = useCallback(async () => {
     try {
@@ -49,8 +52,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // A 401/expired session on logout still means "you're signed out".
       if (!(e instanceof ApiError)) throw e;
     }
+    await qc.cancelQueries(); qc.clear();
     setState({ status: "anonymous", me: null });
-  }, []);
+  }, [qc]);
 
   const value = useMemo<AuthContextValue>(
     () => ({ ...state, login, logout }),

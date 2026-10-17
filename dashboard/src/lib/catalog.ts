@@ -1,3 +1,4 @@
+import { api, ApiError } from "./api";
 /**
  * The model catalog: what this gateway can serve, and what one API key may actually reach.
  *
@@ -124,4 +125,27 @@ export function curlFor(id: string): string {
 export function sortForDisplay(entries: CatalogEntry[]): CatalogEntry[] {
   const band = (e: CatalogEntry) => (isGroup(e) ? 0 : isAlias(e) ? 2 : 1);
   return [...entries].sort((a, b) => band(a) - band(b) || a.id.localeCompare(b.id));
+}
+
+export interface CatalogPage { items: CatalogEntry[]; total: number; page: number; size: number }
+async function catalogRead<T>(path: string, rawKey?: string): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+  const res = await fetch(path, { headers, credentials: "same-origin" });
+  if (!res.ok) throw new ApiError(res.status,`The catalog could not be read (${res.status}). Check the key and retry.`,null,null);
+  return res.json();
+}
+export type CatalogScope = { orgId?: string; appId?: string; userId?: string; keyId?: string };
+const scopeParams = (scope: CatalogScope) => Object.fromEntries(Object.entries(scope).filter(([,v]) => !!v)) as Record<string,string>;
+export const catalogPage = (page: number, size: number, search: string, rawKey?: string, kind = "all", scope?: CatalogScope) => {
+  const query = new URLSearchParams({ page: String(page), size: String(size), search, kind, ...(scope ? scopeParams(scope) : {}) });
+  return scope ? api<CatalogPage>(`/admin/catalog/page?${query}`) : catalogRead<CatalogPage>(`/v1/catalog/page?${query}`, rawKey);
+};
+export const catalogEntry = (id: string, rawKey?: string, scope?: CatalogScope) => scope
+  ? api<CatalogEntry>(`/admin/catalog/entry?${new URLSearchParams({ id, ...scopeParams(scope) })}`)
+  : catalogRead<CatalogEntry>(`/v1/catalog/entry?${new URLSearchParams({ id })}`, rawKey);
+export async function catalogLookup(ids: string[], scope: CatalogScope): Promise<CatalogEntry[]> {
+  const unique = [...new Set(ids)]; const found: CatalogEntry[] = [];
+  for (let offset=0;offset<unique.length;offset+=1000) found.push(...await api<CatalogEntry[]>(`/admin/catalog/lookup?${new URLSearchParams(scopeParams(scope))}`, { method:"POST",body:unique.slice(offset,offset+1000) }));
+  return found;
 }

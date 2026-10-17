@@ -1,3 +1,6 @@
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import GroupBuilder from "@/pages/control/GroupBuilder";
 import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -66,6 +69,7 @@ export default function ControlRouting() {
     <div className="mx-auto max-w-[1380px] space-y-5">
       <ControlWorkspaces active="routing" />
       <header>
+        <Link to="/control/readiness" className="text-sm text-primary-deep">Operational readiness</Link>
         <PageTitle page="routing" className="text-2xl font-semibold tracking-tight text-ink">Routing</PageTitle>
         <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">{WHAT_IS_ROUTING.lead}</p>
         <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=routing">Explore configuration drafts</Link></Button>
@@ -218,30 +222,18 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
       </header>
 
       <div className="flex flex-wrap items-end gap-4 border-b border-hairline bg-surface/40 px-4 py-3.5">
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-ink-faint">
             The caller asks for
           </span>
-          <select value={model} onChange={(e) => { setModel(e.target.value); setRan(true); setSelected(1); }}
-            data-testid="sim-model"
-            className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-            {/* Groups and models are listed apart because asking for one is not the same act as
-                asking for the other - which is the first fork in the diagram, and the thing the
-                old flat list hid. */}
-            {groups.length > 0 && (
-              <optgroup label="Groups - a shortlist you named">
-                {groups.map((g) => <option key={g.name} value={g.name}>{g.name}</option>)}
-              </optgroup>
-            )}
-            <optgroup label="Individual models">
-              {models.map((m) => <option key={m} value={m}>{m}</option>)}
-            </optgroup>
-            <optgroup label="Awkward cases">
-              <option value="a-model-nobody-registered">a name nobody registered</option>
-              <option value="">(no model named at all)</option>
-            </optgroup>
-          </select>
-        </label>
+          <SearchableSelect label="Routing model" value={model} testId="sim-model"
+            onChange={v => { setModel(v); setRan(true); setSelected(1); }} options={[
+              ...groups.map(g => ({ value: g.name, label: `${g.name} (group)`, group: "Groups - a shortlist you named" })),
+              ...models.map(m => ({ value: m, label: m, group: "Individual models" })),
+              { value: "a-model-nobody-registered", label: "a name nobody registered" },
+              { value: "", label: "(no model named at all)" },
+            ]} />
+        </div>
 
         {usesExternal && (
           <label className="flex flex-col gap-1">
@@ -551,6 +543,7 @@ function ConfigTab({ entries }: { entries: ConfigEntry[] }) {
 }
 
 function GroupsBlock({ groups }: { groups: ConfigEntry[] }) {
+  const collection = useCollection(groups, g => `${g.key} ${JSON.stringify(g.value)}`, 10);
   if (groups.length === 0) {
     return (
       <section data-testid="routing-no-groups"
@@ -575,7 +568,8 @@ function GroupsBlock({ groups }: { groups: ConfigEntry[] }) {
         </p>
       </header>
       <div className="space-y-2.5 px-4 py-3.5">
-        {groups.map((g) => <GroupCard key={g.key} entry={g} />)}
+        <CollectionBrowser collection={collection} label="routing groups" placeholder="Search group, strategy or model" />
+        {collection.visible.map((g) => <GroupCard key={g.key} entry={g} />)}
       </div>
     </section>
   );

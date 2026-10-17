@@ -263,6 +263,8 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Value("${pointsman.usage.dispatch-header.enabled:true}")
     private boolean dispatchHeaderEnabled = true;
 
+    public long configuredFirstChunkTimeoutMs() { return streamFirstChunkTimeoutMs; }
+
     /** Test seam and runtime switch for {@link #dispatchHeaderEnabled}. */
     public void setDispatchHeaderEnabled(boolean enabled) {
         this.dispatchHeaderEnabled = enabled;

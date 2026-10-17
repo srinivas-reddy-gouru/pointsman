@@ -1,5 +1,7 @@
 # Configuration reference
 
+For feature ownership, bound types, database settings and dashboard edit/read/deployment scope, see [Dashboard configuration ownership](dashboard-configuration.md).
+
 <!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.
      Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true
      Guarded by ConfigReferenceTest, which fails the build when this page and

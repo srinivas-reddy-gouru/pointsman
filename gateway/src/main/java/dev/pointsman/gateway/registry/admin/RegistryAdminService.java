@@ -95,6 +95,37 @@ public class RegistryAdminService {
         this.budgetEnforcementOn = budgetEnforcementOn;
     }
 
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public RegistryPage<RegistryModelResponse> page(int page, int size, String search, boolean enabledOnly) {
+        var request = RegistryPage.request(page, size, search);
+        var result = models.browse(RegistryPage.query(search), enabledOnly, request);
+        var names = new java.util.HashMap<UUID, String>();
+        providers.findAllById(result.stream().map(RegistryModel::getProviderId).distinct().toList())
+                .forEach(p -> names.put(p.getId(), p.getName()));
+        var successorIds = result.stream().map(RegistryModel::getSuccessorModel)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        var successors = successorIds.isEmpty() ? List.<RegistryModel>of() : models.findByModelIdIn(successorIds);
+        return new RegistryPage<>(result.stream().map(m -> RegistryModelResponse.of(m,
+                names.get(m.getProviderId()), narrowingFor(m, successors))).toList(),
+                result.getTotalElements(), page, size, Map.of());
+    }
+
+    @Transactional(readOnly = true)
+    public RegistryModelResponse entry(UUID id) {
+        var row = models.findById(id).orElseThrow(() -> AdminException.notFound("No model"));
+        var provider = providers.findById(row.getProviderId()).orElseThrow(() -> AdminException.notFound("No provider"));
+        var successors = row.getSuccessorModel() == null ? List.<RegistryModel>of() : models.findByModelIdIn(List.of(row.getSuccessorModel()));
+        return RegistryModelResponse.of(row, provider.getName(), narrowingFor(row, successors));
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> availableIds(List<String> ids) {
+        if (ids == null || ids.size() > 1000 || ids.stream().anyMatch(id -> id == null || id.length() > 255)) {
+            throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Provide at most 1000 model IDs, each at most 255 characters");
+        }
+        return ids.isEmpty() ? List.of() : models.availableIds(ids);
+    }
+
     @Transactional(readOnly = true)
     public List<RegistryModelResponse> list() {
         Map<UUID, String> names = providerNames();
@@ -163,6 +194,14 @@ public class RegistryAdminService {
     }
 
     @Transactional
+    public RegistryModelResponse edit(UUID id, RegistryModelEdit edit) {
+        var row = models.findById(id).orElseThrow(() -> AdminException.notFound("no registry row " + id));
+        edit.check(row.getRevision());
+        var provider = providers.findById(row.getProviderId()).orElseThrow(() -> AdminException.notFound("no provider"));
+        return update(id, edit.merge(row, provider));
+    }
+
+    @Transactional
     public void delete(UUID id) {
         RegistryModel row = models.findById(id)
                 .orElseThrow(() -> AdminException.notFound("no registry model " + id));
@@ -177,6 +216,7 @@ public class RegistryAdminService {
      *  data plane until restart (found by scripts/pipeline-smoke.sh — the registry twin of the
      *  identity-cache gap G-3). With Redis enabled the listener's later reload is a no-op swap. */
     private RegistryModelResponse mutated(RegistryModel row, RegistryProvider provider, String action) {
+        models.flush();
         versions.bump();
         long version = versions.currentVersion().orElse(0L);
         String providerName = provider != null ? provider.getName() : null;

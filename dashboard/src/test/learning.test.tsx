@@ -18,14 +18,14 @@ import type { Me } from "@/lib/api";
 import type { Decision, DecisionPage } from "@/lib/decisions";
 import { RewardCell } from "@/components/observe/reward";
 
-const { mockAuth, listMock } = vi.hoisted(() => ({
+const { mockAuth, listMock, detailMock } = vi.hoisted(() => ({
   mockAuth: { me: null as Me | null },
-  listMock: vi.fn(),
+  listMock: vi.fn(), detailMock:vi.fn(),
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
 vi.mock("@/lib/decisions", async (orig) => ({
   ...(await orig<typeof import("@/lib/decisions")>()),   // keep betaMean + types
-  decisions: { list: listMock },
+  decisions: { list: listMock, detail:detailMock },
 }));
 
 import Learning from "@/pages/observe/Learning";
@@ -60,7 +60,7 @@ function renderPage() {
 }
 
 beforeEach(() => {
-  listMock.mockReset();
+  listMock.mockReset();detailMock.mockReset();detailMock.mockImplementation(async()=> (await listMock()).items[0]);
   mockAuth.me = ADMIN;
 });
 
@@ -140,4 +140,16 @@ describe("Learning feed", () => {
     expect(await screen.findByText("Why this model")).toBeInTheDocument();
     expect(screen.getByText("Why this reward")).toBeInTheDocument();
   });
+});
+
+it("loads posterior payloads only after opening a row and bounds 2000 recorded arms",async()=>{
+  const row=decision({posteriors:null,candidates:null,reward_components:null,weights:null,candidate_count:null});
+  listMock.mockResolvedValue(page([row]));
+  detailMock.mockResolvedValue({...row,posteriors:Object.fromEntries(Array.from({length:2000},(_,i)=>[`arm-${String(i).padStart(4,"0")}`,{alpha:9,beta:1}]))});
+  renderPage();await screen.findByText(row.action);expect(detailMock).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText(row.action));
+  await screen.findByText("arm-0000");expect(detailMock).toHaveBeenCalledWith(row.decision_id);
+  expect(screen.queryByText("arm-1999")).not.toBeInTheDocument();
+  await userEvent.type(screen.getByRole("searchbox",{name:"Search recorded decision arms"}),"1999");
+  expect(screen.getByText("arm-1999")).toBeInTheDocument();
 });

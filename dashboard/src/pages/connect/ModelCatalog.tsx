@@ -1,11 +1,12 @@
+import { useCatalogPage } from "@/lib/useCatalogPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Boxes, Check, Copy, KeyRound, Search, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import {
-  MODALITY_COPY, PARAM_COPY, contextCopy, curlFor, fetchCatalog, isAlias, isGroup,
+  MODALITY_COPY, PARAM_COPY, contextCopy, curlFor, isAlias, isGroup,
   sortForDisplay, type CatalogEntry,
 } from "@/lib/catalog";
 
@@ -33,25 +34,12 @@ import {
 export default function ModelCatalog() {
   const [rawKey, setRawKey] = useState("");
   const [appliedKey, setAppliedKey] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
   const [open, setOpen] = useState<string | null>(null);
 
-  const q = useQuery({
-    queryKey: ["catalog", appliedKey ? "key" : "anon"],
-    queryFn: () => fetchCatalog(appliedKey ?? undefined),
-    retry: false,
-  });
-
-  const entries = useMemo(() => {
-    const all = sortForDisplay(q.data?.data ?? []);
-    const needle = search.trim().toLowerCase();
-    if (!needle) return all;
-    return all.filter((e) =>
-      e.id.toLowerCase().includes(needle)
-      || (e.family ?? "").toLowerCase().includes(needle)
-      || (e.tags ?? []).some((t) => t.toLowerCase().includes(needle)));
-  }, [q.data, search]);
-
+  const collection = useCatalogPage(appliedKey ?? undefined);
+  const q = collection.query;
+  const search = collection.search;
+  const entries = sortForDisplay(collection.visible);
   const groups = entries.filter(isGroup);
   const models = entries.filter((e) => !isGroup(e) && !isAlias(e));
   const aliases = entries.filter(isAlias);
@@ -117,10 +105,10 @@ export default function ModelCatalog() {
 
       <div className="mb-3 flex items-center gap-2 rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5">
         <Search aria-hidden className="size-3.5 flex-none text-ink-faint" />
-        <input value={search} onChange={(e) => setSearch(e.target.value)}
+        <input value={search} onChange={(e) => { collection.setSearch(e.target.value); }}
           placeholder="Search by name, family or tag" aria-label="Search the catalog"
           className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none" />
-        <span className="flex-none font-data text-[11.5px] text-ink-faint">{entries.length}</span>
+        <span className="flex-none font-data text-[11.5px] text-ink-faint">{collection.countKnown ? collection.count : "..."}</span>
       </div>
 
       {q.isError && (
@@ -131,7 +119,7 @@ export default function ModelCatalog() {
 
       {q.isLoading && <div className="h-40" aria-busy="true" />}
 
-      {q.data && entries.length === 0 && (
+      {q.data && !collection.pending && entries.length === 0 && (
         <p className="rounded-(--radius-card) border border-hairline bg-surface/50 px-4 py-6 text-center text-[13px] text-ink-soft">
           {search
             ? "Nothing matches that search."
@@ -141,6 +129,7 @@ export default function ModelCatalog() {
         </p>
       )}
 
+      {q.data && <CollectionBrowser collection={collection} label="catalog entries" hideSearch />}
       <div className="space-y-5">
         {groups.length > 0 && (
           <Band title="Groups" note="Ask for one of these and the gateway picks a model for you.">

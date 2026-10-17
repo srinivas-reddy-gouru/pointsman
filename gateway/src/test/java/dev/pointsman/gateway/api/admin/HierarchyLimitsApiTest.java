@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -62,6 +63,21 @@ class HierarchyLimitsApiTest {
     }
 
     // ── M-CLAMP-CHILD-LE-PARENT ────────────────────────────────────────────────────
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void rulePagesKeepCompleteBindingReferencesAndScopedCounts() {
+        var parent=postRule("/admin/organizations/"+orgA+"/rules",perPersonMonthly(1000));
+        assertThat(parent.getStatusCode().value()).isEqualTo(201);
+        var local=postRule("/admin/apps/"+appA+"/rules",perPersonMonthly(300));
+        assertThat(local.getStatusCode().value()).isEqualTo(201);
+        Map body=rest.withBasicAuth("admin","pw").getForObject(url("/admin/apps/"+appA+"/rules/page?size=1"),Map.class);
+        assertThat((List<?>)body.get("items")).hasSize(1);
+        assertThat(((Number)body.get("total")).intValue()).isGreaterThanOrEqualTo(2);
+        assertThat((List<?>)body.get("references")).isNotEmpty();
+        assertThat(rest.withBasicAuth("tenantA","pw").getForEntity(url("/admin/apps/"+appB+"/rules/page"),Map.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(rest.withBasicAuth("admin","pw").getForEntity(url("/admin/apps/"+appA+"/rules/page?size=101"),Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
 
     @Test
     @DisplayName("M-CLAMP-CHILD-LE-PARENT: a child limit above the parent ceiling is a 400 on update AND create")

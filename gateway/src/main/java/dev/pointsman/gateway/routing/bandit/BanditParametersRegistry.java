@@ -87,6 +87,11 @@ public class BanditParametersRegistry {
     }
 
     /** The snapshot the hot path samples from; null until the first successful fetch. */
+    public java.util.Map<String,Object> observationReadiness() {
+        long at=lastSuccessMs.get();var p=current.get();
+        return java.util.Map.of("source","gateway-held learner snapshot", "version",p==null?-1:p.version(),"lastSuccessAgeMs",at<0?-1:System.currentTimeMillis()-at,"pollingDegraded",pollingDegraded,"learnerSettings","deployment-owned; no authenticated sanitized settings source");
+    }
+
     public BanditParameters current() {
         return current.get();
     }

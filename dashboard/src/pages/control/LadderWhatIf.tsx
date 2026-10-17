@@ -1,3 +1,8 @@
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
+import { useRegistryPage } from "@/lib/useRegistryPage";
+import { providers as providerApi } from "@/lib/registry";
+import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Unplug } from "lucide-react";
@@ -21,9 +26,11 @@ import { mirrorableModels, mirrorLadder } from "@/pages/control/ladderMirror";
  * own honesty caveat. The two sources never blend: one query, one answer, one label saying
  * which is on screen. Nothing real changes in either mode and nothing is dispatched.
  */
-export default function LadderWhatIf({ providers, models }: {
-  providers: Provider[]; models: Model[];
+export default function LadderWhatIf({ providers, models, remote = false }: {
+  providers: Provider[]; models: Model[]; remote?: boolean;
 }) {
+  const providerPage = useRegistryPage("ladder-providers", providerApi.page, remote);
+  const shownProviders = remote ? providerPage.visible : providers;
   const ids = useMemo(() => mirrorableModels(models), [models]);
   const [modelId, setModelId] = useState<string>(ids[0] ?? "");
   const [down, setDown] = useState<Set<string>>(new Set());
@@ -37,14 +44,14 @@ export default function LadderWhatIf({ providers, models }: {
     placeholderData: keepPreviousData,
   });
   const explainAbsent = explainQ.error instanceof ApiError && explainQ.error.status === 404;
-  const mirrorMode = explainQ.error != null;   // 404 or any failure: fall back, labeled
+  const mirrorMode = !remote && explainQ.error != null;   // 404 or any failure: fall back, labeled
 
   const mirror = useMemo(
     () => (mirrorMode && modelId ? mirrorLadder(modelId, models, providers, down) : null),
     [mirrorMode, modelId, models, providers, down],
   );
 
-  if (ids.length === 0) {
+  if (!remote && ids.length === 0) {
     return <p className="text-[12px] text-ink-soft">No models in the registry - nothing to walk a ladder for.</p>;
   }
 
@@ -52,10 +59,8 @@ export default function LadderWhatIf({ providers, models }: {
     <div data-testid="ladder-whatif">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-faint">If they die, who could serve</span>
-        <select data-testid="whatif-model" value={modelId} onChange={(e) => setModelId(e.target.value)}
-          className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-          {ids.map((id) => <option key={id} value={id}>{id}</option>)}
-        </select>
+        {remote ? <CatalogPicker context={{}} label="Ladder model" value={modelId} onChange={setModelId} /> : (<SearchableSelect label="Ladder model" testId="whatif-model" value={modelId}
+          onChange={setModelId} options={ids.map(id => ({ value: id, label: id }))} />)}
         {explainQ.data && !mirrorMode && (
           <span data-testid="whatif-source-engine"
             className="rounded-full bg-primary-wash px-2 py-0.5 text-[10px] font-medium text-primary-deep">
@@ -70,8 +75,11 @@ export default function LadderWhatIf({ providers, models }: {
         )}
       </div>
 
+      {remote && <CollectionBrowser collection={providerPage} label="hypothetical providers" />}
+      {remote && explainQ.isError && <p role="alert" className="text-xs">Could not explain this ladder. A partial registry page cannot provide a complete fallback mirror.</p>}
+      {remote && down.size > 0 && <p className="break-all text-xs">Hypothetically down across all pages: {[...down].join(", ")}</p>}
       <div className="mt-2.5 flex flex-wrap gap-1.5">
-        {providers.map((p) => {
+        {shownProviders.map((p) => {
           const isDown = down.has(p.name);
           return (
             <button key={p.id} type="button" data-testid={`whatif-provider-${p.name}`}

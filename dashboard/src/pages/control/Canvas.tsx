@@ -1,3 +1,4 @@
+import { useCatalogPage } from "@/lib/useCatalogPage";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { SignalMotion } from "@/components/control/SignalMotion";
 import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
@@ -10,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 import { cn } from "@/lib/utils";
 import { control, type EffectiveConfig } from "@/lib/control";
-import { providers as providersApi, models as modelsApi } from "@/lib/registry";
+import { registrySummary, type RegistrySummary } from "@/lib/registry";
 import { bandit } from "@/lib/bandit";
 import { hierarchy } from "@/lib/hierarchy";
 import { parseGroups, simulate, type SimResult } from "@/pages/control/routeSim";
@@ -54,10 +55,10 @@ const CHIP: Record<StageVerdict["status"], string> = {
 export default function Canvas() {
   const [motion, setMotion] = useState(true);
   const configQ = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
-  const providersQ = useQuery({ queryKey: ["providers"], queryFn: providersApi.list });
-  const modelsQ = useQuery({ queryKey: ["models"], queryFn: modelsApi.list });
-  const beliefQ = useQuery({ queryKey: ["bandit-state"], queryFn: () => bandit.state(), refetchInterval: 10_000 });
-  const orgsQ = useQuery({ queryKey: ["orgs", "canvas"], queryFn: () => hierarchy.orgs({ size: 200 }) });
+  const inventory = useQuery({ queryKey: ["registry-summary"], queryFn: registrySummary });
+  const catalog = useCatalogPage(undefined,true,"all",{});
+  const beliefQ = useQuery({ queryKey: ["bandit-state"], queryFn: () => bandit.page(0, 1, ""), refetchInterval: 10_000 });
+  const orgsQ = useQuery({ queryKey: ["orgs", "canvas"], queryFn: () => hierarchy.orgs({ size: 1 }) });
 
   /*
    * A probe is shareable: /control/canvas?model=chat-balanced&task=chat&trace=1&stage=route
@@ -125,21 +126,29 @@ export default function Canvas() {
     dryRun: dryRunQ.data ?? null,
     dryRunFailed: dryRunQ.isError,
     config,
-    providers: providersQ.data ?? null,
-    models: modelsQ.data ?? null,
+    providers: null,
+    models: null,
     belief: beliefQ.data ?? null,
   });
+
+  if (inventory.data) {
+    const info = inventory.data;
+    verdicts.provider = { status: info.enabledProviders === 0 ? "stop" : info.missingCredentials > 0 ? "warn" : "ok",
+      text: info.enabledProviders === 0 ? "no provider enabled" : info.missingCredentials > 0 ? `${info.missingCredentials} missing credentials` : `${info.enabledProviders} enabled providers`,
+      because: `Database inventory has ${info.providers} providers; runtime registry v${info.registryVersion} reports ${info.missingCredentials} enabled providers with unresolved credentials. Enabled does not mean healthy.` };
+    if (probe.wantsTools) verdicts.capability = { status: info.runtimeTools === 0 ? "stop" : "ok",
+      text: `${info.runtimeTools} serviceable model IDs declare tools`,
+      because: `Runtime registry v${info.registryVersion}: ${info.runtimeTools} of ${info.runtimeModels} model IDs declare tool capability. The caller's effective allow-set can narrow this further.` };
+  }
 
   function trace() {
     setTracedProbe((prev) => ({ model, headers: currentProbe.headers, message, wantsTools, n: (prev?.n ?? -1) + 1 }));
   }
 
   /* first run: keys_count rows may be null (unknown) - only claim a sum built from real numbers */
-  const keysTotal = orgs.length > 0 && orgs.every((o) => typeof o.keys_count === "number")
-    ? orgs.reduce((s, o) => s + (o.keys_count as number), 0)
-    : null;
-  const steps = firstRunSteps(providersQ.data ?? null, modelsQ.data ?? null, keysTotal);
-  const showFirstRun = !providersQ.isLoading && !modelsQ.isLoading && firstRunVisible(steps);
+  const keysTotal = orgsQ.data?.total_items === 1 && orgs.length === 1 ? orgs[0].keys_count : null;
+  const steps = firstRunSteps(null, null, keysTotal).map((step, i) => i < 2 ? { ...step, done: inventory.data ? (i === 0 ? inventory.data.providers : inventory.data.models) > 0 : null } : step);
+  const showFirstRun = !inventory.isLoading && firstRunVisible(steps);
 
   const selectedMeta = STAGES.find((s) => s.id === selected);
 
@@ -172,11 +181,11 @@ export default function Canvas() {
       <div className="canvas-probe mb-4 flex flex-wrap items-center gap-2 rounded-(--radius-control) border border-hairline bg-surface px-3 py-2.5">
         <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-ink-faint">Probe</span>
         <input list="canvas-models" aria-label="Model or routing group" data-testid="probe-model" value={model}
-          onChange={(e) => setModel(e.target.value)} placeholder="model or group name"
+          onChange={(e) => { setModel(e.target.value); catalog.setSearch(e.target.value); }} placeholder="model or group name"
           className="w-44 rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40" />
         <datalist id="canvas-models">
           {groups.map((g) => <option key={g.name} value={g.name}>group</option>)}
-          {(modelsQ.data ?? []).map((m) => <option key={m.id} value={m.model_id} />)}
+          {catalog.visible.map(m => <option key={m.id} value={m.id} />)}
         </datalist>
         <select aria-label="Task type" data-testid="probe-tasktype" value={taskType} onChange={(e) => setTaskType(e.target.value)}
           className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
@@ -220,7 +229,7 @@ export default function Canvas() {
                   <div className="journey-node-title"><span className="journey-node-icon"><Icon aria-hidden size={19} /></span><div><span className="text-sm font-semibold tracking-tight text-ink">{s.name}</span><p>{STAGE_HINTS[i]}</p></div></div>
                   <div className="mt-0.5 min-h-[16px] font-data text-[10.5px] leading-snug text-ink-faint">
                     <Vital id={s.id} config={config}
-                      providers={providersQ.data ?? null} models={modelsQ.data ?? null}
+                      inventory={inventory.data ?? null}
                       belief={beliefQ.data ?? null} orgCount={orgsQ.data?.total_items ?? null} />
                   </div>
                   <div className="mt-1.5 min-h-[20px]">
@@ -269,7 +278,7 @@ export default function Canvas() {
           <div className="mt-6 rounded-xl border border-hairline bg-surface p-4">
             <p className="text-[10px] uppercase tracking-wider text-ink-faint">Configuration snapshot</p>
             <p className="mt-2 font-data text-sm"><Vital id={selectedMeta.id} config={config}
-              providers={providersQ.data ?? null} models={modelsQ.data ?? null}
+              inventory={inventory.data ?? null}
               belief={beliefQ.data ?? null} orgCount={orgsQ.data?.total_items ?? null} /></p>
           </div>
           {!traced && <div className="mt-5 rounded-xl border border-dashed border-hairline p-5">
@@ -323,12 +332,12 @@ export default function Canvas() {
             </div>
           )}
 
-          {selectedMeta.id === "provider" && providersQ.data && modelsQ.data && (
+          {selectedMeta.id === "provider" && (
             <div className="mt-3">
               <div className="mb-1.5 text-[11px] text-ink-faint">
                 pull the plug before reality does
               </div>
-              <LadderWhatIf providers={providersQ.data} models={modelsQ.data} />
+              <LadderWhatIf providers={[]} models={[]} remote />
             </div>
           )}
 
@@ -348,15 +357,15 @@ export default function Canvas() {
 }
 
 /** One stage's always-on vital - live numbers where a cheap read exists, never a fabrication. */
-function Vital({ id, config, providers, models, belief, orgCount }: {
+function Vital({ id, config, inventory, belief, orgCount }: {
   id: StageId; config: EffectiveConfig | null;
-  providers: { enabled: boolean }[] | null; models: unknown[] | null;
+  inventory: RegistrySummary | null;
   belief: { enabled: boolean; version: number | null } | null; orgCount: number | null;
 }) {
   switch (id) {
     case "identity": return <>{orgCount == null ? "-" : `${orgCount} org${orgCount === 1 ? "" : "s"}`}</>;
     case "allow": return <>per key</>;
-    case "capability": return <>{models == null ? "-" : `${models.length} models`}</>;
+    case "capability": return <>{inventory == null ? "-" : `${inventory.models} registrations`}</>;
     case "limits": return <>org | app | user | key</>;
     case "guardrails": {
       const on = config?.guardrails.find((e) => e.key === "pointsman.guardrails.enabled")?.value;
@@ -368,9 +377,7 @@ function Vital({ id, config, providers, models, belief, orgCount }: {
     }
     case "route": return <>{config == null ? "-" : `${parseGroups(config.routing).length} groups`}</>;
     case "provider": {
-      if (providers == null) return <>-</>;
-      const up = providers.filter((p) => p.enabled).length;
-      return <>{up}/{providers.length} enabled</>;
+      return <>{inventory ? `${inventory.enabledProviders}/${inventory.providers} enabled` : "-"}</>;
     }
     case "learn": return <>{belief == null ? "-" : belief.enabled ? `v${belief.version ?? "-"}` : "bandit off"}</>;
   }

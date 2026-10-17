@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError } from "@/lib/api";
-import { accounts } from "@/lib/accounts";
+import { AccountPicker } from "@/components/workspace/AccountPicker";
+import { useAuth } from "@/auth/AuthContext";
 import { keys, type Key } from "@/lib/keys";
 
 /**
@@ -22,7 +23,7 @@ export function ClassifyDialog({ keyRow, onClose, onDone }: {
   const [choice, setChoice] = useState<"personal" | "service" | "">("");
   const [ownerId, setOwnerId] = useState("");
 
-  const accountsQ = useQuery({ queryKey: ["accounts"], queryFn: accounts.list, retry: false });
+  const { me } = useAuth();
 
   const classify = useMutation({
     mutationFn: () => keys.classify(keyRow.id, choice === "personal"
@@ -65,14 +66,8 @@ export function ClassifyDialog({ keyRow, onClose, onDone }: {
         {choice === "personal" && (
           <div className="space-y-1.5">
             <Label htmlFor="cls-owner">Owner</Label>
-            {accountsQ.data ? (
-              <select id="cls-owner" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}
-                className="w-full rounded-control border border-hairline bg-surface px-2.5 py-2 text-[13px] text-ink">
-                <option value="">Choose an account...</option>
-                {accountsQ.data.map((a) => (
-                  <option key={a.id} value={a.id}>{a.username}{a.enabled ? "" : " (disabled)"}</option>
-                ))}
-              </select>
+            {me?.role === "ADMIN" ? (
+              <AccountPicker id="cls-owner" label="Owner" value={ownerId} onChange={setOwnerId} />
             ) : (
               <>
                 <Input id="cls-owner" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}

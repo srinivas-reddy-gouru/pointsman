@@ -286,6 +286,28 @@ public class AdminController {
                         owners.get(k.getOwnerAccountId())));
     }
 
+    public record KeyInventoryResponse(List<KeyResponse> items, long total, int page, int size,
+            @com.fasterxml.jackson.annotation.JsonProperty("unclassified_total") long unclassifiedTotal) { }
+
+    /** Complete scoped browse surface; the debt count covers the organization, not just this page. */
+    @GetMapping("/organizations/{orgId}/keys/browse")
+    public KeyInventoryResponse browseKeys(@PathVariable UUID orgId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "") String search,
+            @RequestParam(defaultValue = "false") boolean unclassified) {
+        authz.requireAtLeast("admin.org.keys", TargetKind.ORG, orgId, Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN,
+                        dev.pointsman.gateway.tenancy.Role.VIEWER));
+        var inventory = identityAdmin.browseKeys(orgId, page, size, search, unclassified);
+        var result = inventory.page();
+        var limits = limitReads.ofAll("key", result.getContent().stream().map(dev.pointsman.gateway.identity.ApiKey::getId).toList());
+        var owners = accounts.usernamesOf(result.getContent().stream().map(dev.pointsman.gateway.identity.ApiKey::getOwnerAccountId).toList());
+        return new KeyInventoryResponse(result.getContent().stream().map(k -> KeyResponse.from(k,
+                limits.getOrDefault(k.getId(), dev.pointsman.gateway.identity.LimitRuleReads.LimitValues.NONE),
+                owners.get(k.getOwnerAccountId()))).toList(), result.getTotalElements(), page, size, inventory.unclassified());
+    }
+
     // ── S2 allow-policy writes (Spine ①) ────────────────────────────────────────
 
     /** Body for the per-level allow-policy write. */
@@ -624,10 +646,25 @@ public class AdminController {
                 request.username(), request.password(), request.role(), request.orgId()));
     }
 
+    @PostMapping("/organizations/{orgId}/keys/labels")
+    public List<dev.pointsman.gateway.identity.ApiKeyRepository.LabelRow> keyLabels(@PathVariable UUID orgId, @RequestBody List<UUID> ids) {
+        authz.requireAtLeast("admin.org.keys",TargetKind.ORG,orgId,Role.VIEWER,
+                authz.oldOwnOrgRule(orgId,dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN,dev.pointsman.gateway.tenancy.Role.VIEWER));
+        if (ids == null || ids.size()>1000 || ids.stream().anyMatch(java.util.Objects::isNull)) throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Provide at most 1000 non-null key IDs");
+        return ids.isEmpty()?List.of():apiKeys.labels(orgId,ids);
+    }
+
     @GetMapping("/users")
     public List<UserResponse> listUsers() {
         authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return accounts.listUsers().stream().map(UserResponse::from).toList();
+    }
+
+    @GetMapping("/users/page")
+    public PageResponse<UserResponse> pageUsers(@RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size, @RequestParam(defaultValue = "") String search) {
+        authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return PageResponse.of(accounts.pageUsers(page, size, search), UserResponse::from);
     }
 
     @PatchMapping("/users/{userId}")

@@ -1,6 +1,6 @@
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Plus } from "lucide-react";
@@ -21,7 +21,7 @@ import { hierarchy } from "@/lib/hierarchy";
 import { keys as keysClient, type IssuedKey, type Key } from "@/lib/keys";
 import { KindCell } from "@/components/keys/KindCell";
 import { ClassifyDialog } from "@/components/keys/ClassifyDialog";
-import { models as modelsClient } from "@/lib/registry";
+import { useCatalogPage } from "@/lib/useCatalogPage";
 
 /**
  * Admin › … › Keys — the drill LEAF, an app's keys. Reuses the actual Keys-page pieces (KeyForm,
@@ -51,9 +51,8 @@ export default function KeysLeaf() {
   const appQ = useQuery({ queryKey: ["hier-app", appId], queryFn: () => hierarchy.app(appId) });
   const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId), enabled: !!orgId });
   const userQ = useQuery({ queryKey: ["hier-user", userId], queryFn: () => hierarchy.user(userId), enabled: parent === "user" });
-  const modelQ = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });
-  const modelOptions = useMemo(
-    () => (modelQ.data ?? []).filter((m) => m.enabled).map((m) => m.model_id), [modelQ.data]);
+  const catalog = useCatalogPage(undefined,!!orgId,"all",{ orgId, appId, userId });
+  const modelOptions = catalog.visible.map(m => m.id);
 
   const parentId = parent === "user" ? userId : appId;
   const q = useQuery({

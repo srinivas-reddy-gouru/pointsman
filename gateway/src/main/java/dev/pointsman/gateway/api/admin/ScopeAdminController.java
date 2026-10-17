@@ -134,6 +134,30 @@ public class ScopeAdminController {
         return toResponse(root, null, List.of());
     }
 
+    /** Bounded siblings or descendant path search; never loads unrelated subtrees. */
+    @GetMapping("/{id}/children")
+    @org.springframework.transaction.annotation.Transactional(readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public PageResponse<ScopeResponse> children(@PathVariable UUID id,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "") String search, @RequestParam(defaultValue = "false") boolean descendants) {
+        requireAtScope(id, Role.VIEWER);
+        var request = AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by("name", "id"));
+        var rows = store.browseScopes(id, search.strip().toLowerCase(java.util.Locale.ROOT), request, descendants);
+        return PageResponse.of(rows, row -> {
+            requireAtScope(row.id(), Role.VIEWER);
+            return toResponse(row, null, List.of());
+        });
+    }
+
+    /** Authorized ancestor context for a selected search result. */
+    @GetMapping("/{id}/path")
+    public List<ScopeResponse> path(@PathVariable UUID id) {
+        requireAtScope(id, Role.VIEWER);
+        return store.scopePathDetails(id).stream().map(row -> toResponse(row, null, List.of())).toList();
+    }
+
     /** One scope with its whole subtree - trees are small and the UI wants them whole. */
     @GetMapping("/{id}/tree")
     public TreeNode tree(@PathVariable UUID id) {
@@ -582,7 +606,7 @@ public class ScopeAdminController {
         }
 
         List<UUID> pathRootFirst = rootFirst(path);
-        List<CoreStore.PolicyRow> all = store.policiesOn(pathRootFirst);
+        List<CoreStore.PolicyRow> all = subjectKind == null ? List.of() : store.policiesOnSubject(pathRootFirst,key.wireName(),subjectKind.wireName(),subjectId);
         List<PolicyValue> chain = new ArrayList<>(scopePolicyRootFirst(path, key, null));
         if (subjectKind != null) {
             for (UUID scopeId : pathRootFirst) {
@@ -618,7 +642,7 @@ public class ScopeAdminController {
      *  clamp measure a SCOPE write against its STRICT ancestors. */
     private List<PolicyValue> scopePolicyRootFirst(ScopePath path, PolicyKey key, UUID excludeScope) {
         List<UUID> order = rootFirst(path);
-        List<CoreStore.PolicyRow> rows = store.policiesOn(order);
+        List<CoreStore.PolicyRow> rows = store.policiesOnSubject(order,key.wireName(),PolicySubject.SCOPE.wireName(),null);
         List<PolicyValue> result = new ArrayList<>();
         for (UUID scopeId : order) {
             if (scopeId.equals(excludeScope)) {
@@ -685,7 +709,7 @@ public class ScopeAdminController {
                 ? p.getAccountId() : null;
     }
 
-    private void requireAtScope(UUID scopeId, Role minimum) {
+    void requireAtScope(UUID scopeId, Role minimum) {
         ScopePath path = store.loadPath(scopeId)
                 .orElseThrow(() -> AdminException.notFound("unknown scope " + scopeId));
         requireOnPath(path, minimum);

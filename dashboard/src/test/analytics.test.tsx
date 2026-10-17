@@ -82,6 +82,7 @@ function stub(overview = OVERVIEW) {
     if (url.includes("/analytics/cache")) return Promise.resolve(json(200, CACHE));
     if (url.includes("/analytics/errors")) return Promise.resolve(json(200,
       { series: [], by_type: [{ key: "rate_limit_exceeded", count: 3 }], by_status: [{ key: "429", count: 3 }], by_model: [{ key: "gpt-4o", count: 3 }] }));
+    if (url.includes("/keys/labels")) return Promise.resolve(json(200,KEYS));
     if (url.includes("/admin/organizations") && url.includes("/keys")) return Promise.resolve(json(200, { items: KEYS }));
     if (url.includes("/admin/registry/models")) return Promise.resolve(json(200, MODELS));
     return Promise.resolve(json(200, []));

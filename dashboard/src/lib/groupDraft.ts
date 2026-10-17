@@ -1,14 +1,15 @@
 import { stringify } from "yaml";
-import type { Model } from "@/lib/registry";
+import type { GroupReference } from "@/lib/registry";
 import { STRATEGY_CATALOG } from "@/pages/control/strategyCatalog";
 
 /** objective: what a bandit group optimises (16 Oct 2026). Ignored, and never exported, for any other strategy. */
 export interface GroupDraft { name: string; strategy: string; description: string; when: string; downgradeTo: string; learnedWeights: boolean; sessionAffinity: boolean; candidates: { modelId: string; weight: string }[]; objective?: "balanced" | "cost" }
-export function groupDraftErrors(draft: GroupDraft, models: Model[], groupNames: string[]): string[] {
+export function groupDraftErrors(draft: GroupDraft, models: (GroupReference & { aliases?: string[] | null })[], groupNames: string[]): string[] {
   const errors: string[] = [];
   if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(draft.name)) errors.push("Use 1-64 letters, numbers, hyphens or underscores, starting with a letter.");
   if (groupNames.includes(draft.name) || models.some(m => m.model_id === draft.name || m.aliases?.includes(draft.name))) errors.push("This name already belongs to a group or registered model.");
   if (!STRATEGY_CATALOG.some(s => s.name === draft.strategy)) errors.push("Choose a supported strategy.");
+  if (draft.candidates.length > 1000) errors.push("A draft supports at most 1000 members.");
   if (!draft.candidates.length) errors.push("Select at least one enabled model.");
   if (new Set(draft.candidates.map(c => c.modelId)).size !== draft.candidates.length) errors.push("Each model can appear only once.");
   for (const c of draft.candidates) {
@@ -19,7 +20,7 @@ export function groupDraftErrors(draft: GroupDraft, models: Model[], groupNames:
   if (draft.downgradeTo && (!groupNames.includes(draft.downgradeTo) || draft.downgradeTo === draft.name)) errors.push("Choose an existing, different fallback group.");
   return [...new Set(errors)];
 }
-export function exportGroupDraft(draft: GroupDraft, models: Model[], groupNames: string[]): string {
+export function exportGroupDraft(draft: GroupDraft, models: (GroupReference & { aliases?: string[] | null })[], groupNames: string[]): string {
   const errors = groupDraftErrors(draft, models, groupNames);
   if (errors.length) throw new Error(errors.join(" "));
   const group = {

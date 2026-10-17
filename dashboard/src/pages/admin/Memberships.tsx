@@ -1,3 +1,5 @@
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
@@ -13,11 +15,8 @@ export default function Memberships() {
   const [params] = useSearchParams();
   const [input, setInput] = useState(params.get("app") ?? "");
   const [app, setApp] = useState(params.get("app") ?? "");
-  const q = useQuery({
-    queryKey: ["memberships", app, me?.accountId],
-    queryFn: () => memberships.list(app),
-    enabled: !!app,
-  });
+  const collection = useServerCollection(["memberships", app, me?.accountId], (page, size, search) => memberships.page(app, page, size, search), !!app);
+  const q = collection.query;
   const workspace = useQuery({
     queryKey: ["membership-app", app, me?.accountId],
     queryFn: () => hierarchy.app(app),
@@ -41,7 +40,7 @@ export default function Memberships() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const verified =
-    q.isSuccess && !q.isError && workspace.isSuccess && !workspace.isError;
+    q.isSuccess && !q.isError && !collection.pending && workspace.isSuccess && !workspace.isError;
   async function apply() {
     if (!review || busy || !manage || !verified) return;
     setBusy(true);
@@ -102,6 +101,7 @@ export default function Memberships() {
         />
       )}
       {notice && <p role="status">{notice}</p>}
+      {app && <CollectionBrowser collection={collection} label="workspace members" />}
       {q.data && (
         <div className="data-surface overflow-x-auto">
           <table className="console-table w-full text-left text-xs">
@@ -113,7 +113,7 @@ export default function Memberships() {
               </tr>
             </thead>
             <tbody>
-              {q.data.map((m) => (
+              {collection.visible.map((m) => (
                 <tr key={m.id}>
                   <td className="font-data">{m.account_id}</td>
                   <td>{m.workspace_role}</td>
@@ -142,7 +142,7 @@ export default function Memberships() {
               ))}
             </tbody>
           </table>
-          {q.data.length === 0 && (
+          {!collection.pending && collection.visible.length === 0 && (
             <p className="p-5">No workspace members returned.</p>
           )}
         </div>

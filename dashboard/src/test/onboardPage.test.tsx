@@ -14,33 +14,37 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const { mocks } = vi.hoisted(() => ({
   mocks: {
-    accountsList: vi.fn(), orgsList: vi.fn(), scopeRoot: vi.fn(), scopeTree: vi.fn(),
+    accountsList: vi.fn(), orgsList: vi.fn(), scopeRoot: vi.fn(), scopeTree: vi.fn(), accountNames: vi.fn(), orgNames: vi.fn(),
     grant: vi.fn(), createAccount: vi.fn(),
   },
 }));
 vi.mock("@/lib/accounts", () => ({ accounts: { list: mocks.accountsList } }));
 vi.mock("@/lib/orgs", async (orig) => ({
   ...(await orig<typeof import("@/lib/orgs")>()),
-  orgs: { list: mocks.orgsList },
+  orgs: { first: mocks.orgsList },
 }));
 vi.mock("@/lib/scopes", async (orig) => ({
   ...(await orig<typeof import("@/lib/scopes")>()),
-  scopes: { root: mocks.scopeRoot, tree: mocks.scopeTree, grant: mocks.grant },
+  scopes: { root: mocks.scopeRoot, children: vi.fn().mockResolvedValue({ items: [], total: 0 }), path: vi.fn().mockResolvedValue([]), grant: mocks.grant },
 }));
 vi.mock("@/lib/onboarding", async (orig) => ({
   ...(await orig<typeof import("@/lib/onboarding")>()),
   onboarding: { createAccount: mocks.createAccount },
 }));
 
+vi.mock("@/lib/identityLookup", () => ({ accountNames: mocks.accountNames, organizationNames: mocks.orgNames }));
+
 import OnboardPeople from "@/pages/admin/OnboardPeople";
 
 beforeEach(() => {
   for (const m of Object.values(mocks)) m.mockReset();
+  mocks.accountNames.mockResolvedValue([{ id: "1", username: "srinivas" }]);
+  mocks.orgNames.mockResolvedValue([]);
   mocks.accountsList.mockResolvedValue([
     { id: "1", username: "srinivas", role: "VIEWER", enabled: true },
   ]);
   mocks.orgsList.mockResolvedValue([{ id: "org-1", name: "Acme Corp" }]);
-  mocks.scopeRoot.mockResolvedValue({ id: "sc-root" });
+  mocks.scopeRoot.mockResolvedValue({ id: "sc-root", name: "Platform" });
   mocks.scopeTree.mockResolvedValue({
     id: "sc-root", kind: "PLATFORM", name: "Platform", slug: "platform", depth: 0,
     status: "ACTIVE", children: [],
@@ -58,6 +62,7 @@ const toReview = async (roster: string) => {
   await screen.findByLabelText("People to onboard");
   await userEvent.type(screen.getByLabelText("People to onboard"), roster);
   await userEvent.click(screen.getByRole("button", { name: /check the plan/i }));
+  await screen.findByText(/Nothing has been created yet/i);
 };
 
 describe("the plan is shown before anything is created", () => {
@@ -80,6 +85,7 @@ describe("the plan is shown before anything is created", () => {
   it("predicts the silent no-grant shape per row, before it is created", async () => {
     // ADMIN with an organisation is skipped by projectAccount: the person can sign in and see
     // nothing, and today nothing anywhere tells whoever onboarded them.
+    mocks.orgNames.mockResolvedValue([{id:"org-1",name:"Acme Corp"}]);
     await toReview("dana, ADMIN, Acme Corp");
     expect(within(screen.getByTestId("plan-row-dana")).getByText(/gets no access at all/i))
       .toBeInTheDocument();
@@ -89,7 +95,7 @@ describe("the plan is shown before anything is created", () => {
 describe("applying", () => {
   it("creates each person and reveals a one-time password", async () => {
     await toReview("newcomer");
-    await userEvent.click(screen.getByRole("button", { name: /create 1 sign-in/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /create 1 sign-in/i }));
 
     expect(mocks.createAccount).toHaveBeenCalledTimes(1);
     const [username, password, role] = mocks.createAccount.mock.calls[0];
@@ -109,11 +115,10 @@ describe("applying", () => {
     renderPage();
     await screen.findByLabelText("People to onboard");
     // The tree loads after the root, so the option does not exist on first paint.
-    await screen.findByRole("option", { name: /Platform/ });
-    await userEvent.selectOptions(screen.getByTestId("onboard-scope"), "sc-root");
+    await userEvent.click(await screen.findByRole("button", { name: "Select Platform" }));
     await userEvent.type(screen.getByLabelText("People to onboard"), "newcomer");
     await userEvent.click(screen.getByRole("button", { name: /check the plan/i }));
-    await userEvent.click(screen.getByRole("button", { name: /create 1 sign-in/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /create 1 sign-in/i }));
 
     expect(await screen.findByText("created, but not placed")).toBeInTheDocument();
   });

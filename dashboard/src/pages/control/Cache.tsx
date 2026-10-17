@@ -36,6 +36,7 @@ export default function ControlCache() {
   return (
     <div className="space-y-5">
       <header>
+        <Link to="/control/readiness" className="text-sm text-primary-deep">Operational readiness</Link>
         <PageTitle page="cache" className="text-2xl font-semibold tracking-tight text-ink">Cache</PageTitle>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
           L1 reuses exact matches in process memory. L2 can reuse semantically similar prompts

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
-import { models, providers } from "@/lib/registry";
+import { registrySummary } from "@/lib/registry";
 import { observe } from "@/lib/observe";
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -10,16 +10,8 @@ import { QueryProblem } from "@/components/observe/QueryStatus";
 export default function GetStarted() {
   const { me } = useAuth();
   const admin = me?.role === "ADMIN";
-  const p = useQuery({
-    queryKey: ["providers"],
-    queryFn: providers.list,
-    enabled: admin,
-  });
-  const m = useQuery({
-    queryKey: ["models"],
-    queryFn: models.list,
-    enabled: admin,
-  });
+  const p = useQuery({ queryKey: ["registry-summary"], queryFn: registrySummary, enabled: admin });
+  const m = p;
   const [input, setInput] = useState("");
   const [id, setId] = useState<number | null>(null);
   const request = useQuery({
@@ -28,17 +20,8 @@ export default function GetStarted() {
     enabled: id !== null,
     retry: false,
   });
-  const providerCount = p.isError
-    ? null
-    : p.data?.filter((x) => x.enabled).length;
-  const modelCount =
-    m.isSuccess && p.isSuccess && !m.isError && !p.isError
-      ? m.data.filter(
-          (x) =>
-            x.enabled &&
-            p.data.some((v) => v.name === x.provider_name && v.enabled),
-        ).length
-      : undefined;
+  const providerCount = p.isError ? null : p.data?.enabledProviders;
+  const modelCount = p.isError ? undefined : p.data?.enabledModels;
   return (
     <div className="space-y-6">
       <header>

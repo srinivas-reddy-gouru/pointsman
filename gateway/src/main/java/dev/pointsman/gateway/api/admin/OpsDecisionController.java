@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import org.springframework.data.domain.Sort;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -89,6 +90,30 @@ public class OpsDecisionController {
         return new DecisionFeedResponse(result.items(), result.page(), result.size(),
                 result.totalItems(), result.totalPages(),
                 new Disclosures(sampleRate, droppedTotal()));
+    }
+
+    @GetMapping("/decisions/page")
+    public DecisionFeedResponse metadata(@RequestParam(required=false) String provenance,@RequestParam(name="task_type",required=false) String task,
+            @RequestParam(required=false) String strategy,@RequestParam(required=false) UUID org,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="25") int size) {
+        AdminPaging.browse(page,size,task==null?"":task,Sort.unsorted());
+        if(provenance!=null&&!PROVENANCES.contains(provenance)||strategy!=null&&!STRATEGIES.contains(strategy)) throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Unknown decision filter");
+        UUID scope=authorizedScope(org);
+        var p=query.metadataPage(scope,provenance,task==null||task.isBlank()?null:task.strip(),strategy,page,size);
+        return new DecisionFeedResponse(p.items(),p.page(),p.size(),p.totalItems(),p.totalPages(),new Disclosures(sampleRate,droppedTotal()));
+    }
+    @GetMapping("/decisions/entry")
+    public DecisionRow exact(@RequestParam String id,@RequestParam(required=false) UUID org) {
+        if(id.isBlank()||id.length()>255) throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Invalid decision ID");
+        return query.exact(authorizedScope(org),id).orElseThrow(()->dev.pointsman.gateway.tenancy.AdminException.notFound("unknown decision"));
+    }
+    private UUID authorizedScope(UUID org) {
+        UUID scope=resolveOrgScope(org);
+        if(scope==null&&principal().getRole()!=Role.ADMIN) throw new AccessDeniedException("no tenant scope");
+        authz.requireAtLeast("ops.decisions",scope==null?TargetKind.ROOT:TargetKind.ORG,scope,
+                scope==null?dev.pointsman.gateway.core.grant.Role.ADMIN:dev.pointsman.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN,Role.TENANT_ADMIN,Role.VIEWER));
+        return scope;
     }
 
     /** The isolation chokepoint — identical to 3b's: ADMIN cross-tenant (or explicit narrow), others pinned. */

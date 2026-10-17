@@ -1,10 +1,10 @@
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { PageTitle } from "@/components/workspace/PageTitle";
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { CornerDownLeft, Play, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
-import { fetchCatalog, isAlias, sortForDisplay } from "@/lib/catalog";
+
 import { ms } from "@/lib/format";
 import {
   reconstructFlow, sendCompletion,
@@ -116,19 +116,7 @@ export default function Playground() {
   const [failed, setFailed] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
 
-  // The catalog for THIS key: the picker should offer what the key can reach, not what exists.
-  const catalogQ = useQuery({
-    queryKey: ["catalog", appliedKey ? "key" : "anon"],
-    queryFn: () => fetchCatalog(appliedKey ?? undefined),
-    retry: false,
-  });
-
-  const options = useMemo(() => {
-    const all = sortForDisplay(catalogQ.data?.data ?? []).filter((e) => !isAlias(e));
-    return all.map((e) => ({ id: e.id, group: e.object === "model-group" }));
-  }, [catalogQ.data]);
-
-  const chosen = model || options[0]?.id || "";
+  const chosen = model;
   const canSend = !!appliedKey && !!chosen && prompt.trim().length > 0 && !busy;
 
   async function send() {
@@ -199,24 +187,17 @@ export default function Playground() {
             </span>
           </label>
 
-          <label className="mt-3 block">
+          <div className="mt-3 block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
               Ask for
             </span>
-            <select value={chosen} onChange={(e) => setModel(e.target.value)}
-              disabled={!appliedKey} data-testid="playground-model"
-              className="w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-50">
-              {options.length === 0 && <option value="">{appliedKey ? "nothing this key can reach" : "add a key first"}</option>}
-              {options.map((o) => (
-                <option key={o.id} value={o.id}>{o.id}{o.group ? "  (group)" : ""}</option>
-              ))}
-            </select>
+            <CatalogPicker label="Available models" value={chosen} onChange={setModel} rawKey={appliedKey ?? undefined} autoSelectFirst />
             <span className="mt-1 block text-[11px] text-ink-faint">
               {appliedKey
                 ? "This list is what your key can reach, read with the key itself. A group lets the gateway choose for you."
                 : "Add a key and this fills in with what that key may use."}
             </span>
-          </label>
+          </div>
 
           <label className="mt-3 block">
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">

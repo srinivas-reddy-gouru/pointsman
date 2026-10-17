@@ -150,6 +150,8 @@ public class ChatCompletionsController {
     @Value("${pointsman.streaming.sse-timeout-ms:" + DEFAULT_SSE_TIMEOUT_MS + "}")
     private long sseTimeoutMs = DEFAULT_SSE_TIMEOUT_MS;
 
+    public long configuredSseTimeoutMs() { return sseTimeoutMs; }
+
     private final RequestAdmission       requestAdmission;   // the admission stage, extracted
     private final ModelRouter            router;
     private final dev.pointsman.gateway.exception.ProviderExceptionMapper exceptionMapper;

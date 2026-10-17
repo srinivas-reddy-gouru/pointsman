@@ -34,6 +34,7 @@ vi.mock("@/auth/AuthContext", () => ({
 }));
 
 const fetchMock = vi.fn();
+let completionResponse: Response;
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
@@ -57,9 +58,13 @@ const MODEL_ROW = {
 function stubKeysWorld(rows: unknown[] = [KEY_ROW]) {
   fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = (init.method ?? "GET").toUpperCase();
+    if (url.includes("/catalog/page")) return Promise.resolve(json(200, { items: ["gpt-4o-mini", "llama3.2", "gpt-4o"].map(id => ({ id, object: "model" })), total: 3 }));
+    if (url.includes("/catalog/entry")) return Promise.resolve(json(200, { id: new URL(url, "http://local").searchParams.get("id"), object: "model" }));
+    if (url.includes("/catalog/lookup")) return Promise.resolve(json(200,JSON.parse(init.body as string).map((id:string)=>({id,object:"model"}))));
+    if (url === "/v1/chat/completions") return Promise.resolve(completionResponse);
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, [MODEL_ROW]));
     if (url.includes("/admin/organizations/org1/keys") && method === "GET")
-      return Promise.resolve(json(200, { items: rows }));   // Slice 1a: paginated envelope (+?size=100)
+      return Promise.resolve(json(200, { items: rows, total: rows.length, page: 0, size: 25, unclassified_total: rows.filter(k => (k as { kind: string }).kind === "UNCLASSIFIED").length }));   // Slice 1a: paginated envelope (+?size=100)
     if (url.endsWith("/admin/organizations/org1/keys") && method === "POST")
       return Promise.resolve(json(201, { ...KEY_ROW, id: "k2", key: RAW_KEY, key_prefix: "pointsman_test_cd34ef56", label: null, allowed_models: [] }));
     if (url.endsWith("/rotate") && method === "POST")
@@ -76,6 +81,7 @@ function renderKeys() {
 }
 
 beforeEach(() => {
+  stubKeysWorld();
   vi.stubGlobal("fetch", fetchMock);
   document.cookie = "XSRF-TOKEN=tok; path=/";
   localStorage.clear();
@@ -168,25 +174,27 @@ describe("ONCE-ONLY (A3): create -> reveal -> gone", () => {
 describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only real stages", () => {
   function renderPayoff(props: Partial<React.ComponentProps<typeof SendFirstRequest>> = {}) {
     return render(
-      <SendFirstRequest rawKey={RAW_KEY} allowedModels={["gpt-4o-mini"]} modelOptions={[]} {...props} />
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><SendFirstRequest rawKey={RAW_KEY} allowedModels={["gpt-4o-mini"]} modelOptions={[]} {...props} /></QueryClientProvider>
     );
   }
 
   it("sends Bearer <raw key> to /v1/chat/completions ONLY, and the flow comes from the real headers", async () => {
-    fetchMock.mockResolvedValueOnce(json(200,
+    completionResponse = json(200,
       { model: "gpt-4o-mini", choices: [{ message: { content: "A gateway routes LLM traffic." } }], usage: { prompt_tokens: 12, completion_tokens: 9, total_tokens: 21 } },
       {
         "X-Requested-Model": "gpt-4o-mini", "X-Resolved-Model": "gpt-4o-mini",
         "X-Served-Provider": "openai", "X-Route-Mode": "pipeline", "X-Cache": "miss",
         "X-Trace-Id": "0af7651916cd43dd8448eb211c80319c",
-      }));
+      });
     renderPayoff();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /send request/i }));
 
     // the ONE fetch: /v1 with the Bearer key
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0];
+    const completions = fetchMock.mock.calls.filter(([url]) => url === "/v1/chat/completions");
+    expect(completions).toHaveLength(1);
+    const [url, init] = completions[0];
+    expect(fetchMock.mock.calls.every(([url]) => !String(url).includes(RAW_KEY))).toBe(true);
     expect(url).toBe("/v1/chat/completions");
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${RAW_KEY}`);
 
@@ -203,9 +211,9 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
   });
 
   it("NULL usage -> the flow renders WITHOUT any cost - no '$' anywhere, and the honest note shows", async () => {
-    fetchMock.mockResolvedValueOnce(json(200,
+    completionResponse = json(200,
       { model: "llama3.2", choices: [{ message: { content: "Hello." } }], usage: null },
-      { "X-Requested-Model": "llama3.2", "X-Resolved-Model": "llama3.2", "X-Served-Provider": "ollama" }));
+      { "X-Requested-Model": "llama3.2", "X-Resolved-Model": "llama3.2", "X-Served-Provider": "ollama" });
     renderPayoff({ allowedModels: ["llama3.2"] });
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /send request/i }));
@@ -216,9 +224,9 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
   });
 
   it("a REAL denial shows honestly (the key's scope in action), no celebration", async () => {
-    fetchMock.mockResolvedValueOnce(json(403,
+    completionResponse = json(403,
       { error: { message: "Model not allowed for this key.", type: "forbidden_error" } },
-      { "X-Requested-Model": "gpt-4o" }));
+      { "X-Requested-Model": "gpt-4o" });
     renderPayoff({ allowedModels: ["gpt-4o"] });
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /send request/i }));
@@ -234,4 +242,31 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
     expect(screen.getByText(/we never stored it/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /send request/i })).toBeDisabled();
   });
+});
+
+it("can browse beyond the old 100-key cutoff and filter on the server", async () => {
+  stubKeysWorld();
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+    if (url.includes("/keys/browse")) {
+      const params = new URL(url, "http://localhost").searchParams;
+      const page = Number(params.get("page"));
+      const search = params.get("search") ?? "";
+      return Promise.resolve(json(200, { items: [{ ...KEY_ROW, label: search ? "match-199" : `key-page-${page}` }],
+        total: search ? 1 : 200, page, size: 25, unclassified_total: 120 }));
+    }
+    return original(url, init);
+  });
+  renderKeys();
+  await screen.findByText("key-page-0");
+  expect(screen.getByTestId("unclassified-bar")).toHaveTextContent("120 keys are unclassified");
+  const user = userEvent.setup();
+  for (let page = 1; page <= 4; page++) {
+    await user.click(screen.getByRole("button", { name: "Next API keys page" }));
+    await screen.findByText(`key-page-${page}`);
+  }
+  await user.type(screen.getByRole("searchbox", { name: "Search API keys" }), "match-199");
+  await screen.findByText("match-199");
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("page=0&size=25&search=match-199"))).toBe(true);
+  expect(screen.getByTestId("unclassified-bar")).toHaveTextContent("120 keys are unclassified");
 });

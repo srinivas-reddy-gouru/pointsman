@@ -1,6 +1,9 @@
+import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
-import { useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { ChartBoundary } from "@/components/ErrorBoundary";
@@ -18,7 +21,6 @@ import {
 } from "@/lib/format";
 import { orgs } from "@/lib/orgs";
 import { keys } from "@/lib/keys";
-import { models } from "@/lib/registry";
 import { cn } from "@/lib/utils";
 import { TrendingDown, TrendingUp } from "lucide-react";
 
@@ -54,7 +56,7 @@ type Tab = "overview" | "models" | "cache" | "errors";
 
 export default function Analytics() {
   const { me } = useAuth();
-  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
+  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.first, enabled: me?.orgId == null });
   const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
@@ -69,15 +71,10 @@ export default function Analytics() {
           <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger - no external backend required.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
-          {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
+          {me?.orgId == null && (
             <div className="w-48">
               <Label htmlFor="an-org" className="sr-only">Organization</Label>
-              <Select value={orgId ?? undefined} onValueChange={setPickedOrg}>
-                <SelectTrigger id="an-org"><SelectValue placeholder="Organization" /></SelectTrigger>
-                <SelectContent>
-                  {(orgList.data ?? []).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <OrganizationPicker label="Organization" value={orgId ?? ""} onChange={setPickedOrg} />
             </div>
           )}
           <div className="w-28">
@@ -603,25 +600,10 @@ function GroupByTable({ orgId, window, fixedDimension }: {
     queryKey: ["an-groupby", orgId, window, dimension],
     queryFn: () => analytics.groupBy(orgId, window, dimension),
   });
-  const keyList = useQuery({
-    queryKey: ["keys", orgId], queryFn: () => keys.list(orgId), enabled: dimension === "key",
-  });
-  const keyName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} | ${k.key_prefix}...`);
-    return m;
-  }, [keyList.data]);
-  // model → provider, joined client-side from the registry (same pattern as key label·prefix)
-  const modelList = useQuery({ queryKey: ["models"], queryFn: models.list, enabled: dimension === "model" });
-  const providerOf = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const mo of modelList.data ?? []) {
-      m.set(mo.model_id, mo.provider_name);
-      for (const a of mo.aliases ?? []) m.set(a, mo.provider_name);
-    }
-    return m;
-  }, [modelList.data]);
-
+  const collection = useCollection(q.data ?? [], row => row.value ?? "");
+  const ids = collection.visible.map(r => r.value).filter((v): v is string => !!v);
+  const keyList = useQuery({ queryKey: ["analytics-key-labels",orgId,ids], queryFn: () => keys.labels(orgId,ids), enabled: dimension === "key" && ids.length > 0 });
+  const keyName = new Map((keyList.data ?? []).map(k => [k.id,`${k.label ?? "unlabeled"} | ${k.key_prefix}...`]));
   if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
   if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const totalSpend = q.data.reduce((a, r) => a + Number(r.cost), 0);
@@ -646,6 +628,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
           </div>
         )}
       </div>
+      <CollectionBrowser collection={collection} label="analytics rows" />
       {q.data.length === 0 ? <Empty text="No traffic in this window." /> : (
         <RegistryTable head={
           <><Th>{dimension === "key" ? "Key" : dimension === "provider" ? "Provider" : "Model"}</Th>
@@ -653,17 +636,13 @@ function GroupByTable({ orgId, window, fixedDimension }: {
             <Th className="text-right">Tokens in</Th><Th className="text-right">Tokens out</Th>
             <Th className="text-right">Spend</Th><Th className="text-right">P95</Th></>
         }>
-          {q.data.map((r: GroupRow) => (
+          {collection.visible.map((r: GroupRow) => (
             <tr key={r.value ?? "(none)"} className="transition-colors hover:bg-surface">
               <Td>
                 <span className="text-[13px] font-medium text-ink">
                   {dimension === "key" && r.value ? (keyName.get(r.value) ?? `${r.value.slice(0, 8)}...`) : (r.value ?? "-")}
                 </span>
-                {dimension === "model" && (
-                  <span className="mt-px block font-data text-[11px] text-ink-faint">
-                    {(r.value && providerOf.get(r.value)) ?? "-"}
-                  </span>
-                )}
+
               </Td>
               <Td>
                 <div className="w-[90px]">

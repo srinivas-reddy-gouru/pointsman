@@ -47,6 +47,21 @@ public class RegistryProviderAdminController {
         this.authz = authz;
     }
 
+    @GetMapping("/page")
+    public RegistryPage<RegistryProviderResponse> page(
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "25") int size,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "") String search) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.page(page, size, search);
+    }
+
+    @GetMapping("/entry")
+    public RegistryProviderResponse entry(@RequestParam String name) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.entry(name);
+    }
+
     @GetMapping
     public List<RegistryProviderResponse> list() {
         authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
@@ -65,6 +80,12 @@ public class RegistryProviderAdminController {
                                            @RequestBody RegistryProviderRequest request) {
         authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return service.update(id, request);
+    }
+
+    @org.springframework.web.bind.annotation.PatchMapping("/{id}")
+    public RegistryProviderResponse edit(@PathVariable UUID id, @RequestBody RegistryProviderEdit request) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.edit(id, request);
     }
 
     @DeleteMapping("/{id}")

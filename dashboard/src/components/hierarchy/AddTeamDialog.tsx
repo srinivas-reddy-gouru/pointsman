@@ -1,3 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
+import { userEmails } from "@/lib/identityLookup";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { useMemo, useState } from "react";
 import { AlertTriangle, Check, Copy, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -27,7 +31,7 @@ import {
  * row seven leaves six people added, and the dialog says so before you start rather than borrowing
  * the registry import's all-or-nothing language.
  */
-export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, onDone }: {
+export function AddTeamDialog({ open, onOpenChange, appId, appName, onDone }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   appId: string;
@@ -42,7 +46,11 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
   const [results, setResults] = useState<TeamResult[]>([]);
   const [copiedAll, setCopiedAll] = useState(false);
 
-  const plan = useMemo(() => planTeam(parseEmails(text), existing), [text, existing]);
+  const checked=useDebouncedValue(text);
+  const drafts=useMemo(()=>parseEmails(checked),[checked]);
+  const lookup=useQuery({queryKey:["team-user-lookup",appId,checked],queryFn:()=>userEmails(appId,drafts.map(d=>d.email)),enabled:open&&drafts.length>0,retry:false});
+  const plan=useMemo(()=>planTeam(drafts,lookup.data??[]),[drafts,lookup.data]);
+  const verified=checked===text&&lookup.isSuccess&&!lookup.isError;
   const issued = results.filter((r) => r.ok && r.issued);
   const failed = results.filter((r) => !r.ok);
 
@@ -51,6 +59,7 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
   }
 
   async function run() {
+    if(!verified) return;
     setPhase("running");
     const out = await applyTeam(appId, plan, { issueKeys }, setResults);
     setResults(out);
@@ -112,7 +121,7 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
 
             {plan.rows.length > 0 && (
               <div data-testid="team-plan" className="max-h-40 overflow-auto rounded-(--radius-control) border border-hairline">
-                {plan.rows.map((r) => (
+                <LocalReview rows={plan.rows} label="team members to add" describe={r=>({id:r.key,text:r.email,operation:r.status,blocking:r.status==="invalid"})}>{r=>(
                   <div key={r.key}
                     className="flex items-center gap-2 border-b border-hairline px-2.5 py-1.5 last:border-b-0">
                     <span aria-hidden className={cn("flex size-4 flex-none items-center justify-center rounded-full",
@@ -122,7 +131,7 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
                     <span className="min-w-0 flex-1 truncate font-data text-[12px] text-ink">{r.email}</span>
                     {r.problem && <span className="flex-none text-[11.5px] text-ink-faint">{r.problem}</span>}
                   </div>
-                ))}
+                )}</LocalReview>
               </div>
             )}
 
@@ -147,7 +156,9 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
               <div className="flex gap-2">
                 <Button type="button" variant="ghost" disabled={phase === "running"}
                   onClick={() => requestClose(false)}>Cancel</Button>
-                <Button type="button" onClick={run} disabled={plan.creates === 0 || phase === "running"}>
+                {lookup.isFetching&&<p role="status" className="text-xs">Checking the complete roster against this workspace...</p>}
+                {lookup.isError&&<p role="alert" className="text-xs text-danger">Could not verify existing members. Edit the list or reopen to retry.</p>}
+                <Button type="button" onClick={run} disabled={!verified || plan.creates === 0 || phase === "running"}>
                   {phase === "running"
                     ? `Adding ${results.length + 1} of ${plan.creates}...`
                     : `Add ${plan.creates}${issueKeys ? " and issue keys" : ""}`}
@@ -169,7 +180,7 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
                 </p>
 
                 <div className="max-h-56 space-y-1 overflow-auto">
-                  {issued.map((r) => (
+                  <LocalReview rows={issued} label="issued team keys" describe={r=>({id:r.key,text:r.email})}>{r => (
                     <div key={r.key} data-testid={`team-key-${r.email}`}
                       className="flex items-center gap-2 rounded-(--radius-control) bg-surface px-2.5 py-1.5">
                       <span className="w-48 flex-none truncate text-[12px] text-ink">{r.email}</span>
@@ -177,7 +188,7 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
                         {r.issued!.key}
                       </code>
                     </div>
-                  ))}
+                  )}</LocalReview>
                 </div>
 
                 <Button type="button" variant="outline"
@@ -207,11 +218,11 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
                 <p className="text-[12px] font-medium text-danger">
                   {failed.length} could not be added
                 </p>
-                {failed.map((r) => (
+                <LocalReview rows={failed} label="failed team members" describe={r=>({id:r.key,text:r.email,blocking:true})}>{r => (
                   <p key={r.key} className="text-[11.5px] text-ink-soft">
                     {r.email} - {r.error}
                   </p>
-                ))}
+                )}</LocalReview>
               </div>
             )}
 

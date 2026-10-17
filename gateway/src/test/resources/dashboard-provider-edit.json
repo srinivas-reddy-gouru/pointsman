@@ -1,0 +1,12 @@
+{
+  "extra_headers": {
+    "X-Organization": "team-a"
+  },
+  "name": "fake",
+  "adapter_type": "openai_compatible",
+  "base_url": "http://127.0.0.1:9",
+  "credential_ref": "env:PATH",
+  "timeout_ms": 4321,
+  "quirks": {},
+  "enabled": false
+}

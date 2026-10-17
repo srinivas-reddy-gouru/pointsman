@@ -23,7 +23,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const { mockScopes } = vi.hoisted(() => ({
   mockScopes: {
-    root: vi.fn(), tree: vi.fn(), grants: vi.fn(), grant: vi.fn(), revoke: vi.fn(),
+    grantPage:vi.fn(),policyPage:vi.fn(),policyEntry:vi.fn(),rulePage:vi.fn(),root: vi.fn(), tree: vi.fn(), children: vi.fn(), path: vi.fn(), grants: vi.fn(), grant: vi.fn(), revoke: vi.fn(),
     preview: vi.fn(), policy: vi.fn(), policyCreate: vi.fn(), policyDelete: vi.fn(),
     policyPreview: vi.fn(),
   },
@@ -50,6 +50,8 @@ beforeEach(() => {
   for (const fn of Object.values(mockScopes)) fn.mockReset();
   mockScopes.root.mockResolvedValue({ id: "sc-root", kind: "PLATFORM", name: "Platform" });
   mockScopes.tree.mockResolvedValue(TREE);
+  mockScopes.children.mockImplementation(async id => { const node = id === "sc-root" ? TREE : id === "sc-acme" ? TREE.children[0] : TREE.children[0].children[0]; return { items: node.children, total: node.children.length }; });
+  mockScopes.path.mockResolvedValue([TREE]);
   mockScopes.grants.mockResolvedValue([
     { id: "g-1", principal_id: "u-srinivas", scope_id: "sc-team", role: "ADMIN",
       expires_at: null, granted_by: "acc-1", created_at: "2026-08-01T00:00:00Z" },
@@ -68,6 +70,9 @@ beforeEach(() => {
       scope_name: "Acme Corp" }],
   });
   mockScopes.policy.mockResolvedValue([]);
+  mockScopes.grantPage.mockImplementation(async()=>({items:await mockScopes.grants(),total:1}));
+  mockScopes.policyPage.mockResolvedValue({items:[],total:0});
+  mockScopes.rulePage.mockImplementation(async()=>({items:(await mockScopes.preview()).levels.flatMap((l:{name:string;rules:unknown[]})=>l.rules.map((r:unknown)=>({...r as object,scope_name:l.name}))),total:2}));
   mockScopes.policyPreview.mockResolvedValue({
     key: "allowed_models", unrestricted: false, value: ["gpt-4o-mini"], conflict_empty: false,
     enforced_on_request_path: false,
@@ -121,6 +126,7 @@ describe("it says what a scope is before using the word", () => {
 describe("the selected level explains itself", () => {
   const pick = async () => {
     renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Open Acme Corp" }));
     await userEvent.click(await screen.findByTestId("scope-row-platform-team"));
   };
 

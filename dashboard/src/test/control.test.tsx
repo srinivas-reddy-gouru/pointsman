@@ -140,8 +140,9 @@ function stub() {
     if (url.includes("/admin/control/effective")) return Promise.resolve(json(200, EFFECTIVE));
     if (url.includes("/effective-limits")) return Promise.resolve(json(200, EFFECTIVE_LIMITS));
     if (url.includes("/limits")) return Promise.resolve(json(200, { ...ORGS[0], rpm_limit: 42 }));
+    if (url.includes("/rules/page")) return Promise.resolve(json(200,{items:[],total:0,references:[]}));
     // Slice 1a: GET /admin/organizations is the paginated envelope; orgs.list unwraps .items
-    if (url.includes("/admin/organizations")) return Promise.resolve(json(200, { items: ORGS }));
+    if (url.includes("/admin/organizations")) return Promise.resolve(json(200, { items: ORGS, total_items: ORGS.length }));
     return Promise.resolve(json(200, []));
   });
 }
@@ -621,7 +622,7 @@ describe("the nav gate (the section 5 ruling + P5c amendment)", () => {
     const admin = visibleSections({ ...base, role: "ADMIN", orgId: null } as unknown as Me);
     const controlSection = admin.find((s) => s.key === "control");
     expect(controlSection?.pages.map((p) => p.label)).toEqual(
-      ["Configuration delivery", "Jev setup", "Quality routing", "Configuration studio", "Canvas", "Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org; Studio leads; Canvas remains the request walkthrough
+      ["Configuration delivery", "Jev setup", "Quality routing", "Operational readiness", "Configuration studio", "Canvas", "Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org; Studio leads; Canvas remains the request walkthrough
 
     // P5c gave the tenant exactly one Control page (Guardrails); retention-b DELIBERATELY adds
     // the second — the tenant's own data-retention page (conscious pin amendment, named). The

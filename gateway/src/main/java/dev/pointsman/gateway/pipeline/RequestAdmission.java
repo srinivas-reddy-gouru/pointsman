@@ -90,6 +90,8 @@ public class RequestAdmission {
      *  (null provider when none was dispatched) instead of the registry's owner of the requested model. */
     public static final String CAPTURE_ATTRIBUTE = "pointsman.routing.capture";
 
+    public String configuredBudgetFailureMode() { return budgetFailureMode.name(); }
+
     private final EffectiveAllowSetCalculator allowSetCalculator;
     private final AllowSetShadow allowSetShadow;
     private final ModelResolver modelResolver;

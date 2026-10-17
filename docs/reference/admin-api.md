@@ -155,6 +155,22 @@ two endpoints are the phase-1 way to establish one. Both are operator-only (root
 | `GET/POST /admin/registry/providers/{providerId}/credentials` / `PUT .../{id}` / `POST .../{id}/rotate` / `DELETE .../{id}` | Sibling credentials for one provider (the pool). Create: `{credential_ref, tpm_limit?}`. **PUT is a patch over label, enabled and the TPM ceiling: a field the body does not carry keeps its value, `tpm_limit: null` clears the ceiling (until 2026-09-04 an absent ceiling cleared it and an absent `enabled` re-enabled a disabled key - review finding 8.12); it refuses a changed ref - swapping the secret is the rotation door**, which replaces the secret behind a live key while draining the old client. Reads never expose a secret: the `env:NAME` ref plus `credential_resolves`, exactly as the primary. Refuses (400) a sibling on a code-backed provider, a changed ref on PUT, a rotation to the same ref, the label `primary`, a raw secret, a non-positive `tpm_limit`; refuses (409) any change that would leave an enabled provider with no live key. The behaviours: [provider credential pools](../explanation/provider-credential-pools.md). *Run, every refusal included.* |
 | `POST /admin/registry/import` / `GET /admin/registry/export` | The one config pipeline: all-or-nothing (one transaction, one version bump, one audit row), accepting JSON or YAML; export is its round-trip. *Export run; import from code.* |
 
+### Paged registry browsing
+
+The dashboard uses these ADMIN-only additions. The existing unpaged endpoints above keep their array responses.
+
+| Endpoint | Contract |
+|---|---|
+| `GET /admin/registry/providers/page` | `page=0`, `size=25`, `search=`. Literal case-insensitive substring over provider name, adapter and endpoint. |
+| `GET /admin/registry/models/page` | Same parameters, plus `enabledOnly=false`. Search covers model ID, provider name and family. |
+| `POST /admin/registry/models/availability` | Read-only JSON array of at most 1000 exact model IDs (each at most 255 characters); returns the enabled IDs found. Missing/disabled IDs are omitted. Normal admin authentication and POST CSRF rules apply. This is registration availability, not tenant authorization. |
+
+Page responses are `{ "items": [...], "total": 123, "page": 0, "size": 25, "modelCounts": {} }`. `total` counts all matching rows. Provider pages include per-provider registered-model counts keyed by the returned provider names; model pages leave that map empty. Page must be 0..100000, size 1..100, search at most 200 characters; invalid bounds return 400. Out-of-range pages return an empty `items` array with the matching total.
+
+Ordering is provider name/UUID for providers and provider name/model ID/UUID for models. Each response is read in one repeatable-read transaction. Offset positions can shift when the registry changes between requests; this API is live browsing, not a snapshot export. Use the configuration export endpoint for a complete configuration document. Model page responses preserve the existing successor-narrowing warnings. These routes are control-plane reads and do not dispatch provider calls.
+
+*Validated locally with focused repository, service and HTTP authorization tests; not part of the running endurance candidate.*
+
 ## Guardrails and control
 
 | | |
@@ -240,3 +256,25 @@ administrator deactivations serialize on ordered row locks before checking remai
 Password replacements must contain at least 12 characters and at most 72 UTF-8 bytes;
 invalid replacements return 400. Password values are never written into the audit detail.
 These rules affect account updates, not the separate account-creation contract.
+
+
+### Paged keys, accounts and quality history
+
+These additive browse endpoints preserve the authorization of their corresponding legacy list APIs. Legacy endpoints and their response shapes remain available.
+
+| Endpoint | Authorization | Literal case-insensitive search | Order |
+|---|---|---|---|
+| `GET /admin/organizations/{orgId}/keys/browse` | Existing organization visibility gate | Key prefix or label | Created time descending, UUID descending |
+| `GET /admin/users/page` | Existing root account-list ADMIN gate | Username or account UUID | Username, UUID |
+| `GET /admin/quality/epochs/page` | Existing root quality ADMIN gate | Profile ID or epoch UUID | Registered time descending, UUID descending |
+| `GET /admin/quality/policy/versions/page` | Existing root quality ADMIN gate | Version number, reason or author | Version descending |
+
+All accept `page` (zero-based, 0..100000), `size` (1..100, default 25), and `search` (up to 200 characters, trimmed). Invalid bounds return 400. `%` and `_` are literal text. Search, totals and paging execute in the database. Key browsing also accepts `unclassified=true` and returns `{items,total,page,size,unclassified_total}`. The unclassified total covers the entire authorized organization regardless of the search or kind filter. It is not a count of just the visible page. Responses expose prefixes, never raw keys or key hashes.
+
+Account and quality pages use `{items,total_items,total_pages,page,size}`. Account responses omit password hashes. Quality history queries select summary metadata without loading sealed policy documents, epoch specs or adjudication results. Full details remain available through the exact-ID endpoints. `GET /admin/quality/policy/versions/{version}` now resolves that version directly, including versions older than the latest 200.
+
+Counts and rows share a repeatable-read transaction in each inventory read. Pages are live offset views, not multi-request snapshots or export/completeness proofs. Concurrent changes can shift later pages. The dashboard resets its page when the scope or filter changes, keeps mutations tied to explicit selected IDs, and refreshes totals after mutations. No access grants, key-kind semantics, promotion checks, rollback checks or quality verdicts are changed by browsing.
+
+These routes require the matching dashboard-scale backend; they are not available on the frozen endurance candidate. PostgreSQL and complete-estate qualification of this separate branch remain required before deployment. Bounded output is not evidence of constant-time substring search or a throughput benchmark.
+
+See [Dashboard configuration ownership](dashboard-configuration.md) for conditional registry edits, Jev partial deployment drafts, operational observations and intentional API/deployment-only scope.

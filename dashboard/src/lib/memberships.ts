@@ -8,6 +8,8 @@ export interface Membership {
 }
 const path = (id: string) => `/admin/apps/${encodeURIComponent(id)}/members`;
 export const memberships = {
+  page: (app: string, page: number, size: number, search: string) => api<{ items: Membership[]; total_items: number }>(
+    `${path(app)}/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`).then(p => ({ ...p, total: p.total_items })),
   list: (app: string) => api<Membership[]>(path(app)),
   add: (app: string, account: string, role: WorkspaceRole) =>
     api<Membership>(path(app), {

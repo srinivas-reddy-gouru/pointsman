@@ -39,6 +39,10 @@ final class TokenizerAdmission {
         return refused.get();
     }
 
+    int activeCapacity() { return activeCapacity; }
+    int waitingCapacity() { return waitingCapacity; }
+    long waitMillis() { return waitMillis; }
+
     void acquire() {
         try {
             // Timed zero honors the active semaphore's FIFO fairness, unlike tryAcquire().

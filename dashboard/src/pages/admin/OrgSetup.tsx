@@ -1,9 +1,10 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { PageTitle } from "@/components/workspace/PageTitle";
-import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Copy, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { hierarchy } from "@/lib/hierarchy";
+import { organizationNames } from "@/lib/identityLookup";
 import {
   applySetup, asHandoverText, EXAMPLE_SETUP, parseSetup, planSetup,
   type PlanNode, type SetupPlan, type SetupResult,
@@ -38,17 +39,14 @@ export default function OrgSetup() {
   const [results, setResults] = useState<SetupResult[]>([]);
   const [running, setRunning] = useState(false);
 
-  const orgsQ = useQuery({
-    queryKey: ["orgs", "setup"],
-    queryFn: () => hierarchy.orgs({ size: 200 }),
-  });
-  const existingOrgs = useMemo(() => orgsQ.data?.items ?? [], [orgsQ.data]);
-
-  function review() {
+  async function review() {
     try {
       const doc = parseSetup(text);
       setParseError(null);
-      setPlan(planSetup(doc, existingOrgs));
+      const names = doc.organizations.map(o => o.name);
+      const matches = await organizationNames(names);
+      if (new Set(matches.map(o => o.name.toLowerCase())).size !== matches.length) throw new Error("Ambiguous organization name. Resolve duplicate names before reviewing this setup.");
+      setPlan(planSetup(doc, matches));
       setStep("review");
     } catch (e) {
       setParseError(e instanceof Error ? e.message : "the document could not be read");
@@ -82,7 +80,7 @@ export default function OrgSetup() {
 
       {step === "compose" && (
         <Compose text={text} setText={setText} error={parseError} onReview={review}
-          orgsUnavailable={orgsQ.isError} />
+          orgsUnavailable={false} />
       )}
       {step === "review" && plan && (
         <Review plan={plan} running={running} results={results}
@@ -221,11 +219,11 @@ function Review({ plan, running, results, onBack, onApply }: {
         )}
       </header>
 
-      <ol className="rounded-(--radius-control) border border-hairline">
-        {plan.nodes.map((n) => {
+      <div className="rounded-(--radius-control) border border-hairline">
+        <LocalReview rows={plan.nodes} label="organization setup rows" describe={n=>({id:n.id,text:n.name,entity:n.kind,operation:n.status,blocking:n.status==="invalid"})}>{n=>{
           const r = done.get(n.id);
           return (
-            <li key={n.id} data-testid={`plan-node-${n.id}`}
+            <div key={n.id} data-testid={`plan-node-${n.id}`}
               className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-hairline px-3 py-1.5 text-[12px] last:border-b-0">
               <span style={{ paddingLeft: `${n.depth * 18}px` }} className="font-data text-ink">
                 {n.name}
@@ -247,10 +245,10 @@ function Review({ plan, running, results, onBack, onApply }: {
                   {r.ok ? (r.skipped ? "reused" : "created") : r.error}
                 </span>
               )}
-            </li>
+            </div>
           );
-        })}
-      </ol>
+        }}</LocalReview>
+      </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" onClick={onBack} disabled={running}

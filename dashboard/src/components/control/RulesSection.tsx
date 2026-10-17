@@ -1,5 +1,8 @@
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
+import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { rules, type LimitRule } from "@/lib/rules";
 import {
   distinctPinnedValues, foldWarnPairs, partitionPinned, quantity, ruleSentence,
@@ -28,11 +31,8 @@ const FROM_LABEL: Record<string, string> = { org: "the organization", root: "the
 export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
   const enabled = level === "org" || level === "app";
   const qc = useQueryClient();
-  const q = useQuery({
-    queryKey: ["limit-rules", level, id],
-    queryFn: () => rules.list(level, id),
-    enabled,
-  });
+  const c = useServerCollection(["limit-rules",level,id], (page,size,search) => rules.page(level,id,page,size,search), enabled);
+  const q = c.query;
   // adding = the create form; editingId = one rule's clause form (the steer's landing place too)
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -44,16 +44,17 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
   if (q.isLoading) return <div className="h-6" aria-busy="true" />;
   // A failed or malformed read hides the section rather than crashing the limits dialog: the
   // boxes above are the canonical rows and must survive whatever the rules read does.
-  if (q.isError || !Array.isArray(q.data)) return null;
+  if (q.isError) return <QueryProblem title="Could not load policy rules" onRetry={() => void q.refetch()} />;
+  if (!q.data) return null;
 
   const scopeNoun = SCOPE_NOUN[level] ?? "This scope";
-  const local = q.data.filter((r) => !r.inherited);
-  const inherited = q.data.filter((r) => r.inherited);
-  const byId = new Map(q.data.map((r) => [r.id, r]));
+  const local = c.visible.filter((r) => !r.inherited);
+  const inherited = c.visible.filter((r) => r.inherited);
+  const byId = new Map([...c.visible, ...(q.data.references ?? [])].map((r) => [r.id, r]));
   const closeForm = () => { setAdding(false); setEditingId(null); };
   // A SAME-SHAPE CREATE IS A STEER, NOT AN ERROR: the door's 409 names the existing rule, and
   // the form lands the user on that rule's editor instead of showing a failure.
-  const steerTo = (ruleId: string) => { setAdding(false); setEditingId(ruleId); };
+  const steerTo = (ruleId: string) => { setAdding(false); setEditingId(ruleId); c.setSearch(ruleId); };
 
   const localParts = partitionPinned(local);
   const localRendered = foldWarnPairs(localParts.general);
@@ -63,11 +64,12 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
   return (
     <div className="mt-4 space-y-3 border-t border-hairline pt-3" data-testid="rules-section">
       <div className="text-[12px] font-medium text-ink-soft">More specific rules</div>
+      <CollectionBrowser collection={c} label="policy rules" />
 
       {inheritedRendered.length + inheritedParts.perUser.length + inheritedParts.perKey.length > 0 && (
         <div className="space-y-1.5" data-testid="inherited-rules">
           <div className="text-[11px] uppercase tracking-wide text-ink-faint">
-            Inherited (not editable here)
+            Inherited on this page (not editable here)
           </div>
           {inheritedRendered.map((rr) => (
             <p key={rr.rule.id} className="text-[12.5px] text-ink-soft">
@@ -88,7 +90,7 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
 
       <div className="space-y-1.5" data-testid="local-rules">
         {localRendered.length + localParts.perUser.length + localParts.perKey.length === 0 ? (
-          <p className="text-[12.5px] text-ink-faint">No rules at this scope.</p>
+          <p className="text-[12.5px] text-ink-faint">No local rules on this page.</p>
         ) : (
           <>
             {localRendered.map((rr) => (

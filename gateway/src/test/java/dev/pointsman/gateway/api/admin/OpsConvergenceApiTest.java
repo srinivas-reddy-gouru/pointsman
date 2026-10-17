@@ -110,6 +110,19 @@ class OpsConvergenceApiTest {
         insert("b1", orgB, "code", "bandit", "posterior", "claude-haiku-4-5", today, 0.5, true);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void pagedAggregateHasScopedCountsLiteralSearchAndStablePages() {
+        for (int i=0;i<60;i++) insert("scale-"+i,orgA,"scale","bandit","posterior","model-"+String.format("%03d",i),Instant.now().minusSeconds(600),0.5,true);
+        var first=get("tenantA","/admin/ops/convergence/page?days=12&size=25&search=scale").getBody();
+        assertThat(((Number)first.get("total")).intValue()).isEqualTo(60);
+        assertThat((List<?>)first.get("items")).hasSize(25);
+        var last=get("tenantA","/admin/ops/convergence/page?days=12&page=2&size=25&search=scale&org="+orgB).getBody();
+        assertThat((List<?>)last.get("items")).hasSize(10);
+        assertThat((List<?>)get("tenantA","/admin/ops/convergence/page?search=_%").getBody().get("items")).isEmpty();
+        assertThat(get("tenantA","/admin/ops/convergence/page?size=101").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     // ── M-CROSS-ORG-ISOLATION ──────────────────────────────────────────────────────
 
     @Test

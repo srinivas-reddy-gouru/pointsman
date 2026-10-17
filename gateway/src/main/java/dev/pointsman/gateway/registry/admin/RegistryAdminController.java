@@ -42,6 +42,23 @@ public class RegistryAdminController {
         this.authz = authz;
     }
 
+    @GetMapping("/page")
+    public RegistryPage<RegistryModelResponse> page(
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "25") int size,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "") String search,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false") boolean enabledOnly) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.page(page, size, search, enabledOnly);
+    }
+
+    /** Read-only exact-ID validation for drafts; no registry mutation. */
+    @PostMapping("/availability")
+    public List<String> availableIds(@RequestBody List<String> ids) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.availableIds(ids);
+    }
+
     @GetMapping
     public List<RegistryModelResponse> list() {
         authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
@@ -59,6 +76,18 @@ public class RegistryAdminController {
     public RegistryModelResponse update(@PathVariable UUID id, @RequestBody RegistryModelRequest request) {
         authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return service.update(id, request);
+    }
+
+    @org.springframework.web.bind.annotation.PatchMapping("/{id}")
+    public RegistryModelResponse edit(@PathVariable UUID id, @RequestBody RegistryModelEdit request) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.edit(id, request);
+    }
+
+    @GetMapping("/{id}")
+    public RegistryModelResponse entry(@PathVariable UUID id) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.entry(id);
     }
 
     @DeleteMapping("/{id}")

@@ -87,6 +87,20 @@ class OpsGuardrailHealthApiTest {
         fired("openai-moderation", "flag", "output", "org-a", Instant.now().minus(2, ChronoUnit.HOURS));
     }
 
+    @Test
+    void largeDegradationScanCrossesMetadataPagesAndBoundsTenantAttribution() {
+        events.deleteAll();
+        var at=Instant.now().minus(1,ChronoUnit.HOURS);
+        for(int n=0;n<1001;n++) degraded("pii",n%2==0?"open":"closed","monitor",at);
+        for(int n=0;n<50;n++) fired("pii","flag","input","org-"+String.format("%02d",n),at);
+        var page=rest.withBasicAuth("admin","pw").getForObject("http://localhost:"+port+"/admin/ops/guardrails/health?hours=24",Map.class);
+        Map rule=(Map)((List<?>)page.get("rules")).stream().filter(r->"pii".equals(((Map)r).get("name"))).findFirst().orElseThrow();
+        Map counts=(Map)rule.get("degradations");
+        assertThat(counts.get("failed_open")).isEqualTo(501);
+        assertThat(counts.get("failed_closed")).isEqualTo(500);
+        assertThat(events.flagCountsByRuleAndTenant(at.minusSeconds(1),List.of("pii"))).hasSize(3);
+    }
+
     private Instant earliestFlag;
 
     private void degraded(String rule, String failed, String via, Instant at) {

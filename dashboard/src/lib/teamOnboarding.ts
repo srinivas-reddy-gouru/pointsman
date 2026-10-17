@@ -74,7 +74,7 @@ export function parseEmails(text: string): TeamDraft[] {
   return out;
 }
 
-export function planTeam(drafts: TeamDraft[], existing: UserRow[]): TeamPlan {
+export function planTeam(drafts: TeamDraft[], existing: Pick<UserRow,"id"|"email">[]): TeamPlan {
   // A hierarchy user's email is nullable - the service accounts under an app have none.
   const taken = new Set(existing.flatMap((u) => u.email ? [u.email.trim().toLowerCase()] : []));
   const seen = new Set<string>();

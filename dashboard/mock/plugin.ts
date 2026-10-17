@@ -20,6 +20,20 @@ import * as F from "./fixtures";
 const mockSeen = new Set<string>();
 
 export function mockApi(): Plugin {
+  const scale = process.env.VITE_SCALE_PREVIEW === "1";
+  const failedSearches=new Set<string>();
+  const providerRows = scale ? Array.from({ length: 200 }, (_, i) => ({ ...F.PROVIDERS[2],
+    id: `preview-provider-${i}`, name: `sample-provider-${String(i).padStart(3, "0")}`,
+    base_url: `https://provider-${i}.example.invalid/v1`, credential_ref: null, enabled: true,
+  })) : F.PROVIDERS;
+  const providers = providerRows.map(p=>({...p,revision:"0"}));
+  const modelRows = scale ? Array.from({ length: 2000 }, (_, i) => ({ ...F.MODELS[0],
+    id: `preview-model-${i}`, model_id: `sample-model-${String(i).padStart(4, "0")}`,
+    provider_name: providers[i % providers.length].name, family: "Synthetic preview",
+    fallback_model: null, enabled: i % 11 !== 0,
+  })) : F.MODELS;
+  const models = modelRows.map(m=>({...m,revision:"0"}));
+  const jevSettings = { enabled:false,endpoint:"https://classifier.example.invalid/v1",model:"jev-1.13.0","timeout-ms":1337,"connect-timeout-ms":123,"minimum-confidence":0.93,"max-concurrent":7,"requests-per-minute":97,"max-calls-per-process":54321,"breaker-failures":11,"breaker-open-ms":34000,"max-input-characters":15432,"max-messages":61,"max-request-bytes":45678,"max-response-bytes":33445,"probability-tolerance":0.000001,"allowed-tenants":["preview-org-249"],"task-models":{code:["sample-model-1999","sample-model-0001"]} };
   return {
     name: "pointsman-mock-api",
     apply: "serve",
@@ -33,11 +47,50 @@ export function mockApi(): Plugin {
         if (!url.startsWith("/admin") && !url.startsWith("/v1")) return next();
 
         const send = (body: unknown, status = 200) => {
+          if(scale) console.info("[scale-preview]",req.method,req.url,status,typeof body==="object"&&body!==null&&"items" in body?`rows=${(body as {items:unknown[]}).items.length}`:"");
           res.statusCode = status;
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify(body));
         };
 
+        const readBody=(handle:(body:Record<string,unknown>)=>void)=>{let raw="";req.on("data",chunk=>{raw+=chunk;});req.on("end",()=>{try{handle(JSON.parse(raw));}catch{return send({error:{message:"Invalid preview JSON"}},400);}});};
+        if(url==="/admin/lookup/organization-ids"){readBody(body=>send(body));return;}
+        if(url==="/admin/control/jev-configuration") return send({revision:"preview-jev-1",state:"disabled",source:"synthetic configured baseline",credentialPresent:false,settings:jevSettings});
+        if(url==="/admin/control/jev-configuration/review") {readBody(body=>{if(body.expectedRevision!=="preview-jev-1")return send({error:{message:"Baseline changed; reload and review."}},409);const settings=body.settings as Record<string,unknown>;return send({baselineRevision:"preview-jev-1",changes:Object.fromEntries(Object.entries(settings).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(jevSettings[k as keyof typeof jevSettings]))),instructions:"Partial local draft. Preserve omitted keys; replace task-models completely and remove deleted tasks. No activation."});});return;}
+        if(url==="/admin/control/operational-readiness")return send({observedAt:new Date().toISOString(),scope:"synthetic preview only",sections:[{title:"Tokenizer admission",source:"synthetic holder fixture",status:"effective fixture",values:{activeCapacity:3,waitingCapacity:19,waitMs:17},guidance:"Waiting capacity bounds queued tokenizations. This preview does not prove backend capacity.",documentation:"docs/reference/operational-limits.md"},{title:"Streaming limits",source:"synthetic holder fixture",status:"effective fixture",values:{firstEventMs:9876,idleMs:45678,totalSseMs:234567},guidance:"First event, per-chunk idle and total SSE limits have different meanings.",documentation:"docs/reference/operational-limits.md"},{title:"Journal and stores",source:"synthetic holder fixture",status:"not observed",values:{admissionWaitingQ:32,volumeDurability:"not verified",collectorDelivery:"unknown"},guidance:"Q is waiting capacity. No probe, refresh or recovery is performed.",documentation:"docs/operations/journal-epochs.md"}]});
+        if(url==="/admin/registry/providers/entry"){const name=new URL(req.url??"/","http://localhost").searchParams.get("name");return send(providers.find(p=>p.name===name)??{error:{message:"No provider"}},providers.some(p=>p.name===name)?200:404);}
+        const registryRow=/^\/admin\/registry\/(providers|models)\/([^/]+)$/.exec(url);
+        if(registryRow && !["page","availability"].includes(registryRow[2])){const rows=registryRow[1]==="providers"?providers:models;const row=rows.find(r=>r.id===registryRow[2]);if(!row)return send({error:{message:"No row"}},404);if(req.method==="PATCH"){readBody(body=>{if(body.expected_revision!==row.revision)return send({error:{message:"Row changed. Reload and review your retained draft."}},409);const {expected_revision,...patch}=body;void expected_revision;Object.assign(row,patch,{revision:String(Number(row.revision)+1)});return send(row);});return;}return send(row);}
+        const query = new URL(req.url??"/","http://localhost").searchParams;
+        if(scale&&req.method==="GET"&&query.get("search")==="__error_once__"&&!failedSearches.has(url)) {
+          failedSearches.add(url);return send({error:{message:"Synthetic preview read failure; retry is safe.",type:"preview_failure"}},503);
+        }
+        const page=Number(query.get("page")??0),size=Number(query.get("size")??25),search=(query.get("search")??"").trim().toLowerCase();
+        const envelope=<T,>(rows:T[])=>({items:rows.slice(page*size,(page+1)*size),total:rows.length,total_items:rows.length,page,size,total_pages:Math.ceil(rows.length/size)});
+        const trust=Array.from({length:scale?250:3},(_,i)=>({tag:`sample-budget-${String(i).padStart(3,"0")}`,generation:3,state:i%5===0?"FENCED":"TRUSTED",activation:"PENDING"}));
+        const arms=Array.from({length:scale?2000:2},(_,i)=>({arm:`sample-model-${String(i).padStart(4,"0")}`,alpha:20,beta:5,mean:.8,seeded_observations:0,live_observations:23}));
+        const workloads=scale?Array.from({length:250},(_,i)=>({sampling_key:`org-acme:task-${String(i).padStart(3,"0")}`,tenant:"org-acme",task_type:`task-${String(i).padStart(3,"0")}`,reward_composition:"additive",arm_total:arms.length,arms:[]})):F.BANDIT_STATE.workloads.map(w=>({...w,arm_total:w.arms.length,arms:[]}));
+        if(url==="/admin/registry/summary")return send({providers:providers.length,enabledProviders:providers.length,models:models.length,enabledModels:models.filter(m=>m.enabled).length,runtimeModels:models.length,runtimeTools:0,missingCredentials:providers.length,registryVersion:41});
+        if(url==="/admin/budget/trust/page")return send({...envelope(trust.filter(t=>t.tag.includes(search)&&(!query.get("state")||t.state===query.get("state")))),inventory_total:trust.length,fenced_total:trust.filter(t=>t.state==="FENCED").length,recovering_total:0});
+        if(url==="/admin/budget/trust/entry")return send(trust.find(t=>t.tag===query.get("tag"))??{},trust.some(t=>t.tag===query.get("tag"))?200:404);
+        if(url==="/admin/bandit/state/page")return send({...F.BANDIT_STATE,...envelope(workloads.filter(w=>w.sampling_key.includes(search))),workloads:envelope(workloads.filter(w=>w.sampling_key.includes(search))).items});
+        if(url==="/admin/bandit/state/arms")return send({...envelope(arms.filter(a=>a.arm.includes(search))),arm_total:arms.length,version:412});
+        if(url==="/admin/ops/convergence/page")return send({...F.CONVERGENCE,...envelope((scale?Array.from({length:250},(_,i)=>({...F.CONVERGENCE.items[0],arm:`sample-model-${String(i).padStart(4,"0")}`})):F.CONVERGENCE.items).filter(r=>r.arm.includes(search))),range_days:14});
+        if(/^\/admin\/(organizations|apps)\/[^/]+\/rules\/page$/.test(url))return send({...envelope([]),references:[]});
+        if(/^\/admin\/apps\/[^/]+\/members\/page$/.test(url))return send(envelope(Array.from({length:scale?250:0},(_,i)=>({id:`membership-${i}`,account_id:`account-${i}`,workspace_id:url.split("/")[3],role:"VIEWER",created_at:"2026-10-01T00:00:00Z"})).filter(r=>r.account_id.includes(search))));
+        if(url.startsWith("/admin/lookup/")||url.endsWith("/keys/labels")){let raw="";req.on("data",c=>raw+=c);req.on("end",()=>{const ids=JSON.parse(raw||"[]") as string[];send(url.endsWith("/keys/labels")?ids.map(id=>({id,label:`Sample ${id}`,key_prefix:id})):[]);});return;}
+        if(/^\/admin\/scopes\/[^/]+\/(children|path)$/.test(url)) {
+          const id=url.split("/")[3];const nodes=scale?Array.from({length:250},(_,i)=>({id:`sc-sample-${i}`,name:`Sample scope ${String(i).padStart(3,"0")}`,slug:`sample-${i}`,kind:"TENANT",depth:1,status:"ACTIVE"})):F.SCOPE_TREE.children.map(n=>({...n,children:undefined}));
+          if(url.endsWith("/path"))return send(id==="sc-root"?[F.SCOPE_ROOT]:[F.SCOPE_ROOT,nodes.find(n=>n.id===id)].filter(Boolean));
+          return send(envelope(id==="sc-root"?nodes.filter(n=>`${n.name} ${n.slug}`.toLowerCase().includes(search)):[]));
+        }
+        if(/^\/admin\/scopes\/[^/]+\/limits\/summary$/.test(url))return send(F.limitsPreviewFor(url.split("/")[3]));
+        if(/^\/admin\/scopes\/[^/]+\/(grants|policy|rules)\/page$/.test(url)) {
+          const type=url.split("/")[4];const id=url.split("/")[3];
+          if(type==="grants")return send(envelope(F.grantsFor(id) as Record<string,unknown>[]));
+          if(type==="rules")return send(envelope((F.limitsPreviewFor(id) as {levels?:{name:string;rules:Record<string,unknown>[]}[]}).levels?.flatMap(l=>l.rules.map(r=>({...r,scope_name:l.name})))??[]));
+          return send(envelope(F.policyFor(id) as Record<string,unknown>[]));
+        }
         // Auth: always an ADMIN, so every nav section is reachable for review.
         if (url === "/admin/auth/me") return send(F.ME);
         if (url === "/admin/auth/login") return send(F.ME);
@@ -50,14 +103,34 @@ export function mockApi(): Plugin {
         }
         if (url === "/admin/budget/trust") return send([{ tag: "sample-budget", generation: 3, state: "FENCED", activation: "PENDING" }]);
         if (url === "/admin/control/effective") return send(F.CONTROL_EFFECTIVE);
+        if(url==="/admin/ops/decisions/page")return send({...F.DECISIONS,...envelope((scale?Array.from({length:250},(_,i)=>({...F.DECISIONS.items[0],decision_id:`decision-${String(i).padStart(3,"0")}`})):F.DECISIONS.items).filter(r=>!query.get("provenance")||r.provenance===query.get("provenance"))),items:envelope((scale?Array.from({length:250},(_,i)=>({...F.DECISIONS.items[0],decision_id:`decision-${String(i).padStart(3,"0")}`})):F.DECISIONS.items).filter(r=>!query.get("provenance")||r.provenance===query.get("provenance"))).items.map(r=>({...r,candidates:null,posteriors:null,reward_components:null,weights:null,candidate_count:null}))});
+        if(url==="/admin/ops/decisions/entry")return send({...F.DECISIONS.items[0],decision_id:query.get("id"),posteriors:Object.fromEntries(arms.map(a=>[a.arm,{alpha:a.alpha,beta:a.beta}]))});
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);
         if (url === "/admin/bandit/cost-state") return send(F.COST_STATE);
         if (url === "/admin/ops/convergence") return send(F.CONVERGENCE);
-        if (url === "/admin/registry/providers") return send(F.PROVIDERS);
-        if (url === "/admin/registry/models") return send(F.MODELS);
+        if (url === "/admin/registry/models/availability") {
+          let body = "";
+          req.on("data", chunk => { body += chunk; });
+          req.on("end", () => { const ids = JSON.parse(body) as string[]; send([...new Set(models.filter(m => m.enabled && ids.includes(m.model_id)).map(m => m.model_id))]); });
+          return;
+        }
+        if (url === "/admin/registry/providers/page" || url === "/admin/registry/models/page") {
+          const params = new URL(req.url!, "http://localhost").searchParams;
+          const page = Number(params.get("page") ?? 0), size = Number(params.get("size") ?? 25);
+          const search = (params.get("search") ?? "").trim().toLowerCase();
+          const isProvider = url.includes("/providers/");
+          const filtered = isProvider
+            ? providers.filter(p => `${p.name} ${p.adapter_type} ${p.base_url ?? ""}`.toLowerCase().includes(search)).sort((a, b) => a.name.localeCompare(b.name))
+            : models.filter(m => (params.get("enabledOnly") !== "true" || m.enabled) && `${m.model_id} ${m.provider_name} ${m.family ?? ""}`.toLowerCase().includes(search)).sort((a, b) => a.provider_name.localeCompare(b.provider_name) || a.model_id.localeCompare(b.model_id));
+          const items = filtered.slice(page * size, (page + 1) * size);
+          const modelCounts = Object.fromEntries(providers.filter(p => items.some(item => item.id === p.id)).map(p => [p.name, models.filter(m => m.provider_name === p.name).length]));
+          return send({ items, total: filtered.length, page, size, modelCounts });
+        }
+        if (url === "/admin/registry/providers") return send(providers);
+        if (url === "/admin/registry/models") return send(models);
         if (url === "/admin/registry/export") {
-          return send({ providers: F.PROVIDERS, models: F.MODELS });
+          return send({ providers, models });
         }
         if (url === "/admin/observe/metrics/overview") return send(F.METRICS_OVERVIEW);
         if (/^\/admin\/observe\/requests\/\d+\/dispatches$/.test(url)) return send({request_id:null,correlation_available:false,page:0,has_next:false,items:[]});
@@ -112,12 +185,52 @@ export function mockApi(): Plugin {
           });
         }
 
+        if (["/v1/catalog/page","/v1/catalog/entry","/admin/catalog/page","/admin/catalog/entry","/admin/catalog/lookup"].includes(url)) {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const narrow = (req.headers.authorization ?? "").trim().endsWith("-narrow");
+          const source = narrow ? F.CATALOG_NARROWED.data : scale
+            ? [...F.CATALOG.data, ...models.map(m => ({ id: m.model_id, object: "model", created: 0, owned_by: m.provider_name }))] : F.CATALOG.data;
+          const defined = source.filter((m): m is NonNullable<typeof m> => !!m);
+          if(url.endsWith("/lookup")){let raw="";req.on("data",c=>raw+=c);req.on("end",()=>{const ids=JSON.parse(raw) as string[];send(defined.filter(m=>ids.includes(m.id)));});return;}
+          if (url.endsWith("/entry")) { const item = defined.find(m => m.id === query.get("id")); return item ? send(item) : send({ error: { message: "Unavailable to this caller" } }, 404); }
+          const search = (query.get("search") ?? "").toLowerCase();
+          const rows = defined.filter(m => m.id.toLowerCase().includes(search));
+          const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
+          return send({ items: rows.slice(page * size, (page + 1) * size), total: rows.length, page, size });
+        }
+        if (url.startsWith("/admin/registry/group-drafts/")) {
+          let raw = "";
+          req.on("data", chunk => { raw += chunk; });
+          req.on("end", () => {
+            const body: unknown = JSON.parse(raw || "null");
+            const draft = body as { name?: string; candidates?: { modelId: string; weight: string }[] };
+            const ids = Array.isArray(body) ? body : (draft.candidates ?? []).map(c => c.modelId);
+            const refs = models.filter(m => ids.includes(m.id));
+            if (url.endsWith("/references")) return send(refs);
+            const errors = ids.some(id => !refs.some(m => m.id === id && m.enabled)) ? ["A selected provider/model is missing or disabled"] : [];
+            send({ models: refs, errors });
+          }); return;
+        }
         if (url === "/v1/models") {
           const auth = req.headers.authorization ?? "";
           return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);
         }
         // ── quality-guarded routing ──
+        if(url==="/admin/quality/status/summary")return send({...F.QUALITY_STATUS,profiles:undefined,profile_total:scale?250:F.QUALITY_STATUS.profiles.length});
+        if(url==="/admin/quality/profiles/page") {
+          const source=scale?Array.from({length:250},(_,i)=>({...F.QUALITY_STATUS.profiles[0],id:`profile-${String(i).padStart(3,"0")}`})):F.QUALITY_STATUS.profiles;
+          return send(envelope(source.filter(p=>`${p.id} ${p.group} ${p.rubric}`.toLowerCase().includes(search)).map(p=>({...p,qualified:[],qualified_total:scale?2000:p.qualified.length,policy_version:F.QUALITY_STATUS.policy_version}))));
+        }
+        if(url==="/admin/quality/profiles/qualified/page")return send(envelope((scale?arms.map(a=>({model:a.arm,model_version:"preview",epoch_id:"epoch-preview",evidence_expires_at:"2027-01-01T00:00:00Z",state:"qualified"})):F.QUALITY_STATUS.profiles[0].qualified).filter(q=>q.model.toLowerCase().includes(search))));
         if (url === "/admin/quality/status") return send(F.QUALITY_STATUS);
+        if (url === "/admin/quality/epochs/page" || url === "/admin/quality/policy/versions/page") {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
+          const search = (query.get("search") ?? "").trim().toLowerCase();
+          const source = url.includes("epochs") ? (scale?Array.from({length:250},(_,i)=>({...F.QUALITY_EPOCHS[0],id:`epoch-${i}`,name:`Sample epoch ${String(i).padStart(3,"0")}`})):F.QUALITY_EPOCHS).map(row=>({...row,latency_gate:undefined})) : F.QUALITY_VERSIONS;
+          const matches = source.filter(row => JSON.stringify(row).toLowerCase().includes(search));
+          return send({ items: matches.slice(page * size, (page + 1) * size), total_items: matches.length, page, size, total_pages: Math.ceil(matches.length / size) });
+        }
         if (url === "/admin/quality/epochs") return send(F.QUALITY_EPOCHS);
         if (url === "/admin/quality/policy/versions") return send(F.QUALITY_VERSIONS);
         if (url === "/admin/quality/auxiliary") return send(F.QUALITY_AUX);
@@ -222,6 +335,21 @@ export function mockApi(): Plugin {
           });
           return;
         }
+        if (url.endsWith("/keys/browse") || url === "/admin/users/page") {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
+          const search = (query.get("search") ?? "").trim().toLowerCase();
+          if (url === "/admin/users/page") {
+            const source = scale ? Array.from({ length: 250 }, (_, i) => ({ ...F.ACCOUNTS[0], id: `account-${i}`, username: `operator-${String(i).padStart(3, "0")}` })) : F.ACCOUNTS;
+            const matches = source.filter(a => `${a.username} ${a.id}`.toLowerCase().includes(search));
+            return send({ items: matches.slice(page * size, (page + 1) * size), page, size, total_items: matches.length, total_pages: Math.ceil(matches.length / size) });
+          }
+          const source = scale ? Array.from({ length: 250 }, (_, i) => ({ ...F.CANVAS_KEYS.items[0], id: `key-${i}`, key_prefix: `preview-${String(i).padStart(3, "0")}`, label: `Sample key ${i}`, kind: i % 5 === 0 ? "UNCLASSIFIED" : "SERVICE" })) : F.CANVAS_KEYS.items;
+          const matches = source.filter(k => `${k.key_prefix ?? ""} ${k.label ?? ""}`.toLowerCase().includes(search)
+            && (query.get("unclassified") !== "true" || k.kind === "UNCLASSIFIED"));
+          return send({ items: matches.slice(page * size, (page + 1) * size), total: matches.length, page, size,
+            unclassified_total: source.filter(k => k.kind === "UNCLASSIFIED").length });
+        }
         // key model resolution + the tenant default (16 Oct 2026), and the keys drill they live in
         if (url.startsWith("/admin/keys/") && url.endsWith("/resolution")) return send(F.KEY_RESOLUTION);
         if (url.startsWith("/admin/keys/") && url.endsWith("/policy")) return send({});
@@ -248,7 +376,7 @@ export function mockApi(): Plugin {
           }
           return send(F.ACCOUNTS);
         }
-        if (url === "/admin/organizations") return send(F.ORGANIZATIONS);
+        if (url === "/admin/organizations") return send(envelope((scale?[...F.ORGANIZATIONS.items,...Array.from({length:248},(_,i)=>({...F.ORGANIZATIONS.items[0],id:`org-${i}`,name:`Sample organization ${String(i).padStart(3,"0")}`}))]:F.ORGANIZATIONS.items).filter(o=>o.name.toLowerCase().includes(search))));
         if (/^\/admin\/scopes\/[^/]+\/grants$/.test(url) && req.method === "POST") {
           return send({ id: "g-new", principal_id: "acc-new", scope_id: "sc-acme",
             role: "VIEWER", expires_at: null, granted_by: "acc-dev",
