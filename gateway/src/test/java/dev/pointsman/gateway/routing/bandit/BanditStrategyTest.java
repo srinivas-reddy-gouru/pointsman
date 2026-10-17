@@ -300,6 +300,40 @@ class BanditStrategyTest {
      * the exploration-floor gate, the floor's uniform pick, and the posterior sampling. Any ambient
      * randomness left behind any of the three breaks the equality.
      */
+    /**
+     * A8a (accountable-bandit campaign, 17 Oct 2026), the isolation control at the decision: another tenant's learning
+     * - here the opposite belief, held strongly - changes no decision of this tenant, draw for draw, because a decision
+     * reads only its own (tenant, task, composition, semantics) key. The premise is checked too: the other tenant's own
+     * decisions DO change.
+     */
+    @Test
+    void a8a_anotherTenantLearningStronglyChangesNoDecisionOfThisTenant() {
+        Map<String, Beta> mine = Map.of(A.id(), new Beta(6, 5), B.id(), new Beta(5, 6));
+        RoutingContext other = RoutingContext.of("chat-smart", "tenant-2",
+                List.of(new ChatMessage("user", "Hello, how are you?")));
+        parameters.swap(new BanditParameters(1, Map.of("tenant-1:chat|ls=ts2", mine,
+                "tenant-2:chat|ls=ts2", Map.of(A.id(), new Beta(2, 2), B.id(), new Beta(2, 2))), System.currentTimeMillis()));
+        java.util.List<String> before = sequence(CTX, 7);
+        java.util.List<String> otherBefore = sequence(other, 7);
+        parameters.swap(new BanditParameters(2, Map.of("tenant-1:chat|ls=ts2", mine,
+                "tenant-2:chat|ls=ts2", Map.of(A.id(), new Beta(1, 999), B.id(), new Beta(999, 1))),
+                System.currentTimeMillis()));
+        assertThat(sequence(CTX, 7)).as("tenant-1's decisions, draw for draw").containsExactlyElementsOf(before);
+        assertThat(sequence(other, 7)).as("the premise: tenant-2 really changed").isNotEqualTo(otherBefore);
+    }
+
+    private java.util.List<String> sequence(RoutingContext ctx, long seed) {
+        java.util.Random rng = new java.util.Random(seed);
+        BanditStrategy s = new BanditStrategy(parameters, new WeightedRandomStrategy(), meters, null,
+                new ExplorationProperties(0.3, null), 0.5, () -> rng);
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            RoutingDecision d = s.select(ctx, List.of(A, B));
+            out.add(d.candidate().id() + "|" + d.provenance());
+        }
+        return out;
+    }
+
     @Test
     void identicallySeededStrategiesProduceIdenticalDecisionSequences() {
         // OVERLAPPING posteriors — deliberately, and load-bearing: with strongly separated Betas

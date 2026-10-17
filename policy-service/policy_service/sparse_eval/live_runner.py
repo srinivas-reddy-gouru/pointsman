@@ -50,6 +50,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import live_envelope as envelope
+from . import live_isolation as isolation
 from .live import (
     QUALITY_HEADER,
     REQUIRED_HEADERS,
@@ -628,6 +629,7 @@ class LiveRun:
         self._registry_snapshot: str | None = None
         if self.spec.stage == "calibration":
             self._verify_calibration_epoch()
+        self._verify_isolation()
         self._record_learner_state("before")
         # The wall-clock limit runs from the FIRST start recorded in the journal: a resume never restarts it.
         started = float(self.journal.records[0].get("started_at", clock()))
@@ -760,6 +762,15 @@ class LiveRun:
             self.journal.append({"type": "registry_changed", "phase": phase,
                                  "sha256": None if now is None else hashlib.sha256(now.encode()).hexdigest()})
 
+    def _verify_isolation(self) -> None:
+        """A8a: the run's learning namespace (its evaluation organization) holds at most one learning arm and starts from
+        the declared state; a resume reconnects only to the learner this run started with. Refuses before dispatch."""
+        st, doc = self._operator_get(f"/admin/bandit/state?org={self.permit.evaluation_org_id}")
+        rec = isolation.preflight(str(self.permit.evaluation_org_id), self.spec.learning_arms, self.spec.initial_state,
+                                  st, doc, self.journal.records)
+        if rec is not None:
+            self.journal.append(rec)
+
     def _record_learner_state(self, phase: str) -> None:
         """E-3 (review 36): the legacy bandit routing belief for the evaluation org, read through the operator GET before and
         after the run. Sampling keys are ``org:taskType``, so this org's workloads are exactly what the run could have
@@ -768,7 +779,9 @@ class LiveRun:
         st, doc = self._operator_get(f"/admin/bandit/state?org={self.permit.evaluation_org_id}")
         rec: dict[str, Any] = {"type": "learner_state", "phase": phase, "status": st}
         if st == 200 and isinstance(doc, dict):
-            rec.update({k: doc.get(k) for k in ("enabled", "fetched", "version", "lintsCount")})
+            # the gateway's own field names (BeliefStateResponse); "lintsCount" was read here until 17 Oct 2026 and the
+            # real gateway never sends it, so that field always recorded null
+            rec.update({k: doc.get(k) for k in ("enabled", "fetched", "version", "lints_key_count")})
             rec["workloads"] = doc.get("workloads") if isinstance(doc.get("workloads"), list) else None
         self.journal.append(rec)
 

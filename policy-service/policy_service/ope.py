@@ -38,16 +38,40 @@ def _importance_weight(row: Row, target_prob: Callable[[Row], float]) -> tuple[f
                                   "use marginal_propensity and pass the marginal with propensity_kind")
     if row.get("propensity") is None:
         raise UnsupportedEstimate("row has no marginal propensity (unknown_marginal or never reconstructed)")
+    if row.get("reward") is None:
+        # a decision whose reward was never observed (dropped, refused, awaiting its first quality) is not a zero
+        raise UnsupportedEstimate("row has no observed reward: restrict the cohort to rewarded rows, never fill it")
     propensity = float(row["propensity"])  # type: ignore[arg-type]
     if not 0.0 < propensity <= 1.0:
         raise ValueError(f"logged propensity must be a probability in (0,1], got {propensity}")
     return target_prob(row) / propensity, float(row["reward"])  # type: ignore[arg-type]
 
 
+def learning_semantics(row: Row) -> str:
+    """The learning semantics the row's reward was learned under: its decision record's ``learning_semantics`` (v3,
+    17 Oct 2026), else ``ts1`` - every earlier record was written under the legacy weighted semantics."""
+    context = _context(row)
+    if isinstance(context, Mapping):
+        value = context.get("learning_semantics")
+        if isinstance(value, str):
+            return value
+    return "ts1"
+
+
+def _one_semantics(rows: Sequence[Row]) -> None:
+    """A cohort is ONE reward definition (accountable-learning contract, section 8): ts1 and ts2 rewards of the same
+    decision differ in meaning (a ts1 rating was p/(1-p) extra observations, a ts2 rating revises its decision), so an
+    estimate over both is refused rather than averaged."""
+    kinds = {learning_semantics(r) for r in rows}
+    if len(kinds) > 1:
+        raise UnsupportedEstimate(f"cohort mixes learning semantics {sorted(kinds)}: estimate each separately")
+
+
 def ips(rows: Sequence[Row], target_prob: Callable[[Row], float]) -> float:
     """Inverse propensity scoring: mean of (π_new(a|x)/propensity) × reward."""
     if not rows:
         raise ValueError("no logged rows")
+    _one_semantics(rows)
     total = 0.0
     for row in rows:
         w, r = _importance_weight(row, target_prob)
@@ -60,6 +84,7 @@ def snips(rows: Sequence[Row], target_prob: Callable[[Row], float]) -> float:
     the practical default estimator (docs/project/research/bandit-routing-research.md §R2)."""
     if not rows:
         raise ValueError("no logged rows")
+    _one_semantics(rows)
     weighted_reward = 0.0
     weight_sum = 0.0
     for row in rows:

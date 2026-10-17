@@ -77,7 +77,7 @@ SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "
              "quality_policy_version", "calibration"}
 DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed",
-                 "quality_policy", "learner_state", "order"}
+                 "quality_policy", "learner_state", "order", "isolation"}
 
 
 class VerdictSpecError(ValueError):
@@ -499,6 +499,7 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
         lines = []
         problems.append("journal.jsonl missing")
     orders_seen = 0
+    isolation_seen = 0
     for i, line in enumerate(lines):
         if not line.strip():
             continue
@@ -524,6 +525,17 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
                   or not (isinstance(rec.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", rec["sha256"]))
                   or rec.get("pairs") != len(pop) * len(arms)):
                 problems.append(f"journal line {i + 1}: order record malformed or not this population")
+        elif t == "isolation":
+            # A8a (17 Oct 2026): the run's learning namespace, verified before dispatch - exactly one record, before any
+            # reservation, naming at most one learning arm of this run and the state it started from
+            isolation_seen += 1
+            learning = rec.get("learning_arms")
+            if isolation_seen > 1 or reserves:
+                problems.append(f"journal line {i + 1}: the isolation record must appear once, before any reservation")
+            elif (not isinstance(learning, list) or len(learning) > 1 or any(a not in arms for a in learning)
+                  or (learning and not (isinstance(rec.get("initial_state_digest"), str)
+                                        and re.fullmatch(r"[0-9a-f]{64}", rec["initial_state_digest"])))):
+                problems.append(f"journal line {i + 1}: isolation record malformed or not this run's arms")
         elif t == "reserve":
             att, arm, case = rec.get("attempt"), rec.get("arm"), rec.get("case")
             m = re.fullmatch(r"(.+):(.+):([1-9][0-9]*)", att) if isinstance(att, str) else None
@@ -574,6 +586,8 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
             problems.append(f"journal records {t}: {rec.get('reason', '')}")
         elif t == "feedback" and rec.get("rating") is not None:
             problems.append(f"held-out feedback was sent for {rec.get('arm')}/{rec.get('case')}")
+    if isolation_seen == 0 and lines:
+        problems.append("journal has no isolation record: the run's learning namespace was never verified (A8a)")
     # The cost contract (review 38): a cost of zero, or a null actual, is accepted only where the attempt's own record
     # proves it - never read as free inference.
     for att, st in settles.items():

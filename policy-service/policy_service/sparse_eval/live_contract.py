@@ -97,6 +97,10 @@ class LiveSpec:
     # time is not confounded with an arm. The order's hash is journalled.
     order_mode: str = "arm_major"
     order_seed: int = 0
+    # A8a (17 Oct 2026): the experiment's learning namespace - which arm (at most one) learns in the evaluation
+    # organization, and the state it must start from ("fresh" or a recorded digest); checked before dispatch
+    learning_arms: tuple[str, ...] = ()
+    initial_state: str = "fresh"
     # campaign 61: the development grader audit needs the answer TEXT of a pilot on dev, which the runner otherwise
     # never writes. Allowed ONLY for stage "pilot" reading exactly the dev split; written to a separate restricted file
     # (answers.jsonl in the run directory), never to the journal. Calibration and held-out can never capture.
@@ -157,7 +161,7 @@ def load_spec(path: Path, permit: LivePermit) -> tuple[LiveSpec, str]:
 
 
 def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
-    d = _exact_keys(doc, "spec", {"schema", "stage", "frozen", "splits", "arms", "feedback", "request"},
+    d = _exact_keys(doc, "spec", {"schema", "stage", "frozen", "splits", "arms", "feedback", "request", "isolation"},
                     frozenset({"case_limit", "framing", "note", "calibration_epoch", "order", "capture_answers"}))
     if d["schema"] != SPEC_SCHEMA:
         raise LiveRefused(f"spec schema must be {SPEC_SCHEMA}")
@@ -282,12 +286,15 @@ def parse_spec(doc: Any, permit: LivePermit) -> LiveSpec:
     order_seed = _int(order.get("seed", 0), "order.seed", 0, 2**31 - 1)
     framing = _exact_keys(d.get("framing") or {"per_message": 16, "per_request": 32}, "framing",
                           {"per_message", "per_request"})
+    from .live_isolation import parse as parse_isolation
+    learning_arms, initial_state = parse_isolation(d["isolation"], {a.name for a in arms})
     return LiveSpec(stage=stage, frozen=d["frozen"], splits=tuple(splits), case_limit=case_limit,
                     arms=tuple(arms), feedback=feedback, request=request,
                     per_message=_int(framing["per_message"], "framing.per_message", 16, 4096),
                     per_request=_int(framing["per_request"], "framing.per_request", 32, 4096),
                     calibration_epoch=dict(cal_epoch) if cal_epoch else None,
-                    order_mode=order["mode"], order_seed=order_seed, capture_answers=capture)
+                    order_mode=order["mode"], order_seed=order_seed, capture_answers=capture,
+                    learning_arms=learning_arms, initial_state=initial_state)
 
 
 def load_corpus(permit: LivePermit) -> tuple[list[Case], str]:

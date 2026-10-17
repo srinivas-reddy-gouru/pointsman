@@ -112,8 +112,11 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
                 with fake.lock:
                     fake.bandit_reads += 1
                     version = fake.bandit_reads
-                doc = {"enabled": True, "fetched": True, "version": version, "lintsCount": 0,
-                       "workloads": [{"samplingKey": f"{ORG}:chat", "arms": []}]}
+                # the gateway's own shape (BeliefStateResponse, snake_case), not an invented one
+                doc = {"enabled": True, "fetched": True, "version": version + e.get("bandit_version_offset", 0),
+                       "lints_key_count": 0,
+                       "workloads": e.get("bandit_workloads", [{"sampling_key": f"{ORG}:chat|ls=ts2",
+                                                                 "learning_semantics": "ts2", "arms": []}])}
             elif u.path.startswith("/admin/quality/policy/versions/"):
                 doc = {"version": int(u.path.rsplit("/", 1)[1]), "document": e.get("policy_doc", {
                     "profiles": [{"id": "p1", "group": "quality-group", "baseline": "model-b", "baseline_fallbacks": [],
@@ -288,6 +291,7 @@ def spec_doc(**over: Any) -> dict[str, Any]:
                   "quality_mode": True}],
         "feedback": {"mode": "none"},
         "request": {"max_tokens": 64, "timeout_seconds": 1.0, "max_response_bytes": 200_000},
+        "isolation": {"learning_arms": [], "initial_state": "fresh"},
     }
     doc.update(over)
     return doc
@@ -1035,7 +1039,62 @@ def test_the_learner_state_of_the_evaluation_org_is_recorded_before_and_after(tm
     recs = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
     states = [r for r in recs if r.get("type") == "learner_state"]
     assert [r["phase"] for r in states] == ["before", "after"]
-    assert [r["version"] for r in states] == [1, 2] and states[0]["workloads"][0]["samplingKey"] == f"{ORG}:chat"
+    # read 1 is the isolation preflight; the record then reads the gateway's own field names
+    assert [r["version"] for r in states] == [2, 3] and states[0]["workloads"][0]["sampling_key"] == f"{ORG}:chat|ls=ts2"
+    assert states[0]["lints_key_count"] == 0
+    iso = [r for r in recs if r.get("type") == "isolation"]
+    assert len(iso) == 1 and iso[0]["org"] == ORG and iso[0]["fresh"] is True and iso[0]["params_version"] == 1
+
+
+# ── A8a: experiment isolation (accountable-bandit campaign, 17 Oct 2026) ─────────────────────────────────
+
+def two_arms(learning: list[str], initial: str = "fresh") -> dict[str, Any]:
+    return spec_doc(arms=[
+        {"name": "learner", "model": "bandit-group", "candidates": ["model-a", "model-b"]},
+        {"name": "pinned", "model": "model-a", "candidates": ["model-a"]}],
+        isolation={"learning_arms": learning, "initial_state": initial})
+
+
+def test_two_learning_arms_in_one_organization_are_refused_before_anything_is_sent(tmp_path: Path, fake: Fake) -> None:
+    """The control that INTENTIONALLY shares a namespace: both arms would train one posterior per task."""
+    s = setup(tmp_path, fake, spec=two_arms(["learner", "pinned"]))
+    with pytest.raises(LiveRefused, match="shared_learning_namespace"):
+        go(s)
+    assert fake.requests == []
+
+
+def test_a_learning_arm_refuses_an_organization_something_already_trained(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["bandit_workloads"] = [{"sampling_key": f"{ORG}:chat|ls=ts2", "learning_semantics": "ts2",
+                                          "arms": [{"arm": "v:model-a", "alpha": 6.0, "beta": 2.0}]}]
+    s = setup(tmp_path, fake, spec=two_arms(["learner"]))
+    with pytest.raises(LiveRefused, match="learning_state_not_fresh"):
+        go(s)
+    assert fake.requests == []
+
+
+def test_a_named_continuation_starts_only_from_exactly_that_state(tmp_path: Path, fake: Fake) -> None:
+    from policy_service.sparse_eval.live_isolation import learning_view, state_digest
+    trained = [{"sampling_key": f"{ORG}:chat|ls=ts2", "learning_semantics": "ts2",
+                "arms": [{"arm": "v:model-a", "alpha": 6.0, "beta": 2.0}]},
+               {"sampling_key": f"{ORG}:chat", "learning_semantics": "ts1",     # frozen legacy: not part of the state
+                "arms": [{"arm": "v:model-a", "alpha": 90.0, "beta": 9.0}]}]
+    fake.envelope["bandit_workloads"] = trained
+    digest = state_digest(learning_view({"workloads": trained}))
+    fake.answers = {"q-d1": "yes"}
+    s = setup(tmp_path / "ok", fake, spec=two_arms(["learner"], digest))
+    assert go(s)["status"] == "COMPLETE"
+    other = setup(tmp_path / "other", fake, spec=two_arms(["learner"], "f" * 64))
+    with pytest.raises(LiveRefused, match="learning_state_mismatch"):
+        go(other)
+
+
+def test_a_resume_refuses_a_learner_that_came_back_without_this_runs_state(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": "yes"}
+    s = setup(tmp_path, fake, spec=two_arms(["learner"]))
+    go(s)                                            # journalled: the isolation record and the learner it started with
+    fake.envelope["bandit_version_offset"] = -1000   # the learner's version went backwards: a lost or replaced store
+    with pytest.raises(LiveRefused, match="learning_state_lost"):
+        go(s)
 
 
 

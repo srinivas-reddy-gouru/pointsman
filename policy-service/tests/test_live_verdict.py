@@ -59,7 +59,10 @@ class Bundle:
         self.corpus.append({"id": "dev-0", "split": "dev", "stratum": strata[0],
                             "messages": [{"role": "user", "content": "d"}], "grader": {"kind": "exact", "value": "yes"}})
         self.n, self.strata = n, strata
-        self.journal: list[dict[str, Any]] = [{"type": "header", "started_at": 1.0, **IDENT}]
+        self.journal: list[dict[str, Any]] = [{"type": "header", "started_at": 1.0, **IDENT},
+                                               {"type": "isolation", "org": "org", "learning_arms": [],
+                                                "initial_state": "fresh", "initial_state_digest": "0" * 64,
+                                                "fresh": True, "params_version": 1, "semantics": ["ts2"]}]
         for arm, cost, ok in (("best", base_cost, base_pass), ("adaptive", arm_cost, arm_pass)):
             for i, (c, st) in enumerate(self.cases):
                 att = f"{arm}:{c}:1"
@@ -202,6 +205,25 @@ def test_a_duplicate_settlement_is_a_contract_breach(tmp_path: Path) -> None:
     dup = next(r for r in b.journal if r.get("type") == "settle")
     b.journal.append(copy.deepcopy(dup))
     assert verdict(tmp_path, b)["verdict"] == "INCOMPLETE"
+
+
+def test_a8a_a_run_without_its_isolation_record_or_with_a_shared_namespace_is_incomplete(tmp_path: Path) -> None:
+    """A8a: evidence states its learning namespace - one record, before any dispatch, at most one learning arm."""
+    missing = Bundle(N)
+    missing.journal = [r for r in missing.journal if r.get("type") != "isolation"]
+    v = verdict(tmp_path / "missing", missing)
+    assert v["verdict"] == "INCOMPLETE" and any("no isolation record" in p for p in v["problems"])
+    shared = Bundle(N)
+    iso = next(r for r in shared.journal if r.get("type") == "isolation")
+    iso["learning_arms"] = ["best", "adaptive"]
+    v = verdict(tmp_path / "shared", shared)
+    assert v["verdict"] == "INCOMPLETE" and any("isolation record malformed" in p for p in v["problems"])
+    late = Bundle(N)
+    late.journal = [r for r in late.journal if r.get("type") != "isolation"]
+    late.journal.append({"type": "isolation", "org": "org", "learning_arms": [], "initial_state": "fresh",
+                         "initial_state_digest": "0" * 64})
+    v = verdict(tmp_path / "late", late)
+    assert v["verdict"] == "INCOMPLETE" and any("must appear once, before any reservation" in p for p in v["problems"])
 
 
 def test_a_conflicting_duplicate_case_result_is_a_contract_breach(tmp_path: Path) -> None:
