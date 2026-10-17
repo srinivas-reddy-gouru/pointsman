@@ -1,4 +1,4 @@
-import { SearchableSelect } from "@/components/workspace/SearchableSelect";
+import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
 import { useCollection } from "@/lib/useCollection";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -57,7 +57,7 @@ type Tab = "overview" | "models" | "cache" | "errors";
 
 export default function Analytics() {
   const { me } = useAuth();
-  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
+  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.first, enabled: me?.orgId == null });
   const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
@@ -72,11 +72,10 @@ export default function Analytics() {
           <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger - no external backend required.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
-          {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
+          {me?.orgId == null && (
             <div className="w-48">
               <Label htmlFor="an-org" className="sr-only">Organization</Label>
-              <SearchableSelect id="an-org" label="Organization" value={orgId ?? ""} onChange={setPickedOrg}
-                options={(orgList.data ?? []).map(o => ({ value: o.id, label: o.name }))} />
+              <OrganizationPicker label="Organization" value={orgId ?? ""} onChange={setPickedOrg} />
             </div>
           )}
           <div className="w-28">

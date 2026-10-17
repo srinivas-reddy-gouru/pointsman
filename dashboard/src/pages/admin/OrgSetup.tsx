@@ -1,9 +1,9 @@
 import { PageTitle } from "@/components/workspace/PageTitle";
-import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Copy, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { hierarchy } from "@/lib/hierarchy";
+import { organizationNames } from "@/lib/identityLookup";
 import {
   applySetup, asHandoverText, EXAMPLE_SETUP, parseSetup, planSetup,
   type PlanNode, type SetupPlan, type SetupResult,
@@ -38,17 +38,14 @@ export default function OrgSetup() {
   const [results, setResults] = useState<SetupResult[]>([]);
   const [running, setRunning] = useState(false);
 
-  const orgsQ = useQuery({
-    queryKey: ["orgs", "setup"],
-    queryFn: () => hierarchy.orgs({ size: 200 }),
-  });
-  const existingOrgs = useMemo(() => orgsQ.data?.items ?? [], [orgsQ.data]);
-
-  function review() {
+  async function review() {
     try {
       const doc = parseSetup(text);
       setParseError(null);
-      setPlan(planSetup(doc, existingOrgs));
+      const names = doc.organizations.map(o => o.name);
+      const matches = await organizationNames(names);
+      if (new Set(matches.map(o => o.name.toLowerCase())).size !== matches.length) throw new Error("Ambiguous organization name. Resolve duplicate names before reviewing this setup.");
+      setPlan(planSetup(doc, matches));
       setStep("review");
     } catch (e) {
       setParseError(e instanceof Error ? e.message : "the document could not be read");
@@ -82,7 +79,7 @@ export default function OrgSetup() {
 
       {step === "compose" && (
         <Compose text={text} setText={setText} error={parseError} onReview={review}
-          orgsUnavailable={orgsQ.isError} />
+          orgsUnavailable={false} />
       )}
       {step === "review" && plan && (
         <Review plan={plan} running={running} results={results}

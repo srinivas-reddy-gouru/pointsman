@@ -39,6 +39,13 @@ public class WorkspaceMembershipService {
         return memberships.findByWorkspaceId(workspaceId);
     }
 
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public org.springframework.data.domain.Page<WorkspaceMembership> page(UUID workspace, int page, int size, String search) {
+        var request = dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by("createdAt", "id"));
+        return memberships.browse(workspace, search.strip().toLowerCase(java.util.Locale.ROOT), request);
+    }
+
     @Transactional
     public WorkspaceMembership add(dev.pointsman.gateway.identity.App workspace, UUID accountId,
                                    WorkspaceRole role) {

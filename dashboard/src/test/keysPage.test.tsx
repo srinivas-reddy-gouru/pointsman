@@ -34,6 +34,7 @@ vi.mock("@/auth/AuthContext", () => ({
 }));
 
 const fetchMock = vi.fn();
+let completionResponse: Response;
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
@@ -57,6 +58,9 @@ const MODEL_ROW = {
 function stubKeysWorld(rows: unknown[] = [KEY_ROW]) {
   fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = (init.method ?? "GET").toUpperCase();
+    if (url.startsWith("/v1/catalog/page")) return Promise.resolve(json(200, { items: ["gpt-4o-mini", "llama3.2", "gpt-4o"].map(id => ({ id, object: "model" })), total: 3 }));
+    if (url.startsWith("/v1/catalog/entry")) return Promise.resolve(json(200, { id: new URL(url, "http://local").searchParams.get("id"), object: "model" }));
+    if (url === "/v1/chat/completions") return Promise.resolve(completionResponse);
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, [MODEL_ROW]));
     if (url.includes("/admin/organizations/org1/keys") && method === "GET")
       return Promise.resolve(json(200, { items: rows, total: rows.length, page: 0, size: 25, unclassified_total: rows.filter(k => (k as { kind: string }).kind === "UNCLASSIFIED").length }));   // Slice 1a: paginated envelope (+?size=100)
@@ -76,6 +80,7 @@ function renderKeys() {
 }
 
 beforeEach(() => {
+  stubKeysWorld();
   vi.stubGlobal("fetch", fetchMock);
   document.cookie = "XSRF-TOKEN=tok; path=/";
   localStorage.clear();
@@ -168,25 +173,27 @@ describe("ONCE-ONLY (A3): create -> reveal -> gone", () => {
 describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only real stages", () => {
   function renderPayoff(props: Partial<React.ComponentProps<typeof SendFirstRequest>> = {}) {
     return render(
-      <SendFirstRequest rawKey={RAW_KEY} allowedModels={["gpt-4o-mini"]} modelOptions={[]} {...props} />
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><SendFirstRequest rawKey={RAW_KEY} allowedModels={["gpt-4o-mini"]} modelOptions={[]} {...props} /></QueryClientProvider>
     );
   }
 
   it("sends Bearer <raw key> to /v1/chat/completions ONLY, and the flow comes from the real headers", async () => {
-    fetchMock.mockResolvedValueOnce(json(200,
+    completionResponse = json(200,
       { model: "gpt-4o-mini", choices: [{ message: { content: "A gateway routes LLM traffic." } }], usage: { prompt_tokens: 12, completion_tokens: 9, total_tokens: 21 } },
       {
         "X-Requested-Model": "gpt-4o-mini", "X-Resolved-Model": "gpt-4o-mini",
         "X-Served-Provider": "openai", "X-Route-Mode": "pipeline", "X-Cache": "miss",
         "X-Trace-Id": "0af7651916cd43dd8448eb211c80319c",
-      }));
+      });
     renderPayoff();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /send request/i }));
 
     // the ONE fetch: /v1 with the Bearer key
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0];
+    const completions = fetchMock.mock.calls.filter(([url]) => url === "/v1/chat/completions");
+    expect(completions).toHaveLength(1);
+    const [url, init] = completions[0];
+    expect(fetchMock.mock.calls.every(([url]) => !String(url).includes(RAW_KEY))).toBe(true);
     expect(url).toBe("/v1/chat/completions");
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${RAW_KEY}`);
 
@@ -203,9 +210,9 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
   });
 
   it("NULL usage -> the flow renders WITHOUT any cost - no '$' anywhere, and the honest note shows", async () => {
-    fetchMock.mockResolvedValueOnce(json(200,
+    completionResponse = json(200,
       { model: "llama3.2", choices: [{ message: { content: "Hello." } }], usage: null },
-      { "X-Requested-Model": "llama3.2", "X-Resolved-Model": "llama3.2", "X-Served-Provider": "ollama" }));
+      { "X-Requested-Model": "llama3.2", "X-Resolved-Model": "llama3.2", "X-Served-Provider": "ollama" });
     renderPayoff({ allowedModels: ["llama3.2"] });
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /send request/i }));
@@ -216,9 +223,9 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
   });
 
   it("a REAL denial shows honestly (the key's scope in action), no celebration", async () => {
-    fetchMock.mockResolvedValueOnce(json(403,
+    completionResponse = json(403,
       { error: { message: "Model not allowed for this key.", type: "forbidden_error" } },
-      { "X-Requested-Model": "gpt-4o" }));
+      { "X-Requested-Model": "gpt-4o" });
     renderPayoff({ allowedModels: ["gpt-4o"] });
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /send request/i }));

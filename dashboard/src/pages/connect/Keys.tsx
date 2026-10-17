@@ -1,8 +1,9 @@
+import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
 import { useServerCollection } from "@/lib/useRegistryPage";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -20,7 +21,7 @@ import { SendFirstRequest } from "@/pages/connect/SendFirstRequest";
 import { useAuth } from "@/auth/AuthContext";
 import { keys, type IssuedKey, type Key } from "@/lib/keys";
 import { orgs } from "@/lib/orgs";
-import { models as modelsClient } from "@/lib/registry";
+import { useCatalogPage } from "@/lib/useCatalogPage";
 
 /**
  * Connect → API keys. Lists the caller's org keys (prefix only), issues new ones (raw key
@@ -32,14 +33,12 @@ export default function Keys() {
   const qc = useQueryClient();
 
   // org resolution: TENANT_ADMIN uses its own org; a global ADMIN (orgId=null) picks one.
-  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
+  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.first, enabled: me?.orgId == null });
   const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
-  const modelList = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });
-  const modelOptions = useMemo(
-    () => (modelList.data ?? []).filter((m) => m.enabled).map((m) => m.model_id),
-    [modelList.data]);
+  const catalog = useCatalogPage();
+  const modelOptions = catalog.visible.map(m => m.id);
 
   const [onlyUnclassified, setOnlyUnclassified] = useState(false);
   const collection = useServerCollection(["keys", orgId, onlyUnclassified],
@@ -117,6 +116,7 @@ export default function Keys() {
     <div>
       <Header onAdd={() => setCreating(true)} />
 
+      {me?.orgId == null && <OrganizationPicker value={orgId ?? ""} onChange={setPickedOrg} />}
       <CollectionBrowser collection={collection} label="API keys" placeholder="Search key prefix or label" />
       {list.isLoading && <QueryLoading label="Loading API keys..." />}
       {list.isError && <QueryProblem title="Could not load API keys" onRetry={() => void list.refetch()} />}

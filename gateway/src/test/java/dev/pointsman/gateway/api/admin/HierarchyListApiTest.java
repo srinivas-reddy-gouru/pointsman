@@ -67,6 +67,27 @@ class HierarchyListApiTest {
         createKey(orgA); createKey(orgA); createKey(orgB);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void memberPagesAndExactIdentityLookupsKeepAuthorizationAndWholeCounts() {
+        Map apps = get("admin", "/admin/organizations/" + orgA + "/apps", Map.class).getBody();
+        String app = ((List<Map>) apps.get("items")).getFirst().get("id").toString();
+        assertThat(get("tenantA", "/admin/apps/" + app + "/members/page").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get("tenantA", "/admin/apps/" + app + "/members/page?size=101").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        Map foreign = get("admin", "/admin/organizations/" + orgB + "/apps", Map.class).getBody();
+        String foreignApp = ((List<Map>) foreign.get("items")).getFirst().get("id").toString();
+        assertThat(get("tenantA", "/admin/apps/" + foreignApp + "/members/page").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        for (String endpoint : List.of("accounts", "organizations")) {
+            assertThat(rest.withBasicAuth("tenantA", "pw").postForEntity(url("/admin/lookup/" + endpoint), List.of("admin"), String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        }
+        var accounts = rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/lookup/accounts"), List.of("admin", "absent"), List.class);
+        assertThat(accounts.getBody()).hasSize(1);
+        assertThat(accounts.getBody().toString()).doesNotContain("password");
+        var organizations = rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/lookup/organizations"), List.of("alpha org"), List.class);
+        assertThat(organizations.getBody()).allSatisfy(row -> assertThat(((Map) row).get("name")).isEqualTo("Alpha Org"));
+        assertThat(organizations.getBody()).anySatisfy(row -> assertThat(((Map) row).get("id").toString()).isEqualTo(orgA.toString()));
+    }
+
     // ── M-CROSS-ORG-ISOLATION ────────────────────────────────────────────────────
 
     @Test

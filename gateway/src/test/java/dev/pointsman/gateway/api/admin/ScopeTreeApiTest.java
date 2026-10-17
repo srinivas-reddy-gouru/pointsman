@@ -111,6 +111,21 @@ class ScopeTreeApiTest {
     }
 
     @Test
+    void pagedScopeSearchAndPathDoNotExposeAnotherTenant() {
+        String root = rootId();
+        String own = createScope(operator(), root, "Own", "own", 201, "TENANT", false);
+        String foreign = createScope(operator(), root, "Foreign", "foreign", 201, "TENANT", false);
+        String leaf = createScope(operator(), own, "Needle_%日本", "needle", 201, "GROUP", false);
+        String rajId = accounts.findByUsername("raj").orElseThrow().getId().toString();
+        assertThat(operator().postForEntity(url("/admin/scopes/" + own + "/grants"), Map.of("principal_id", rajId, "role", "VIEWER"), Map.class).getStatusCode().value()).isEqualTo(201);
+        assertThat(raj().getForEntity(url("/admin/scopes/" + own + "/children?descendants=true&search=Needle"), Map.class).getBody().toString()).contains(leaf);
+        assertThat(raj().getForEntity(url("/admin/scopes/" + leaf + "/path"), List.class).getBody()).hasSize(3);
+        assertThat(raj().getForEntity(url("/admin/scopes/" + foreign + "/children"), Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(raj().getForEntity(url("/admin/scopes/" + foreign + "/path"), Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(raj().getForEntity(url("/admin/scopes/" + own + "/children?page=-1"), Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     @DisplayName("four levels deep, kind from position, warn above three, refuse past the config")
     void theTreeGoesDeepAndDepthIsPolicyNotSchema() {
         String root = rootId();

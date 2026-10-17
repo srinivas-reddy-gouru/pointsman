@@ -106,6 +106,11 @@ export interface PolicyPreview {
 }
 
 export const scopes = {
+  children: (id: string, page: number, size: number, search: string) => api<{ items: ScopeNode[]; total_items: number }>(
+    `/admin/scopes/${encodeURIComponent(id)}/children?${new URLSearchParams({ page: String(page), size: String(size), search, descendants: String(!!search.trim()) })}`)
+    .then(p => ({ ...p, total: p.total_items })),
+  path: (id: string) => api<ScopeNode[]>(`/admin/scopes/${encodeURIComponent(id)}/path`),
+
   root: () => api<ScopeCreated>("/admin/scopes/root"),
   tree: (id: string) => api<ScopeNode>(`/admin/scopes/${id}/tree`),
   create: (parentId: string, name: string, slug: string) =>

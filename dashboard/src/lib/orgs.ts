@@ -67,6 +67,7 @@ export interface RetentionEffective {
 }
 
 export const orgs = {
+  first: () => api<{ items: Organization[] }>("/admin/organizations?size=1").then(p => p.items),
   // Slice 1a made GET /admin/organizations a paginated envelope ({items,…}). This client keeps its
   // Organization[] contract for the org-PICKERS that consume it (Connect keys, Budgets, Requests,
   // Analytics) by unwrapping the first page. size=100 is the picker's bound; a searchable picker for

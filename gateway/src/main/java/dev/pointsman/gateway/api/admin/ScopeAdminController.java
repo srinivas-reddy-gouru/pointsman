@@ -134,6 +134,30 @@ public class ScopeAdminController {
         return toResponse(root, null, List.of());
     }
 
+    /** Bounded siblings or descendant path search; never loads unrelated subtrees. */
+    @GetMapping("/{id}/children")
+    @org.springframework.transaction.annotation.Transactional(readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public PageResponse<ScopeResponse> children(@PathVariable UUID id,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "") String search, @RequestParam(defaultValue = "false") boolean descendants) {
+        requireAtScope(id, Role.VIEWER);
+        var request = AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.by("name", "id"));
+        var rows = store.browseScopes(id, search.strip().toLowerCase(java.util.Locale.ROOT), request, descendants);
+        return PageResponse.of(rows, row -> {
+            requireAtScope(row.id(), Role.VIEWER);
+            return toResponse(row, null, List.of());
+        });
+    }
+
+    /** Authorized ancestor context for a selected search result. */
+    @GetMapping("/{id}/path")
+    public List<ScopeResponse> path(@PathVariable UUID id) {
+        requireAtScope(id, Role.VIEWER);
+        return store.scopePathDetails(id).stream().map(row -> toResponse(row, null, List.of())).toList();
+    }
+
     /** One scope with its whole subtree - trees are small and the UI wants them whole. */
     @GetMapping("/{id}/tree")
     public TreeNode tree(@PathVariable UUID id) {

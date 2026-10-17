@@ -4,7 +4,9 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { control } from "@/lib/control";
-import { orgs, type Organization } from "@/lib/orgs";
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
+import { hierarchy } from "@/lib/hierarchy";
 import { ConfigCard } from "@/components/control/ConfigEntry";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
@@ -21,8 +23,9 @@ import { ArrowRight } from "lucide-react";
 export default function ControlBudgets() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
-  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list });
-  const [editing, setEditing] = useState<Organization | null>(null);
+  const collection = useServerCollection(["budget-organizations"], async (page, size, search) => { const p = await hierarchy.orgs({ page, size, search }); return { ...p, total: p.total_items }; });
+  const orgList = collection.query;
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
 
   if (q.isError) return <QueryProblem title="Could not load budgets" onRetry={() => void q.refetch()} />;
   if (q.isLoading || !q.data) return <QueryLoading label="Loading budgets..." />;
@@ -41,6 +44,7 @@ export default function ControlBudgets() {
       </header>
 
       <ConfigCard title="Organization limits - the editable layer">
+        <CollectionBrowser collection={collection} label="organization limits" />
         {orgList.isError ? <QueryProblem title="Could not load organization limits" onRetry={() => void orgList.refetch()} />
           : !orgList.data ? <QueryLoading label="Loading organization limits..." /> : (
           <RegistryTable head={
@@ -48,7 +52,7 @@ export default function ControlBudgets() {
               <Th className="text-right">Budget</Th><Th className="text-right">Concurrency</Th>
               <Th>Window</Th><Th /></>
           }>
-            {orgList.data.map((o) => (
+            {orgList.data.items.map((o) => (
               <tr key={o.id}>
                 <Td><span className="text-[13px] font-medium text-ink">{o.name}</span></Td>
                 <Td className="text-right font-data text-xs">{cap(o.rpm_limit)}</Td>
@@ -71,7 +75,7 @@ export default function ControlBudgets() {
       {editing && (
         <LimitsEditor level="org" id={editing.id} name={editing.name}
           onClose={() => setEditing(null)}
-          onSaved={() => qc.invalidateQueries({ queryKey: ["orgs"] })} />
+          onSaved={() => qc.invalidateQueries({ queryKey: ["budget-organizations"] })} />
       )}
     </div>
   );

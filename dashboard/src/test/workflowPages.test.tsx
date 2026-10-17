@@ -27,7 +27,7 @@ vi.mock("@/lib/accounts", () => ({
   accounts: { list: vi.fn(), page: vi.fn(), update: vi.fn() },
 }));
 vi.mock("@/lib/memberships", () => ({
-  memberships: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+  memberships: { list: vi.fn(), page: vi.fn(), add: vi.fn(), remove: vi.fn() },
 }));
 vi.mock("@/lib/hierarchy", () => ({ hierarchy: { app: vi.fn() } }));
 vi.mock("@/lib/operator", () => ({
@@ -189,7 +189,7 @@ it("does not allow a workspace MEMBER to manage memberships", async () => {
     org_id: "org-1",
     name: "Workspace",
   } as Awaited<ReturnType<typeof hierarchy.app>>);
-  vi.mocked(memberships.list).mockResolvedValue([
+  vi.mocked(memberships.page).mockResolvedValue({ total: 1, total_items: 1, items: [
     {
       id: "member",
       workspace_id: "app-1",
@@ -197,7 +197,7 @@ it("does not allow a workspace MEMBER to manage memberships", async () => {
       workspace_role: "MEMBER",
       created_at: "2026-09-27T00:00:00Z",
     },
-  ]);
+  ] });
   mount(<Memberships />, "/admin-area/members?app=app-1");
   await screen.findByText("target");
   expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();

@@ -161,7 +161,7 @@ export function parseSetup(text: string): SetupDoc {
  * because that is the only handle the document has - the whole point is that it is written before
  * any id exists.
  */
-export function planSetup(doc: SetupDoc, existingOrgs: OrgRow[]): SetupPlan {
+export function planSetup(doc: SetupDoc, existingOrgs: Pick<OrgRow, "id" | "name">[]): SetupPlan {
   const nodes: PlanNode[] = [];
   const byName = new Map(existingOrgs.map((o) => [o.name.trim().toLowerCase(), o]));
   const seenOrg = new Set<string>();

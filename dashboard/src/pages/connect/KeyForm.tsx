@@ -1,4 +1,4 @@
-import { useCollection } from "@/lib/useCollection";
+import { useCatalogPage } from "@/lib/useCatalogPage";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -20,7 +20,6 @@ export function KeyForm({
   orgId,
   appId,
   userId,
-  modelOptions,
   onIssued,
   onCancel,
 }: {
@@ -36,7 +35,8 @@ export function KeyForm({
   const [label, setLabel] = useState("");
   const [kind, setKind] = useState<"personal" | "service" | "">("");
   const [allowed, setAllowed] = useState<string[]>([]);
-  const modelChoices = useCollection(modelOptions, m => m);
+  const catalog = useCatalogPage();
+  const modelChoices = { ...catalog, visible: catalog.visible.map(m => m.id) };
   const [budget, setBudget] = useState("");
   const [rpm, setRpm] = useState("");
   const [tpm, setTpm] = useState("");
@@ -113,7 +113,7 @@ export function KeyForm({
               </button>
             );
           })}
-          {modelOptions.length === 0 && (
+          {catalog.countKnown && catalog.count === 0 && (
             <p className="text-xs text-ink-faint">No enabled models yet - add one under Connect -&gt; Models.</p>
           )}
         </div>

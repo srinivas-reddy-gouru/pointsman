@@ -1,4 +1,4 @@
-import { SearchableSelect } from "@/components/workspace/SearchableSelect";
+import { RemoteSelect } from "@/components/workspace/RemoteSelect";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
@@ -361,13 +361,8 @@ function buildTenantWrite(
  *  three-level guardrails - the same place the tenant manages the rest of its boundary. */
 function TeamSection({ orgId }: { orgId: string }) {
   const [selected, setSelected] = useState<string>("");
-  const appsQ = useQuery({
-    queryKey: ["tenant-guardrail-apps", orgId],
-    queryFn: () => hierarchy.apps(orgId, { size: 100 }),
-  });
-  const apps = appsQ.data?.items ?? [];
-  if (apps.length === 0) return null;
-  const chosen = apps.find((a) => a.id === selected);
+  const chosenQ = useQuery({ queryKey: ["guardrail-workspace", orgId, selected], queryFn: () => hierarchy.app(selected), enabled: !!selected });
+  const chosen = chosenQ.data;
   return (
     <div className="mt-10 space-y-3" data-testid="team-guardrails-section">
       <div>
@@ -376,8 +371,8 @@ function TeamSection({ orgId }: { orgId: string }) {
           Each team starts from the effective values above and may only tighten them.
         </p>
       </div>
-      <SearchableSelect label="Team" value={selected} onChange={setSelected}
-        options={[{ value: "", label: "choose a team" }, ...apps.map(a => ({ value: a.id, label: a.name }))]} />
+      <RemoteSelect scope={["tenant-guardrail-apps", orgId]} label="Team" value={selected} onChange={setSelected}
+        load={async (page, size, search) => { const p = await hierarchy.apps(orgId, { page, size, search }); return { total: p.total_items, items: p.items.map(a => ({ value: a.id, label: a.name })) }; }} />
       {chosen && <TeamGuardrails workspaceId={chosen.id} workspaceName={chosen.name} />}
     </div>
   );

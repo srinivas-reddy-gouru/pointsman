@@ -9,6 +9,10 @@ import java.util.UUID;
 /** Spring Data repository for {@link AdminAccount} control-plane accounts. */
 public interface AdminAccountRepository extends JpaRepository<AdminAccount, UUID> {
 
+    interface NameRow { UUID getId(); String getUsername(); }
+    @org.springframework.data.jpa.repository.Query("select a.id as id, a.username as username from AdminAccount a where a.username in :names")
+    List<NameRow> lookupNames(@org.springframework.data.repository.query.Param("names") java.util.Collection<String> names);
+
     @org.springframework.data.jpa.repository.Query("select a from AdminAccount a where "
             + "locate(:search, lower(concat(a.username, ' ', cast(a.id as string)))) > 0")
     org.springframework.data.domain.Page<AdminAccount> browse(

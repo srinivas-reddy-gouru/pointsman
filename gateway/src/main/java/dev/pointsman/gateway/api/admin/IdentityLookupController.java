@@ -1,0 +1,47 @@
+package dev.pointsman.gateway.api.admin;
+
+import dev.pointsman.gateway.core.grant.Role;
+import dev.pointsman.gateway.core.shadow.ShadowAuthz.TargetKind;
+import dev.pointsman.gateway.identity.OrganizationRepository;
+import dev.pointsman.gateway.tenancy.AdminAccountRepository;
+import dev.pointsman.gateway.tenancy.AdminException;
+import dev.pointsman.gateway.tenancy.ControlPlaneAuthz;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import java.util.List;
+
+/** Bounded exact-name reads for complete local onboarding plans; never download login password hashes. */
+@RestController
+@RequestMapping("/admin/lookup")
+public class IdentityLookupController {
+    private final OrganizationRepository orgs;
+    private final AdminAccountRepository accounts;
+    private final ControlPlaneAuthz authz;
+    public IdentityLookupController(OrganizationRepository orgs, AdminAccountRepository accounts, ControlPlaneAuthz authz) {
+        this.orgs = orgs; this.accounts = accounts; this.authz = authz;
+    }
+    @PostMapping("/organizations")
+    @Transactional(readOnly = true)
+    public List<OrganizationRepository.NameRow> organizations(@RequestBody List<String> names) {
+        authorize(); validate(names);
+        if (names.isEmpty()) return List.of();
+        var result = orgs.lookupNames(names.stream().map(n -> n.strip().toLowerCase(java.util.Locale.ROOT)).distinct().toList(), PageRequest.of(0, 1000, Sort.by("name", "id")));
+        if (result.getTotalElements() > 1000) throw AdminException.badRequest("Too many ambiguous organization names; use smaller batches");
+        return result.getContent();
+    }
+    @PostMapping("/accounts")
+    @Transactional(readOnly = true)
+    public List<AdminAccountRepository.NameRow> accounts(@RequestBody List<String> usernames) {
+        authorize(); validate(usernames);
+        if (usernames.isEmpty()) return List.of();
+        return accounts.lookupNames(usernames.stream().distinct().toList());
+    }
+    private void authorize() { authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule()); }
+    private static void validate(List<String> values) {
+        if (values == null || values.size() > 1000 || values.stream().anyMatch(v -> v == null || v.length() > 255)) {
+            throw AdminException.badRequest("Provide at most 1000 names, each at most 255 characters");
+        }
+    }
+}

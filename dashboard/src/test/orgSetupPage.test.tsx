@@ -31,6 +31,8 @@ vi.mock("@/lib/api", async (orig) => ({
   api: apiMock,
 }));
 
+vi.mock("@/lib/identityLookup", () => ({ organizationNames: async () => (await orgsMock()).items }));
+
 import OrgSetup from "@/pages/admin/OrgSetup";
 
 function renderPage() {
@@ -78,7 +80,7 @@ describe("before anything runs", () => {
     renderPage();
     await userEvent.click(await screen.findByTestId("setup-review"));
     expect(screen.queryByTestId("setup-parse-error")).toBeNull();
-    expect(screen.getByTestId("setup-counts")).toBeInTheDocument();
+    expect(await screen.findByTestId("setup-counts")).toBeInTheDocument();
   });
 });
 
@@ -102,7 +104,7 @@ describe("the plan", () => {
       - name: one
         users: [{email: good@x.com}, {email: bad}]`);
     await userEvent.click(screen.getByTestId("setup-review"));
-    const counts = screen.getByTestId("setup-counts").textContent!;
+    const counts = (await screen.findByTestId("setup-counts")).textContent!;
     expect(counts).toMatch(/2 to create/);       // the app and the valid user
     expect(counts).toMatch(/1 already there/);   // Acme
     expect(counts).toMatch(/1 unusable/);        // "bad"
@@ -111,7 +113,7 @@ describe("the plan", () => {
   it("renders the tree in the order it will execute, so the review IS the run", async () => {
     renderPage();
     await userEvent.click(await screen.findByTestId("setup-review"));
-    const rows = screen.getAllByTestId(/^plan-node-/).map((n) => n.textContent);
+    const rows = (await screen.findAllByTestId(/^plan-node-/)).map((n) => n.textContent);
     expect(rows[0]).toMatch(/Northwind Analytics.*organization/);
     expect(rows[1]).toMatch(/search.*app/);
     expect(rows[2]).toMatch(/srinivas@northwind\.example.*person/);
@@ -122,7 +124,7 @@ describe("applying", () => {
   it("creates the tree and hands the keys over once, saying they cannot be retrieved", async () => {
     renderPage();
     await userEvent.click(await screen.findByTestId("setup-review"));
-    await userEvent.click(screen.getByTestId("setup-apply"));
+    await userEvent.click(await screen.findByTestId("setup-apply"));
 
     expect(await screen.findByTestId("setup-summary")).toHaveTextContent("9 created");
     expect(screen.getByText(/shown once and cannot be retrieved/i)).toBeInTheDocument();
@@ -135,7 +137,7 @@ describe("applying", () => {
         : Promise.resolve({ id: `a-${name}`, name }));
     renderPage();
     await userEvent.click(await screen.findByTestId("setup-review"));
-    await userEvent.click(screen.getByTestId("setup-apply"));
+    await userEvent.click(await screen.findByTestId("setup-apply"));
 
     const summary = await screen.findByTestId("setup-summary");
     expect(summary.textContent).toMatch(/failed/);
@@ -150,13 +152,15 @@ describe("applying", () => {
     await screen.findByTestId("setup-doc");
     await setDoc("organizations:\n  - name: Acme");
     await userEvent.click(screen.getByTestId("setup-review"));
-    expect(screen.getByTestId("setup-apply")).toBeDisabled();
+    expect(await screen.findByTestId("setup-apply")).toBeDisabled();
   });
 
   it("warns when the org roster could not be read, because the plan cannot check names", async () => {
     orgsMock.mockRejectedValue(new Error("503"));
     renderPage();
-    expect(await screen.findByText(/organization list could not be read/i)).toBeInTheDocument();
+    await userEvent.click(await screen.findByTestId("setup-review"));
+    expect(await screen.findByTestId("setup-parse-error")).toHaveTextContent("503");
+    expect(screen.queryByTestId("setup-apply")).toBeNull();
   });
 });
 
@@ -165,10 +169,10 @@ describe("the reused path", () => {
     orgsMock.mockResolvedValue({ items: [{ id: "o-real", name: "Northwind Analytics" }] });
     renderPage();
     await userEvent.click(await screen.findByTestId("setup-review"));
-    const first = screen.getAllByTestId(/^plan-node-/)[0];
+    const first = (await screen.findAllByTestId(/^plan-node-/))[0];
     expect(within(first).getByText("already there")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByTestId("setup-apply"));
+    await userEvent.click(await screen.findByTestId("setup-apply"));
     await screen.findByTestId("setup-summary");
     expect(apiMock).not.toHaveBeenCalledWith("/admin/organizations", expect.anything());
     expect(createApp).toHaveBeenCalledWith("o-real", "search");

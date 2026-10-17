@@ -1,9 +1,10 @@
+import { cn } from "@/lib/utils";
+import { ScopeBrowser } from "@/components/workspace/ScopeBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ChevronRight, FolderTree, Info, Trash2 } from "lucide-react";
+import { AlertTriangle, FolderTree, Info, Trash2 } from "lucide-react";
 import { ApiError } from "@/lib/api";
-import { cn } from "@/lib/utils";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import {
   scopes, type GrantRole, type ScopeNode, type LimitsPreview, type PolicyPreview,
@@ -46,25 +47,6 @@ function errText(e: unknown): string {
   return e instanceof ApiError ? e.message : "request failed";
 }
 
-/** Flattens the tree so rows can be rendered with real indent guides rather than nested padding. */
-function flatten(node: ScopeNode, depth = 0, out: { node: ScopeNode; depth: number }[] = []) {
-  out.push({ node, depth });
-  for (const c of node.children ?? []) flatten(c, depth + 1, out);
-  return out;
-}
-
-function KindBadge({ kind }: { kind: string }) {
-  const tone = kind === "PLATFORM" ? "bg-ink text-white"
-    : kind === "TENANT" ? "bg-primary-wash text-primary-deep"
-    : "bg-surface text-ink-soft";
-  return (
-    <span title={KIND_COPY[kind]?.means}
-      className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em]", tone)}>
-      {KIND_COPY[kind]?.label ?? kind}
-    </span>
-  );
-}
-
 export default function ScopeTree() {
   const qc = useQueryClient();
   const [selected, setSelected] = useState<ScopeNode | null>(null);
@@ -76,11 +58,6 @@ export default function ScopeTree() {
   const [models, setModels] = useState("");
 
   const rootQ = useQuery({ queryKey: ["scope-root"], queryFn: scopes.root });
-  const treeQ = useQuery({
-    queryKey: ["scope-tree", rootQ.data?.id],
-    queryFn: () => scopes.tree(rootQ.data!.id),
-    enabled: !!rootQ.data,
-  });
   const grantsQ = useQuery({
     queryKey: ["scope-grants", selected?.id],
     queryFn: () => scopes.grants(selected!.id),
@@ -115,7 +92,7 @@ export default function ScopeTree() {
     onSuccess: (created) => {
       setName(""); setSlug("");
       setNotice(created.warnings?.length ? created.warnings[0] : null);
-      qc.invalidateQueries({ queryKey: ["scope-tree"] });
+      qc.invalidateQueries({ queryKey: ["scope-children"] });
     },
   });
   const grantM = useMutation({
@@ -148,7 +125,6 @@ export default function ScopeTree() {
 
   const preview: LimitsPreview | undefined = previewQ.data;
   const policyPreview: PolicyPreview | undefined = policyPreviewQ.data;
-  const rows = treeQ.data ? flatten(treeQ.data) : [];
 
   return (
     <div className="mx-auto max-w-[1180px]">
@@ -189,38 +165,7 @@ export default function ScopeTree() {
               <p className="mt-0.5 text-[11.5px] text-ink-soft">Pick one to see who can reach it and what it is limited to.</p>
             </header>
             <div className="p-2">
-              {rows.length === 0 ? (
-                <p className="px-2 py-3 text-[12.5px] text-ink-faint">
-                  {rootQ.isError ? errText(rootQ.error) : "Loading the tree..."}
-                </p>
-              ) : rows.map(({ node, depth }) => (
-                <button
-                  key={node.id}
-                  type="button"
-                  data-testid={`scope-row-${node.slug}`}
-                  onClick={() => setSelected(node)}
-                  aria-pressed={selected?.id === node.id}
-                  className={cn(
-                    "relative flex w-full items-center gap-2 rounded-(--radius-control) py-1.5 pr-2 text-left transition-colors",
-                    selected?.id === node.id ? "bg-primary-wash" : "hover:bg-surface",
-                  )}
-                  style={{ paddingLeft: 8 + depth * 20 }}
-                >
-                  {/* indent guides: without them the nesting is a few pixels of padding and the
-                      tree reads as a flat list, which is most of what made this page opaque */}
-                  {Array.from({ length: depth }, (_, i) => (
-                    <span key={i} aria-hidden
-                      className="absolute top-0 h-full border-l border-hairline"
-                      style={{ left: 14 + i * 20 }} />
-                  ))}
-                  <KindBadge kind={node.kind} />
-                  <span className="truncate text-[13px] font-medium text-ink">{node.name}</span>
-                  <span className="truncate font-data text-[11px] text-ink-faint">/{node.slug}</span>
-                  {selected?.id === node.id && (
-                    <ChevronRight aria-hidden className="ml-auto size-3.5 flex-none text-primary" />
-                  )}
-                </button>
-              ))}
+              <ScopeBrowser value={selected?.id} onSelect={setSelected} />
             </div>
           </section>
 
