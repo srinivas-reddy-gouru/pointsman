@@ -140,6 +140,31 @@ export function mockApi(): Plugin {
           });
         }
 
+        if (url === "/v1/catalog/page" || url === "/v1/catalog/entry") {
+          const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+          const narrow = (req.headers.authorization ?? "").trim().endsWith("-narrow");
+          const source = narrow ? F.CATALOG_NARROWED.data : scale
+            ? [...F.CATALOG.data, ...models.map(m => ({ id: m.model_id, object: "model", created: 0, owned_by: m.provider_name }))] : F.CATALOG.data;
+          const defined = source.filter((m): m is NonNullable<typeof m> => !!m);
+          if (url.endsWith("/entry")) { const item = defined.find(m => m.id === query.get("id")); return item ? send(item) : send({ error: { message: "Unavailable to this caller" } }, 404); }
+          const search = (query.get("search") ?? "").toLowerCase();
+          const rows = defined.filter(m => m.id.toLowerCase().includes(search));
+          const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
+          return send({ items: rows.slice(page * size, (page + 1) * size), total: rows.length, page, size });
+        }
+        if (url.startsWith("/admin/registry/group-drafts/")) {
+          let raw = "";
+          req.on("data", chunk => { raw += chunk; });
+          req.on("end", () => {
+            const body: unknown = JSON.parse(raw || "null");
+            const draft = body as { name?: string; candidates?: { modelId: string; weight: string }[] };
+            const ids = Array.isArray(body) ? body : (draft.candidates ?? []).map(c => c.modelId);
+            const refs = models.filter(m => ids.includes(m.id));
+            if (url.endsWith("/references")) return send(refs);
+            const errors = ids.some(id => !refs.some(m => m.id === id && m.enabled)) ? ["A selected provider/model is missing or disabled"] : [];
+            send({ models: refs, errors });
+          }); return;
+        }
         if (url === "/v1/models") {
           const auth = req.headers.authorization ?? "";
           return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);

@@ -15,7 +15,7 @@ public interface RegistryModelRepository extends JpaRepository<RegistryModel, UU
 
     @org.springframework.data.jpa.repository.Query("""
             select m from RegistryModel m, RegistryProvider p where m.providerId = p.id
-            and (:enabledOnly = false or m.enabled = true)
+            and (:enabledOnly = false or (m.enabled = true and p.enabled = true))
             and locate(:search, lower(concat(m.modelId, ' ', p.name, ' ', coalesce(m.family, '')))) > 0
             order by p.name, m.modelId, m.id
             """)

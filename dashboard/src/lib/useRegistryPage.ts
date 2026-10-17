@@ -1,3 +1,4 @@
+import { useDebouncedValue } from "./useDebouncedValue";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { RegistryPage } from "./registry";
@@ -11,14 +12,16 @@ export function useServerCollection<P extends { items: unknown[]; total: number 
   const current = state.identity === identity ? state : { identity, search: "", page: 0 };
   if (state.identity !== identity) setState(current);
   const { search, page } = current;
-  const query = useQuery({ queryKey: [...key, "page", page, pageSize, search],
-    queryFn: () => load(page, pageSize, search), enabled });
+  const requestedSearch = useDebouncedValue(search);
+  const waiting = requestedSearch !== search;
+  const query = useQuery({ queryKey: [...key, "page", page, pageSize, requestedSearch],
+    queryFn: () => load(page, pageSize, requestedSearch), enabled: enabled && !waiting });
   const count = query.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(count / pageSize));
   if (query.data && page >= pages) setState({ ...current, page: pages - 1 });
   return { query, search, setSearch: (value: string) => setState({ ...current, search: value, page: 0 }),
-    page, setPage: (value: number) => setState({ ...current, page: value }), pageSize, count, total: count, pages, countKnown: query.isSuccess, pending: query.isPending,
-    visible: (query.data?.items ?? []) as P["items"] };
+    page, setPage: (value: number) => setState({ ...current, page: value }), pageSize, count, total: count, pages, countKnown: query.isSuccess && !waiting, pending: query.isPending || waiting,
+    visible: (waiting ? [] : query.data?.items ?? []) as P["items"] };
 }
 
 export function useRegistryPage<T>(key: string, load: (page: number, size: number, search: string) => Promise<RegistryPage<T>>, enabled = true, pageSize = 25) {

@@ -84,6 +84,56 @@ public class ModelsController {
         return ModelListResponse.of(result);
     }
 
+    /** Bounded discovery over the existing in-memory registry, with the same caller allow-set as /models.
+     * Only page entries are projected. This is live browsing, not a snapshot export or a database query. */
+    @GetMapping("/catalog/page")
+    public CatalogPage catalogPage(
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") int page,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "25") int size,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "") String search,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "all") String kind) {
+        dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
+                org.springframework.data.domain.Sort.unsorted());
+        if (!java.util.Set.of("all", "model", "group", "alias").contains(kind)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "kind must be all, model, group or alias");
+        }
+        RegistrySnapshot snapshot = registry.snapshot();
+        EffectiveAllowSet allowed = calculator.compute(currentChain(), snapshot);
+        String needle = search.trim().toLowerCase(java.util.Locale.ROOT);
+        // Keep only identities while searching/sorting: no full-catalog DTO materialization.
+        var ids = new java.util.TreeSet<String>();
+        if (kind.equals("all") || kind.equals("model")) ids.addAll(allowed.modelIds());
+        if (kind.equals("all") || kind.equals("group")) routing.groups().keySet().stream()
+                .filter(id -> groupUsable(id, allowed)).forEach(ids::add);
+        if (kind.equals("all") || kind.equals("alias")) snapshot.aliases().entrySet().stream()
+                .filter(e -> allowed.contains(e.getValue())).map(Map.Entry::getKey).forEach(ids::add);
+        var matches = ids.stream().filter(id -> {
+            var entry = snapshot.models().get(id);
+            return id.toLowerCase(java.util.Locale.ROOT).contains(needle)
+                    || (entry != null && ((entry.family() != null
+                    && entry.family().toLowerCase(java.util.Locale.ROOT).contains(needle))
+                    || (entry.tags() != null && entry.tags().stream()
+                    .anyMatch(t -> t.toLowerCase(java.util.Locale.ROOT).contains(needle)))));
+        }).toList();
+        var reverse = reverseAliases(snapshot, allowed);
+        var items = matches.stream().skip((long) page * size).limit(size).map(id -> {
+            String target = snapshot.aliases().get(id);
+            if (target != null && allowed.contains(target)) return aliasInfo(id, target, snapshot);
+            if (routing.groups().containsKey(id) && groupUsable(id, allowed)) return groupInfo(id);
+            return modelInfo(id, snapshot, reverse.getOrDefault(id, List.of()));
+        }).toList();
+        return new CatalogPage(items, matches.size(), page, size);
+    }
+
+    public record CatalogPage(List<ModelInfo> items, long total, int page, int size) { }
+
+    /** Query parameter supports model IDs containing slashes; identical authorization/refusal to the legacy detail. */
+    @GetMapping("/catalog/entry")
+    public ModelInfo catalogEntry(@org.springframework.web.bind.annotation.RequestParam String id) {
+        if (id.isBlank() || id.length() > 255) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid model ID");
+        return getModel(id);
+    }
+
     /** Details for one ID this identity may use; 404 otherwise (never leaks the wider catalog). */
     @GetMapping("/models/{id}")
     public ModelInfo getModel(@PathVariable String id) {

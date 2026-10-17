@@ -125,3 +125,16 @@ export function sortForDisplay(entries: CatalogEntry[]): CatalogEntry[] {
   const band = (e: CatalogEntry) => (isGroup(e) ? 0 : isAlias(e) ? 2 : 1);
   return [...entries].sort((a, b) => band(a) - band(b) || a.id.localeCompare(b.id));
 }
+
+export interface CatalogPage { items: CatalogEntry[]; total: number; page: number; size: number }
+async function catalogRead<T>(path: string, rawKey?: string): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+  const res = await fetch(path, { headers, credentials: "same-origin" });
+  if (!res.ok) throw new Error(`The catalog could not be read (${res.status}). Check the key and retry.`);
+  return res.json();
+}
+export const catalogPage = (page: number, size: number, search: string, rawKey?: string) =>
+  catalogRead<CatalogPage>(`/v1/catalog/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`, rawKey);
+export const catalogEntry = (id: string, rawKey?: string) =>
+  catalogRead<CatalogEntry>(`/v1/catalog/entry?${new URLSearchParams({ id })}`, rawKey);

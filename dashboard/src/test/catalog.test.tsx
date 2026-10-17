@@ -33,9 +33,11 @@ beforeEach(() => {
     const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
     return {
       ok: true,
-      json: async () => auth
-        ? { object: "list", data: [entry("gpt-4o-mini", { context: 128000 })] }
-        : CATALOG,
+      json: async () => {
+        const data = auth ? [entry("gpt-4o-mini", { context: 128000 })] : CATALOG.data;
+        if (_url.startsWith("/v1/catalog/page")) { const search = new URL(_url, "http://localhost").searchParams.get("search") ?? ""; const items = data.filter(e => e.id.includes(search)); return { items, total: items.length }; }
+        return { object: "list", data };
+      },
     } as Response;
   }));
 });

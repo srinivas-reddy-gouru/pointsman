@@ -1,4 +1,4 @@
-import { SearchableSelect } from "@/components/workspace/SearchableSelect";
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { useState } from "react";
 import { Check, ArrowRight } from "lucide-react";
 import { AuroraWash } from "@/components/AuroraWash";
@@ -88,8 +88,7 @@ export function SendFirstRequest({
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">
               <Label htmlFor="sfr-model" className="sr-only">Model</Label>
-              <SearchableSelect id="sfr-model" label="Model" value={model} onChange={setModel}
-                options={models.map(m => ({ value: m, label: m }))} />
+              <CatalogPicker id="sfr-model" label="Model" value={model} onChange={setModel} rawKey={key} enabled={!!key} />
               {allowedModels && allowedModels.length > 0 && (
                 <p className="mt-1 text-[11.5px] text-ink-faint">
                   This list is the key's own grants. The gateway intersects it with the org,

@@ -1,11 +1,10 @@
-import { SearchableSelect } from "@/components/workspace/SearchableSelect";
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { PageTitle } from "@/components/workspace/PageTitle";
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { CornerDownLeft, Play, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
-import { fetchCatalog, isAlias, sortForDisplay } from "@/lib/catalog";
+
 import { ms } from "@/lib/format";
 import {
   reconstructFlow, sendCompletion,
@@ -117,19 +116,7 @@ export default function Playground() {
   const [failed, setFailed] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
 
-  // The catalog for THIS key: the picker should offer what the key can reach, not what exists.
-  const catalogQ = useQuery({
-    queryKey: ["catalog", appliedKey ? "key" : "anon"],
-    queryFn: () => fetchCatalog(appliedKey ?? undefined),
-    retry: false,
-  });
-
-  const options = useMemo(() => {
-    const all = sortForDisplay(catalogQ.data?.data ?? []).filter((e) => !isAlias(e));
-    return all.map((e) => ({ id: e.id, group: e.object === "model-group" }));
-  }, [catalogQ.data]);
-
-  const chosen = model || options[0]?.id || "";
+  const chosen = model;
   const canSend = !!appliedKey && !!chosen && prompt.trim().length > 0 && !busy;
 
   async function send() {
@@ -204,10 +191,7 @@ export default function Playground() {
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
               Ask for
             </span>
-            <SearchableSelect label="Available models" value={chosen} onChange={setModel}
-              disabled={!appliedKey} testId="playground-model"
-              placeholder={appliedKey ? "nothing this key can reach" : "add a key first"}
-              options={options.map(o => ({ value: o.id, label: `${o.id}${o.group ? " (group)" : ""}` }))} />
+            <CatalogPicker label="Available models" value={chosen} onChange={setModel} rawKey={appliedKey ?? undefined} autoSelectFirst />
             <span className="mt-1 block text-[11px] text-ink-faint">
               {appliedKey
                 ? "This list is what your key can reach, read with the key itself. A group lets the gateway choose for you."

@@ -159,3 +159,12 @@ export const models = {
     api<Model>(`${MODELS}/${id}`, { method: "PUT", body }),
   remove: (id: string) => api<void>(`${MODELS}/${id}`, { method: "DELETE" }),
 };
+
+/** Authorized registration identities; missing/disabled references stay distinct from unloaded pages. */
+export type GroupReference = Pick<Model, "id" | "provider_name" | "model_id" | "enabled">;
+export const groupDrafts = {
+  references: (ids: string[]) => api<GroupReference[]>("/admin/registry/group-drafts/references", { method: "POST", body: ids }),
+  validate: (draft: import("./groupDraft").GroupDraft) => api<{ errors: string[]; models: GroupReference[] }>("/admin/registry/group-drafts/validate", {
+    method: "POST", body: { ...draft, objective: draft.strategy === "bandit" ? draft.objective : undefined },
+  }),
+};
