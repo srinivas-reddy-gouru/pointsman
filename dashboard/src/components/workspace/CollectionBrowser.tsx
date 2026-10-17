@@ -15,8 +15,8 @@ export function CollectionBrowser({ collection: c, label, placeholder, hideSearc
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-xs text-ink-soft" role="status">{c.countKnown === false ? (c.pending ? "Reading inventory..." : "Count unavailable") : c.count === 0 ? "No matches" : `${c.page * c.pageSize + 1}-${Math.min((c.page + 1) * c.pageSize, c.count)} of ${c.count.toLocaleString()}`}<span className="sr-only"> {label}</span></span>
       {c.search && <Button type="button" variant="ghost" size="sm" onClick={() => c.setSearch("")}>Clear search</Button>}
-      <Button type="button" variant="outline" size="sm" aria-label={`Previous ${label} page`} disabled={c.page === 0} onClick={() => c.setPage(c.page - 1)}>Previous</Button>
-      <Button type="button" variant="outline" size="sm" aria-label={`Next ${label} page`} disabled={c.page + 1 >= c.pages} onClick={() => c.setPage(c.page + 1)}>Next</Button>
+      <Button type="button" variant="outline" size="sm" aria-label={`Previous ${label} page`} disabled={c.page === 0 || c.pending} onClick={() => c.setPage(c.page - 1)}>Previous</Button>
+      <Button type="button" variant="outline" size="sm" aria-label={`Next ${label} page`} disabled={c.page + 1 >= c.pages || c.pending} onClick={() => c.setPage(c.page + 1)}>Next</Button>
     </div>
   </div>;
 }

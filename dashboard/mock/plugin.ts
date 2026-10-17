@@ -21,6 +21,7 @@ const mockSeen = new Set<string>();
 
 export function mockApi(): Plugin {
   const scale = process.env.VITE_SCALE_PREVIEW === "1";
+  const failedSearches=new Set<string>();
   const providers = scale ? Array.from({ length: 200 }, (_, i) => ({ ...F.PROVIDERS[2],
     id: `preview-provider-${i}`, name: `sample-provider-${String(i).padStart(3, "0")}`,
     base_url: `https://provider-${i}.example.invalid/v1`, credential_ref: null, enabled: true,
@@ -43,11 +44,42 @@ export function mockApi(): Plugin {
         if (!url.startsWith("/admin") && !url.startsWith("/v1")) return next();
 
         const send = (body: unknown, status = 200) => {
+          if(scale) console.info("[scale-preview]",req.method,req.url,status,typeof body==="object"&&body!==null&&"items" in body?`rows=${(body as {items:unknown[]}).items.length}`:"");
           res.statusCode = status;
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify(body));
         };
 
+        const query = new URL(req.url??"/","http://localhost").searchParams;
+        if(scale&&req.method==="GET"&&query.get("search")==="__error_once__"&&!failedSearches.has(url)) {
+          failedSearches.add(url);return send({error:{message:"Synthetic preview read failure; retry is safe.",type:"preview_failure"}},503);
+        }
+        const page=Number(query.get("page")??0),size=Number(query.get("size")??25),search=(query.get("search")??"").trim().toLowerCase();
+        const envelope=<T,>(rows:T[])=>({items:rows.slice(page*size,(page+1)*size),total:rows.length,total_items:rows.length,page,size,total_pages:Math.ceil(rows.length/size)});
+        const trust=Array.from({length:scale?250:3},(_,i)=>({tag:`sample-budget-${String(i).padStart(3,"0")}`,generation:3,state:i%5===0?"FENCED":"TRUSTED",activation:"PENDING"}));
+        const arms=Array.from({length:scale?2000:2},(_,i)=>({arm:`sample-model-${String(i).padStart(4,"0")}`,alpha:20,beta:5,mean:.8,seeded_observations:0,live_observations:23}));
+        const workloads=scale?Array.from({length:250},(_,i)=>({sampling_key:`org-acme:task-${String(i).padStart(3,"0")}`,tenant:"org-acme",task_type:`task-${String(i).padStart(3,"0")}`,reward_composition:"additive",arm_total:arms.length,arms:[]})):F.BANDIT_STATE.workloads.map(w=>({...w,arm_total:w.arms.length,arms:[]}));
+        if(url==="/admin/registry/summary")return send({providers:providers.length,enabledProviders:providers.length,models:models.length,enabledModels:models.filter(m=>m.enabled).length,runtimeModels:models.length,runtimeTools:0,missingCredentials:providers.length,registryVersion:41});
+        if(url==="/admin/budget/trust/page")return send({...envelope(trust.filter(t=>t.tag.includes(search)&&(!query.get("state")||t.state===query.get("state")))),inventory_total:trust.length,fenced_total:trust.filter(t=>t.state==="FENCED").length,recovering_total:0});
+        if(url==="/admin/budget/trust/entry")return send(trust.find(t=>t.tag===query.get("tag"))??{},trust.some(t=>t.tag===query.get("tag"))?200:404);
+        if(url==="/admin/bandit/state/page")return send({...F.BANDIT_STATE,...envelope(workloads.filter(w=>w.sampling_key.includes(search))),workloads:envelope(workloads.filter(w=>w.sampling_key.includes(search))).items});
+        if(url==="/admin/bandit/state/arms")return send({...envelope(arms.filter(a=>a.arm.includes(search))),arm_total:arms.length,version:412});
+        if(url==="/admin/ops/convergence/page")return send({...F.CONVERGENCE,...envelope((scale?Array.from({length:250},(_,i)=>({...F.CONVERGENCE.items[0],arm:`sample-model-${String(i).padStart(4,"0")}`})):F.CONVERGENCE.items).filter(r=>r.arm.includes(search))),range_days:14});
+        if(/^\/admin\/(organizations|apps)\/[^/]+\/rules\/page$/.test(url))return send({...envelope([]),references:[]});
+        if(/^\/admin\/apps\/[^/]+\/members\/page$/.test(url))return send(envelope(Array.from({length:scale?250:0},(_,i)=>({id:`membership-${i}`,account_id:`account-${i}`,workspace_id:url.split("/")[3],role:"VIEWER",created_at:"2026-10-01T00:00:00Z"})).filter(r=>r.account_id.includes(search))));
+        if(url.startsWith("/admin/lookup/")||url.endsWith("/keys/labels")){let raw="";req.on("data",c=>raw+=c);req.on("end",()=>{const ids=JSON.parse(raw||"[]") as string[];send(url.endsWith("/keys/labels")?ids.map(id=>({id,label:`Sample ${id}`,key_prefix:id})):[]);});return;}
+        if(/^\/admin\/scopes\/[^/]+\/(children|path)$/.test(url)) {
+          const id=url.split("/")[3];const nodes=scale?Array.from({length:250},(_,i)=>({id:`sc-sample-${i}`,name:`Sample scope ${String(i).padStart(3,"0")}`,slug:`sample-${i}`,kind:"TENANT",depth:1,status:"ACTIVE"})):F.SCOPE_TREE.children.map(n=>({...n,children:undefined}));
+          if(url.endsWith("/path"))return send(id==="sc-root"?[F.SCOPE_ROOT]:[F.SCOPE_ROOT,nodes.find(n=>n.id===id)].filter(Boolean));
+          return send(envelope(id==="sc-root"?nodes.filter(n=>`${n.name} ${n.slug}`.toLowerCase().includes(search)):[]));
+        }
+        if(/^\/admin\/scopes\/[^/]+\/limits\/summary$/.test(url))return send(F.limitsPreviewFor(url.split("/")[3]));
+        if(/^\/admin\/scopes\/[^/]+\/(grants|policy|rules)\/page$/.test(url)) {
+          const type=url.split("/")[4];const id=url.split("/")[3];
+          if(type==="grants")return send(envelope(F.grantsFor(id) as Record<string,unknown>[]));
+          if(type==="rules")return send(envelope((F.limitsPreviewFor(id) as {levels?:{name:string;rules:Record<string,unknown>[]}[]}).levels?.flatMap(l=>l.rules.map(r=>({...r,scope_name:l.name})))??[]));
+          return send(envelope(F.policyFor(id) as Record<string,unknown>[]));
+        }
         // Auth: always an ADMIN, so every nav section is reachable for review.
         if (url === "/admin/auth/me") return send(F.ME);
         if (url === "/admin/auth/login") return send(F.ME);
@@ -60,6 +92,8 @@ export function mockApi(): Plugin {
         }
         if (url === "/admin/budget/trust") return send([{ tag: "sample-budget", generation: 3, state: "FENCED", activation: "PENDING" }]);
         if (url === "/admin/control/effective") return send(F.CONTROL_EFFECTIVE);
+        if(url==="/admin/ops/decisions/page")return send({...F.DECISIONS,...envelope((scale?Array.from({length:250},(_,i)=>({...F.DECISIONS.items[0],decision_id:`decision-${String(i).padStart(3,"0")}`})):F.DECISIONS.items).filter(r=>!query.get("provenance")||r.provenance===query.get("provenance"))),items:envelope((scale?Array.from({length:250},(_,i)=>({...F.DECISIONS.items[0],decision_id:`decision-${String(i).padStart(3,"0")}`})):F.DECISIONS.items).filter(r=>!query.get("provenance")||r.provenance===query.get("provenance"))).items.map(r=>({...r,candidates:null,posteriors:null,reward_components:null,weights:null,candidate_count:null}))});
+        if(url==="/admin/ops/decisions/entry")return send({...F.DECISIONS.items[0],decision_id:query.get("id"),posteriors:Object.fromEntries(arms.map(a=>[a.arm,{alpha:a.alpha,beta:a.beta}]))});
         if (url === "/admin/ops/decisions") return send(F.DECISIONS);
         if (url === "/admin/bandit/state") return send(F.BANDIT_STATE);
         if (url === "/admin/bandit/cost-state") return send(F.COST_STATE);
@@ -140,12 +174,13 @@ export function mockApi(): Plugin {
           });
         }
 
-        if (url === "/v1/catalog/page" || url === "/v1/catalog/entry") {
+        if (["/v1/catalog/page","/v1/catalog/entry","/admin/catalog/page","/admin/catalog/entry","/admin/catalog/lookup"].includes(url)) {
           const query = new URL(req.url ?? "/", "http://localhost").searchParams;
           const narrow = (req.headers.authorization ?? "").trim().endsWith("-narrow");
           const source = narrow ? F.CATALOG_NARROWED.data : scale
             ? [...F.CATALOG.data, ...models.map(m => ({ id: m.model_id, object: "model", created: 0, owned_by: m.provider_name }))] : F.CATALOG.data;
           const defined = source.filter((m): m is NonNullable<typeof m> => !!m);
+          if(url.endsWith("/lookup")){let raw="";req.on("data",c=>raw+=c);req.on("end",()=>{const ids=JSON.parse(raw) as string[];send(defined.filter(m=>ids.includes(m.id)));});return;}
           if (url.endsWith("/entry")) { const item = defined.find(m => m.id === query.get("id")); return item ? send(item) : send({ error: { message: "Unavailable to this caller" } }, 404); }
           const search = (query.get("search") ?? "").toLowerCase();
           const rows = defined.filter(m => m.id.toLowerCase().includes(search));
@@ -170,12 +205,18 @@ export function mockApi(): Plugin {
           return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);
         }
         // ── quality-guarded routing ──
+        if(url==="/admin/quality/status/summary")return send({...F.QUALITY_STATUS,profiles:undefined,profile_total:scale?250:F.QUALITY_STATUS.profiles.length});
+        if(url==="/admin/quality/profiles/page") {
+          const source=scale?Array.from({length:250},(_,i)=>({...F.QUALITY_STATUS.profiles[0],id:`profile-${String(i).padStart(3,"0")}`})):F.QUALITY_STATUS.profiles;
+          return send(envelope(source.filter(p=>`${p.id} ${p.group} ${p.rubric}`.toLowerCase().includes(search)).map(p=>({...p,qualified:[],qualified_total:scale?2000:p.qualified.length,policy_version:F.QUALITY_STATUS.policy_version}))));
+        }
+        if(url==="/admin/quality/profiles/qualified/page")return send(envelope((scale?arms.map(a=>({model:a.arm,model_version:"preview",epoch_id:"epoch-preview",evidence_expires_at:"2027-01-01T00:00:00Z",state:"qualified"})):F.QUALITY_STATUS.profiles[0].qualified).filter(q=>q.model.toLowerCase().includes(search))));
         if (url === "/admin/quality/status") return send(F.QUALITY_STATUS);
         if (url === "/admin/quality/epochs/page" || url === "/admin/quality/policy/versions/page") {
           const query = new URL(req.url ?? "/", "http://localhost").searchParams;
           const page = Number(query.get("page") ?? 0), size = Number(query.get("size") ?? 25);
           const search = (query.get("search") ?? "").trim().toLowerCase();
-          const source = url.includes("epochs") ? F.QUALITY_EPOCHS : F.QUALITY_VERSIONS;
+          const source = url.includes("epochs") ? (scale?Array.from({length:250},(_,i)=>({...F.QUALITY_EPOCHS[0],id:`epoch-${i}`,name:`Sample epoch ${String(i).padStart(3,"0")}`})):F.QUALITY_EPOCHS).map(row=>({...row,latency_gate:undefined})) : F.QUALITY_VERSIONS;
           const matches = source.filter(row => JSON.stringify(row).toLowerCase().includes(search));
           return send({ items: matches.slice(page * size, (page + 1) * size), total_items: matches.length, page, size, total_pages: Math.ceil(matches.length / size) });
         }
@@ -324,7 +365,7 @@ export function mockApi(): Plugin {
           }
           return send(F.ACCOUNTS);
         }
-        if (url === "/admin/organizations") return send(F.ORGANIZATIONS);
+        if (url === "/admin/organizations") return send(envelope((scale?[...F.ORGANIZATIONS.items,...Array.from({length:248},(_,i)=>({...F.ORGANIZATIONS.items[0],id:`org-${i}`,name:`Sample organization ${String(i).padStart(3,"0")}`}))]:F.ORGANIZATIONS.items).filter(o=>o.name.toLowerCase().includes(search))));
         if (/^\/admin\/scopes\/[^/]+\/grants$/.test(url) && req.method === "POST") {
           return send({ id: "g-new", principal_id: "acc-new", scope_id: "sc-acme",
             role: "VIEWER", expires_at: null, granted_by: "acc-dev",

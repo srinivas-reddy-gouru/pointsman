@@ -140,8 +140,9 @@ function stub() {
     if (url.includes("/admin/control/effective")) return Promise.resolve(json(200, EFFECTIVE));
     if (url.includes("/effective-limits")) return Promise.resolve(json(200, EFFECTIVE_LIMITS));
     if (url.includes("/limits")) return Promise.resolve(json(200, { ...ORGS[0], rpm_limit: 42 }));
+    if (url.includes("/rules/page")) return Promise.resolve(json(200,{items:[],total:0,references:[]}));
     // Slice 1a: GET /admin/organizations is the paginated envelope; orgs.list unwraps .items
-    if (url.includes("/admin/organizations")) return Promise.resolve(json(200, { items: ORGS }));
+    if (url.includes("/admin/organizations")) return Promise.resolve(json(200, { items: ORGS, total_items: ORGS.length }));
     return Promise.resolve(json(200, []));
   });
 }

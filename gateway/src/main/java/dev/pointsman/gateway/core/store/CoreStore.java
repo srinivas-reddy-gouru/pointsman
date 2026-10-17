@@ -340,6 +340,12 @@ public class CoreStore {
         return policyValues.findByScopeId(scopeId).stream().map(CoreStore::toPolicyRow).toList();
     }
 
+    /** Only the requested subject/key on the path; avoids loading unrelated credential policies. */
+    @Transactional(readOnly = true)
+    public List<PolicyRow> policiesOnSubject(List<UUID> scopes, String key, String kind, UUID subject) {
+        return policyValues.forSubject(scopes,key,kind,subject).stream().map(CoreStore::toPolicyRow).toList();
+    }
+
     /** Every row on the given scopes - the preview's one read for a whole path. */
     @Transactional(readOnly = true)
     public List<PolicyRow> policiesOn(List<UUID> scopeIds) {

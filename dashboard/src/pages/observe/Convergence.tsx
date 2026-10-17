@@ -2,7 +2,8 @@ import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import {
   Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceArea, ResponsiveContainer, XAxis, YAxis,
 } from "recharts";
@@ -48,16 +49,12 @@ export default function Convergence() {
   const isOperator = me?.role === "ADMIN";
   const [days, setDays] = useState(12);
 
-  const q = useQuery({
-    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
-    queryKey: ["convergence", { days }],
-    queryFn: () => convergence.get(days),
-    placeholderData: keepPreviousData,
-  });
+  const collection = useServerCollection(["convergence",me?.accountId,me?.orgId,days], (page,size,search) => convergence.page(days,page,size,search), true, 100);
+  const q = collection.query;
 
   const data = q.data;
-  const workloads = useMemo(() => groupWorkloads(data?.items ?? []), [data]);
-  const empty = !q.isLoading && (data?.items.length ?? 0) === 0;
+  const workloads = useMemo(() => groupWorkloads(collection.visible), [collection.visible]);
+  const empty = !collection.pending && collection.visible.length === 0;
 
   if (q.isError) return <QueryProblem title="Could not load convergence" onRetry={() => void q.refetch()} />;
   if (q.isLoading) return <QueryLoading label="Loading convergence..." />;
@@ -156,14 +153,20 @@ export default function Convergence() {
         </p>
       </div>
 
+      <CollectionBrowser collection={collection} label="convergence observations" placeholder="Search task or arm" />
+      {data && (data.total > data.items.length || !!collection.search.trim()) && <section className="space-y-3 rounded-xl border border-hairline bg-ground p-4">
+        <p className="text-xs text-ink-soft">{data.total} bucket/task/arm observations match. A partial page or arm search cannot establish convergence or whole-workload traffic shares. Clear the search and load a complete result to inspect those charts.</p>
+        <div className="overflow-x-auto"><table className="console-table w-full text-xs"><thead><tr><th>Bucket</th><th>Task</th><th>Arm</th><th>Decisions</th><th>Settled</th><th>Mean reward</th></tr></thead>
+          <tbody>{collection.visible.map(r => <tr key={`${r.bucket}|${r.task_type}|${r.arm}`}><td>{r.bucket}</td><td>{r.task_type}</td><td className="break-all">{r.arm}</td><td>{r.decisions}</td><td>{r.settled}</td><td>{r.mean_reward ?? "unknown"}</td></tr>)}</tbody></table></div>
+      </section>}
       {empty ? (
         <EmptyState isOperator={isOperator} />
-      ) : (
+      ) : data && !collection.pending && !collection.search.trim() && data.total <= data.items.length ? (
         <>
           {workloads.map((w) => <WorkloadCard key={w.taskType} w={w} granularity={data?.granularity ?? "day"} />)}
           {workloads.length > 0 && <MixCard items={data?.items ?? []} granularity={data?.granularity ?? "day"} />}
         </>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -383,7 +386,7 @@ function MixCard({ items, granularity }: { items: ConvergenceBucket[]; granulari
     <section className="mt-3 rounded-(--radius-card) border border-hairline bg-ground p-4">
       <header className="mb-1 flex items-baseline gap-2.5">
         <span className="text-[14px] font-medium text-ink">Explore vs exploit</span>
-        <span className="font-data text-[11px] text-ink-faint">all workloads</span>
+        <span className="font-data text-[11px] text-ink-faint">current result</span>
       </header>
       <div className="mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
         share of decisions by provenance, over time

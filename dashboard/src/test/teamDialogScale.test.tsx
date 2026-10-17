@@ -1,0 +1,25 @@
+import {expect,it,vi} from "vitest";
+import {render,screen,waitFor} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {QueryClient,QueryClientProvider} from "@tanstack/react-query";
+import {AddTeamDialog} from "@/components/hierarchy/AddTeamDialog";
+import {userEmails} from "@/lib/identityLookup";
+import {applyTeam} from "@/lib/teamOnboarding";
+vi.mock("@/lib/identityLookup",()=>({userEmails:vi.fn()}));
+vi.mock("@/lib/teamOnboarding",async orig=>({...await orig<typeof import("@/lib/teamOnboarding")>(),applyTeam:vi.fn()}));
+it("checks every pasted member independently of the loaded workspace page and passes the complete plan",async()=>{
+  vi.mocked(userEmails).mockResolvedValue([{id:"existing-off-page",email:"person31@example.invalid"}]);
+  vi.mocked(applyTeam).mockResolvedValue([]);
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><AddTeamDialog open onOpenChange={()=>{}} appId="app-a" appName="Scale" existing={[]} onDone={()=>{}}/></QueryClientProvider>);
+  await userEvent.click(screen.getByRole("textbox",{name:"Email addresses"}));
+  await userEvent.paste(Array.from({length:32},(_,i)=>`person${i}@example.invalid`).join("\n"));
+  const add=await screen.findByRole("button",{name:"Add 31 and issue keys"});
+  await waitFor(()=>expect(add).toBeEnabled());
+  expect(userEmails).toHaveBeenLastCalledWith("app-a",expect.arrayContaining(["person31@example.invalid"]));
+  expect(vi.mocked(userEmails).mock.calls.at(-1)?.[1]).toHaveLength(32);
+  expect(screen.queryByText("person31@example.invalid")).not.toBeInTheDocument();
+  await userEvent.click(add);
+  const plan=vi.mocked(applyTeam).mock.calls[0][1];
+  expect(plan.rows).toHaveLength(32);expect(plan.creates).toBe(31);
+  expect(plan.rows.at(-1)?.status).toBe("duplicate");
+});

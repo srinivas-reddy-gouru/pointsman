@@ -19,7 +19,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 const { listMock } = vi.hoisted(() => ({ listMock: vi.fn() }));
 vi.mock("@/lib/rules", async (orig) => {
   const actual = await orig<typeof import("@/lib/rules")>();
-  return { ...actual, rules: { list: listMock } };
+  return { ...actual, rules: { page: async () => { const items = await listMock(); return { items, total: items.length, references: [] }; }, list: listMock } };
 });
 
 import { RulesSection } from "@/components/control/RulesSection";

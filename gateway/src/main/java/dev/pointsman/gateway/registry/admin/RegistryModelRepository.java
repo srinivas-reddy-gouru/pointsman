@@ -12,6 +12,10 @@ import java.util.UUID;
  * invariant, pinned by the registry architecture test).
  */
 public interface RegistryModelRepository extends JpaRepository<RegistryModel, UUID> {
+    boolean existsByModelId(String modelId);
+
+    @org.springframework.data.jpa.repository.Query("select count(m) from RegistryModel m, RegistryProvider p where m.providerId = p.id and m.enabled = true and p.enabled = true")
+    long countEnabledPairs();
 
     @org.springframework.data.jpa.repository.Query("""
             select m from RegistryModel m, RegistryProvider p where m.providerId = p.id

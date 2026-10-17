@@ -21,6 +21,7 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
   const modelsQ = members.query;
   const [draft, setDraft] = useState<GroupDraft>(blank);
   const [review, setReview] = useState(false);
+  const [restoreError,setRestoreError] = useState("");
   const groups = parseGroups(entries);
   const names = groups.map(g => g.name);
   const ids = draft.candidates.map(c => c.modelId);
@@ -42,7 +43,23 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
   const chosen = useCollection(draft.candidates, c => { const m = models.find(m => m.id === c.modelId); return `${m?.model_id ?? c.modelId} ${m?.provider_name ?? ""}`; });
   const change = (patch: Partial<GroupDraft>) => { setDraft(d => ({ ...d, ...patch })); setReview(false); };
   return <div className="space-y-5">
-    <section className="collection-toolbar"><h2 className="font-semibold">Create a routing group</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-ink-soft">Give a set of models one request name. Build a local draft, review the YAML, then merge and deploy it. Groups require a gateway restart; this form does not save or activate them.</p><p className="mt-2 text-xs text-ink-faint">Drafts are not saved. Export before changing tabs or leaving this page.</p></section>
+    <section className="collection-toolbar"><h2 className="font-semibold">Create a routing group</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-ink-soft">Give a set of models one request name. Build a local draft, review the YAML, then merge and deploy it. Groups require a gateway restart; this form does not save or activate them.</p><p className="mt-2 text-xs text-ink-faint">Drafts stay local. Download the editable draft to restore it later, or export validated YAML for deployment.</p></section>
+    <div className="collection-toolbar flex flex-wrap items-center gap-3">
+      <label className="text-xs">Restore a local draft<input className="ml-2 max-w-full text-xs" type="file" accept="application/json,.json" aria-label="Restore a local draft" onChange={async e => {
+        setRestoreError("");
+        try {
+          const file=e.target.files?.[0]; if(!file) return; if(file.size>1000000) throw new Error("Draft exceeds 1 MB.");
+          const saved=JSON.parse(await file.text()); const d=saved.draft;
+          if(saved.schema!=="pointsman-group-draft/v1" || !d || !["name","strategy","description","when","downgradeTo"].every(k=>typeof d[k]==="string")
+            || typeof d.learnedWeights!=="boolean" || typeof d.sessionAffinity!=="boolean" || !Array.isArray(d.candidates) || d.candidates.length>1000
+            || d.candidates.some((c: {modelId?:unknown;weight?:unknown})=>!c || typeof c.modelId!=="string" || typeof c.weight!=="string")) throw new Error("Unsupported or invalid local group draft.");
+          setDraft(d);setReview(false);
+        } catch(error) {setRestoreError(error instanceof Error?error.message:"Could not restore this draft");}
+        e.target.value="";
+      }} /></label>
+      <Button size="sm" variant="outline" disabled={!dirty} onClick={()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({schema:"pointsman-group-draft/v1",draft},null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download=`${draft.name||"routing-group"}-draft.json`;a.click();URL.revokeObjectURL(url);}}>Download editable local draft</Button>
+      {restoreError && <p role="alert" className="text-xs text-danger">{restoreError}</p>}
+    </div>
     {modelsQ.isLoading || refsQ.isLoading ? <QueryLoading label="Reading the model registry..." /> : null}
     {(modelsQ.isError || refsQ.isError || validationQ.isError) && <QueryProblem title="Could not verify the registry for this draft" onRetry={() => { void modelsQ.refetch(); void refsQ.refetch(); void validationQ.refetch(); }} />}
     <div className="grid gap-5 xl:grid-cols-[1.2fr_1fr]">
@@ -71,7 +88,7 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
             <label className="min-w-0 flex-1 text-xs"><input type="checkbox" checked={!!selected} onChange={e => change({ candidates: e.target.checked ? [...draft.candidates, { modelId: m.id, weight: "1" }] : draft.candidates.filter(c => c.modelId !== m.id) })} /> <span className="break-all">{m.provider_name} / {m.model_id}</span></label>
             {selected && <label className="text-[11px] text-ink-faint">Weight<input aria-label={`Weight for ${m.model_id}`} type="number" min="1" max="2147483647" className="studio-select ml-2 w-20" value={selected.weight} onChange={e => change({ candidates: draft.candidates.map(c => c.modelId === m.id ? { ...c, weight: e.target.value } : c) })} /></label>}
           </div>; })}
-          {modelsQ.isSuccess && members.count === 0 && <p className="text-xs">No enabled provider/model pairs. <Link className="text-primary-deep" to="/connect/models">Register models first.</Link></p>}
+          {modelsQ.isSuccess && !members.pending && members.count === 0 && <p className="text-xs">No enabled provider/model pairs. <Link className="text-primary-deep" to="/connect/models">Register models first.</Link></p>}
         </fieldset>
         <details><summary className="cursor-pointer text-sm font-medium text-primary-deep">Conditions and fallback</summary><div className="mt-4 space-y-4">
           <label className="block text-xs">Condition (SpEL)<input className="studio-select mt-2 block w-full" value={draft.when} onChange={e => change({ when: e.target.value })} /></label><p className="text-xs text-ink-faint">Optional advanced expression. The server checks condition syntax without executing it. Validate request-dependent behavior on your deployment.</p>
@@ -84,7 +101,11 @@ export default function GroupBuilder({ entries }: { entries: ConfigEntry[] }) {
       <section className="rounded-2xl border border-hairline bg-white p-6 self-start space-y-4"><span className="studio-eyebrow">LOCAL DRAFT | RESTART REQUIRED</span><h2 className="text-lg font-semibold">Review the route</h2>
         <div className="rounded-xl bg-primary-wash p-4"><span className="text-xs text-ink-soft">Your application requests</span><code className="mt-2 block break-all text-primary-deep">{JSON.stringify({ model: draft.name || "your-group-name" })}</code></div>
         <CollectionBrowser collection={chosen} label="selected group members" />
-        <ol start={chosen.page * chosen.pageSize + 1} className="list-decimal space-y-2 pl-5 text-xs">{chosen.visible.map(c => { const m = models.find(m => m.id === c.modelId); return <li key={c.modelId} className="break-all">{m ? `${m.provider_name} / ${m.model_id}` : "Unavailable model"} <span className="text-ink-faint">(weight {c.weight})</span></li>; })}</ol>
+        <ol start={chosen.page * chosen.pageSize + 1} className="list-decimal space-y-2 pl-5 text-xs">{chosen.visible.map(c => { const m = models.find(m => m.id === c.modelId); const index=draft.candidates.indexOf(c); const move=(offset:number)=>{const next=[...draft.candidates];[next[index],next[index+offset]]=[next[index+offset],next[index]];change({candidates:next});}; return <li key={c.modelId} className="break-all space-y-2">{m ? `${m.provider_name} / ${m.model_id}` : `Unavailable registration ${c.modelId}`} <span className="text-ink-faint">(weight {c.weight})</span><div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" aria-label={`Move ${c.modelId} up`} disabled={index===0} onClick={()=>move(-1)}>Move up</Button>
+        <Button size="sm" variant="outline" aria-label={`Move ${c.modelId} down`} disabled={index===draft.candidates.length-1} onClick={()=>move(1)}>Move down</Button>
+        <Button size="sm" variant="outline" aria-label={`Remove registration ${c.modelId}`} onClick={()=>change({candidates:draft.candidates.filter(x=>x!==c)})}>Remove</Button>
+      </div></li>; })}</ol>
         {validationQ.isFetching && <p role="status" className="text-xs">Validating the complete draft...</p>}
         <Button disabled={!yaml} onClick={() => setReview(true)}><Plus aria-hidden />Review configuration</Button>
         {errors.length > 0 && <ul className="space-y-2 text-xs text-ink-soft">{errors.map(e => <li key={e}>{e}</li>)}</ul>}

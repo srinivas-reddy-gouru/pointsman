@@ -85,6 +85,7 @@ describe("the plan is shown before anything is created", () => {
   it("predicts the silent no-grant shape per row, before it is created", async () => {
     // ADMIN with an organisation is skipped by projectAccount: the person can sign in and see
     // nothing, and today nothing anywhere tells whoever onboarded them.
+    mocks.orgNames.mockResolvedValue([{id:"org-1",name:"Acme Corp"}]);
     await toReview("dana, ADMIN, Acme Corp");
     expect(within(screen.getByTestId("plan-row-dana")).getByText(/gets no access at all/i))
       .toBeInTheDocument();

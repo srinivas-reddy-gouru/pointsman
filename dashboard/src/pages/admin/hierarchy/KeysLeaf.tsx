@@ -51,7 +51,7 @@ export default function KeysLeaf() {
   const appQ = useQuery({ queryKey: ["hier-app", appId], queryFn: () => hierarchy.app(appId) });
   const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId), enabled: !!orgId });
   const userQ = useQuery({ queryKey: ["hier-user", userId], queryFn: () => hierarchy.user(userId), enabled: parent === "user" });
-  const catalog = useCatalogPage();
+  const catalog = useCatalogPage(undefined,!!orgId,"all",{ orgId, appId, userId });
   const modelOptions = catalog.visible.map(m => m.id);
 
   const parentId = parent === "user" ? userId : appId;

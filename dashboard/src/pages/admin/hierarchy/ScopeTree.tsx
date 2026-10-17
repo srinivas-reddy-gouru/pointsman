@@ -1,4 +1,7 @@
-import { cn } from "@/lib/utils";
+import { useServerCollection } from "@/lib/useRegistryPage";
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
+import { QueryProblem } from "@/components/observe/QueryStatus";
 import { ScopeBrowser } from "@/components/workspace/ScopeBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
@@ -58,21 +61,16 @@ export default function ScopeTree() {
   const [models, setModels] = useState("");
 
   const rootQ = useQuery({ queryKey: ["scope-root"], queryFn: scopes.root });
-  const grantsQ = useQuery({
-    queryKey: ["scope-grants", selected?.id],
-    queryFn: () => scopes.grants(selected!.id),
-    enabled: !!selected,
-  });
+  const grants=useServerCollection(["scope-grants",selected?.id],(page,size,search)=>scopes.grantPage(selected!.id,page,size,search),!!selected);
+  const grantsQ=grants.query;
+  const inherited=useServerCollection(["scope-rules",selected?.id],(page,size,search)=>scopes.rulePage(selected!.id,page,size,search),!!selected);
   const previewQ = useQuery({
     queryKey: ["scope-preview", selected?.id],
     queryFn: () => scopes.preview(selected!.id),
     enabled: !!selected,
   });
-  const policyQ = useQuery({
-    queryKey: ["scope-policy", selected?.id],
-    queryFn: () => scopes.policy(selected!.id),
-    enabled: !!selected,
-  });
+  const policies=useServerCollection(["scope-policy",selected?.id],(page,size,search)=>scopes.policyPage(selected!.id,page,size,search),!!selected);
+  const policyQ=policies.query;
   const policyPreviewQ = useQuery({
     queryKey: ["scope-policy-preview", selected?.id],
     queryFn: () => scopes.policyPreview(selected!.id),
@@ -226,7 +224,8 @@ export default function ScopeTree() {
                 </p>
 
                 <div className="mt-2.5 space-y-1">
-                  {(grantsQ.data ?? []).map((g) => {
+                  <CollectionBrowser collection={grants} label="scope grants" />
+                  {grants.visible.map((g) => {
                     const doc = ROLE_COPY.find((r) => r.role === g.role);
                     const expired = g.expires_at != null && new Date(g.expires_at) < new Date();
                     return (
@@ -252,7 +251,7 @@ export default function ScopeTree() {
                       </div>
                     );
                   })}
-                  {grantsQ.data?.length === 0 && (
+                  {grantsQ.isSuccess && grants.count === 0 && (
                     <p className="rounded-(--radius-control) bg-surface px-2.5 py-2 text-[12.5px] text-ink-soft">
                       Nobody has been given access at this level. That does not mean nobody can reach
                       it - access granted higher up still applies.
@@ -294,8 +293,9 @@ export default function ScopeTree() {
               <section className="rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)">
                 <h2 className="text-[13px] font-semibold text-ink">What it is limited to</h2>
                 <p className="mt-0.5 max-w-[58ch] text-[11.5px] leading-relaxed text-ink-soft">
-                  Several levels can set the same kind of limit. The smallest number anywhere on the
-                  chain is the one that actually stops you - that is the one shown first.
+                  Several levels can set the same kind of limit. The smallest declared scope-wide value
+                  for each amount is shown first. Windows, conditions and counted subjects remain separate
+                  constraints; browse the complete rule chain below to understand when each applies.
                 </p>
 
                 {preview && preview.binding.length > 0 && (
@@ -322,33 +322,17 @@ export default function ScopeTree() {
                   </p>
                 )}
 
-                <PathLevels title="Every level on the chain, top first">
-                  {preview?.levels.map((lvl) => (
-                    <LevelRow key={lvl.scope_id} name={lvl.name ?? lvl.scope_id} kind={lvl.kind}>
-                      {lvl.rules.length === 0
-                        ? <p className="text-[11.5px] text-ink-faint">nothing set here</p>
-                        : lvl.rules.map((r) => {
-                            const w = windowCopy(r.window);
-                            const act = ACTION_COPY[r.action];
-                            return (
-                              <p key={r.id} className="text-[11.5px] leading-relaxed text-ink-soft">
-                                <span className="font-medium text-ink">
-                                  {AMOUNT_LABEL[r.amount] ?? r.amount}{" "}
-                                  <span className="font-data">{isMoney(r.amount) ? `$${r.value}` : r.value}</span>
-                                </span>{" "}
-                                <span title={w.hint ?? undefined}>{w.text}</span>
-                                {act && <>, then it <b className={cn("font-medium",
-                                  act.severe ? "text-danger" : "text-ink")}>{act.label}</b>
-                                  <span className="text-ink-faint"> ({act.means})</span></>}
-                                {r.subject !== "SCOPE" && (
-                                  <span className="text-ink-faint"> - counted {SUBJECT_COPY[r.subject] ?? r.subject}</span>
-                                )}
-                              </p>
-                            );
-                          })}
-                    </LevelRow>
-                  ))}
-                </PathLevels>
+                <div data-testid="scope-path-levels" className="mt-3 space-y-2">
+                  <h3 className="text-[12px] font-medium">Rules on this chain, nearest level first</h3>
+                  <CollectionBrowser collection={inherited} label="inherited scope rules" />
+                  {inherited.query.isError&&<QueryProblem title="Could not read inherited rules" onRetry={()=>void inherited.query.refetch()} />}
+                  {inherited.visible.map(r=>{const w=windowCopy(r.window);const act=ACTION_COPY[r.action];return <p key={r.id} className="text-[12px] text-ink-soft">
+                    <b>{r.scope_name}</b>: {AMOUNT_LABEL[r.amount]??r.amount} {isMoney(r.amount)?`$${r.value}`:r.value} <span title={w.hint??undefined}>{w.text}</span>
+                    {act&&<> - {act.label} ({act.means})</>} {r.subject!=="SCOPE"&&SUBJECT_COPY[r.subject]}
+                    {r.applies_when&&r.applies_when!=="{}"&&<span className="block break-all font-data">When: {r.applies_when}</span>}
+                    {r.count_by&&<span className="block break-all font-data">Count by: {r.count_by}</span>}
+                  </p>;})}
+                </div>
               </section>
 
               {/* ── allowed models ── */}
@@ -369,9 +353,9 @@ export default function ScopeTree() {
                     ) : (
                       <>
                         <span className="text-[11.5px] text-ink-soft">This level can use</span>
-                        <p className="mt-0.5 font-data text-[12px] text-ink">
-                          {policyPreview.value?.join(", ")}
-                        </p>
+                        <div className="mt-0.5 font-data text-[12px] text-ink">
+                          <PolicyValues values={policyPreview.value??[]} label="effective allowed models" />
+                        </div>
                       </>
                     )}
                   </div>
@@ -389,25 +373,27 @@ export default function ScopeTree() {
                       tag={lvl.binding ? "narrows it here" : undefined}>
                       {lvl.value.length === 0
                         ? <p className="text-[11.5px] text-ink-faint">no list set here - passes through unchanged</p>
-                        : <p className="font-data text-[11px] leading-relaxed text-ink-soft">{lvl.value.join(", ")}</p>}
+                        : <div className="font-data text-[11px] leading-relaxed text-ink-soft"><PolicyValues values={lvl.value} label={`${lvl.scope_id} allowed models`} /></div>}
                       {lvl.removed.length > 0 && (
-                        <p className="mt-0.5 text-[11.5px] text-ink-faint">
-                          dropped here: <span className="font-data">{lvl.removed.join(", ")}</span>
-                        </p>
+                        <div className="mt-0.5 text-[11.5px] text-ink-faint">
+                          dropped here: <span className="font-data"><PolicyValues values={lvl.removed} label={`${lvl.scope_id} removed models`} /></span>
+                        </div>
                       )}
                     </LevelRow>
                   ))}
                 </PathLevels>
 
-                {(policyQ.data ?? []).length > 0 && (
+                {policyQ.isSuccess && (
                   <div className="mt-3 space-y-1">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
                       Set at this level
                     </p>
-                    {(policyQ.data ?? []).map((row) => (
+                    <CollectionBrowser collection={policies} label="scope policies" />
+                    {policies.visible.map((row) => (
                       <div key={row.id}
                         className="flex items-center justify-between gap-3 rounded-(--radius-control) bg-surface px-2.5 py-1.5">
-                        <span className="min-w-0 truncate font-data text-[11.5px] text-ink">{row.value.join(", ")}</span>
+                        <span className="min-w-0 truncate font-data text-[11.5px] text-ink">{row.subject_kind} {row.subject_id??""} / {row.key}</span>
+                        <PolicyDetail scope={selected.id} id={row.id} />
                         <button type="button" onClick={() => policyDeleteM.mutate(row.id)}
                           aria-label="Remove this list"
                           className="flex-none rounded p-1 text-ink-faint transition-colors hover:bg-danger/10 hover:text-danger">
@@ -482,4 +468,15 @@ function LevelRow({ name, kind, tag, children }: {
       <div className="mt-0.5">{children}</div>
     </div>
   );
+}
+
+function PolicyValues({values,label}:{values:string[];label:string}) {
+  const c=useCollection(values,v=>v);
+  return <span className="block"><CollectionBrowser collection={c} label={label}/><span className="block break-all">{c.visible.join(", ")}</span></span>;
+}
+function PolicyDetail({scope,id}:{scope:string;id:string}) {
+  const [open,setOpen]=useState(false);
+  const q=useQuery({queryKey:["scope-policy-entry",scope,id],queryFn:()=>scopes.policyEntry(scope,id),enabled:open});
+  return <div><button type="button" className="text-[12px] underline" onClick={()=>setOpen(v=>!v)}>{open?"Hide values":"Inspect values"}</button>
+  {open&&(q.isPending?<p role="status">Loading values...</p>:q.isError?<QueryProblem title="Could not read policy values" onRetry={()=>void q.refetch()}/>:<PolicyValues values={q.data.value} label={`${id} policy values`}/>)}</div>;
 }

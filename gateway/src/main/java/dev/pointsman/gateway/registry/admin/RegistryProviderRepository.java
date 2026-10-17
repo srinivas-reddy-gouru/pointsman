@@ -10,6 +10,7 @@ import java.util.UUID;
  * registry reload (the plane-separation invariant — same fence as {@link RegistryModelRepository}).
  */
 public interface RegistryProviderRepository extends JpaRepository<RegistryProvider, UUID> {
+    long countByEnabledTrue();
 
     @org.springframework.data.jpa.repository.Query("""
             select p from RegistryProvider p

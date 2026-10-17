@@ -1,3 +1,4 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { ScopeBrowser } from "@/components/workspace/ScopeBrowser";
 import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
 import { accountNames, organizationNames } from "@/lib/identityLookup";
@@ -378,7 +379,7 @@ function Review({ plan, running, onBack, onApply, orgName }: {
         </header>
 
         <div className="divide-y divide-hairline">
-          {plan.rows.map((row) => (
+          <LocalReview rows={plan.rows} label="onboarding rows" describe={row=>({id:row.key,text:row.person.username,operation:row.status,blocking:row.status==="invalid"})}>{row=>(
             <div key={row.key} data-testid={`plan-row-${row.person.username}`}
               className="flex items-start gap-3 px-4 py-2.5">
               <span aria-hidden className={cn("mt-0.5 flex size-5 flex-none items-center justify-center rounded-full",
@@ -414,7 +415,7 @@ function Review({ plan, running, onBack, onApply, orgName }: {
                 )}
               </div>
             </div>
-          ))}
+          )}</LocalReview>
         </div>
       </section>
 
@@ -476,7 +477,7 @@ function Done({ results, onAgain }: { results: AppliedRow[]; onAgain: () => void
         </p>
 
         <div className="mt-3 space-y-1">
-          {ok.map((r) => (
+          <LocalReview rows={ok} label="created sign-ins" describe={r=>({id:r.key,text:r.username})}>{r => (
             <div key={r.key} data-testid={`result-${r.username}`}
               className="flex flex-wrap items-center gap-2 rounded-(--radius-control) bg-surface px-2.5 py-2">
               <span className="w-40 flex-none truncate text-[12.5px] font-medium text-ink">{r.username}</span>
@@ -498,7 +499,7 @@ function Done({ results, onAgain }: { results: AppliedRow[]; onAgain: () => void
                 {copied === r.username ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
               </button>
             </div>
-          ))}
+          )}</LocalReview>
         </div>
       </section>
 

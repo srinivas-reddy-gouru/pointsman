@@ -32,6 +32,8 @@ vi.mock("@/lib/orgs", () => ({ orgs: orgsApi }));
 vi.mock("@/lib/registry", () => ({ models: { list: vi.fn().mockResolvedValue([
   { model_id: "gpt-5-mini", enabled: true }, { model_id: "claude-haiku-4-5", enabled: true }]) } }));
 
+vi.mock("@/lib/catalog",async orig=>({...await orig<typeof import("@/lib/catalog")>(),catalogPage:async()=>({items:[{id:"gpt-5-mini",object:"model"},{id:"claude-haiku-4-5",object:"model"}],total:2}),catalogEntry:async(id:string)=>({id,object:"model"})}));
+
 import { KeyResolutionSection } from "@/components/hierarchy/KeyResolutionSection";
 import ModelDefaults from "@/pages/control/ModelDefaults";
 import { ApiError } from "@/lib/api";

@@ -41,6 +41,7 @@ export interface Workload {
    */
   reward_composition: string;
   arms: ArmBelief[];
+  arm_total?: number;
 }
 
 export interface BeliefState {
@@ -83,7 +84,11 @@ export interface CostState {
 }
 
 export const bandit = {
-  costState: (org?: string) => api<CostState>(`/admin/bandit/cost-state?size=100${org ? `&org=${org}` : ""}`),
+  page: (page: number, size: number, search: string, org?: string) => api<BeliefState & { total: number }>(
+    `/admin/bandit/state/page?${new URLSearchParams({ page: String(page), size: String(size), search, ...(org ? { org } : {}) })}`).then(p => ({ ...p, items: p.workloads })),
+  arms: (key: string, page: number, size: number, search: string) => api<{ items: ArmBelief[]; total: number; arm_total: number; version: number }>(
+    `/admin/bandit/state/arms?${new URLSearchParams({ sampling_key: key, page: String(page), size: String(size), search })}`),
+  costState: (org?: string, page = 0, size = 25) => api<CostState>(`/admin/bandit/cost-state?page=${page}&size=${size}${org ? `&org=${org}` : ""}`),
   /** `org` is an ADMIN-only narrowing; ignored server-side for a non-ADMIN. */
   state: (org?: string) => api<BeliefState>(`/admin/bandit/state${org ? `?org=${org}` : ""}`),
 };

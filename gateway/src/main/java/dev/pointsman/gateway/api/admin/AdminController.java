@@ -646,6 +646,14 @@ public class AdminController {
                 request.username(), request.password(), request.role(), request.orgId()));
     }
 
+    @PostMapping("/organizations/{orgId}/keys/labels")
+    public List<dev.pointsman.gateway.identity.ApiKeyRepository.LabelRow> keyLabels(@PathVariable UUID orgId, @RequestBody List<UUID> ids) {
+        authz.requireAtLeast("admin.org.keys",TargetKind.ORG,orgId,Role.VIEWER,
+                authz.oldOwnOrgRule(orgId,dev.pointsman.gateway.tenancy.Role.TENANT_ADMIN,dev.pointsman.gateway.tenancy.Role.VIEWER));
+        if (ids == null || ids.size()>1000 || ids.stream().anyMatch(java.util.Objects::isNull)) throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Provide at most 1000 non-null key IDs");
+        return ids.isEmpty()?List.of():apiKeys.labels(orgId,ids);
+    }
+
     @GetMapping("/users")
     public List<UserResponse> listUsers() {
         authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());

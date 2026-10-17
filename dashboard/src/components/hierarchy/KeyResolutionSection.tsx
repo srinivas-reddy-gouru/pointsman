@@ -1,3 +1,4 @@
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { keys, type KeyResolution, type ResolutionField } from "@/lib/keys";
@@ -112,7 +113,7 @@ function Row({ name, sub, field, value }: { name: string; sub: string; field: Re
   );
 }
 
-function ResolutionEditor({ r, keyId, modelOptions, onDone }: {
+function ResolutionEditor({ r, keyId, onDone }: {
   r: KeyResolution; keyId: string; modelOptions: string[]; onDone: () => void;
 }) {
   const qc = useQueryClient();
@@ -122,7 +123,6 @@ function ResolutionEditor({ r, keyId, modelOptions, onDone }: {
   const [od, setOd] = useState(r.on_denied.stored ?? "");
   const [error, setError] = useState<string | null>(null);
   // a stored default outside today's options is kept selectable, never silently dropped
-  const options = dm && !modelOptions.includes(dm) ? [dm, ...modelOptions] : modelOptions;
 
   const save = useMutation({
     // THE FULL REPLACE: every field the read returned goes back, the unedited ones as they were.
@@ -146,11 +146,8 @@ function ResolutionEditor({ r, keyId, modelOptions, onDone }: {
   return (
     <div data-testid="resolution-editor" className="rounded-[12px] border border-hairline px-3.5 py-3">
       <Field label="Default model" htmlFor="res-dm">
-        <select id="res-dm" value={dm} onChange={(e) => setDm(e.target.value)}
-          className="h-8 w-full rounded-(--radius-control) border border-hairline bg-ground px-2 text-[13px]">
-          <option value="">{r.default_model.inherited ? `Use the tenant default (${r.default_model.inherited})` : "No default"}</option>
-          {options.map((m) => <option key={m} value={m}>{m}</option>)}
-        </select>
+        <CatalogPicker id="res-dm" label="Default model" context={{ keyId }} value={dm} onChange={setDm}
+          empty={r.default_model.inherited ? `Use the tenant default (${r.default_model.inherited})` : "No default"} />
         <p className="mt-1 text-[11.5px] text-ink-faint">Models this key may use. The key's own default wins over the tenant's.</p>
       </Field>
       <Field label="Request with no model">

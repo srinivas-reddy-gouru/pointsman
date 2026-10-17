@@ -1,4 +1,5 @@
-import { SearchableSelect } from "@/components/workspace/SearchableSelect";
+import { RemoteSelect } from "@/components/workspace/RemoteSelect";
+import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { hierarchy, type EffectiveLimits, type OrgRow } from "@/lib/hierarchy";
@@ -43,16 +44,12 @@ const METRICS: { key: keyof Pick<EffectiveLimits, "rpm" | "tpm" | "budget_usd" |
   { key: "concurrency", label: "Concurrency", dimension: "concurrency", unit: "in flight" },
 ];
 
-export default function LimitGates({ orgs }: { orgs: OrgRow[] }) {
+export default function LimitGates(_props: { orgs: OrgRow[] }) {
+  void _props; // Compatibility with existing canvas embeds; selectors now fetch scoped pages.
   const [orgId, setOrgId] = useState<string>("");
   const [keyId, setKeyId] = useState<string>("");
   const [metric, setMetric] = useState<(typeof METRICS)[number]>(METRICS[2]);
 
-  const keysQ = useQuery({
-    queryKey: ["canvas-keys", orgId],
-    queryFn: () => keysApi.list(orgId),
-    enabled: orgId !== "",
-  });
   const limitsQ = useQuery({
     queryKey: ["canvas-key-limits", keyId],
     queryFn: () => hierarchy.effectiveLimits("key", keyId),
@@ -63,12 +60,9 @@ export default function LimitGates({ orgs }: { orgs: OrgRow[] }) {
   return (
     <div data-testid="limit-gates">
       <div className="flex flex-wrap items-center gap-2">
-        <SearchableSelect label="Organization" testId="gates-org" value={orgId}
-          onChange={v => { setOrgId(v); setKeyId(""); }}
-          options={[{ value: "", label: "pick an organization..." }, ...orgs.map(o => ({ value: o.id, label: o.name }))]} />
-        <SearchableSelect label="Virtual key" testId="gates-key" value={keyId} onChange={setKeyId}
-          disabled={orgId === "" || keysQ.isLoading}
-          options={[{ value: "", label: orgId === "" ? "a key" : "pick a key..." }, ...(keysQ.data ?? []).map(k => ({ value: k.id, label: k.label ?? k.key_prefix }))]} />
+        <OrganizationPicker label="Organization" testId="gates-org" value={orgId} onChange={v => { setOrgId(v); setKeyId(""); }} />
+        <RemoteSelect scope={["canvas-keys", orgId]} label="Virtual key" testId="gates-key" value={keyId} onChange={setKeyId} enabled={!!orgId}
+          load={async (page, size, search) => { const p = await keysApi.page(orgId, page, size, search); return { total: p.total, items: p.items.map(k => ({ value: k.id, label: k.label ?? k.key_prefix })) }; }} />
       </div>
 
       {keyId !== "" && lim && (

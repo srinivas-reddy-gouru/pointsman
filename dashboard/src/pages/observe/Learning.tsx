@@ -1,3 +1,4 @@
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
@@ -35,10 +36,12 @@ export default function Learning() {
 
   const q = useQuery({
     refetchInterval: 10_000,   // live like BeliefState - the observe cadence
-    queryKey: ["decisions", { prov, page }],
+    queryKey: ["decisions",me?.accountId,me?.orgId,{ prov, page }],
     queryFn: () => decisions.list({ provenance: prov === "all" ? undefined : prov, page }),
     placeholderData: keepPreviousData,
   });
+
+  const detail=useQuery({queryKey:["decision-detail",me?.accountId,open?.decision_id],queryFn:()=>decisions.detail(open!.decision_id),enabled:!!open});
 
   const isOperator = me?.role === "ADMIN";
   const disc = q.data?.disclosures;
@@ -119,7 +122,7 @@ export default function Learning() {
         />
       )}
 
-      <DecisionDetail decision={open} onClose={() => setOpen(null)} />
+      {open&&(detail.isPending||detail.isError)?<Dialog open onOpenChange={o=>{if(!o)setOpen(null);}}><DialogContent><DialogTitle>Decision detail</DialogTitle>{detail.isError?<QueryProblem title="Could not read this decision" onRetry={()=>void detail.refetch()}/>:<QueryLoading label="Reading the recorded decision..."/>}</DialogContent></Dialog>:<DecisionDetail decision={open?detail.data??null:null} onClose={()=>setOpen(null)}/> }
     </div>
   );
 }

@@ -17,7 +17,7 @@ import { ApiError } from "@/lib/api";
 const { mockAuth, q } = vi.hoisted(() => ({
   mockAuth: { me: null as Me | null },
   q: {
-    status: vi.fn(), epochPage: vi.fn(), versionPage: vi.fn(), epochs: vi.fn(), epoch: vi.fn(), versions: vi.fn(), preview: vi.fn(), promote: vi.fn(),
+    profilePage:vi.fn(),qualifiedPage:vi.fn(),status: vi.fn(), epochPage: vi.fn(), versionPage: vi.fn(), epochs: vi.fn(), epoch: vi.fn(), versions: vi.fn(), preview: vi.fn(), promote: vi.fn(),
     rollback: vi.fn(), auxiliary: vi.fn(), audit: vi.fn(),
   },
 }));
@@ -43,6 +43,7 @@ const PROFILE_NO_EVIDENCE = {
 beforeEach(() => {
   Object.values(q).forEach(f => f.mockReset());
   mockAuth.me = ADMIN;
+  q.profilePage.mockResolvedValue({items:[],total:0});q.qualifiedPage.mockResolvedValue({items:[],total:0});
   q.epochPage.mockResolvedValue({ items: [], total: 0 });
   q.versionPage.mockResolvedValue({ items: [], total: 0 });
   q.auxiliary.mockResolvedValue({ enabled: false, state: "disabled: no auxiliary attempt is admitted and no tenant is ever charged for one" });
@@ -104,7 +105,8 @@ describe("quality routing page", () => {
     expect((screen.getByText("Promote as the next version") as HTMLButtonElement).disabled).toBe(true);   // reason, invalid
     await user.clear(screen.getByLabelText("promotion reason"));
     await user.click(screen.getByText(/Preview against version 3/));
-    expect(await screen.findByText(/qualifies gpt-4o-mini/)).toBeTruthy();
+    await user.click(await screen.findByText("Review models for p"));
+    expect(await screen.findByText("add: gpt-4o-mini")).toBeTruthy();
     expect((screen.getByText("Promote as the next version") as HTMLButtonElement).disabled).toBe(true);   // valid, no reason
     await user.type(screen.getByLabelText("promotion reason"), "evidence epoch 7");
     await user.click(screen.getByText("Promote as the next version"));
@@ -198,4 +200,35 @@ it("reaches old policy pages without losing the chosen rollback target", async (
   await userEvent.type(screen.getByLabelText("rollback reason"), "restore");
   await userEvent.click(screen.getByText("Confirm rollback"));
   await waitFor(() => expect(q.rollback).toHaveBeenCalledWith(74, 100, false, "restore"));
+});
+
+it("blocks promotion for a last-page error even if a malformed preview says valid",async()=>{
+  q.status.mockResolvedValue({enabled:true,policy_loaded:true,policy_version:9,profiles:[]});
+  q.preview.mockResolvedValue({valid:true,activeVersion:9,warnings:[],diff:{},errors:Array.from({length:60},(_,i)=>`blocking-${i}`)});
+  renderPage();
+  await userEvent.click(await screen.findByLabelText("policy draft json"));
+  await userEvent.paste('{"draft":true}');
+  await userEvent.click(screen.getByRole("button",{name:/Preview against version 9/}));
+  await screen.findByText("blocking-0");
+  expect(screen.queryByText("blocking-59")).not.toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("promotion reason"),"reviewed");
+  expect(screen.getByRole("button",{name:"Promote as the next version"})).toBeDisabled();
+  await userEvent.click(screen.getByRole("button",{name:"Next promotion errors page"}));
+  await userEvent.click(screen.getByRole("button",{name:"Next promotion errors page"}));
+  expect(screen.getByText("blocking-59")).toBeInTheDocument();
+  expect(q.promote).not.toHaveBeenCalled();
+});
+
+it("browses profile and qualified-model pages independently without a full status payload",async()=>{
+  q.status.mockResolvedValue({enabled:true,policy_loaded:true,policy_version:9});
+  q.profilePage.mockImplementation(async(_page:number,_size:number,search:string)=>({items:search&&!"profile-249".includes(search)?[]:[{...PROFILE_NO_EVIDENCE,id:"profile-249",qualified:[],qualified_total:2000,policy_version:9,selection:"cost",feedback_floor:.8}],total:search&&!"profile-249".includes(search)?0:1}));
+  q.qualifiedPage.mockImplementation(async(_id:string,_version:number,page:number,size:number,search:string)=>({items:Array.from({length:2000},(_,i)=>({model:`model-${String(i).padStart(4,"0")}`,model_version:"1",state:"qualified",epoch_id:"epoch",evidence_expires_at:"future"})).filter(m=>m.model.includes(search)).slice(page*size,(page+1)*size),total:search?1:2000}));
+  renderPage();await screen.findByText("profile-249");
+  await userEvent.type(screen.getByRole("searchbox",{name:"Search qualified models for profile-249"}),"1999");
+  expect(await screen.findByText("model-1999")).toBeInTheDocument();
+  expect(q.qualifiedPage).toHaveBeenLastCalledWith("profile-249",9,0,25,"1999");
+  expect(screen.getByText(/Choosing among qualified models/)).toHaveTextContent("cost");
+  await userEvent.type(screen.getByRole("searchbox",{name:"Search quality profiles"}),"absent");
+  await screen.findByText("No quality profile matches this search.");
+  expect(screen.queryByText(/Every quality group refuses \(no_profile\)/)).not.toBeInTheDocument();
 });

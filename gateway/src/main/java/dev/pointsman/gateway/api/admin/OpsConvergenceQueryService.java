@@ -114,6 +114,60 @@ public class OpsConvergenceQueryService {
                 args.toArray());
     }
 
+    public record BucketPage(List<Bucket> items, long total, int page, int size) { }
+    @org.springframework.transaction.annotation.Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public BucketPage aggregatePage(UUID tenantScope, String taskType, Granularity granularity,
+                                  int rangeDays, int page, int size, String search) {
+        List<Object> args = new ArrayList<>();
+        StringBuilder where = new StringBuilder(
+                " where strategy in ('bandit','lints') and ts >= now() - make_interval(days => ?)");
+        args.add(rangeDays);
+        if (tenantScope != null) {
+            where.append(" and tenant = ?");
+            args.add(tenantScope.toString());
+        }
+        if (taskType != null) {
+            where.append(" and task_type = ?");
+            args.add(taskType);
+        }
+
+        where.append(" and position(? in lower(concat(coalesce(task_type, ''), ' ', coalesce(served_arm, action, '')))) > 0");
+        args.add(search.strip().toLowerCase(java.util.Locale.ROOT));
+        long total = jdbc.queryForObject("select count(*) from (select date_trunc('" + granularity.unit
+                + "', ts), task_type, coalesce(served_arm, action) from decision_log" + where + " group by 1,2,3) groups", Long.class, args.toArray());
+        // The unit is enum-owned text (whitelist), never a client value — safe to inline.
+        // coalesce(served_arm, action): the share/reward cell belongs to the arm that SERVED
+        // and earned the settled reward - when a rule elimination or failure walked the ladder,
+        // the sampler's pick (action) never dispatched. Unrewarded rows have no served_arm and
+        // honestly fall back to the pick (nothing else is known about them).
+        String sql = "select date_trunc('" + granularity.unit + "', ts) as bucket, task_type, "
+                + "coalesce(served_arm, action) as action, "
+                + "count(*) as decisions, "
+                + "count(*) filter (where reward_at is not null) as settled, "
+                + "count(*) filter (where reward_at is null) as pending, "
+                + "avg(reward) filter (where reward_at is not null) as mean_reward, "
+                + "count(*) filter (where provenance = 'posterior') as exploit, "
+                + "count(*) filter (where provenance = 'exploration_floor') as explore, "
+                + "count(*) filter (where provenance = 'uniform_prior') as cold_start "
+                + "from decision_log" + where
+                + " group by 1, 2, 3 order by 1, 2, 3 limit ? offset ?";
+        args.add(size); args.add((long)page*size);
+
+        var items = jdbc.query(sql, (rs, i) -> new Bucket(
+                rs.getTimestamp("bucket").toInstant(),
+                rs.getString("task_type"),
+                rs.getString("action"),
+                rs.getLong("decisions"),
+                rs.getLong("settled"),
+                rs.getLong("pending"),
+                (Double) rs.getObject("mean_reward"),   // null when settled == 0 — never fabricated
+                rs.getLong("exploit"),
+                rs.getLong("explore"),
+                rs.getLong("cold_start")),
+                args.toArray());
+        return new BucketPage(items,total,page,size);
+    }
+
     // ── wire shape (snake_case). NO regret field — Ruling E, structurally. ─────────────
 
     /** One (bucket × task_type × arm) cell. {@code mean_reward} null ⇔ zero settled rows. */

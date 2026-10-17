@@ -54,13 +54,20 @@ public class ModelsController {
         this.candidateResolver = candidateResolver;
     }
 
+    private dev.pointsman.gateway.identity.CatalogAllowSetReader discovery;
+    @org.springframework.beans.factory.annotation.Autowired
+    void setDiscovery(dev.pointsman.gateway.identity.CatalogAllowSetReader discovery) { this.discovery=discovery; }
+    private EffectiveAllowSet allowed(IdentityBundle chain,RegistrySnapshot snapshot) {
+        return discovery==null?calculator.compute(chain,snapshot):discovery.read(chain,snapshot);
+    }
+
     // ── Endpoints ──────────────────────────────────────────────────────────────
 
     /** List the model IDs THIS identity may use (= A\*), sorted alphabetically by ID. */
     @GetMapping("/models")
     public ModelListResponse listModels() {
         RegistrySnapshot snapshot = registry.snapshot();
-        EffectiveAllowSet allowSet = calculator.compute(currentChain(), snapshot);
+        EffectiveAllowSet allowSet = allowed(currentChain(), snapshot);
         Map<String, List<String>> reverseAliases = reverseAliases(snapshot, allowSet);
 
         List<ModelInfo> result = new ArrayList<>();
@@ -92,13 +99,18 @@ public class ModelsController {
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "25") int size,
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "") String search,
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "all") String kind) {
+        return catalogPageFor(currentChain(),page,size,search,kind);
+    }
+
+    /** Shared authorized projection for console configuration reads; the admin door supplies its checked scope. */
+    public CatalogPage catalogPageFor(IdentityBundle chain,int page,int size,String search,String kind) {
         dev.pointsman.gateway.api.admin.AdminPaging.browse(page, size, search,
                 org.springframework.data.domain.Sort.unsorted());
         if (!java.util.Set.of("all", "model", "group", "alias").contains(kind)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "kind must be all, model, group or alias");
         }
         RegistrySnapshot snapshot = registry.snapshot();
-        EffectiveAllowSet allowed = calculator.compute(currentChain(), snapshot);
+        EffectiveAllowSet allowed = allowed(chain, snapshot);
         String needle = search.trim().toLowerCase(java.util.Locale.ROOT);
         // Keep only identities while searching/sorting: no full-catalog DTO materialization.
         var ids = new java.util.TreeSet<String>();
@@ -137,9 +149,16 @@ public class ModelsController {
     /** Details for one ID this identity may use; 404 otherwise (never leaks the wider catalog). */
     @GetMapping("/models/{id}")
     public ModelInfo getModel(@PathVariable String id) {
+        return modelFor(id,currentChain());
+    }
+    public ModelInfo modelFor(String id,IdentityBundle chain) {
         RegistrySnapshot snapshot = registry.snapshot();
-        EffectiveAllowSet allowSet = calculator.compute(currentChain(), snapshot);
+        EffectiveAllowSet allowSet = allowed(chain, snapshot);
 
+        return modelIn(id,snapshot,allowSet);
+    }
+
+    private ModelInfo modelIn(String id,RegistrySnapshot snapshot,EffectiveAllowSet allowSet) {
         String aliasTarget = snapshot.aliases().get(id);
         if (aliasTarget != null && allowSet.contains(aliasTarget)) {
             return aliasInfo(id, aliasTarget, snapshot);
@@ -152,6 +171,18 @@ public class ModelsController {
         }
         throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                 "Model '" + id + "' is not available to this API key");
+    }
+
+    public List<ModelInfo> lookupFor(List<String> ids,IdentityBundle chain) {
+        if(ids==null||ids.size()>1000||ids.stream().anyMatch(id->id==null||id.isBlank()||id.length()>255))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Provide at most 1000 model IDs");
+        var snapshot=registry.snapshot(); var allowed=allowed(chain,snapshot);
+        var found=new ArrayList<ModelInfo>();
+        for(String id:ids.stream().distinct().toList()) {
+            try { found.add(modelIn(id,snapshot,allowed)); }
+            catch(ResponseStatusException ex) { if(ex.getStatusCode()!=HttpStatus.NOT_FOUND) throw ex; }
+        }
+        return found;
     }
 
     // ── helpers ────────────────────────────────────────────────────────────────

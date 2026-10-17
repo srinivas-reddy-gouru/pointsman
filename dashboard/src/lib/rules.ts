@@ -47,6 +47,8 @@ const base = (level: LimitLevel, id: string): string =>
   level === "org" ? `/admin/organizations/${id}/rules` : `/admin/apps/${id}/rules`;
 
 export const rules = {
+  page: (level: LimitLevel, id: string, page: number, size: number, search: string) =>
+    api<{ items: LimitRule[]; total: number; references: LimitRule[] }>(`${base(level,id)}/page?${new URLSearchParams({ page: String(page), size: String(size), search })}`),
   list: (level: LimitLevel, id: string): Promise<LimitRule[]> =>
     api<LimitRule[]>(base(level, id)),
   create: (level: LimitLevel, id: string, body: RuleWrite): Promise<LimitRule> =>

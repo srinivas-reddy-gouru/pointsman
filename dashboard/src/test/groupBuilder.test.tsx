@@ -52,3 +52,26 @@ it("16 Oct 2026: the objective choice appears only for the bandit strategy and r
   await userEvent.click(screen.getByRole("button", { name: "Review configuration" }));
   expect((screen.getByLabelText("Group configuration") as HTMLTextAreaElement).value).toContain("objective: cost");
 });
+it("restores every member and cost objective, and an unavailable hidden member blocks the complete export", async () => {
+  const refs=Array.from({length:31},(_,i)=>({id:`m${i}`,provider_name:"provider",model_id:`model-${i}`,enabled:true}));
+  vi.mocked(groupDrafts.references).mockResolvedValue(refs);
+  vi.mocked(groupDrafts.validate).mockResolvedValue({models:refs,errors:["A selected provider/model is missing or disabled"]});
+  const draft={name:"restored",strategy:"bandit",objective:"cost",description:"whole draft",when:"",downgradeTo:"",learnedWeights:false,sessionAffinity:true,candidates:Array.from({length:32},(_,i)=>({modelId:`m${i}`,weight:"1"}))};
+  const file=new File(["synthetic"],"group.json",{type:"application/json"});
+  Object.defineProperty(file,"text",{value:async()=>JSON.stringify({schema:"pointsman-group-draft/v1",draft})});
+  mount();
+  await userEvent.upload(screen.getByLabelText("Restore a local draft"),file);
+  await waitFor(()=>expect(groupDrafts.validate).toHaveBeenCalledWith(expect.objectContaining({objective:"cost",candidates:expect.arrayContaining([{modelId:"m31",weight:"1"}])})));
+  expect(screen.getByRole("radio",{name:"Lowest cost"})).toBeChecked();
+  expect(screen.getByRole("button",{name:"Review configuration"})).toBeDisabled();
+  expect(screen.queryByRole("button",{name:"Download group draft"})).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button",{name:"Next selected group members page"}));
+  expect(screen.getByText(/Unavailable registration m31/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button",{name:"Remove registration m31"}));
+  vi.mocked(groupDrafts.validate).mockResolvedValue({models:refs,errors:[]});
+  await waitFor(()=>expect(screen.getByRole("button",{name:"Review configuration"})).toBeEnabled());
+  await userEvent.click(screen.getByRole("button",{name:"Review configuration"}));
+  const yaml=(screen.getByLabelText("Group configuration") as HTMLTextAreaElement).value;
+  expect(yaml).toContain("objective: cost");
+  expect(yaml).toContain("model-0");expect(yaml).toContain("model-30");expect(yaml).not.toContain("m31");
+});

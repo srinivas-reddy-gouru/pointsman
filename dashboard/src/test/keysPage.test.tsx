@@ -58,8 +58,9 @@ const MODEL_ROW = {
 function stubKeysWorld(rows: unknown[] = [KEY_ROW]) {
   fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = (init.method ?? "GET").toUpperCase();
-    if (url.startsWith("/v1/catalog/page")) return Promise.resolve(json(200, { items: ["gpt-4o-mini", "llama3.2", "gpt-4o"].map(id => ({ id, object: "model" })), total: 3 }));
-    if (url.startsWith("/v1/catalog/entry")) return Promise.resolve(json(200, { id: new URL(url, "http://local").searchParams.get("id"), object: "model" }));
+    if (url.includes("/catalog/page")) return Promise.resolve(json(200, { items: ["gpt-4o-mini", "llama3.2", "gpt-4o"].map(id => ({ id, object: "model" })), total: 3 }));
+    if (url.includes("/catalog/entry")) return Promise.resolve(json(200, { id: new URL(url, "http://local").searchParams.get("id"), object: "model" }));
+    if (url.includes("/catalog/lookup")) return Promise.resolve(json(200,JSON.parse(init.body as string).map((id:string)=>({id,object:"model"}))));
     if (url === "/v1/chat/completions") return Promise.resolve(completionResponse);
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, [MODEL_ROW]));
     if (url.includes("/admin/organizations/org1/keys") && method === "GET")

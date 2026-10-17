@@ -57,6 +57,14 @@ public class OpsDecisionQueryService {
      */
     public DecisionPage page(UUID tenantScope, String provenance, String taskType, String strategy,
                              int page, int size) {
+        return page(tenantScope,provenance,taskType,strategy,page,size,false);
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public DecisionPage metadataPage(UUID tenantScope,String provenance,String taskType,String strategy,int page,int size) {
+        return page(tenantScope,provenance,taskType,strategy,page,size,true);
+    }
+    private DecisionPage page(UUID tenantScope,String provenance,String taskType,String strategy,int page,int size,boolean metadata) {
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(" where 1=1");
         if (tenantScope != null) {
@@ -84,11 +92,20 @@ public class OpsDecisionQueryService {
         pageArgs.add(size);
         pageArgs.add(page * size);
         List<DecisionRow> rows = jdbc.query(
-                "select decision_id, ts, tenant, task_type, strategy, provenance, action, served_arm, candidates, "
-                        + "propensity, posteriors, params_version, reward, latency_ms, cost_usd, "
-                        + "feedback_score, reward_at, reward_components from decision_log"
-                        + where + " order by ts desc limit ? offset ?",
-                (rs, i) -> {
+                columns(metadata) + " from decision_log" + where + " order by ts desc, decision_id desc limit ? offset ?",
+                (rs,i)->row(rs),
+                pageArgs.toArray());
+
+        return new DecisionPage(rows, page, size, totalItems, totalPages);
+    }
+
+    /** The active per-tenant weight for each component present in the breakdown (+ the cost weight rule). */
+    private String columns(boolean metadata) {
+        return "select decision_id,ts,tenant,task_type,strategy,provenance,action,served_arm,propensity,params_version,reward,latency_ms,cost_usd,feedback_score,reward_at,"
+                +(metadata?"null as candidates,null as posteriors,null as reward_components":"candidates,posteriors,reward_components");
+    }
+    private DecisionRow row(java.sql.ResultSet rs) throws java.sql.SQLException {
+
                     String tenant = rs.getString("tenant");
                     Instant rewardAt = rs.getTimestamp("reward_at") == null
                             ? null : rs.getTimestamp("reward_at").toInstant();
@@ -117,13 +134,16 @@ public class OpsDecisionQueryService {
                             // Ruling F: active weights for THIS tenant, only where there is a settled
                             // breakdown to weigh. Current config, labeled so by the UI.
                             rewardAt != null && components != null ? weightsFor(tenant, components) : null);
-                },
-                pageArgs.toArray());
 
-        return new DecisionPage(rows, page, size, totalItems, totalPages);
+    }
+    @org.springframework.transaction.annotation.Transactional(readOnly=true)
+    public java.util.Optional<DecisionRow> exact(UUID scope,String id) {
+        var args=new ArrayList<Object>();args.add(id);
+        String predicate=" where decision_id = ?";
+        if(scope!=null){predicate+=" and tenant = ?";args.add(scope.toString());}
+        return jdbc.query(columns(false)+" from decision_log"+predicate,(rs,n)->row(rs),args.toArray()).stream().findFirst();
     }
 
-    /** The active per-tenant weight for each component present in the breakdown (+ the cost weight rule). */
     private Map<String, Double> weightsFor(String tenant, JsonNode components) {
         Map<String, Double> weights = new LinkedHashMap<>();
         components.fieldNames().forEachRemaining(name -> weights.put(name,

@@ -107,7 +107,10 @@ public class QualityAdminController {
     /** What the gateway is ACTUALLY doing: enabled or not, the policy version held, its expiry, every profile's
      *  qualified models with evidence expiry, and the last refresh problem. Absent data is said, never zeroed. */
     @GetMapping("/status")
-    public Map<String, Object> status() {
+    public Map<String, Object> status() { return status(true); }
+    @GetMapping("/status/summary")
+    public Map<String,Object> summary() { return status(false); }
+    private Map<String,Object> status(boolean includeProfiles) {
         authz.requireAtLeast("admin.quality", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("enabled", props.enabled());
@@ -129,11 +132,17 @@ public class QualityAdminController {
             out.put("policy_version", loaded.version());
             out.put("policy_expires_at", loaded.expiresAt());
             out.put("policy_expired", loaded.expired(now));
-            List<Map<String, Object>> profiles = new ArrayList<>();
-            loaded.byGroup().forEach((group, ps) -> ps.forEach(p -> {
+            out.put("profile_total",loaded.byGroup().values().stream().mapToLong(List::size).sum());
+            if(includeProfiles) out.put("profiles",loaded.byGroup().values().stream().flatMap(List::stream).map(p->profileView(p,true,loaded.version())).toList());
+        }
+        return out;
+    }
+
+    private Map<String,Object> profileView(QualityPolicySnapshot.RuntimeProfile p,boolean includeQualified,long version) {
+        Instant now=Instant.now();
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("id", p.id());
-                m.put("group", group);
+                m.put("group", p.group());
                 m.put("default_for_group", p.defaultForGroup());
                 m.put("rubric", p.rubricId() + "@" + p.rubricVersion());
                 m.put("baseline_chain", p.baselineChain());
@@ -145,7 +154,7 @@ public class QualityAdminController {
                 m.put("selection", p.selection());
                 m.put("feedback_floor", p.feedbackFloor());
                 List<Map<String, Object>> q = new ArrayList<>();
-                p.qualified().values().forEach(x -> {
+                if (includeQualified) p.qualified().values().forEach(x -> {
                     Map<String, Object> e = new LinkedHashMap<>();
                     e.put("model", x.model());
                     e.put("model_version", x.modelVersion());
@@ -155,11 +164,37 @@ public class QualityAdminController {
                     q.add(e);
                 });
                 m.put("qualified", q);
-                profiles.add(m);
-            }));
-            out.put("profiles", profiles);
-        }
-        return out;
+                if (!includeQualified) { m.put("qualified_total", p.qualified().size()); m.put("policy_version", version); }
+        return m;
+    }
+    public record ProfilePage(List<Map<String,Object>> items,long total,int page,int size) { }
+    private QualityPolicySnapshot.Loaded heldPolicy() {
+        authz.requireAtLeast("admin.quality",TargetKind.ROOT,null,Role.ADMIN,authz.oldOperatorRule());
+        var snap=snapshot.getIfAvailable();
+        return snap==null?null:snap.current().orElse(null);
+    }
+    @GetMapping("/profiles/page")
+    public ProfilePage profiles(@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="10") int size,@RequestParam(defaultValue="") String search) {
+        var loaded=heldPolicy();AdminPaging.browse(page,size,search,org.springframework.data.domain.Sort.unsorted());
+        if(loaded==null)return new ProfilePage(List.of(),0,page,size);
+        String needle=search.strip().toLowerCase(java.util.Locale.ROOT);
+        var matches=loaded.byGroup().values().stream().flatMap(List::stream).filter(p->
+                (p.id()+" "+p.group()+" "+p.rubricId()).toLowerCase(java.util.Locale.ROOT).contains(needle)
+                ||p.qualified().keySet().stream().anyMatch(id->id.toLowerCase(java.util.Locale.ROOT).contains(needle)))
+                .sorted(java.util.Comparator.comparing(QualityPolicySnapshot.RuntimeProfile::id)).toList();
+        return new ProfilePage(matches.stream().skip((long)page*size).limit(size).map(p->profileView(p,false,loaded.version())).toList(),matches.size(),page,size);
+    }
+    @GetMapping("/profiles/qualified/page")
+    public ProfilePage qualified(@RequestParam String id,@RequestParam long version,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="25") int size,@RequestParam(defaultValue="") String search) {
+        var loaded=heldPolicy();AdminPaging.browse(page,size,search,org.springframework.data.domain.Sort.unsorted());
+        if(id.isBlank()||id.length()>255)throw new QualityRefusal(400,"profile_invalid","Invalid profile ID");
+        if(loaded==null||loaded.version()!=version)throw new QualityRefusal(409,"quality_policy_changed","Refresh the profile list: the held quality policy changed");
+        var profile=loaded.byGroup().values().stream().flatMap(List::stream).filter(p->p.id().equals(id)).findFirst()
+                .orElseThrow(()->new QualityRefusal(404,"profile_not_found","unknown profile"));
+        String needle=search.strip().toLowerCase(java.util.Locale.ROOT);Instant now=Instant.now();
+        var matches=profile.qualified().values().stream().filter(q->(q.model()+" "+q.modelVersion()+" "+(q.evidenceExpiresAt().isAfter(now)?"qualified":"stale")).toLowerCase(java.util.Locale.ROOT).contains(needle))
+                .sorted(java.util.Comparator.comparing(QualityPolicySnapshot.QualifiedModel::model)).toList();
+        return new ProfilePage(matches.stream().skip((long)page*size).limit(size).map(q->Map.<String,Object>of("model",q.model(),"model_version",q.modelVersion(),"epoch_id",q.epochId(),"evidence_expires_at",q.evidenceExpiresAt(),"state",q.evidenceExpiresAt().isAfter(now)?"qualified":"stale")).toList(),matches.size(),page,size);
     }
 
     // ── validators (organization-scoped) ───────────────────────────────────────────
@@ -542,7 +577,9 @@ public class QualityAdminController {
         m.put("adjudicated_at", e.getAdjudicatedAt());
         m.put("result_status", e.getResultStatus());
         m.put("batch_sha256", e.getBatchSha256());
-        m.put("latency_gate", latencyGate(e));
+        var gate = latencyGate(e);
+        m.put("latency_gate", gate.value());
+        m.put("latency_gate_status", gate.status());
         if (full) {
             m.put("spec", epochs.spec(e));
             m.put("result", epochs.result(e));
@@ -551,20 +588,21 @@ public class QualityAdminController {
     }
 
     /** The epoch spec's tail-latency gate, or null when it has none (or the spec does not parse: said nothing, not "none"). */
-    private Map<String, Object> latencyGate(QualityEpoch e) {
+    private record GateRead(String status, Map<String,Object> value) { }
+    private GateRead latencyGate(QualityEpoch e) {
         try {
             var spec = epochs.spec(e);
             var l = spec == null ? null : spec.latency();
             if (l == null) {
-                return null;
+                return new GateRead("none", null);
             }
             Map<String, Object> g = new LinkedHashMap<>();
             g.put("quantile", l.quantile());
             g.put("ratio_max", l.ratioMax());
             g.put("max_ms", l.maxMs());
-            return g;
+            return new GateRead("declared", g);
         } catch (RuntimeException ex) {
-            return null;
+            return new GateRead("unknown", null);
         }
     }
 

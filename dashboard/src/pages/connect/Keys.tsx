@@ -37,7 +37,7 @@ export default function Keys() {
   const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
-  const catalog = useCatalogPage();
+  const catalog = useCatalogPage(undefined,!!orgId,"all",{ orgId: orgId ?? undefined });
   const modelOptions = catalog.visible.map(m => m.id);
 
   const [onlyUnclassified, setOnlyUnclassified] = useState(false);

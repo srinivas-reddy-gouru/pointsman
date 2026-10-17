@@ -113,16 +113,18 @@ class ScopeTreeApiTest {
     @Test
     void pagedScopeSearchAndPathDoNotExposeAnotherTenant() {
         String root = rootId();
-        String own = createScope(operator(), root, "Own", "own", 201, "TENANT", false);
+        Map ownOrg = operator().postForEntity(url("/admin/organizations"),Map.of("name","Own"),Map.class).getBody();
+        var orgId = java.util.UUID.fromString(ownOrg.get("id").toString());
+        String own = dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId).toString();
         String foreign = createScope(operator(), root, "Foreign", "foreign", 201, "TENANT", false);
         String leaf = createScope(operator(), own, "Needle_%日本", "needle", 201, "GROUP", false);
-        String rajId = accounts.findByUsername("raj").orElseThrow().getId().toString();
-        assertThat(operator().postForEntity(url("/admin/scopes/" + own + "/grants"), Map.of("principal_id", rajId, "role", "VIEWER"), Map.class).getStatusCode().value()).isEqualTo(201);
-        assertThat(raj().getForEntity(url("/admin/scopes/" + own + "/children?descendants=true&search=Needle"), Map.class).getBody().toString()).contains(leaf);
-        assertThat(raj().getForEntity(url("/admin/scopes/" + leaf + "/path"), List.class).getBody()).hasSize(3);
-        assertThat(raj().getForEntity(url("/admin/scopes/" + foreign + "/children"), Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(raj().getForEntity(url("/admin/scopes/" + foreign + "/path"), Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(raj().getForEntity(url("/admin/scopes/" + own + "/children?page=-1"), Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        accounts.save(new AdminAccount("scoped",passwordEncoder.encode("scope-pw"),Role.VIEWER,orgId));
+        var scoped=rest.withBasicAuth("scoped","scope-pw");
+        assertThat(scoped.getForEntity(url("/admin/scopes/" + own + "/children?descendants=true&search=Needle"), Map.class).getBody().toString()).contains(leaf);
+        assertThat(scoped.getForEntity(url("/admin/scopes/" + leaf + "/path"), List.class).getBody()).hasSize(3);
+        assertThat(scoped.getForEntity(url("/admin/scopes/" + foreign + "/children"), Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(scoped.getForEntity(url("/admin/scopes/" + foreign + "/path"), Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(scoped.getForEntity(url("/admin/scopes/" + own + "/children?page=-1"), Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test
@@ -329,6 +331,39 @@ class ScopeTreeApiTest {
         assertThat(binding.get(0).get("scope_id")).isEqualTo(project);
         assertThat(binding.get(0).get("value")).isEqualTo("200");
         assertThat(binding.get(0).get("scope_name")).isEqualTo("Summarizer");
+    }
+
+    @Test
+    void scopeMetadataPagesAndSummaryKeepCompleteInheritanceWithoutPayloadLists() {
+        String root=rootId();String tenant=createScope(operator(),root,"Scale","scale",201,"TENANT",false);
+        assertThat(rule(tenant,"600")).isEqualTo(201);
+        for(int n=0;n<61;n++) {
+            jdbc.update("insert into limit_rules(id,scope_id,applies_when,count_by,amount,budget,window_kind,window_count,window_unit,anchor_zone,anchor_reset_time,anchor_day,action,action_applies_to,action_duration_seconds,degrade_to) select ?,scope_id,?,count_by,amount,budget,window_kind,window_count,window_unit,anchor_zone,anchor_reset_time,anchor_day,action,action_applies_to,action_duration_seconds,degrade_to from limit_rules where scope_id=? limit 1",java.util.UUID.randomUUID(),"{\"model\":\"sample-"+n+"\"}",java.util.UUID.fromString(tenant));
+        }
+        String path="/admin/scopes/"+tenant;
+        var rows=operator().getForEntity(url(path+"/rules/page?size=25&page=2"),Map.class);
+        assertThat(rows.getStatusCode()).as("%s",rows.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat((List<?>)rows.getBody().get("items")).hasSize(12);
+        assertThat(rows.getBody().get("total")).isEqualTo(62);
+        var summary=operator().getForEntity(url(path+"/limits/summary"),Map.class);
+        assertThat(summary.getStatusCode()).as("%s",summary.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat((List<?>)summary.getBody().get("binding")).hasSize(1);
+        assertThat(summary.getBody().toString()).doesNotContain("sample-");
+        for(String kind:List.of("grants","policy","rules")) {
+            assertThat(raj().getForEntity(url(path+"/"+kind+"/page"),Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(operator().getForEntity(url(path+"/"+kind+"/page?size=101"),Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        var created=operator().postForEntity(url(path+"/policy"),Map.of("subject_kind","SCOPE","key","allowed_models","value",List.of("gpt-4o-mini")),Map.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        var policies=operator().getForObject(url(path+"/policy/page"),Map.class);
+        assertThat((List<?>)policies.get("items")).hasSize(1);
+        assertThat(((Map)((List)policies.get("items")).getFirst())).doesNotContainKey("value");
+        String policy=created.getBody().get("id").toString();
+        assertThat(operator().getForObject(url(path+"/policy/entry/"+policy),Map.class).get("value")).isEqualTo(List.of("gpt-4o-mini"));
+        assertThat(raj().getForEntity(url(path+"/policy/entry/"+policy),Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var grants=operator().getForEntity(url("/admin/scopes/"+root+"/grants/page?size=1"),Map.class);
+        assertThat(grants.getStatusCode()).as("%s",grants.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat((List<?>)grants.getBody().get("items")).hasSize(1);
     }
 
     private int rule(String scopeId, String budget) {

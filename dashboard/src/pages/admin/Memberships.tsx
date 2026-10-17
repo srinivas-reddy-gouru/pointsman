@@ -40,7 +40,7 @@ export default function Memberships() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const verified =
-    q.isSuccess && !q.isError && workspace.isSuccess && !workspace.isError;
+    q.isSuccess && !q.isError && !collection.pending && workspace.isSuccess && !workspace.isError;
   async function apply() {
     if (!review || busy || !manage || !verified) return;
     setBusy(true);
@@ -113,7 +113,7 @@ export default function Memberships() {
               </tr>
             </thead>
             <tbody>
-              {q.data.items.map((m) => (
+              {collection.visible.map((m) => (
                 <tr key={m.id}>
                   <td className="font-data">{m.account_id}</td>
                   <td>{m.workspace_role}</td>
@@ -142,7 +142,7 @@ export default function Memberships() {
               ))}
             </tbody>
           </table>
-          {q.data.items.length === 0 && (
+          {!collection.pending && collection.visible.length === 0 && (
             <p className="p-5">No workspace members returned.</p>
           )}
         </div>

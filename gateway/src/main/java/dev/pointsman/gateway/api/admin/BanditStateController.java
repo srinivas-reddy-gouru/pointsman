@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import org.springframework.data.domain.Sort;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -120,6 +121,74 @@ public class BanditStateController {
                 workloads, lintsCount);
     }
 
+    /** Bounded gateway read of the already-held learner snapshot. Does not change polling or learning. */
+    @GetMapping("/state/page")
+    public PagedBelief statePage(@RequestParam(required = false) UUID org,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "") String search) {
+        AdminPaging.browse(page, size, search, Sort.unsorted());
+        UUID scope = authorizedScope(org);
+        var registry = registryProvider.getIfAvailable();
+        var params = registry == null ? null : registry.current();
+        if (params == null) return new PagedBelief(registry != null, false, null, null, null, pollIntervalMs,
+                List.of(), 0, 0, page, size);
+        String prefix = scope == null ? null : scope + ":";
+        String needle = search.strip().toLowerCase(java.util.Locale.ROOT);
+        var keys = params.keys().keySet().stream().filter(k -> prefix == null || k.startsWith(prefix))
+                .filter(k -> k.toLowerCase(java.util.Locale.ROOT).contains(needle)).sorted().toList();
+        var rows = keys.stream().skip((long) page * size).limit(size).map(k -> {
+            var parsed = SamplingKey.parse(k);
+            return new WorkloadSummary(k, parsed.tenant(), parsed.taskType(), parsed.compositionLabel(),
+                    List.of(), params.keys().get(k).size());
+        }).toList();
+        long lints = params.lintsKeys().keySet().stream().filter(k -> prefix == null || k.startsWith(prefix)).count();
+        return new PagedBelief(true, true, params.version(), Instant.ofEpochMilli(params.fetchedAtMs()),
+                Math.max(0, (System.currentTimeMillis() - params.fetchedAtMs()) / 1000), pollIntervalMs,
+                rows, lints, keys.size(), page, size);
+    }
+
+    @GetMapping("/state/arms")
+    public ArmPage arms(@RequestParam(name = "sampling_key") String key, @RequestParam(required = false) UUID org,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "") String search) {
+        AdminPaging.browse(page, size, search, Sort.unsorted());
+        if (key.length() > 1000) throw dev.pointsman.gateway.tenancy.AdminException.badRequest("sampling_key is too long");
+        UUID scope = authorizedScope(org);
+        if (scope != null && !key.startsWith(scope + ":")) throw dev.pointsman.gateway.tenancy.AdminException.notFound("unknown workload");
+        var registry = registryProvider.getIfAvailable();
+        var params = registry == null ? null : registry.current();
+        if (params == null || !params.keys().containsKey(key)) throw dev.pointsman.gateway.tenancy.AdminException.notFound("unknown workload");
+        var arms = params.keys().get(key);
+        String needle = search.strip().toLowerCase(java.util.Locale.ROOT);
+        var ids = arms.keySet().stream().filter(id -> id.toLowerCase(java.util.Locale.ROOT).contains(needle))
+                .sorted(Comparator.<String>comparingDouble(id -> mean(arms.get(id))).reversed().thenComparing(id -> id)).toList();
+        var rows = ids.stream().skip((long) page * size).limit(size).map(id -> {
+            var beta = arms.get(id); double seed = params.originalSeedStrengthFor(key, id);
+            return new ArmBelief(id, beta.alpha(), beta.beta(), mean(beta), seed,
+                    Math.max(0, beta.alpha() + beta.beta() - 2 - seed));
+        }).toList();
+        return new ArmPage(rows, ids.size(), arms.size(), params.version(), page, size);
+    }
+
+    private UUID authorizedScope(UUID org) {
+        UUID scope = resolveOrgScope(org);
+        if (scope == null && principal().getRole() != Role.ADMIN) throw new AccessDeniedException("no tenant scope");
+        authz.requireAtLeast("bandit.state", scope == null ? TargetKind.ROOT : TargetKind.ORG, scope,
+                scope == null ? dev.pointsman.gateway.core.grant.Role.ADMIN : dev.pointsman.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER));
+        return scope;
+    }
+
+    public record ArmPage(List<ArmBelief> items, long total, @JsonProperty("arm_total") long armTotal,
+                          long version, int page, int size) { }
+    public record WorkloadSummary(@JsonProperty("sampling_key") String samplingKey, String tenant,
+            @JsonProperty("task_type") String taskType, @JsonProperty("reward_composition") String rewardComposition,
+            List<ArmBelief> arms, @JsonProperty("arm_total") int armTotal) { }
+    public record PagedBelief(boolean enabled, boolean fetched, Long version,
+            @JsonProperty("fetched_at") Instant fetchedAt, @JsonProperty("age_seconds") Long ageSeconds,
+            @JsonProperty("poll_interval_ms") long pollIntervalMs, List<WorkloadSummary> workloads,
+            @JsonProperty("lints_key_count") long lintsCount, long total, int page, int size) { }
+
     /**
      * {@code GET /admin/bandit/cost-state} (16 Oct 2026): what the in-process cost sampler has learned - per state (a
      * {@code strategy: bandit, objective: cost} group per tenant, or a quality profile with {@code selection: cost}),
@@ -200,7 +269,7 @@ public class BanditStateController {
                     return new ArmBelief(e.getKey(), e.getValue().alpha(), e.getValue().beta(),
                             mean(e.getValue()), originalSeed, Math.max(0.0, evidence - originalSeed));
                 })
-                .sorted(Comparator.comparingDouble(ArmBelief::mean).reversed())
+                .sorted(Comparator.comparingDouble(ArmBelief::mean).reversed().thenComparing(ArmBelief::arm))
                 .toList();
         return new Workload(samplingKey, tenant, taskType, parsed.compositionLabel(), beliefs);
     }

@@ -31,7 +31,7 @@ vi.mock("@/lib/memberships", () => ({
 }));
 vi.mock("@/lib/hierarchy", () => ({ hierarchy: { app: vi.fn() } }));
 vi.mock("@/lib/operator", () => ({
-  operator: { trust: vi.fn(), attest: vi.fn() },
+  operator: { trust: vi.fn(), trustPage: vi.fn(), trustEntry: vi.fn(), attest: vi.fn() },
 }));
 function mount(page: React.ReactNode, url = "/") {
   return render(
@@ -59,6 +59,8 @@ beforeEach(() => {
     { id: "self", username: "operator", role: "ADMIN", enabled: true },
     { id: "target", username: "target", role: "VIEWER", enabled: true },
   ], total: 2, total_items: 2, page: 0, size: 25 });
+  vi.mocked(operator.trustPage).mockResolvedValue({ items:[row],total:1,inventory_total:1,fenced_total:1,recovering_total:0 });
+  vi.mocked(operator.trustEntry).mockResolvedValue(row);
   vi.mocked(operator.trust).mockResolvedValue([row]);
 });
 it("does not fetch privileged account or recovery data for a tenant", () => {
@@ -148,7 +150,7 @@ it("requires reviewed evidence and typed tag; refuses generation drift without s
     screen.getByLabelText("Type the exact tag to confirm"),
     "sample",
   );
-  vi.mocked(operator.trust).mockResolvedValue([{ ...row, generation: 4 }]);
+  vi.mocked(operator.trustEntry).mockResolvedValue({ ...row, generation: 4 });
   await userEvent.click(
     screen.getByRole("button", { name: "Attest reviewed balances" }),
   );
@@ -251,20 +253,16 @@ it("reviews file-managed configuration and compares fresh observed values", asyn
   await userEvent.click(
     screen.getByRole("button", { name: "Fetch and compare" }),
   );
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "Configuration differs",
-  );
+  expect(await screen.findByText(/Configuration differs/)).toBeInTheDocument();
   await userEvent.selectOptions(
     screen.getByLabelText("Compare against"),
     "before",
   );
-  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Configuration differs/)).not.toBeInTheDocument();
   await userEvent.click(
     screen.getByRole("button", { name: "Fetch and compare" }),
   );
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "All reviewed values match",
-  );
+  expect(await screen.findByText(/All reviewed values match/)).toBeInTheDocument();
 });
 it("uses ordered model selection for Jev and invalidates an edited review", async () => {
   vi.mocked(control.effective).mockResolvedValue({

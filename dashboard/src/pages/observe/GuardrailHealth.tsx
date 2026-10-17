@@ -1,3 +1,5 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
@@ -128,6 +130,7 @@ function Body({ data }: { data: GuardrailHealthResponse }) {
     (r) => r.degradations.failed_open > 0 || r.degradations.failed_closed > 0);
   const healthy = data.rules.filter(
     (r) => r.enabled && r.degradations.failed_open === 0 && r.degradations.failed_closed === 0);
+  const degradedPage=useCollection(degraded,r=>r.name);
   const latencyByName = new Map(data.latency.map((l) => [l.name, l]));
 
   if (degraded.length === 0) {
@@ -171,7 +174,9 @@ function Body({ data }: { data: GuardrailHealthResponse }) {
   return (
     <>
       <SectionLabel>Degraded in window</SectionLabel>
-      {degraded.map((r) => (
+      <p className="text-xs text-ink-faint">Paging the complete configured-rule snapshot. Event counters cover the whole window.</p>
+      <CollectionBrowser collection={degradedPage} label="degraded rules" />
+      {degradedPage.visible.map((r) => (
         <RuleCard key={r.name} rule={r} latency={latencyByName.get(r.name)} bucketHours={data.bucket_hours} />
       ))}
       <SparkLegend />

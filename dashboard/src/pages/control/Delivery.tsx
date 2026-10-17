@@ -1,3 +1,6 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useAuth } from "@/auth/AuthContext";
 import { useState } from "react";
@@ -38,6 +41,7 @@ export default function Delivery() {
   const [direction, setDirection] = useState<"before" | "after">("after");
   const [checkedAt, setCheckedAt] = useState("");
   const rows = q.data ? flattenConfig(q.data) : [];
+  const coverage=useCollection(rows,e=>`${e.key} ${e.mutability}`);
   const editable = rows.filter((e) => SETTING_GUIDES[e.key]);
   function review() {
     try {
@@ -192,7 +196,7 @@ export default function Delivery() {
       {plan && (
         <section className="collection-toolbar space-y-4">
           <h2 className="font-semibold">2. Review: {plan.name}</h2>
-          {plan.changes.map((c) => (
+          <LocalReview rows={plan.changes} label="delivery changes" describe={c => ({ id: c.key, text: `${c.key} ${c.before} ${c.after}`, operation: c.activation })}>{c => (
             <p key={c.key} className="text-sm break-all">
               <strong>{settingTitle(c.key)}</strong>: {String(c.before)} to{" "}
               {String(c.after)} |{" "}
@@ -202,7 +206,7 @@ export default function Delivery() {
                   ? "Operator refresh required"
                   : "Use the supported runtime editor"}
             </p>
-          ))}
+          )}</LocalReview>
           <div className="flex flex-wrap gap-2">
             <Button
               onClick={() =>
@@ -289,13 +293,13 @@ export default function Delivery() {
                 Read at {checkedAt}. This proves value equality only, not
                 workload health or deployment provenance.
               </p>
-              {check.map((c) => (
+              <LocalReview rows={check} label="verification changes" describe={c => ({ id: c.key, text: c.key })}>{c => (
                 <p key={c.key} className="text-xs break-all mt-2">
                   {c.key}: expected {String(c.expected)}, observed{" "}
                   {c.actual === undefined ? "unavailable" : String(c.actual)} -{" "}
                   {c.match ? "match" : "mismatch"}
                 </p>
-              ))}
+              )}</LocalReview>
             </div>
           )}
         </section>
@@ -307,6 +311,7 @@ export default function Delivery() {
           complete YAML schema. Infrastructure and secrets remain
           deployment-owned.
         </p>
+        <CollectionBrowser collection={coverage} label="configuration coverage" />
         <div className="overflow-x-auto">
           <table className="console-table w-full text-left text-xs">
             <thead>
@@ -317,7 +322,7 @@ export default function Delivery() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((e) => (
+              {coverage.visible.map((e) => (
                 <tr key={e.key}>
                   <td>
                     {settingTitle(e.key)}

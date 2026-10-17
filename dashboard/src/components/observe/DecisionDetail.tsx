@@ -1,8 +1,10 @@
+import { useCollection } from "@/lib/useCollection";
+import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { BetaCurve } from "@/components/observe/BetaCurve";
 import { ProvenanceChip } from "@/components/observe/reward";
 import { cn } from "@/lib/utils";
-import { betaMean, parsePosteriors, type Decision } from "@/lib/decisions";
+import { betaMean, parsePosteriors, type Decision, type PosteriorArm } from "@/lib/decisions";
 import { observations } from "@/lib/beta";
 import { Check } from "lucide-react";
 
@@ -44,9 +46,11 @@ export function DecisionDetail({ decision, onClose }: { decision: Decision | nul
 /** Why this model — the per-arm belief at decision time, narrated by provenance. */
 function WhyModel({ decision }: { decision: Decision }) {
   const snapshot = parsePosteriors(decision.posteriors);
+  const arms=useCollection<string|PosteriorArm>(snapshot?.arms??[],p=>typeof p==="string"?p:p.arm);
   return (
     <section className="mt-4">
       <SectionTitle>Why this model</SectionTitle>
+      {snapshot&&<CollectionBrowser collection={arms} label="recorded decision arms"/>}
       {snapshot === null ? (
         <p className="text-[12.5px] leading-relaxed text-ink-soft">
           No belief snapshot was recorded for this decision - the posteriors column was empty or unreadable.
@@ -63,18 +67,18 @@ function WhyModel({ decision }: { decision: Decision }) {
             recorded for offline reconstruction, not for this view.
           </p>
           <p className="mt-2 text-[12px] text-ink-faint">
-            Arms considered: <span className="font-data">{snapshot.arms.join(", ")}</span>
+            Arms considered: <span className="font-data">{arms.visible.map(p=>typeof p==="string"?p:p.arm).join(", ")}</span>
           </p>
           <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">{narrate(decision)}</p>
         </>
       ) : (
         <>
           <div className="space-y-1">
-            {snapshot.arms.map((p) => {
+            {arms.visible.filter((p):p is Exclude<typeof p,string>=>typeof p!=="string").map((p) => {
               const chosen = p.arm === decision.action;
               const hasBelief = p.a != null && p.b != null;
               return (
-                <div key={p.arm} className="flex items-center gap-2.5 py-1">
+                <div key={p.arm} className="flex flex-wrap items-center gap-2.5 py-1">
                   <div className="flex w-[150px] flex-none items-center gap-1.5">
                     <Check aria-hidden className={cn("size-3.5", chosen ? "text-primary-deep" : "opacity-0")} />
                     <span className={cn("truncate font-data text-[12px]", chosen ? "text-ink" : "text-ink-soft")}>{p.arm}</span>

@@ -1,7 +1,7 @@
+import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { rules, type LimitRule, type RuleWrite } from "@/lib/rules";
-import { models } from "@/lib/registry";
 import { ApiError } from "@/lib/api";
 import type { LimitLevel } from "@/lib/hierarchy";
 import { Input } from "@/components/ui/input";
@@ -68,8 +68,6 @@ export function RuleForm({ level, id, existing, onDone, onSteer }: {
   onSteer?: (ruleId: string) => void;
 }) {
   const qc = useQueryClient();
-  const modelsQ = useQuery({ queryKey: ["registry-models"], queryFn: models.list });
-  const modelIds = (modelsQ.data ?? []).map((m) => m.model_id);
 
   const [governs, setGoverns] = useState<Governs>(existing?.applies_when["model"] ? "model" : "scope");
   const [governsModel, setGovernsModel] = useState(existing?.applies_when["model"] ?? "");
@@ -152,11 +150,7 @@ export function RuleForm({ level, id, existing, onDone, onSteer }: {
                 <option value="model">traffic to a model</option>
               </select>
               {governs === "model" && (
-                <select aria-label="Governed model" className={sel} value={governsModel}
-                  onChange={(e) => setGovernsModel(e.target.value)}>
-                  <option value="">choose a model</option>
-                  {modelIds.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
+                <CatalogPicker context={level === "org" ? { orgId:id } : { appId:id }} kind="model" label="Governed model" value={governsModel} onChange={setGovernsModel} />
               )}
             </>
           )}
@@ -216,12 +210,7 @@ export function RuleForm({ level, id, existing, onDone, onSteer }: {
             </select>
           )}
           {then === "degrade" && (
-            <select aria-label="Fallback model" className={sel} value={degradeTo}
-              onChange={(e) => setDegradeTo(e.target.value)}>
-              <option value="">choose the fallback model</option>
-              {modelIds.filter((m) => governs !== "model" || m !== governsModel)
-                .map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
+            <CatalogPicker context={level === "org" ? { orgId:id } : { appId:id }} kind="model" label="Fallback model" value={degradeTo} onChange={setDegradeTo} />
           )}
           {then === "halt_session" && (
             <div className="flex items-center gap-1.5">

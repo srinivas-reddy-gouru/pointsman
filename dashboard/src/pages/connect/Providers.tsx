@@ -63,8 +63,8 @@ export default function Providers() {
   if (chosenView === null && list.data) setView(view);
 
   // Empty state → the wizard moment.
-  if (mode === "wizard" || (collection.count === 0 && !collection.search && !list.isLoading && collection.page === 0 && mode === "list")) {
-    if (collection.count === 0 && !collection.search && !list.isLoading && collection.page === 0 && mode === "list") {
+  if (mode === "wizard" || (!collection.pending && collection.count === 0 && !collection.search && !list.isLoading && collection.page === 0 && mode === "list")) {
+    if (!collection.pending && collection.count === 0 && !collection.search && !list.isLoading && collection.page === 0 && mode === "list") {
       return (
         <div>
           <PageHeader onAdd={() => setMode("wizard")} addLabel="Add your first provider" />

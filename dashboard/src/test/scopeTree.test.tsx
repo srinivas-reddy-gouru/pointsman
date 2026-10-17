@@ -23,7 +23,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const { mockScopes } = vi.hoisted(() => ({
   mockScopes: {
-    root: vi.fn(), tree: vi.fn(), children: vi.fn(), path: vi.fn(), grants: vi.fn(), grant: vi.fn(), revoke: vi.fn(),
+    grantPage:vi.fn(),policyPage:vi.fn(),policyEntry:vi.fn(),rulePage:vi.fn(),root: vi.fn(), tree: vi.fn(), children: vi.fn(), path: vi.fn(), grants: vi.fn(), grant: vi.fn(), revoke: vi.fn(),
     preview: vi.fn(), policy: vi.fn(), policyCreate: vi.fn(), policyDelete: vi.fn(),
     policyPreview: vi.fn(),
   },
@@ -70,6 +70,9 @@ beforeEach(() => {
       scope_name: "Acme Corp" }],
   });
   mockScopes.policy.mockResolvedValue([]);
+  mockScopes.grantPage.mockImplementation(async()=>({items:await mockScopes.grants(),total:1}));
+  mockScopes.policyPage.mockResolvedValue({items:[],total:0});
+  mockScopes.rulePage.mockImplementation(async()=>({items:(await mockScopes.preview()).levels.flatMap((l:{name:string;rules:unknown[]})=>l.rules.map((r:unknown)=>({...r as object,scope_name:l.name}))),total:2}));
   mockScopes.policyPreview.mockResolvedValue({
     key: "allowed_models", unrestricted: false, value: ["gpt-4o-mini"], conflict_empty: false,
     enforced_on_request_path: false,

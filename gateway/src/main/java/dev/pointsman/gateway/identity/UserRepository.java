@@ -16,6 +16,10 @@ import java.util.UUID;
  */
 public interface UserRepository extends JpaRepository<User, UUID> {
 
+    interface EmailRow { UUID getId(); String getEmail(); }
+    @Query("select u.id as id,u.email as email from User u where u.appId = :app and lower(u.email) in :emails")
+    Page<EmailRow> lookupEmails(@Param("app") UUID app,@Param("emails") Collection<String> emails,Pageable page);
+
     /** Users under an organization (unbounded — legacy/fan-out callers). */
     List<User> findByOrgId(UUID orgId);
 

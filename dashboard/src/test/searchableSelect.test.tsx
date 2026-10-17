@@ -45,16 +45,22 @@ describe("large selectors", () => {
   });
 
   it("key allowlist submits all selected models even when only the final page is visible", async () => {
-    const fetch = vi.fn(async (_url: string, init: RequestInit) => new Response(JSON.stringify({ id: "key-id", key: "test-only", allowed_models: JSON.parse(init.body as string).allowed_models }), { status: 201 }));
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const query = new URL(url,"http://local").searchParams;
+      if (url.includes("/catalog/page")) { const matches=ids.filter(id=>id.includes(query.get("search")??"")); const page=Number(query.get("page")??0),size=Number(query.get("size")??25); return new Response(JSON.stringify({items:matches.slice(page*size,(page+1)*size).map(id=>({id,object:"model"})),total:matches.length}),{status:200}); }
+      if (url.includes("/catalog/lookup")) return new Response(JSON.stringify(JSON.parse(init!.body as string).map((id:string)=>({id,object:"model"}))),{status:200});
+      return new Response(JSON.stringify({ id:"key-id",key:"test-only",allowed_models:JSON.parse(init!.body as string).allowed_models }),{status:201});
+    });
     vi.stubGlobal("fetch", fetch);
     withClient(<KeyForm orgId="test-org" modelOptions={ids} onIssued={() => {}} onCancel={() => {}} />);
     await userEvent.click(screen.getByRole("button", { name: /^Service/ }));
-    await userEvent.click(screen.getByRole("button", { name: ids[0] }));
+    await userEvent.click(await screen.findByRole("button", { name: ids[0] }));
     await userEvent.type(screen.getByRole("searchbox", { name: "Search allowed models" }), "1999");
-    await userEvent.click(screen.getByRole("button", { name: ids[1999] }));
+    await userEvent.click(await screen.findByRole("button", { name: ids[1999] }));
     await userEvent.click(screen.getByRole("button", { name: /Create key/ }));
-    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-    expect(JSON.parse(fetch.mock.calls[0][1].body as string).allowed_models).toEqual([ids[0], ids[1999]]);
+    await waitFor(() => expect(fetch.mock.calls.filter(([url])=>url.includes("/keys"))).toHaveLength(1));
+    const create = fetch.mock.calls.find(([url])=>url.includes("/keys"))!;
+    expect(JSON.parse(create[1]!.body as string).allowed_models).toEqual([ids[0], ids[1999]]);
   });
 });
 
@@ -99,4 +105,22 @@ it("batches exact-ID validation without loading the registry or accepting a fail
   fetch.mockResolvedValueOnce(new Response(JSON.stringify(ids.slice(0, 1000)), { status: 200 }));
   fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "lookup unavailable" } }), { status: 503 }));
   await expect(models.availableIds(ids)).rejects.toThrow();
+});
+
+it("blocks a complete key write when an off-page selected model becomes unavailable",async()=>{
+  const fetch=vi.fn(async(url:string,init?:RequestInit)=>{
+    const query=new URL(url,"http://local").searchParams;
+    if(url.includes("/catalog/page")){const matches=ids.filter(id=>id.includes(query.get("search")??""));return new Response(JSON.stringify({items:matches.slice(0,25).map(id=>({id,object:"model"})),total:matches.length}),{status:200});}
+    if(url.includes("/catalog/lookup"))return new Response(JSON.stringify(JSON.parse(init!.body as string).filter((id:string)=>id!==ids[1999]).map((id:string)=>({id,object:"model"}))),{status:200});
+    throw new Error("No key should be created");
+  });vi.stubGlobal("fetch",fetch);
+  withClient(<KeyForm orgId="org" modelOptions={[]} onIssued={()=>{}} onCancel={()=>{}}/>);
+  await userEvent.click(screen.getByRole("button",{name:/^Service/}));
+  await userEvent.click(await screen.findByRole("button",{name:ids[0]}));
+  await userEvent.type(screen.getByRole("searchbox",{name:"Search allowed models"}),"1999");
+  await userEvent.click(await screen.findByRole("button",{name:ids[1999]}));
+  await userEvent.clear(screen.getByRole("searchbox",{name:"Search allowed models"}));
+  await userEvent.click(screen.getByRole("button",{name:/Create key/}));
+  await screen.findByText(/A selected model is unavailable/);
+  expect(fetch.mock.calls.some(([url])=>url.includes("/keys"))).toBe(false);
 });

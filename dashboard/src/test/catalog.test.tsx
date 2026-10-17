@@ -121,7 +121,7 @@ describe("the thing a consumer came for", () => {
 
 describe("empty states say which emptiness it is", () => {
   it("distinguishes a key that can reach nothing from a gateway with nothing registered", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ object: "list", data: [] }) } as Response)));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ items: [], total: 0, page:0, size:25 }) } as Response)));
     renderPage();
     expect(await screen.findByText(/No models are registered yet/i)).toBeInTheDocument();
   });

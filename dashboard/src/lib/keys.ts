@@ -102,6 +102,7 @@ export interface KeyResolution {
 }
 
 export const keys = {
+  labels: (orgId: string, ids: string[]) => api<{ id: string; label: string | null; key_prefix: string }[]>(`/admin/organizations/${encodeURIComponent(orgId)}/keys/labels`, { method: "POST", body: ids }),
   resolution: (keyId: string) => api<KeyResolution>(`/admin/keys/${keyId}/resolution`),
   // Slice 1a made this endpoint paginated ({items,…}); unwrap the first page to keep the Key[]
   // contract for the existing Connect-keys / Analytics consumers (size=100 bound, same as orgs.list).

@@ -51,7 +51,7 @@ public class GroupDraftController {
         if (d.name() == null || !d.name().matches("[A-Za-z][A-Za-z0-9_-]{0,63}")) errors.add("Invalid group name");
         var snapshot = registry.snapshot();
         if (routing.groups().containsKey(Objects.toString(d.name(), "")) || snapshot.models().containsKey(Objects.toString(d.name(), ""))
-                || snapshot.aliases().containsKey(Objects.toString(d.name(), ""))) errors.add("This name already belongs to a group or model");
+                || snapshot.aliases().containsKey(Objects.toString(d.name(), "")) || models.existsByModelId(Objects.toString(d.name(), ""))) errors.add("This name already belongs to a group or model");
         if (!dev.pointsman.gateway.routing.strategy.RoutingStrategies.isKnown(d.strategy())) errors.add("Unknown strategy");
         if (d.objective() != null && (!"bandit".equals(d.strategy())
                 || !RoutingProperties.ModelGroup.OBJECTIVES.contains(d.objective()))) errors.add("Invalid objective");

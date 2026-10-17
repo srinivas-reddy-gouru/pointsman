@@ -44,6 +44,9 @@ class HierarchyListApiTest {
     @Autowired AdminAccountRepository users;
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired dev.pointsman.gateway.identity.OrganizationRepository organizations;
+    @Autowired dev.pointsman.gateway.identity.ApiKeyRepository apiKeys;
+    @Autowired dev.pointsman.gateway.quality.policy.QualityPolicySnapshot qualitySnapshot;
     @Autowired dev.pointsman.gateway.quality.policy.QualityPolicyVersionRepository versions;
     @Autowired dev.pointsman.gateway.quality.adjudication.QualityEpochRepository epochs;
 
@@ -86,6 +89,58 @@ class HierarchyListApiTest {
         var organizations = rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/lookup/organizations"), List.of("alpha org"), List.class);
         assertThat(organizations.getBody()).allSatisfy(row -> assertThat(((Map) row).get("name")).isEqualTo("Alpha Org"));
         assertThat(organizations.getBody()).anySatisfy(row -> assertThat(((Map) row).get("id").toString()).isEqualTo(orgA.toString()));
+    }
+
+    @Test
+    void consoleCatalogUsesCompleteScopeAndDoesNotExposeForeignKeysOrTrust() {
+        var org=organizations.findById(orgA).orElseThrow();
+        org.setAllowPolicy(dev.pointsman.gateway.identity.AllowPolicyKind.EXPLICIT);
+        org.setAllowedModels(List.of("gpt-4o-mini"));organizations.save(org);
+        var key=apiKeys.findByOrgId(orgA).getFirst();
+        var page=get("tenantA","/admin/catalog/page?orgId="+orgA,Map.class);
+        assertThat(page.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(page.getBody().get("total")).isEqualTo(2); // model plus its authorized deprecated alias
+        assertThat(page.getBody().toString()).contains("gpt-4o-mini").doesNotContain("claude-haiku");
+        assertThat(get("tenantA","/admin/catalog/entry?keyId="+key.getId()+"&id=gpt-4o",Map.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        var exact=rest.withBasicAuth("tenantA","pw").postForEntity(url("/admin/catalog/lookup?keyId="+key.getId()),List.of("gpt-4o-mini","gpt-4o"),List.class);
+        assertThat(exact.getBody()).hasSize(1);
+        var foreign=apiKeys.findByOrgId(orgB).getFirst();
+        assertThat(get("tenantA","/admin/catalog/page?keyId="+foreign.getId(),Map.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(get("tenantA","/admin/catalog/page",Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(get("tenantA","/admin/budget/trust/page",Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var apps=get("admin","/admin/organizations/"+orgA+"/apps",Map.class).getBody();
+        String app=((Map)((List)apps.get("items")).getFirst()).get("id").toString();
+        var foreignApps=get("admin","/admin/organizations/"+orgB+"/apps",Map.class).getBody();
+        String foreignApp=((Map)((List)foreignApps.get("items")).getFirst()).get("id").toString();
+        assertThat(rest.withBasicAuth("tenantA","pw").postForEntity(url("/admin/lookup/workspaces/"+app+"/users"),List.of("absent@example.invalid"),List.class).getBody()).isEmpty();
+        assertThat(rest.withBasicAuth("tenantA","pw").postForEntity(url("/admin/lookup/workspaces/"+foreignApp+"/users"),List.of("absent@example.invalid"),String.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void qualityProfilesAndModelsPageBeforeProjectionAndRequireMatchingPolicyVersion() {
+        var held=(java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.quality.policy.QualityPolicySnapshot.Loaded>)org.springframework.test.util.ReflectionTestUtils.getField(qualitySnapshot,"current");
+        var previous=held.get();
+        try {
+            var qualified=new java.util.HashMap<String,dev.pointsman.gateway.quality.policy.QualityPolicySnapshot.QualifiedModel>();
+            for(int n=0;n<61;n++) { String model="model-"+String.format("%03d",n);qualified.put(model,new dev.pointsman.gateway.quality.policy.QualityPolicySnapshot.QualifiedModel(model,"1","digest",java.time.Instant.now().plusSeconds(3600),"epoch","pipe","base")); }
+            var profiles=new java.util.ArrayList<dev.pointsman.gateway.quality.policy.QualityPolicySnapshot.RuntimeProfile>();
+            for(int n=0;n<61;n++)profiles.add(new dev.pointsman.gateway.quality.policy.QualityPolicySnapshot.RuntimeProfile("profile-"+String.format("%03d",n),"group",n==0,"r","1",List.of("model-000"),java.util.Set.of(),false,java.util.Set.of(),"group_default",null,0,Map.copyOf(qualified),"digest","cost",.8));
+            held.set(new dev.pointsman.gateway.quality.policy.QualityPolicySnapshot.Loaded(700,java.time.Instant.now().plusSeconds(3600),"digest",Map.of("group",List.copyOf(profiles)),java.time.Instant.now()));
+            var summary=get("admin","/admin/quality/status/summary",Map.class).getBody();
+            assertThat(summary.get("profile_total")).isEqualTo(61);assertThat(summary).doesNotContainKey("profiles");
+            var page=get("admin","/admin/quality/profiles/page?size=25&page=2",Map.class).getBody();
+            assertThat((List<?>)page.get("items")).hasSize(11);
+            var profile=(Map)((List<?>)page.get("items")).getFirst();
+            assertThat(profile.get("qualified")).isEqualTo(List.of());assertThat(profile.get("qualified_total")).isEqualTo(61);
+            assertThat(profile.get("selection")).isEqualTo("cost");assertThat(profile.get("feedback_floor")).isEqualTo(.8);
+            String path="/admin/quality/profiles/qualified/page?id=profile-060&version=700&size=25&page=2";
+            assertThat((List<?>)get("admin",path,Map.class).getBody().get("items")).hasSize(11);
+            assertThat(get("admin",path.replace("700","699"),Map.class).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(get("tenantA",path,Map.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(get("admin","/admin/quality/profiles/page?search=_",Map.class).getBody().get("total")).isEqualTo(0);
+            assertThat(get("admin","/admin/quality/profiles/page?size=101",Map.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        } finally { held.set(previous); }
     }
 
     // ── M-CROSS-ORG-ISOLATION ────────────────────────────────────────────────────

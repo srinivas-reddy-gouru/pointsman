@@ -39,7 +39,7 @@ export default function ModelDefaults() {
 function DefaultsPage({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["org-default-model", orgId], queryFn: () => orgs.defaultModel(orgId) });
-  const catalog = useCatalogPage();
+  const catalog = useCatalogPage(undefined,true,"all",{ orgId });
   const [input, setInput] = useState<string | null>(null);   // null = not yet touched
   const [serverError, setServerError] = useState<string | null>(null);
   const save = useMutation({

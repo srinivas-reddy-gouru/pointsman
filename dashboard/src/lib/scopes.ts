@@ -45,6 +45,7 @@ export interface GrantRow {
 }
 
 export interface PreviewRule {
+  applies_when?: string; count_by?: string;
   id: string;
   amount: string;
   value: string;
@@ -106,6 +107,10 @@ export interface PolicyPreview {
 }
 
 export const scopes = {
+  grantPage: (id:string,page:number,size:number,search:string)=>api<{items:GrantRow[];total:number}>(`/admin/scopes/${id}/grants/page?${new URLSearchParams({page:String(page),size:String(size),search})}`),
+  policyPage: (id:string,page:number,size:number,search:string)=>api<{items:Omit<PolicyRow,"value">[];total:number}>(`/admin/scopes/${id}/policy/page?${new URLSearchParams({page:String(page),size:String(size),search})}`),
+  policyEntry: (id:string,policy:string)=>api<PolicyRow>(`/admin/scopes/${id}/policy/entry/${policy}`),
+  rulePage: (id:string,page:number,size:number,search:string)=>api<{items:(PreviewRule&{scope_name:string})[];total:number}>(`/admin/scopes/${id}/rules/page?${new URLSearchParams({page:String(page),size:String(size),search})}`),
   children: (id: string, page: number, size: number, search: string) => api<{ items: ScopeNode[]; total_items: number }>(
     `/admin/scopes/${encodeURIComponent(id)}/children?${new URLSearchParams({ page: String(page), size: String(size), search, descendants: String(!!search.trim()) })}`)
     .then(p => ({ ...p, total: p.total_items })),
@@ -126,7 +131,7 @@ export const scopes = {
     }),
   revoke: (grantId: string) =>
     api<void>(`/admin/scopes/grants/${grantId}`, { method: "DELETE" }),
-  preview: (scopeId: string) => api<LimitsPreview>(`/admin/scopes/${scopeId}/limits/preview`),
+  preview: (scopeId: string) => api<LimitsPreview>(`/admin/scopes/${scopeId}/limits/summary`),
   policy: (scopeId: string) => api<PolicyRow[]>(`/admin/scopes/${scopeId}/policy`),
   policyCreate: (scopeId: string, value: string[]) =>
     api<PolicyRow>(`/admin/scopes/${scopeId}/policy`, {

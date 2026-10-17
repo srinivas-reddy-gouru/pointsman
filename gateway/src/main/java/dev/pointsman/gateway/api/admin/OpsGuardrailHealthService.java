@@ -3,7 +3,6 @@ package dev.pointsman.gateway.api.admin;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import dev.pointsman.gateway.guardrail.ExternalGuardrail;
 import dev.pointsman.gateway.guardrail.Guardrail;
-import dev.pointsman.gateway.guardrail.GuardrailEvent;
 import dev.pointsman.gateway.guardrail.GuardrailEventRepository;
 import dev.pointsman.gateway.guardrail.GuardrailMode;
 import dev.pointsman.gateway.guardrail.Stage;
@@ -84,12 +83,31 @@ public class OpsGuardrailHealthService {
         this.auditSampleRate = auditSampleRate;
     }
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public HealthResponse health(int windowHours) {
         int bucketHours = windowHours <= THREE_HOUR_AT_OR_BELOW_HOURS ? 3 : 24;
         int bucketCount = (windowHours + bucketHours - 1) / bucketHours;
-        Instant since = Instant.now().minus(windowHours, ChronoUnit.HOURS);
-
-        List<GuardrailEvent> degraded = events.findByActionAndOccurredAtGreaterThanEqual("degraded", since);
+        Instant until = Instant.now();
+        Instant since = until.minus(windowHours, ChronoUnit.HOURS);
+        // Fold bounded metadata pages directly into fixed configured-rule/bucket counters.
+        Map<String, DegradedCounts> degraded = new LinkedHashMap<>();
+        guardrails.forEach(g -> degraded.put(g.name(), new DegradedCounts(bucketCount)));
+        int eventPage = 0;
+        boolean more;
+        do {
+            var rows = events.degradationPage(since, until, guardrails.stream().map(Guardrail::name).toList(), org.springframework.data.domain.PageRequest.of(eventPage++, 500));
+            for (var e : rows) {
+                var counts = degraded.get(e.getGuardrailName());
+                if (counts == null) continue;
+                int idx = bucketIndex(since, e.getOccurredAt(), bucketHours, bucketCount);
+                String failed = detail(e, "failed"), via = detail(e, "via");
+                if ("open".equals(failed)) {
+                    counts.open[idx]++;
+                    if ("monitor".equals(via)) counts.monitor++; else if ("override".equals(via)) counts.override++;
+                } else if ("closed".equals(failed)) counts.closed[idx]++;
+            }
+            more = rows.hasNext();
+        } while (more);
 
         // UX-1: activity via GROUP BY push-downs over real columns (action/stage/tenant_id) —
         // fires are not rare the way degradations are, so O(groups) beats O(rows); and with no
@@ -97,7 +115,7 @@ public class OpsGuardrailHealthService {
         Map<String, Activity> activityByRule = activity(since);
         Map<String, List<OrgCount>> attributionByRule = attribution(since);
         Map<String, Instant> earliestFlagByRule = new LinkedHashMap<>();
-        for (Object[] row : events.earliestFlagByRule(since)) {
+        for (Object[] row : events.earliestFlagByRule(since,guardrails.stream().map(Guardrail::name).toList())) {
             earliestFlagByRule.put((String) row[0], (Instant) row[1]);
         }
 
@@ -130,33 +148,10 @@ public class OpsGuardrailHealthService {
                     externalCount++;
                 }
             }
-            long open = 0;
-            long closed = 0;
-            long viaMonitor = 0;
-            long viaOverride = 0;
-            long[] bucketOpen = new long[bucketCount];
-            long[] bucketClosed = new long[bucketCount];
-            for (GuardrailEvent e : degraded) {
-                if (!g.name().equals(e.getGuardrailName())) {
-                    continue;
-                }
-                String failed = detail(e, "failed");
-                String via = detail(e, "via");
-                int idx = bucketIndex(since, e.getOccurredAt(), bucketHours, bucketCount);
-                if ("open".equals(failed)) {
-                    open++;
-                    bucketOpen[idx]++;
-                    if ("monitor".equals(via)) {
-                        viaMonitor++;
-                    } else if ("override".equals(via)) {
-                        viaOverride++;
-                    }
-                } else if ("closed".equals(failed)) {
-                    closed++;
-                    bucketClosed[idx]++;
-                }
-                // an unrecognized direction is never counted into either side — no fabrication
-            }
+            var counts = degraded.get(g.name());
+            long[] bucketOpen = counts.open, bucketClosed = counts.closed;
+            long open = java.util.Arrays.stream(bucketOpen).sum(), closed = java.util.Arrays.stream(bucketClosed).sum();
+            long viaMonitor = counts.monitor, viaOverride = counts.override;
             eventsOpen += open;
             eventsClosed += closed;
             List<BucketCount> buckets = new ArrayList<>(bucketCount);
@@ -186,7 +181,7 @@ public class OpsGuardrailHealthService {
     /** UX-1: per-rule per-action per-stage counts — never merged across actions or stages. */
     private Map<String, Activity> activity(Instant since) {
         Map<String, long[]> raw = new LinkedHashMap<>();   // [blockIn, blockOut, flagIn, flagOut, redactIn, redactOut]
-        for (Object[] row : events.countByRuleActionStage(List.of("block", "flag", "redact"), since)) {
+        for (Object[] row : events.countByRuleActionStage(List.of("block", "flag", "redact"), since,guardrails.stream().map(Guardrail::name).toList())) {
             long[] slots = raw.computeIfAbsent((String) row[0], k -> new long[6]);
             int actionBase = switch ((String) row[1]) {
                 case "block" -> 0;
@@ -207,7 +202,7 @@ public class OpsGuardrailHealthService {
     /** UX-1 (ruling B): the top contributing orgs per rule's flags — attribution, never judgment. */
     private Map<String, List<OrgCount>> attribution(Instant since) {
         Map<String, List<OrgCount>> byRule = new LinkedHashMap<>();
-        for (Object[] row : events.flagCountsByRuleAndTenant(since)) {
+        for (Object[] row : events.flagCountsByRuleAndTenant(since,guardrails.stream().map(Guardrail::name).toList())) {
             byRule.computeIfAbsent((String) row[0], k -> new ArrayList<>())
                     .add(new OrgCount((String) row[1], ((Number) row[2]).longValue()));
         }
@@ -258,13 +253,18 @@ public class OpsGuardrailHealthService {
         return null;
     }
 
+    private static final class DegradedCounts {
+        final long[] open, closed; long monitor, override;
+        DegradedCounts(int buckets) { open = new long[buckets]; closed = new long[buckets]; }
+    }
+
     private static int bucketIndex(Instant since, Instant at, int bucketHours, int bucketCount) {
         long hoursIn = ChronoUnit.HOURS.between(since, at);
         int idx = (int) (hoursIn / bucketHours);
         return Math.min(Math.max(idx, 0), bucketCount - 1);
     }
 
-    private static String detail(GuardrailEvent e, String key) {
+    private static String detail(dev.pointsman.gateway.guardrail.GuardrailEventRepository.Degradation e, String key) {
         Map<String, Object> d = e.getDetail();
         Object v = d == null ? null : d.get(key);
         return v == null ? null : String.valueOf(v);

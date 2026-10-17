@@ -1,3 +1,4 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -218,11 +219,11 @@ function Review({ plan, running, results, onBack, onApply }: {
         )}
       </header>
 
-      <ol className="rounded-(--radius-control) border border-hairline">
-        {plan.nodes.map((n) => {
+      <div className="rounded-(--radius-control) border border-hairline">
+        <LocalReview rows={plan.nodes} label="organization setup rows" describe={n=>({id:n.id,text:n.name,entity:n.kind,operation:n.status,blocking:n.status==="invalid"})}>{n=>{
           const r = done.get(n.id);
           return (
-            <li key={n.id} data-testid={`plan-node-${n.id}`}
+            <div key={n.id} data-testid={`plan-node-${n.id}`}
               className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-hairline px-3 py-1.5 text-[12px] last:border-b-0">
               <span style={{ paddingLeft: `${n.depth * 18}px` }} className="font-data text-ink">
                 {n.name}
@@ -244,10 +245,10 @@ function Review({ plan, running, results, onBack, onApply }: {
                   {r.ok ? (r.skipped ? "reused" : "created") : r.error}
                 </span>
               )}
-            </li>
+            </div>
           );
-        })}
-      </ol>
+        }}</LocalReview>
+      </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" onClick={onBack} disabled={running}

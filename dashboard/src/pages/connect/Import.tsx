@@ -1,3 +1,4 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -74,7 +75,7 @@ export default function Import() {
   }
 
   async function apply() {
-    if (!plan || plan.errors > 0 || plan.creates + plan.updates === 0) return;
+    if (!plan || plan.errors > 0 || plan.entries.some(e => e.action === "ERROR") || plan.creates + plan.updates === 0) return;
     setBusy(true);
     try {
       const res = await runImport(raw, false);
@@ -294,7 +295,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
   onChangeFile: () => void; onRecheck: () => void; onApply: () => void;
 }) {
   const changes = plan.creates + plan.updates;
-  const applyDisabled = plan.errors > 0 || changes === 0;
+  const applyDisabled = plan.errors > 0 || plan.entries.some(e => e.action === "ERROR") || changes === 0;
   // N-2b: entries whose successor edge narrows capability — surfaced at the Apply gate.
   const narrowing = plan.entries.filter((e) => (e.warnings ?? []).length > 0).length;
 
@@ -326,7 +327,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
 
       {/* the review card */}
       <div className="animate-rise-in overflow-hidden rounded-[14px] border border-hairline bg-ground shadow-(--shadow-card)">
-        {plan.entries.map((e) => <PlanRow key={`${e.kind}:${e.key}`} entry={e} />)}
+        <LocalReview rows={plan.entries} label="import entries" describe={e => ({ id: `${e.kind}:${e.key}`, text: `${e.kind} ${e.key} ${e.action} ${e.message ?? ""}`, entity: e.kind, operation: e.action, blocking: e.action === "ERROR" })}>{e => <PlanRow entry={e} />}</LocalReview>
       </div>
 
       {/* the floating glass dock */}

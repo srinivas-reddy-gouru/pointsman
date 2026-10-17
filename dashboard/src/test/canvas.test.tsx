@@ -30,12 +30,13 @@ vi.mock("@/lib/control", async (orig) => ({
 }));
 vi.mock("@/lib/registry", async (orig) => ({
   ...(await orig<typeof import("@/lib/registry")>()),
-  providers: { list: providersMock },
+  registrySummary: async () => { const ps = await providersMock(); const ms = await modelsMock(); return { providers:ps.length,enabledProviders:ps.filter((p: { enabled:boolean })=>p.enabled).length,models:ms.length,enabledModels:ms.length,runtimeModels:ms.length,runtimeTools:ms.filter((m:{ capabilities?:{ features?:string[] } })=>m.capabilities?.features?.includes("tools")).length,missingCredentials:0,registryVersion:1 }; },
+  providers: { page: async () => ({items:await providersMock(),total:(await providersMock()).length}) },
   models: { list: modelsMock },
 }));
 vi.mock("@/lib/bandit", async (orig) => ({
   ...(await orig<typeof import("@/lib/bandit")>()),
-  bandit: { state: stateMock },
+  bandit: { page: stateMock },
 }));
 vi.mock("@/lib/hierarchy", async (orig) => ({
   ...(await orig<typeof import("@/lib/hierarchy")>()),
@@ -43,7 +44,7 @@ vi.mock("@/lib/hierarchy", async (orig) => ({
 }));
 vi.mock("@/lib/keys", async (orig) => ({
   ...(await orig<typeof import("@/lib/keys")>()),
-  keys: { list: keysListMock },
+  keys: { page: async () => ({ items:await keysListMock(),total:(await keysListMock()).length }) },
 }));
 
 import Canvas from "@/pages/control/Canvas";

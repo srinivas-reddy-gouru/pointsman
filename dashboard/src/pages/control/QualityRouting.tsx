@@ -1,3 +1,4 @@
+import { LocalReview } from "@/components/workspace/LocalReview";
 import { useServerCollection } from "@/lib/useRegistryPage";
 import { useCollection } from "@/lib/useCollection";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
@@ -38,7 +39,7 @@ export default function QualityRouting() {
     {status.isLoading && <QueryLoading label="Reading quality routing status..." />}
     {status.isError && <QueryProblem title="Could not load quality routing status" stale={!!status.data} onRetry={() => void status.refetch()} />}
     {status.data && <StatusBanner s={status.data} />}
-    {status.data?.enabled && status.data.policy_loaded && <Profiles profiles={status.data.profiles ?? []} />}
+    {status.data?.enabled && status.data.policy_loaded && <Profiles profiles={status.data.profiles} />}
     {status.data?.enabled && status.data.cascade && <CascadeCard c={status.data.cascade} />}
     {status.data?.enabled && <>
       <section className="grid gap-4 md:grid-cols-2">
@@ -77,38 +78,45 @@ const SELECTION: Record<string, string> = {
   cost: "the lowest observed cost per completed call, the baseline included.",
 };
 
-function Profiles({ profiles }: { profiles: QualityProfileStatus[] }) {
-  const collection = useCollection(profiles, p => `${p.id} ${p.group} ${p.rubric} ${p.qualified.map(q => q.model).join(" ")}`, 10);
-  if (profiles.length === 0) {
-    return <p role="status">The active policy has no profiles. Every quality group refuses (no_profile).</p>;
-  }
+function Profiles({ profiles }: { profiles?: QualityProfileStatus[] }) {
+  const remote=useServerCollection(["quality-profiles"],quality.profilePage,profiles==null,10);
+  const local = useCollection(profiles??[], p => `${p.id} ${p.group} ${p.rubric} ${p.qualified.map(q => q.model).join(" ")}`, 10);
+  const collection=profiles==null?remote:local;
   return <section className="space-y-3">
     <h2 className="font-semibold">Task profiles</h2>
+    {profiles==null&&<Button size="sm" variant="outline" onClick={()=>void remote.query.refetch()}>Refresh profiles</Button>}
     <CollectionBrowser collection={collection} label="quality profiles" placeholder="Search profile, group, rubric or model" />
+    {profiles==null&&remote.query.isError&&<QueryProblem title="Could not read quality profiles" onRetry={()=>void remote.query.refetch()}/>}
+    {profiles==null&&remote.pending&&<p role="status">Reading quality profiles...</p>}
+    {collection.count===0&&!(profiles==null&&remote.pending)&&<p role="status">{collection.search.trim()?"No quality profile matches this search.":"The active policy has no profiles. Every quality group refuses (no_profile)."}</p>}
     {collection.visible.map(p => <Profile key={p.id} p={p} />)}
   </section>;
 }
 
 function Profile({ p }: { p: QualityProfileStatus }) {
-  const qualified = useCollection(p.qualified, q => `${q.model} ${q.model_version} ${q.state}`);
+  const local=useCollection(p.qualified,q=>`${q.model} ${q.model_version} ${q.state}`);
+  const remote=useServerCollection(["qualified-models",p.id,p.policy_version],(page,size,search)=>quality.qualifiedPage(p.id,p.policy_version!,page,size,search),p.policy_version!=null);
+  const qualified=p.policy_version==null?local:remote;
+  const baseline=useCollection(p.baseline_chain,m=>m);
   return <article key={p.id} className="rounded-2xl border border-hairline bg-white p-5" aria-label={`profile ${p.id}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-data text-sm">{p.id}</h3>
+        <h3 className="font-data text-sm">{p.id}</h3>{p.policy_version!=null&&<span className="text-xs text-ink-faint">profile snapshot v{p.policy_version}</span>}
         <span className="text-xs text-ink-soft">group {p.group}, rubric {p.rubric}, task source {p.task_source}</span>
         {p.default_for_group && <Badge variant="neutral">default for group</Badge>}
       </div>
-      <p className="mt-2 text-sm">Baseline: <span className="font-data">{p.baseline_chain.join(" then ")}</span>{" "}
+      <p className="mt-2 text-sm">Baseline: <span className="font-data">{baseline.visible.join(" then ")}</span>{" "}
         <Badge variant="neutral">operator baseline</Badge>{" "}
         {p.baseline_evidence === "baseline_unqualified" && <Badge variant="warn">baseline unqualified</Badge>}
       </p>
+      {p.baseline_chain.length>25&&<CollectionBrowser collection={baseline} label={`baseline order for ${p.id}`}/>}
       <p className="text-xs text-ink-soft">Applies to {p.orgs === "all" ? "every organization" : `${p.orgs.length} organization(s)`}; exploration {p.exploration_epsilon === 0 ? "off" : `${(p.exploration_epsilon * 100).toFixed(0)}% inside the qualified set`}.</p>
       {p.selection && <p data-testid={`selection-${p.id}`} className="mt-1 text-xs text-ink-soft">
         Choosing among qualified models: <span className="font-data text-ink">{p.selection}</span> - {SELECTION[p.selection]}
         {p.feedback_floor != null && <> Feedback floor <span className="font-data text-ink">{p.feedback_floor.toFixed(2)}</span>: a model whose quality labels confidently fall below it stops being chosen.</>}
       </p>}
-      {p.qualified.length === 0
+      {(p.qualified_total??p.qualified.length) === 0
         ? <p role="status" className="mt-3 text-sm">No qualified model: <strong>quality unknown</strong>. Every request is served by the baseline.</p>
-        : <div className="overflow-x-auto"><CollectionBrowser collection={qualified} label={`qualified models for ${p.id}`} /><table className="console-table mt-3 w-full text-left text-xs"><thead><tr><th>Model</th><th>Version</th><th>Evidence</th><th>Expires</th><th>Epoch</th></tr></thead>
+        : p.policy_version!=null&&remote.query.isError?<QueryProblem title="Could not read qualified models; refresh profiles if the policy changed" onRetry={()=>void remote.query.refetch()}/>: <div className="overflow-x-auto"><CollectionBrowser collection={qualified} label={`qualified models for ${p.id}`} /><table className="console-table mt-3 w-full text-left text-xs"><thead><tr><th>Model</th><th>Version</th><th>Evidence</th><th>Expires</th><th>Epoch</th></tr></thead>
           <tbody>{qualified.visible.map(q => <tr key={q.model} className="border-t border-hairline">
             <td className="font-data">{q.model}</td><td className="font-data">{q.model_version}</td>
             <td>{q.state === "qualified" ? <Badge variant="ok">qualified</Badge> : <Badge variant="warn">stale</Badge>}</td>
@@ -174,14 +182,25 @@ function Epochs({ collection }: { collection: ReturnType<typeof useServerCollect
     <p className="text-xs text-ink-soft">One sealed batch per epoch. Failed and incomplete epochs stay listed; a re-specified corpus can never promote.</p>
     {q.isLoading && <QueryLoading label="Reading epochs..." />}
     {q.isError && <QueryProblem title="Could not load epochs" stale={!!q.data} onRetry={() => void q.refetch()} />}
-    {q.data && q.data.items.length === 0 && <p role="status">No evaluation epochs match this view. This is not a quality verdict.</p>}
-    {q.data && q.data.items.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Profile</th><th>Status</th><th>Result</th><th>Latency gate</th><th>Flags</th><th>Registered</th></tr></thead>
-      <tbody>{q.data.items.map(e => <tr key={e.id} className="border-t border-hairline">
+    {q.data && !collection.pending && collection.visible.length === 0 && <p role="status">No evaluation epochs match this view. This is not a quality verdict.</p>}
+    {q.data && collection.visible.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Profile</th><th>Status</th><th>Result</th><th>Latency gate</th><th>Flags</th><th>Registered</th></tr></thead>
+      <tbody>{collection.visible.map(e => <tr key={e.id} className="border-t border-hairline">
         <td className="font-data">{e.profile_id}</td><td>{e.status}</td><td>{e.result_status ?? "awaiting batch"}</td>
-        <td data-testid={`latency-gate-${e.id}`} className="font-data">{latencyGate(e.latency_gate)}</td>
+        <td className="font-data"><EpochLatency epoch={e} /></td>
         <td>{e.illustrative && <Badge variant="warn">illustrative</Badge>} {e.respecified_after_look && <Badge variant="danger">re-specified after a look</Badge>}</td>
         <td>{e.registered_at}</td></tr>)}</tbody></table></div>}
   </section>;
+}
+
+function EpochLatency({ epoch }: { epoch: QualityEpoch }) {
+  const [opened,setOpened] = useState(false);
+  const q = useQuery({ queryKey: ["quality-epoch-detail",epoch.id], queryFn: () => quality.epoch(epoch.id), enabled: opened, retry: false });
+  const value = q.data ?? epoch;
+  return <span data-testid={`latency-gate-${epoch.id}`}>
+    {value.latency_gate !== undefined ? value.latency_gate_status === "unknown" ? "unknown" : latencyGate(value.latency_gate)
+      : <Button size="sm" variant="outline" disabled={q.isFetching} onClick={() => { setOpened(true); if (opened) void q.refetch(); }}>{q.isError ? "Retry latency gate" : "Inspect latency gate"}</Button>}
+    {q.isError && <span role="alert"> Could not read epoch detail.</span>}
+  </span>;
 }
 
 /** The spec's latency gate in one line: "p95 <= 1.25x baseline, <= 3000 ms", or "none". */
@@ -212,9 +231,9 @@ function Versions({ collection, active }: { collection: ReturnType<typeof useSer
     <CollectionBrowser collection={collection} label="policy versions" placeholder="Search version, reason or author" />
     {q.isLoading && <QueryLoading label="Reading versions..." />}
     {q.isError && <QueryProblem title="Could not load versions" stale={!!q.data} onRetry={() => void q.refetch()} />}
-    {q.data && q.data.items.length === 0 && <p role="status">No policy versions match this view.</p>}
-    {q.data && q.data.items.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Version</th><th>Status</th><th>Reason</th><th>By</th><th /></tr></thead>
-      <tbody>{q.data.items.map(v => <tr key={v.version} className="border-t border-hairline">
+    {q.data && !collection.pending && collection.visible.length === 0 && <p role="status">No policy versions match this view.</p>}
+    {q.data && collection.visible.length > 0 && <div className="overflow-x-auto"><table className="console-table w-full text-left text-xs"><thead><tr><th>Version</th><th>Status</th><th>Reason</th><th>By</th><th /></tr></thead>
+      <tbody>{collection.visible.map(v => <tr key={v.version} className="border-t border-hairline">
         <td className="font-data">{v.version}{v.rollback_of ? ` (from ${v.rollback_of})` : ""}</td><td>{v.status}</td><td>{v.reason}</td><td>{v.created_by}</td>
         <td>{v.status !== "ACTIVE" && <Button variant="outline" onClick={() => setTarget(v.version)}>Roll back to {v.version}</Button>}</td></tr>)}</tbody></table></div>}
     {target !== null && <div role="dialog" aria-label="confirm rollback" className="rounded-xl border border-hairline bg-white p-4 text-sm">
@@ -255,11 +274,14 @@ function Draft({ active }: { active: number | null }) {
     {runPreview.isError && <p role="alert" className="text-danger">{errorText(runPreview.error)}</p>}
     {preview && <div aria-label="preview result" className="text-sm">
       <p>{preview.valid ? "The draft is valid." : "The draft cannot be promoted:"}</p>
-      <ul className="list-disc pl-5 text-danger">{preview.errors.map(e => <li key={e}>{e}</li>)}</ul>
-      <ul className="list-disc pl-5 text-ink-soft">{preview.warnings.map(w => <li key={w}>{w}</li>)}</ul>
-      <ul className="list-disc pl-5">{Object.entries(preview.diff).map(([id, d]) => <li key={id}>{id}: {d.new_profile ? "new profile; " : ""}qualifies {d.added_qualified.join(", ") || "nothing new"}; removes {d.removed_qualified.join(", ") || "nothing"}; baseline {d.baseline}{d.baseline_changed ? " (changed)" : ""}</li>)}</ul>
+      <LocalReview rows={preview.errors} label="promotion errors" describe={(e) => ({ id: e, text: e, blocking: true })}>{e => <p className="text-danger">{e}</p>}</LocalReview>
+      <LocalReview rows={preview.warnings} label="promotion warnings" describe={w => ({ id: w, text: w })}>{w => <p className="text-ink-soft">{w}</p>}</LocalReview>
+      <LocalReview rows={Object.entries(preview.diff)} label="promotion profiles" describe={([id,d]) => ({ id, text: id, operation: d.new_profile ? "new" : "update" })}>{([id,d]) => <div className="border-t border-hairline py-2">
+        <p>{id}: baseline {d.baseline}{d.baseline_changed ? " (changed)" : ""}; qualifies {d.added_qualified.length}; removes {d.removed_qualified.length}.</p>
+        <details><summary className="cursor-pointer text-primary-deep">Review models for {id}</summary><LocalReview rows={[...d.added_qualified.map(model => ({ model, op: "add" })), ...d.removed_qualified.map(model => ({ model, op: "remove" }))]} label={`models for ${id}`} describe={r => ({ id: `${r.op}:${r.model}`, text: r.model, operation: r.op })}>{r => <p className="break-all">{r.op}: {r.model}</p>}</LocalReview></details>
+      </div>}</LocalReview>
       <label className="mt-2 block">Reason <input aria-label="promotion reason" className="ml-2 border px-2" value={reason} onChange={e => setReason(e.target.value)} /></label>
-      <Button className="mt-2" disabled={!preview.valid || !reason.trim() || promote.isPending} onClick={() => promote.mutate()}>Promote as the next version</Button>
+      <Button className="mt-2" disabled={!preview.valid || preview.errors.length > 0 || !reason.trim() || promote.isPending} onClick={() => promote.mutate()}>Promote as the next version</Button>
       {promote.isError && <p role="alert" className="mt-2 text-danger">{errorText(promote.error)}</p>}
     </div>}
   </section>;

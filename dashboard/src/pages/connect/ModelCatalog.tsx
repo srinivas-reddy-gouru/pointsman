@@ -108,7 +108,7 @@ export default function ModelCatalog() {
         <input value={search} onChange={(e) => { collection.setSearch(e.target.value); }}
           placeholder="Search by name, family or tag" aria-label="Search the catalog"
           className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none" />
-        <span className="flex-none font-data text-[11.5px] text-ink-faint">{collection.countKnown ? collection.count : "…"}</span>
+        <span className="flex-none font-data text-[11.5px] text-ink-faint">{collection.countKnown ? collection.count : "..."}</span>
       </div>
 
       {q.isError && (
@@ -119,7 +119,7 @@ export default function ModelCatalog() {
 
       {q.isLoading && <div className="h-40" aria-busy="true" />}
 
-      {q.data && entries.length === 0 && (
+      {q.data && !collection.pending && entries.length === 0 && (
         <p className="rounded-(--radius-card) border border-hairline bg-surface/50 px-4 py-6 text-center text-[13px] text-ink-soft">
           {search
             ? "Nothing matches that search."

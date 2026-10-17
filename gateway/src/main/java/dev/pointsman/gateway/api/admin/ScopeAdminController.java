@@ -606,7 +606,7 @@ public class ScopeAdminController {
         }
 
         List<UUID> pathRootFirst = rootFirst(path);
-        List<CoreStore.PolicyRow> all = store.policiesOn(pathRootFirst);
+        List<CoreStore.PolicyRow> all = subjectKind == null ? List.of() : store.policiesOnSubject(pathRootFirst,key.wireName(),subjectKind.wireName(),subjectId);
         List<PolicyValue> chain = new ArrayList<>(scopePolicyRootFirst(path, key, null));
         if (subjectKind != null) {
             for (UUID scopeId : pathRootFirst) {
@@ -642,7 +642,7 @@ public class ScopeAdminController {
      *  clamp measure a SCOPE write against its STRICT ancestors. */
     private List<PolicyValue> scopePolicyRootFirst(ScopePath path, PolicyKey key, UUID excludeScope) {
         List<UUID> order = rootFirst(path);
-        List<CoreStore.PolicyRow> rows = store.policiesOn(order);
+        List<CoreStore.PolicyRow> rows = store.policiesOnSubject(order,key.wireName(),PolicySubject.SCOPE.wireName(),null);
         List<PolicyValue> result = new ArrayList<>();
         for (UUID scopeId : order) {
             if (scopeId.equals(excludeScope)) {
@@ -709,7 +709,7 @@ public class ScopeAdminController {
                 ? p.getAccountId() : null;
     }
 
-    private void requireAtScope(UUID scopeId, Role minimum) {
+    void requireAtScope(UUID scopeId, Role minimum) {
         ScopePath path = store.loadPath(scopeId)
                 .orElseThrow(() -> AdminException.notFound("unknown scope " + scopeId));
         requireOnPath(path, minimum);

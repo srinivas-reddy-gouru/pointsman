@@ -19,8 +19,10 @@ public class IdentityLookupController {
     private final OrganizationRepository orgs;
     private final AdminAccountRepository accounts;
     private final ControlPlaneAuthz authz;
-    public IdentityLookupController(OrganizationRepository orgs, AdminAccountRepository accounts, ControlPlaneAuthz authz) {
-        this.orgs = orgs; this.accounts = accounts; this.authz = authz;
+    private final dev.pointsman.gateway.identity.UserRepository users;
+    private final dev.pointsman.gateway.tenancy.WorkspaceScope workspaces;
+    public IdentityLookupController(OrganizationRepository orgs, AdminAccountRepository accounts, ControlPlaneAuthz authz,dev.pointsman.gateway.identity.UserRepository users,dev.pointsman.gateway.tenancy.WorkspaceScope workspaces) {
+        this.users=users;this.workspaces=workspaces;this.orgs = orgs; this.accounts = accounts; this.authz = authz;
     }
     @PostMapping("/organizations")
     @Transactional(readOnly = true)
@@ -37,6 +39,14 @@ public class IdentityLookupController {
         authorize(); validate(usernames);
         if (usernames.isEmpty()) return List.of();
         return accounts.lookupNames(usernames.stream().distinct().toList());
+    }
+    @PostMapping("/workspaces/{id}/users")
+    @Transactional(readOnly=true)
+    public List<dev.pointsman.gateway.identity.UserRepository.EmailRow> users(@PathVariable java.util.UUID id,@RequestBody List<String> emails) {
+        workspaces.requireVisible(id);validate(emails);if(emails.isEmpty()) return List.of();
+        var found=users.lookupEmails(id,emails.stream().map(e->e.strip().toLowerCase(java.util.Locale.ROOT)).distinct().toList(),PageRequest.of(0,1000,Sort.by("email","id")));
+        if(found.getTotalElements()>1000) throw AdminException.badRequest("Ambiguous duplicate users; reduce lookup size");
+        return found.getContent();
     }
     private void authorize() { authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule()); }
     private static void validate(List<String> values) {

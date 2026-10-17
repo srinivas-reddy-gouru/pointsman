@@ -63,7 +63,7 @@ export default function Models() {
     return acc;
   }, {});
 
-  if (collection.count === 0 && !collection.search && !modelList.isLoading && collection.page === 0) {
+  if (!collection.pending && collection.count === 0 && !collection.search && !modelList.isLoading && collection.page === 0) {
     return (
       <div>
         <Header onAdd={() => setCreating(true)} disabled={noProviders} />

@@ -168,3 +168,6 @@ export const groupDrafts = {
     method: "POST", body: { ...draft, objective: draft.strategy === "bandit" ? draft.objective : undefined },
   }),
 };
+
+export interface RegistrySummary { providers: number; enabledProviders: number; models: number; enabledModels: number; runtimeModels: number; runtimeTools: number; missingCredentials: number; registryVersion: number }
+export const registrySummary = () => api<RegistrySummary>("/admin/registry/summary");

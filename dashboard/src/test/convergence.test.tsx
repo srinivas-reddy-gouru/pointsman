@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 /**
  * P6c — the convergence page + its derived rules. Pins:
  *  · the entropy/state rules are DERIVED, not decorative: uniform shares → 1.0 entropy → exploring;
@@ -25,7 +26,7 @@ const { mockAuth, getMock } = vi.hoisted(() => ({
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
 vi.mock("@/lib/convergence", async (orig) => ({
   ...(await orig<typeof import("@/lib/convergence")>()),   // keep the derived rules under test
-  convergence: { get: getMock },
+  convergence: { page: async (days: number) => { const p = await getMock(days); return { ...p, total: p.items.length }; } },
 }));
 
 import Convergence from "@/pages/observe/Convergence";
@@ -168,4 +169,12 @@ describe("Convergence page", () => {
     expect(screen.getByText(/exploit - took the model it currently favours/i)).toBeInTheDocument();
     expect(screen.getByText(/explore - tried another one anyway/i)).toBeInTheDocument();
   });
+});
+
+it("does not infer convergence from a complete search result that excludes other arms",async()=>{
+  getMock.mockResolvedValue(response([bucket({arm:"arm-only",decisions:90})]));renderPage();
+  await screen.findByText("arm-only");
+  await userEvent.type(screen.getByRole("searchbox",{name:"Search convergence observations"}),"arm-only");
+  expect(screen.queryByText("converged")).not.toBeInTheDocument();
+  expect(screen.getByText(/arm search cannot establish convergence/)).toBeInTheDocument();
 });

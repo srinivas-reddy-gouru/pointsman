@@ -3,7 +3,7 @@ import { useCollection } from "@/lib/useCollection";
 import { CollectionBrowser } from "@/components/workspace/CollectionBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
-import { useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { ChartBoundary } from "@/components/ErrorBoundary";
@@ -21,7 +21,6 @@ import {
 } from "@/lib/format";
 import { orgs } from "@/lib/orgs";
 import { keys } from "@/lib/keys";
-import { models } from "@/lib/registry";
 import { cn } from "@/lib/utils";
 import { TrendingDown, TrendingUp } from "lucide-react";
 
@@ -601,26 +600,10 @@ function GroupByTable({ orgId, window, fixedDimension }: {
     queryKey: ["an-groupby", orgId, window, dimension],
     queryFn: () => analytics.groupBy(orgId, window, dimension),
   });
-  const keyList = useQuery({
-    queryKey: ["keys", orgId], queryFn: () => keys.list(orgId), enabled: dimension === "key",
-  });
-  const keyName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} | ${k.key_prefix}...`);
-    return m;
-  }, [keyList.data]);
-  // model → provider, joined client-side from the registry (same pattern as key label·prefix)
-  const modelList = useQuery({ queryKey: ["models"], queryFn: models.list, enabled: dimension === "model" });
-  const providerOf = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const mo of modelList.data ?? []) {
-      m.set(mo.model_id, mo.provider_name);
-      for (const a of mo.aliases ?? []) m.set(a, mo.provider_name);
-    }
-    return m;
-  }, [modelList.data]);
-
-  const collection = useCollection(q.data ?? [], row => `${row.value ?? ""} ${dimension === "model" ? providerOf.get(row.value ?? "") ?? "" : ""}`);
+  const collection = useCollection(q.data ?? [], row => row.value ?? "");
+  const ids = collection.visible.map(r => r.value).filter((v): v is string => !!v);
+  const keyList = useQuery({ queryKey: ["analytics-key-labels",orgId,ids], queryFn: () => keys.labels(orgId,ids), enabled: dimension === "key" && ids.length > 0 });
+  const keyName = new Map((keyList.data ?? []).map(k => [k.id,`${k.label ?? "unlabeled"} | ${k.key_prefix}...`]));
   if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
   if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const totalSpend = q.data.reduce((a, r) => a + Number(r.cost), 0);
@@ -659,11 +642,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
                 <span className="text-[13px] font-medium text-ink">
                   {dimension === "key" && r.value ? (keyName.get(r.value) ?? `${r.value.slice(0, 8)}...`) : (r.value ?? "-")}
                 </span>
-                {dimension === "model" && (
-                  <span className="mt-px block font-data text-[11px] text-ink-faint">
-                    {(r.value && providerOf.get(r.value)) ?? "-"}
-                  </span>
-                )}
+
               </Td>
               <Td>
                 <div className="w-[90px]">
