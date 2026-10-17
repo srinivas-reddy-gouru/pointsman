@@ -210,6 +210,21 @@ def test_an_older_rating_never_replaces_a_newer_one_that_waited_for_its_completi
     assert rate(r, "a", "d", 1.0, revision=3)["applied"] is True, "a newer revision still applies"
 
 
+def test_a_rating_on_a_failed_attempt_waits_for_a_completion_and_never_applies_to_the_failure(tmp_path) -> None:
+    """Contract section 4 (revised in Phase 7): the failure floor overrides quality, and the decision may still complete
+    on a later rung - so the rating waits as pending; it applies to that completion, never to the failure."""
+    r = registry(tmp_path, bandit_decay_gamma=1.0)
+    fail(r, "a", "d")
+    before = state(r, "a")
+    ack = rate(r, "b", "d", 1.0)               # the receipt names the arm that served, issued with the answer
+    assert ack["applied"] is False and ack["reason"] == "pending_awaiting_completion"
+    assert state(r, "a") == before, "a rating never moves a failure's evidence"
+    complete(r, "b", "d", context(p=0.9))      # the next rung's completion reaches the learner after the rating
+    with r._store.transaction() as conn:
+        obs = r._store.ts2_completion("d", conn)
+    assert obs is not None and obs["arm"] == "b" and obs["feedback_revision"] == 0 and obs["rated"] == 1
+
+
 def test_withdrawing_the_only_quality_of_a_rate_decision_is_recorded_and_moves_nothing(tmp_path) -> None:
     """Review (17 Oct): RATE with no quality component has no unrated reward to return to; the retraction crashed (500)
     on float(None). It is now refused as an unapplied receipt and the observation keeps its rating."""
