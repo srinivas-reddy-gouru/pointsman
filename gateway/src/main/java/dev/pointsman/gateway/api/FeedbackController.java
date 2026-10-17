@@ -139,6 +139,12 @@ public class FeedbackController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     req.retracts() ? "a retraction carries no rating" : "rating must be 1 or -1");
         }
+        if (req.retracts() && (req.revision() == null || req.revision() < 1)) {
+            // a retraction revises an earlier rating, which is revision 0 at the least: without a higher revision it
+            // would share revision 0's identity at the learner and be refused there as a conflict, after a 202 here
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "a retraction needs a revision of at least 1, higher than the rating it withdraws");
+        }
 
         if (rewardReporter == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,

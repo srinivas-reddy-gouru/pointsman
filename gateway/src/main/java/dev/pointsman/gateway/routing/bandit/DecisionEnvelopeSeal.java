@@ -98,6 +98,13 @@ public class DecisionEnvelopeSeal {
         return Optional.of(DecisionEnvelope.encode(payload, sign(payload, ownerKeyId)));
     }
 
+    /** Package-private, for the compatibility tests: an exact payload signed under an exact prefix (a v2 envelope as a
+     *  pre-v3 instance sealed it). */
+    String sealPayload(String version, byte[] payload, UUID ownerKeyId) {
+        java.util.Base64.Encoder encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        return version + "." + encoder.encodeToString(payload) + "." + encoder.encodeToString(sign(payload, ownerKeyId));
+    }
+
     /**
      * Verify what a rating submitted, as the submitting key. The signature is recomputed with the
      * SUBMITTER's id: only the key that made the decision can produce a match.

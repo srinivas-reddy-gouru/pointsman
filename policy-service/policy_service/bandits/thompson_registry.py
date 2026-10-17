@@ -103,7 +103,8 @@ class ThompsonRegistry:
         self._history_envelope_ttl_ms = s.bandit_history_envelope_ttl_s * 1000
         self._history_batch = s.bandit_history_batch
         self._maintenance: dict[str, object] = {"runs": 0, "passes": 0, "compacted_events": 0, "last_at_ms": None,
-                                                "last_compacted": 0, "last_error": None}
+                                                "last_compacted": 0, "last_error": None,
+                                                "inline_compacted_events": 0}
         self._capacity_warned = False
         self._store = store
         self._lock = threading.Lock()
@@ -270,6 +271,9 @@ class ThompsonRegistry:
                 composition=composition, decision_id=decision_id, signal_kind=signal_kind, revision=revision,
                 event_hash=event_hash, context=context, quality=quality, retract=retract, decision_at_ms=decision_at_ms)
         key = self._key(tenant, task_type, composition)
+        if ts2.SEPARATOR in key:
+            # ts1 arithmetic (weighted, scaled cap) must never write into a key another learning semantics owns
+            raise ts2.SemanticsMismatch(f"a ts1 event names {key!r}, a key tagged with another learning semantics")
         if decision_id is None:
             decision_id = f"unkeyed:{uuid.uuid4()}"
         if event_hash is None:
@@ -539,10 +543,13 @@ class ThompsonRegistry:
                     self._count_receipt(signal_kind, "duplicate")
                     return {"accepted": True, "applied": existing.ack_applied, "version": existing.ack_version,
                             "reason": existing.ack_reason}
-                self._check_history_window(decision_at_ms, conn)
+                inline = self._check_history_window(decision_at_ms, conn)
                 sampler = self._samplers.get(key) or self._new_sampler(key)
                 proposed: dict[str, tuple[float, float, int]] = {}
                 installs: list[Callable[[], None]] = []
+                if inline:
+                    # counted only once the event's transaction commits the compaction with it
+                    installs.append(lambda: self._count_inline_compaction(inline))
                 change = _Ts2Change()
 
                 def current(a: str) -> tuple[float, float, int]:
@@ -660,10 +667,18 @@ class ThompsonRegistry:
                     if obs["arm_key"] != key or obs["arm"] != arm:
                         raise EventConflict(f"rating {decision_id} names {key}/{arm}, its decision is "
                                             f"{obs['arm_key']}/{obs['arm']}")
-                    if prior is not None:
-                        self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
+                    if revision <= int(obs["feedback_revision"]):
+                        # a newer rating already reached this observation without an applied event of its own (it
+                        # waited as pending and was folded in by the completion): an older one never replaces it
+                        return unapplied("stale_revision_not_applied")
                     ctx = dict(obs["context"] or {})
                     base = obs["base_target"]
+                    if retract and base is None and obs["applied"]:
+                        # a RATE decision has no unrated reward to return to: withdrawing its only quality is recorded,
+                        # and the observation keeps the rating it has until a newer one replaces it
+                        return unapplied("retraction_without_base")
+                    if prior is not None:
+                        self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
                     recomposed = base if retract else ts2.compose(ctx, quality)
                     now_rated = 0 if retract else 1
                     if not obs["applied"]:
@@ -740,15 +755,19 @@ class ThompsonRegistry:
             self._count_receipt(signal_kind, receipt)
             return {"accepted": True, "applied": True, "version": new_version, "reason": receipt}
 
+    def _count_inline_compaction(self, rows: int) -> None:
+        m = self._maintenance
+        m["inline_compacted_events"] = int(m["inline_compacted_events"]) + rows  # type: ignore[call-overload]
+
     def _now_ms(self) -> int:
         return int(self._clock() * 1000)
 
-    def _check_history_window(self, decision_at_ms: int, conn: sqlite3.Connection) -> None:
+    def _check_history_window(self, decision_at_ms: int, conn: sqlite3.Connection) -> int:
         """The history fence (contract, section 9), inside the event's own transaction. A decision older than the
         supported window, or than the committed watermark, may have lost its identities to compaction: applying an event
         for it could apply it a second time, so it is refused - by the WINDOW first, so whether maintenance has run yet
         never changes the answer. The decision time is the gateway's (minted at decision, signed in a rating's envelope),
-        never a caller's; the watermark is the learner's own committed fence."""
+        never a caller's; the watermark is the learner's own committed fence. Returns the ts2 rows compacted inline."""
         now = self._now_ms()
         if decision_at_ms < now - self._history_window_ms - self._history_skew_ms:
             raise HistoryRefusal("outside_history_window",
@@ -759,6 +778,20 @@ class ThompsonRegistry:
         if decision_at_ms > now + self._history_skew_ms:
             raise HistoryRefusal("decision_time_in_future",
                                  f"decision at {decision_at_ms} is beyond the clock-skew allowance")
+        _, ts2_rows = self._store.history_counts(conn)
+        if ts2_rows >= self._store.ts2_history_limit:
+            # The budget is reached, but rows OUTSIDE the window may simply be waiting for the next maintenance run:
+            # compact them here, in this event's transaction, before calling the history full. Only a budget still
+            # full of decisions inside the window is history_full_within_window.
+            target = now - self._history_window_ms - self._history_skew_ms
+            compacted = 0
+            while True:
+                watermark, deleted = self._store.compact_ts2(target, self._history_batch, conn)
+                compacted += deleted
+                if watermark >= target or deleted == 0:
+                    break
+            return compacted
+        return 0
 
     def maintain(self) -> dict[str, object]:
         """Compact the ts2 history below ``now - W - skew`` (contract, section 9): bounded passes, each one transaction

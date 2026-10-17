@@ -117,6 +117,22 @@ class DecisionEnvelopeSealTest {
     }
 
     @Test
+    @DisplayName("v3: the decision time is signed beside the seal time, and can never follow it")
+    void theDecisionTimeIsSignedAndNeverAfterTheSeal() {
+        long sealed = System.currentTimeMillis();
+        DecisionEnvelope d = new DecisionEnvelope("gw-v3", "tenant-42:code|ls=ts2", "openai:gpt-4o-mini",
+                BanditStrategy.PROVENANCE_POSTERIOR, null, null, false, sealed, null, sealed - 42_000);
+        String wire = seal.seal(d, owner).orElseThrow();
+        assertThat(wire).startsWith("v3.");
+        assertThat(seal.open(wire, owner).envelope().decisionAtMs()).isEqualTo(sealed - 42_000);
+        DecisionEnvelope impossible = new DecisionEnvelope("gw-v3x", "tenant-42:code|ls=ts2", "openai:gpt-4o-mini",
+                BanditStrategy.PROVENANCE_POSTERIOR, null, null, false, sealed, null, sealed + 1);
+        assertThat(seal.open(seal.seal(impossible, owner).orElseThrow(), owner).verdict())
+                .as("a decision made after its envelope was sealed is not a decision this gateway recorded")
+                .isEqualTo(DecisionEnvelopeSeal.Verdict.MALFORMED);
+    }
+
+    @Test
     @DisplayName("without a pepper nothing is sealed - correlation falls back to the local memo")
     void noPepperNoEnvelope() {
         DecisionEnvelopeSeal none = new DecisionEnvelopeSeal("", 15);

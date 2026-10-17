@@ -117,6 +117,20 @@ def test_a_composition_mismatch_is_refused_with_its_own_reason(tmp_path, monkeyp
     assert KEY not in r.parameters_doc()["keys"], "a refused event moved nothing"
 
 
+def test_a_ts1_event_naming_a_ts2_key_is_refused_with_its_own_reason(tmp_path, monkeypatch) -> None:
+    """A pre-ts2 gateway reading a ts2 envelope posts task type ``chat|ls=ts2`` with ts1 weighted evidence."""
+    r = fresh(tmp_path)
+    client = client_for(r, monkeypatch)
+    assert client.post("/policy/reward", json=completion()).status_code == 202
+    before = evidence(r)
+    legacy = {"decision_id": "old-gw", "reward": 1.0, "latency_ms": 0, "cost_usd": 0.0, "tenant": "tenant",
+              "task_type": "chat" + ts2.TAG, "arm": ARM, "decision_provenance": "posterior", "signal_kind": "feedback",
+              "revision": 0, "weight": 3.0}
+    res = client.post("/policy/reward", json=legacy)
+    assert res.status_code == 422 and "semantics_mismatch" in res.json()["detail"]
+    assert evidence(r) == before
+
+
 def test_a_ts2_event_never_reaches_the_legacy_decide_path(tmp_path, monkeypatch) -> None:
     c = client_for(fresh(tmp_path), monkeypatch)
     body = completion(tenant=None, task_type=None, arm=None)

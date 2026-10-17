@@ -56,7 +56,8 @@ class TenantBanditSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     gamma: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
-    cap: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    #: alpha+beta; above 2, because the prior's own mass is 2 and a cap at or below it leaves no room for evidence
+    cap: float | None = Field(default=None, gt=2.0, allow_inf_nan=False)
     changepoint: StrictBool | None = None
 
 
@@ -95,7 +96,8 @@ class LearnerSettings(BaseSettings):
     #: R4 non-stationarity: the per-observation discount on every arm's posterior.
     bandit_decay_gamma: float = Field(default=0.999, gt=0.0, le=1.0)
     #: The ceiling on alpha+beta per arm after discounting.
-    bandit_posterior_cap: float = Field(default=1000.0, gt=0.0)
+    #: Above 2: the cap bounds alpha+beta and the prior alone is 2, so a cap at or below 2 would learn nothing, silently.
+    bandit_posterior_cap: float = Field(default=1000.0, gt=2.0)
     #: Page-Hinkley change-point detection and its two parameters.
     #: ON by default since 15 Oct 2026: in the drift replays it cut the exit from a degraded arm to near-immediate and
     #: failed calls 4-6x further, with ~0 false resets on stationary data (adaptive-q1 cpcontrol).

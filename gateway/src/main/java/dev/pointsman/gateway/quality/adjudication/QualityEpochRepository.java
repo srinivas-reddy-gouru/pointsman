@@ -15,5 +15,9 @@ public interface QualityEpochRepository extends JpaRepository<QualityEpoch, UUID
 
     List<QualityEpoch> findByProfileIdOrderByRegisteredAtDesc(String profileId, Pageable page);
 
+    /** Keyset page (by id) over a profile's epochs in one status: stable while epochs register or finalize. */
+    List<QualityEpoch> findTop200ByProfileIdAndStatusAndIdGreaterThanOrderByIdAsc(String profileId,
+                                                                                  QualityEpoch.Status status, UUID after);
+
     List<QualityEpoch> findAllByOrderByRegisteredAtDesc(Pageable page);
 }

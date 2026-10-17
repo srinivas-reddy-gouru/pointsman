@@ -226,6 +226,18 @@ def test_a8a_a_run_without_its_isolation_record_or_with_a_shared_namespace_is_in
     assert v["verdict"] == "INCOMPLETE" and any("must appear once, before any reservation" in p for p in v["problems"])
 
 
+def test_a8a_isolation_checks_are_accepted_after_the_isolation_record_only(tmp_path: Path) -> None:
+    """The runner re-reads the learner at every envelope recheck; the journal carries those reads."""
+    ok = Bundle(N)
+    ok.journal.append({"type": "isolation_check", "status": 200, "params_version": 9, "observed": 4, "fetched": True})
+    v = verdict(tmp_path / "ok", ok)
+    assert v["problems"] == [] and v["verdict"] == "PASS", v
+    early = Bundle(N)
+    early.journal.insert(1, {"type": "isolation_check", "status": 200, "params_version": 1, "observed": 0})
+    v = verdict(tmp_path / "early", early)
+    assert v["verdict"] == "INCOMPLETE" and any("isolation check before the isolation record" in p for p in v["problems"])
+
+
 def test_a_conflicting_duplicate_case_result_is_a_contract_breach(tmp_path: Path) -> None:
     b = Bundle(N)
     r = copy.deepcopy(next(x for x in b.journal if x.get("type") == "case_result" and x["arm"] == "adaptive"))

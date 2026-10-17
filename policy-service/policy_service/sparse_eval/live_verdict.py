@@ -77,7 +77,7 @@ SPEC_KEYS = {"schema", "method", "identity", "baseline_arm", "candidate_arms", "
              "quality_policy_version", "calibration"}
 DOOR_REFUSALS = frozenset({400, 401, 403, 404, 413, 415, 422})   # the only statuses a spec may declare zero-exposure
 JOURNAL_TYPES = {"header", "reserve", "settle", "attempt_evidence", "case_result", "feedback", "stop", "envelope_changed",
-                 "quality_policy", "learner_state", "order", "isolation"}
+                 "quality_policy", "learner_state", "order", "isolation", "isolation_check"}
 
 
 class VerdictSpecError(ValueError):
@@ -536,6 +536,10 @@ def load(run_dir: str | Path, spec: VerdictSpec, corpus_path: str | Path) -> dic
                   or (learning and not (isinstance(rec.get("initial_state_digest"), str)
                                         and re.fullmatch(r"[0-9a-f]{64}", rec["initial_state_digest"])))):
                 problems.append(f"journal line {i + 1}: isolation record malformed or not this run's arms")
+        elif t == "isolation_check":
+            # the learner re-read at an envelope recheck; a lost state already stopped the run (a stop record)
+            if isolation_seen == 0:
+                problems.append(f"journal line {i + 1}: an isolation check before the isolation record")
         elif t == "reserve":
             att, arm, case = rec.get("attempt"), rec.get("arm"), rec.get("case")
             m = re.fullmatch(r"(.+):(.+):([1-9][0-9]*)", att) if isinstance(att, str) else None

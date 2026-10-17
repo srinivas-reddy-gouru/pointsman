@@ -73,6 +73,7 @@ public class DecisionLogger implements SmartLifecycle {
         record RewardUpdate(String decisionId, double reward, Long latencyMs, Double costUsd,
                             String componentsJson, String servedArm) implements Op { }
         record FeedbackUpdate(String decisionId, double score) implements Op { }
+        record FeedbackCleared(String decisionId) implements Op { }
     }
 
     private final DecisionLogRepository repository;
@@ -310,6 +311,12 @@ public class DecisionLogger implements SmartLifecycle {
         offer(new Op.FeedbackUpdate(decisionId, score));
     }
 
+    /** A withdrawn rating (ts2 retraction): the feedback column returns to NULL, so off-policy evaluation never reads a
+     *  rating the learner has already taken back. */
+    public void clearFeedback(String decisionId) {
+        offer(new Op.FeedbackCleared(decisionId));
+    }
+
     private boolean sampledOut() {
         if (sampleRate >= 1.0 || ThreadLocalRandom.current().nextDouble() < sampleRate) {
             return false;
@@ -371,6 +378,7 @@ public class DecisionLogger implements SmartLifecycle {
                                 r.componentsJson(), Instant.now(), r.servedArm());
                         case Op.FeedbackUpdate f -> repository.updateFeedback(
                                 f.decisionId(), f.score(), Instant.now());
+                        case Op.FeedbackCleared c -> repository.clearFeedback(c.decisionId(), Instant.now());
                     }
                 } catch (Exception e) {
                     dropped("write_failed").increment();

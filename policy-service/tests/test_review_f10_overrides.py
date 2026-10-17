@@ -18,6 +18,8 @@ from policy_service.settings import LearnerSettings
     ('{"tenant": {"gamma": -1}}', "gamma"),
     ('{"tenant": {"gamma": 1.5}}', "gamma"),
     ('{"tenant": {"cap": 0}}', "cap"),
+    # 17 Oct 2026: a cap at or below the prior's own mass (2) leaves no room for evidence - learning would stop silently
+    ('{"tenant": {"cap": 2}}', "cap"),
     ('{"tenant": {"changepoint": "false"}}', "changepoint"),
     ('{"tenant": {"changepoint": 1}}', "changepoint"),
     ('{"tenant": {"gamma": "NaN"}}', "gamma"),
@@ -33,6 +35,7 @@ def test_an_invalid_tenant_override_refuses_the_boot_naming_tenant_and_field(ove
 @pytest.mark.parametrize("global_env, tenant_json", [
     ({"BANDIT_DECAY_GAMMA": "-1"}, '{"t": {"gamma": -1}}'),
     ({"BANDIT_POSTERIOR_CAP": "0"}, '{"t": {"cap": 0}}'),
+    ({"BANDIT_POSTERIOR_CAP": "2"}, '{"t": {"cap": 2}}'),
 ])
 def test_the_same_nonsense_is_refused_on_both_paths(monkeypatch, global_env, tenant_json):
     for k, v in global_env.items():

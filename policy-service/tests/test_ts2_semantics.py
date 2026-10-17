@@ -194,6 +194,60 @@ def test_an_older_revision_after_a_newer_one_is_stale_and_moves_nothing(tmp_path
     assert (state(r, "a"), observation(r, "d")["target"]) == before
 
 
+def test_an_older_rating_never_replaces_a_newer_one_that_waited_for_its_completion(tmp_path) -> None:
+    """Review (17 Oct): revision 2 arrived first and waited; the completion folded it in without an applied rating event
+    of its own, and revision 1 - arriving last - replaced it."""
+    r = registry(tmp_path, bandit_decay_gamma=1.0)
+    assert rate(r, "a", "d", 0.0, revision=2)["reason"] == "pending_awaiting_completion"
+    complete(r, "a", "d", context(p=0.9))
+    folded = observation(r, "d")
+    assert folded["feedback_revision"] == 2
+    before = state(r, "a")
+    ack = rate(r, "a", "d", 1.0, revision=1)
+    assert ack["applied"] is False and ack["reason"] == "stale_revision_not_applied"
+    after = observation(r, "d")
+    assert (after["target"], after["feedback_revision"], state(r, "a")) == (folded["target"], 2, before)
+    assert rate(r, "a", "d", 1.0, revision=3)["applied"] is True, "a newer revision still applies"
+
+
+def test_withdrawing_the_only_quality_of_a_rate_decision_is_recorded_and_moves_nothing(tmp_path) -> None:
+    """Review (17 Oct): RATE with no quality component has no unrated reward to return to; the retraction crashed (500)
+    on float(None). It is now refused as an unapplied receipt and the observation keeps its rating."""
+    r = registry(tmp_path, bandit_decay_gamma=1.0)
+    ctx = context("rate", p=0.5)
+    assert ts2.compose(ctx, None) is None
+    assert complete(r, "a", "d", ctx)["reason"] == "awaiting_quality"
+    assert rate(r, "a", "d", 0.8)["reason"] == "applied_first_quality"
+    before = (state(r, "a"), observation(r, "d")["target"], observation(r, "d")["rated"])
+    ack = rate(r, "a", "d", None, revision=1, retract=True)
+    assert ack == {"accepted": True, "applied": False, "version": ack["version"], "reason": "retraction_without_base"}
+    assert (state(r, "a"), observation(r, "d")["target"], observation(r, "d")["rated"]) == before
+    assert rate(r, "a", "d", 0.2, revision=2)["reason"] == "applied_correction", "a newer rating still revises it"
+
+
+def test_a_ts1_event_never_writes_into_a_key_another_learning_semantics_owns(tmp_path) -> None:
+    """Gateway review (17 Oct): a pre-ts2 gateway verifying a ts2 envelope parses ``t:code|ls=ts2`` as task type
+    ``code|ls=ts2`` (or composition ``rate|ls=ts2``) and posts ts1 weighted evidence the learner would rebuild into the
+    ts2 key."""
+    r = registry(tmp_path, bandit_decay_gamma=1.0)
+    complete(r, "a", "d")
+    before = state(r, "a")
+    with pytest.raises(ts2.SemanticsMismatch):
+        r.update("t", "code" + ts2.TAG, "a", 1.0, decision_id="old-gw", weight=3.0)
+    with pytest.raises(ts2.SemanticsMismatch):
+        r.update("t", "code", "a", 1.0, composition="rate" + ts2.TAG, decision_id="old-gw-rate", weight=3.0)
+    assert state(r, "a") == before
+    assert r.update("t", "code", "a", 1.0, decision_id="legacy")["applied"] is True, "a plain ts1 key still learns"
+
+
+def test_a_cap_at_or_below_the_prior_is_refused_at_boot() -> None:
+    from pydantic import ValidationError
+    for cap in (2.0, 1.0):
+        with pytest.raises(ValidationError):
+            LearnerSettings(bandit_posterior_cap=cap)
+    LearnerSettings(bandit_posterior_cap=2.5)
+
+
 def test_a_retry_repeats_the_acknowledgement_and_a_changed_payload_is_a_conflict(tmp_path) -> None:
     r = registry(tmp_path, bandit_decay_gamma=1.0)
     complete(r, "a", "d")

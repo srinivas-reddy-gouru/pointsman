@@ -30,8 +30,10 @@ The contract is section 9 of the campaign's `LEARNING-CONTRACT.md`. The code is 
 
   The window decides, not whether maintenance has run, so the answer never depends on maintenance timing. A decision
   dated more than the skew allowance in the future is refused `422 decision_time_in_future`.
-- **The decision time is the gateway's.** It is minted when the decision is made. For a rating it is carried in the
-  HMAC-signed decision envelope, or in the deciding instance's own memo. A feedback caller cannot supply or alter it.
+- **The decision time is the gateway's.** It is the call's start, minted when the decision is made. For a rating it
+  is carried in the HMAC-signed decision envelope (v3, its own field beside the seal time), or in the deciding
+  instance's own memo; both routes send the same value, so a retried rating is a duplicate wherever it lands. A
+  feedback caller cannot supply or alter it.
 - **ts1 rows are never compacted.** A legacy (pre-ts2) event carries no decision time, so its identity cannot be
   fenced. ts1 rows therefore keep their deduplication forever under `BANDIT_REWARD_EVENT_LIMIT`, which now caps ts1
   rows only. At that cap ts1 learning is refused `503 history_full_ts1`, as before. No current gateway writes ts1; only
@@ -51,6 +53,12 @@ BANDIT_HISTORY_ENVELOPE_TTL_S (900)  - the gateway's decision-envelope validity,
 The floor exists so that accepted feedback is never shortened to make storage fit. A gateway that honours longer
 envelopes than the learner assumes logs a warning and sets the gauge `gateway.bandit.learner.history.window_short` to 1.
 The gateway reads the learner's assumption from the published `history` block.
+
+A rating can arrive up to the request's own duration plus the envelope validity after its decision time: the memo and
+the envelope are written once the provider has answered. A stream has no total duration bound (only an idle timeout),
+so the gateway also checks each completed decision: when its duration plus the decision-memory TTL exceeds the learner's
+window, it counts `gateway.bandit.feedback.horizon_beyond_window` and logs a warning on the change of state. A late
+rating for such a decision will be refused `outside_history_window`; raise W if long requests are normal.
 
 ## Capacity
 
@@ -84,8 +92,10 @@ Storage is bounded. Compaction frees pages, and SQLite reuses them before growin
 retained level after a compaction does not grow the database. The WAL is checkpointed as usual. `GET /policy/history`
 reports the files' current sizes in `storage_bytes`.
 
-**When decisions still inside the window fill the budget,** the learner refuses new ts2 events with
-`507 history_full_within_window`. Nothing is evicted. The gateway drops these under
+**When the budget is reached,** the learner first compacts, inside the arriving event's own transaction, every row
+that is already outside the window but was waiting for the next maintenance run (counted as
+`maintenance.inline_compacted_events`). Only when decisions still inside the window fill the budget does it refuse new
+ts2 events with `507 history_full_within_window`. Nothing inside the window is evicted. The gateway drops these under
 `gateway.bandit.rewards.dropped{reason=refused_history_full_within_window}`; routing continues on the last published
 parameters. Learning resumes by itself once the window moves past the oldest decisions and maintenance compacts them.
 To stop the refusals sooner, do one of these:
@@ -101,7 +111,8 @@ Never delete rows or the database to make room. That drops deduplication for dec
 - **`GET /policy/history`** (learner) reports:
   - `window_ms`, `skew_ms`, `envelope_ttl_ms`, `watermark_ms`;
   - `ts2_events` / `ts2_limit` / `utilization`, and `ts1_events` / `ts1_limit`;
-  - `maintenance`: runs, passes, compacted events, last run, `last_error`;
+  - `maintenance`: runs, passes, compacted events, last run, `last_error`, and `inline_compacted_events` (rows
+    compacted by an arriving event because the budget was reached before maintenance ran);
   - `refused`: counts of typed refusals by signal kind and reason;
   - `storage_bytes`.
 
@@ -116,8 +127,22 @@ Never delete rows or the database to make room. That drops deduplication for dec
 
   The gateway's drop counter carries one reason per refusal: `refused_outside_history_window`,
   `refused_history_full_within_window`, `refused_conflict`, `refused_composition_mismatch`,
-  `refused_decision_time_in_future` and `refused_invalid`. An unreachable learner is still `retries_exhausted`. A
+  `refused_decision_time_in_future` and `refused_invalid`. The learner also refuses `422 semantics_mismatch` for a ts1
+  event naming a key tagged with another learning semantics. A current gateway never sends one; it guards against a
+  hand-made post and against a pre-ts2 gateway, which since envelope v3 cannot open a ts2 decision's envelope at all. An unreachable learner is still `retries_exhausted`. A
   refusal is never retried and never counts toward opening the breaker.
+
+## Known limit: the wall clock
+
+The window, the watermark and the future-time refusal all read the learner's wall clock. A large clock step is not
+detected:
+- **Forward** (more than the skew): maintenance compacts decisions that are really still inside the window. A retry of
+  one of them is then refused `410 outside_history_window` instead of answered as a duplicate. Nothing is applied twice;
+  the retry's evidence is lost.
+- **Backward** (more than the skew): new decisions are refused `422 decision_time_in_future` until the clock catches up.
+  The watermark never moves back, so nothing already compacted is re-admitted.
+
+Run NTP on the learner and gateway hosts; the default skew allowance (300 s) is far above normal NTP error.
 
 ## Recovery
 

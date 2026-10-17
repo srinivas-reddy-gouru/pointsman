@@ -145,9 +145,10 @@ epoch registered before this rule with such a cohort keeps its verdict readable 
 (`legacy_unpaired_cohort`).
 
 **The corpus identity is the membership, not the order (spec v3).** `corpus_sha256` is derived by the
-server as the order-independent identity of the manifest's entries: task id, group, model subset and
+server as the order-independent identity of the manifest's entries: task id, group, model set and
 `content_sha256` when declared. The same tasks in another order are the same corpus, and so the same
-repeated look. The ordered list is reported separately as `execution_identity`. Every change to a task,
+repeated look. The model set is canonical as well: leaving `models` out, listing every compared model,
+or listing them in another order or with a repeat all mean "every compared model" and give one identity. The ordered list is reported separately as `execution_identity`. Every change to a task,
 group, model or content hash is a different corpus. Declare `content_sha256` per task when the task
 content lives outside the gateway: without it, the identity binds task ids only, and the verdict says
 so, because an id does not prove two evaluations saw the same prompt.
@@ -207,8 +208,10 @@ the epoch); the other - like any later submission - gets 409 `epoch_already_adju
 `same_batch=true|false`, and leaves no audit record. A promotion running meanwhile sees the epoch as not
 adjudicated until the winner commits. Changing a threshold is a new spec; a new spec on a corpus that was
 already adjudicated is marked `respecified_after_look` and can never support promotion - the
-repeated-look pattern a fixed-sample interval does not cover. Specs marked `illustrative` can never
-promote either.
+repeated-look pattern a fixed-sample interval does not cover. Looks are counted again at promotion: if
+another epoch on the same corpus was adjudicated before this one, the promotion is refused ("repeated
+looks, counted at promotion"), even when both were registered before either was adjudicated. Only the
+first adjudication of a corpus can promote. Specs marked `illustrative` can never promote either.
 
 ## 3. Preview, then promote a policy (operator)
 

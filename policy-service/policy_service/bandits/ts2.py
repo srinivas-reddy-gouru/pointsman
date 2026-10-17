@@ -20,6 +20,9 @@ from typing import Any
 SEMANTICS = "ts2"
 #: The sampling-key suffix for this semantics. Must equal the gateway's SamplingKey.SEMANTICS_SEPARATOR + "ts2".
 TAG = "|ls=ts2"
+#: Any learning-semantics tag. A ts1 event naming a key that carries one is refused: ts1 arithmetic never writes into a
+#: key another semantics owns (a rolled-back gateway or a hand-made post cannot pool the two).
+SEPARATOR = "|ls="
 #: The consumption side of the ADDITIVE partition, excluded from RATE's quality numerator - exactly the gateway's
 #: RewardProperties.CONSUMPTION_COMPONENTS (latency, cost AND length). RATE's denominator reads latency and cost only.
 CONSUMPTION = frozenset({"latency", "cost", "length"})
@@ -29,6 +32,10 @@ COMPOSITION_TOLERANCE = 1e-9
 
 class CompositionMismatch(ValueError):
     """The gateway's composed reward and the learner's recomposition of the same context disagree."""
+
+
+class SemanticsMismatch(ValueError):
+    """An event's learning semantics is not the one its sampling key belongs to."""
 
 
 def compose(context: Mapping[str, Any], explicit: float | None) -> float | None:

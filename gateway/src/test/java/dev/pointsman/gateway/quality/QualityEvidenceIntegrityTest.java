@@ -134,6 +134,56 @@ class QualityEvidenceIntegrityTest {
         return a.status() != Adjudication.Status.ADJUDICATED ? null : a.candidates().get("cand@c1").verdict();
     }
 
+    // ── gateway review (17 Oct 2026): a repeated look is one whatever the spelling or the registration order ───────
+
+    /** The keyset scan over adjudicated epochs, served from the in-memory store (only the tests below need it). Ordered
+     *  as Postgres orders a uuid - unsigned, which is the hex text's order - never by Java's signed UUID.compareTo,
+     *  under which half of all random ids sort below the nil cursor. */
+    void keysetRepo() {
+        when(epochs.findTop200ByProfileIdAndStatusAndIdGreaterThanOrderByIdAsc(anyString(), any(), any()))
+                .thenAnswer(inv -> store.values().stream()
+                        .filter(e -> e.getProfileId().equals(inv.getArgument(0)) && e.getStatus() == inv.getArgument(1)
+                                && e.getId().toString().compareTo(inv.<UUID>getArgument(2).toString()) > 0)
+                        .sorted(java.util.Comparator.comparing(e -> e.getId().toString())).limit(200).toList());
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> withTasks(Map<String, Object> spec, java.util.function.UnaryOperator<List<Map<String, Object>>> f) {
+        List<Map<String, Object>> tasks = new ArrayList<>((List<Map<String, Object>>) ((Map<String, Object>) spec.get("manifest")).get("tasks"));
+        spec.put("manifest", Map.of("tasks", f.apply(tasks)));
+        return spec;
+    }
+
+    @Test
+    void looks_aCorpusRegisteredTwiceBeforeEitherLookPromotesOnlyFromTheFirstAdjudicated() {
+        keysetRepo();
+        QualityEpoch a = register(spec(List.of("all"), N, "base"));
+        QualityEpoch b = register(withTasks(spec(List.of("all"), N, "base"), t -> {
+            java.util.Collections.reverse(t);
+            return t;
+        }));
+        assertThat(b.getId()).isNotEqualTo(a.getId());
+        assertThat(b.isRespecifiedAfterLook()).as("registration saw no look yet - the gap the review found").isFalse();
+        QualityEpoch first = service.adjudicate(b.getId(), batch(rows(List.of("all"), N, N, "base")), "ops");
+        QualityEpoch second = service.adjudicate(a.getId(), batch(rows(List.of("all"), N, N, "base")), "ops");
+        assertThat(service.earlierLook(first)).as("the first adjudication is the first look").isEmpty();
+        assertThat(service.earlierLook(second)).as("the second is a repeated look, whatever order they registered in")
+                .contains(b.getId());
+    }
+
+    @Test
+    void looks_everySpellingOfEveryComparedModelIsOneCorpus() {
+        keysetRepo();
+        QualityEpoch a = register(spec(List.of("all"), N, "base"));
+        service.adjudicate(a.getId(), batch(rows(List.of("all"), N, N, "base")), "ops");
+        for (List<String> models : List.of(List.of("base", "cand"), List.of("cand", "base"), List.of("cand", "base", "cand"))) {
+            Map<String, Object> s = withTasks(spec(List.of("all"), N, "base"), t -> t.stream()
+                    .map(x -> Map.<String, Object>of("task_id", x.get("task_id"), "group", x.get("group"), "models", models))
+                    .toList());
+            assertThat(register(s).isRespecifiedAfterLook()).as("models spelled %s", models).isTrue();
+        }
+    }
+
     // ── R3: the cohort must be the frozen one ─────────────────────────────────────────────────────────────────────
 
     @Test

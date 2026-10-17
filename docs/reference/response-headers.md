@@ -111,6 +111,11 @@ made it. A receipt is refused once it is older than the decision memory's window
 (`pointsman.bandit.decision-memory-ttl-min`, fifteen minutes by default), the same age the bare id
 would have expired at.
 
+Since 17 October 2026 a receipt starts `v3.` and also carries the decision's own time (the call's
+start) beside the time it was sealed, so a rating sent as the receipt and the same rating sent as
+the bare id are one rating to the learner, wherever each lands. Treat the receipt as opaque: a `v2.`
+receipt issued before the upgrade keeps working until it expires.
+
 - `X-Degraded` - only when a limit rule substituted a cheaper model, formatted `<from>-><to>`.
 - `X-Guardrail-Result` - only when a guardrail rule acted.
 - `X-Served-Provider` - who answered. Present whenever a provider answered, including at the first
