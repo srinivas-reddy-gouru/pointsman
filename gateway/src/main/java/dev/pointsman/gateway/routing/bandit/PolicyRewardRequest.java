@@ -1,13 +1,17 @@
 package dev.pointsman.gateway.routing.bandit;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /** Wire DTO sent to {@code POST /policy/reward}. */
 public record PolicyRewardRequest(
         @JsonProperty("decision_id") String decisionId,
         double reward,
-        @JsonProperty("latency_ms") long latencyMs,
-        @JsonProperty("cost_usd") double costUsd,
+        // Measured facts, NULLABLE since ts2 (accountable-learning contract, 17 Oct 2026): a ts2 rating and a ts2 failure
+        // carry neither, and a ts2 completion carries a cost only when the price was known. Nothing is invented: a rating
+        // is not an instant, free service cycle (audit A2c) and an unpriced model is not a free one (audit A3).
+        @JsonProperty("latency_ms") Long latencyMs,
+        @JsonProperty("cost_usd") Double costUsd,
         @JsonProperty("quality_score") Double qualityScore,
         // WP3 1b — self-describing attribution: the gateway decided in-process, so the reward
         // names the (tenant, taskType, arm) it belongs to; no server-side pending map involved.
@@ -48,8 +52,64 @@ public record PolicyRewardRequest(
         // LinTS update reads today: a feedback or failure event carries the context but leaves
         // log_prompt_length null, so the learner's handling of those events is unchanged until
         // R7 rules whether a late signal corrects the earlier reward or trains its own predictor.
-        @JsonProperty("decision_context") DecisionContextDto decisionContext
+        @JsonProperty("decision_context") DecisionContextDto decisionContext,
+        // ts2 (accountable-learning contract): the semantics the event is learned under - absent for a legacy ts1 event,
+        // which the learner keeps applying with its recorded weighted meaning. Taken from the sampling key's own tag, so
+        // a rating carried by a pre-ts2 envelope stays ts1 and lands on the frozen ts1 posterior it belongs to.
+        @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("learning_semantics") String learningSemantics,
+        // ts2: a completion's IMMUTABLE context - what the learner recomposes a late rating from, never the live
+        // configuration. Absent on every other event.
+        @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("reward_context") RewardContextDto rewardContext,
+        // ts2: the wall-clock time the gateway MADE the decision (the history window is measured against it); for a rating,
+        // the memo's or the signed envelope's own time, never the caller's.
+        @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("decision_at_ms") Long decisionAtMs,
+        // ts2: a rating revision that WITHDRAWS the decision's rating, returning it to its base composition.
+        @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("retract") Boolean retract
 ) {
+    /** The learning semantics this gateway writes (the sampling key's {@code |ls=} tag). */
+    public static final String SEMANTICS_TS2 = SamplingKey.LEARNING_SEMANTICS;
+
+    /** Pre-ts2 shape: a legacy (ts1) event. */
+    public PolicyRewardRequest(String decisionId, double reward, Long latencyMs, Double costUsd,
+                               Double qualityScore, String tenant, String taskType, String arm,
+                               String decisionProvenance, double weight, Double logPromptLength,
+                               String rewardComposition, String signalKind, long revision,
+                               DecisionContextDto decisionContext) {
+        this(decisionId, reward, latencyMs, costUsd, qualityScore, tenant, taskType, arm, decisionProvenance, weight,
+                logPromptLength, rewardComposition, signalKind, revision, decisionContext, null, null, null, null);
+    }
+
+    /**
+     * The immutable context of one ts2 completion (contract section 3): the composition and every input it read, frozen
+     * when the outcome was known. The learner recomposes the base from it on arrival and refuses a mismatch with
+     * {@link #reward} above 1e-9, so this class and the learner's {@code ts2.compose} cannot drift apart silently.
+     *
+     * @param composition       {@code additive} or {@code rate}
+     * @param qualityPreference the task's p in force
+     * @param weights           the tenant's weight for every component a context can carry, plus {@code explicit}
+     * @param latencyTargetMs   the latency target in force (RATE's reference cycle)
+     * @param latencyMs         the measured latency
+     * @param components        the PRESENT components of the base, never {@code explicit}
+     * @param costAbsentReason  why there is no cost component: {@code unknown_price}, {@code cache_write},
+     *                          {@code no_alternatives}, {@code degenerate_range}, {@code no_usage}, {@code invalid_usage};
+     *                          null when it is present
+     * @param costUsd           the request's cost at its ADMITTED prices; null when it cannot be known
+     * @param priceClass        {@code declared}, {@code free} (declared zero) or {@code unknown}
+     * @param servedProvider    the provider of the arm that served (the arm id's provider half)
+     * @param servedModel       the model it answered as
+     */
+    public record RewardContextDto(@JsonProperty("composition") String composition,
+                                   @JsonProperty("quality_preference") double qualityPreference,
+                                   @JsonProperty("weights") java.util.Map<String, Double> weights,
+                                   @JsonProperty("latency_target_ms") long latencyTargetMs,
+                                   @JsonProperty("latency_ms") long latencyMs,
+                                   @JsonProperty("components") java.util.Map<String, Double> components,
+                                   @JsonProperty("cost_absent_reason") String costAbsentReason,
+                                   @JsonProperty("cost_usd") Double costUsd,
+                                   @JsonProperty("price_class") String priceClass,
+                                   @JsonProperty("served_provider") String servedProvider,
+                                   @JsonProperty("served_model") String servedModel) { }
+
     /** The wire shape of {@link dev.pointsman.gateway.routing.strategy.DecisionContext}. */
     public record DecisionContextDto(@JsonProperty("schema") String schema,
                                      @JsonProperty("task_type") String taskType,
@@ -64,8 +124,9 @@ public record PolicyRewardRequest(
                                Double qualityScore, String tenant, String taskType, String arm,
                                String decisionProvenance, double weight, Double logPromptLength,
                                String rewardComposition, String signalKind, long revision) {
-        this(decisionId, reward, latencyMs, costUsd, qualityScore, tenant, taskType, arm,
-                decisionProvenance, weight, logPromptLength, rewardComposition, signalKind, revision, null);
+        this(decisionId, reward, (Long) latencyMs, (Double) costUsd, qualityScore, tenant, taskType, arm,
+                decisionProvenance, weight, logPromptLength, rewardComposition, signalKind, revision,
+                (DecisionContextDto) null);
     }
 
     public static final String SIGNAL_COMPLETION = "completion";

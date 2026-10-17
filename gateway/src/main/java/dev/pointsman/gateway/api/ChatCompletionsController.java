@@ -582,7 +582,7 @@ public class ChatCompletionsController {
                     ChatCompletionResponse full = executed.response();
                     auditLogger.logResponse(req, full, 0);
                     reportAttemptFailures(routing);       // hops that failed before the serving arm
-                    reportReward(routing.get(), full, executed.result().upstream(), bundle);
+                    reportReward(routing.get(), full, executed.result().upstream(), bundle, routing.pricingSnapshot());
                     observeCost(routing, full, executed.result().upstream(), false);
                     decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome, bundle);
                     // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
@@ -660,7 +660,8 @@ public class ChatCompletionsController {
             // An escalated release means the primary arm's answer was REJECTED: reporting it as served would be a
             // hidden success assumption, so the decision teaches nothing.
             if (cascaded == null || !cascaded.escalated()) {
-                reportReward(routing.get(), executed.response(), executed.result().upstream(), bundle);
+                reportReward(routing.get(), executed.response(), executed.result().upstream(), bundle,
+                        routing.pricingSnapshot());
                 observeCost(routing, executed.response(), executed.result().upstream(), false);
             } else {
                 observeCost(routing, null, false, true);   // the verifier rejected the paid answer: no success
@@ -1199,19 +1200,21 @@ public class ChatCompletionsController {
         }
     }
 
-    private void reportReward(RoutingOutcome outcome,
-                               ChatCompletionResponse response, boolean servedUpstream, IdentityBundle bundle) {
+    private void reportReward(RoutingOutcome outcome, ChatCompletionResponse response, boolean servedUpstream,
+                              IdentityBundle bundle, dev.pointsman.gateway.registry.RegistrySnapshot admitted) {
         if (outcome == null) {
             return;
         }
-        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, servedUpstream, bundle);
+        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, servedUpstream, bundle,
+                admitted);
     }
 
     /**
      * Overload that accepts a pre-computed latency (streaming path where elapsed is already known).
      */
-    private void reportReward(RoutingOutcome outcome, long latencyMs,
-                               ChatCompletionResponse response, boolean servedUpstream, IdentityBundle bundle) {
+    private void reportReward(RoutingOutcome outcome, long latencyMs, ChatCompletionResponse response,
+                              boolean servedUpstream, IdentityBundle bundle,
+                              dev.pointsman.gateway.registry.RegistrySnapshot admitted) {
         // Only this request's OWN provider call teaches the learner: a cache hit and a coalesced
         // share made no decision, and the flag comes off the settlement value, never a header.
         if (rewardReporter == null || outcome == null || outcome.decisionId() == null
@@ -1221,11 +1224,12 @@ public class ChatCompletionsController {
         // NEW-1: the OWNER of this decision is the key that made the request (null for anonymous) —
         // stored so late feedback can be verified against the submitter.
         java.util.UUID ownerKeyId = bundle == null ? null : bundle.keyId();
+        // A3: priced with the request's ADMITTED snapshot, frozen before the reward is queued
         rewardReporter.reportAsync(outcome, latencyMs, response.model(), response.usage(),
                 (response.choices() != null && !response.choices().isEmpty())
                         ? response.choices().get(0).finishReason()
                         : null,
-                ownerKeyId);
+                ownerKeyId, admitted);
     }
 
     // ── New rate-limit path helpers (active only when ApiKeyAuthentication is present) ──────────────
@@ -1887,7 +1891,8 @@ public class ChatCompletionsController {
                                     long banditLatency = System.currentTimeMillis()
                                             - (served != null && served.decisionId() != null
                                                     ? served.callStartMs() : startMs.get());
-                                    reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle);
+                                    reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle,
+                                            routing.pricingSnapshot());
                                     observeCost(routing, assembledOnComplete.get(), true, false);
                                 }
                             } catch (IOException e) {

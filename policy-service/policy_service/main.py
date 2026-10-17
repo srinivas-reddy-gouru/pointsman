@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException
 from .bandits.registry import BanditRegistry
 from .bandits.store import EventCapacityError
 from .bandits.thompson_registry import EventConflict, ThompsonRegistry, payload_hash
+from .bandits.ts2 import CompositionMismatch
 from .context import ContextDepsMissing
 from .context import process as process_context
 from .schemas import (
@@ -216,11 +217,20 @@ def reward(req: RewardRequest) -> dict[str, object]:
                 signal_kind=req.signal_kind,
                 revision=req.revision,
                 event_hash=payload_hash(req.payload_hash_material()),
+                semantics=req.learning_semantics,
+                context=None if req.reward_context is None else req.reward_context.model_dump(),
+                quality=req.quality_score,
+                retract=req.retract,
+                decision_at_ms=req.decision_at_ms,
             )
         except EventCapacityError as e:
             raise HTTPException(status_code=503, detail=str(e)) from e
         except EventConflict as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
+        except CompositionMismatch as e:
+            # ts2: the gateway's composed reward and this service's recomposition of the same context disagree - two
+            # implementations drifted. Refused at the first event, never trained on.
+            raise HTTPException(status_code=422, detail=f"composition_mismatch: {e}") from e
         logger.debug(
             "reward(self-describing): key=%s:%s composition=%s arm=%s reward=%.3f event=%s/%s/%d applied=%s",
             req.tenant, req.task_type, req.reward_composition or "additive",
@@ -228,9 +238,13 @@ def reward(req: RewardRequest) -> dict[str, object]:
         )
         return RewardAck.model_validate(ack).model_dump()
 
+    # the legacy decide path is ts1 only: it reads both measured facts, which a ts2 event may lawfully omit. A malformed
+    # request is refused as such whatever the legacy registry's state (checked first, so the answer does not depend on it)
+    if req.learning_semantics == "ts2" or req.latency_ms is None or req.cost_usd is None:
+        raise HTTPException(status_code=422, detail="a ts2 event is self-describing (tenant, task_type, arm)")
+
     if bandit_registry is None:
         raise HTTPException(status_code=503, detail="Bandit registry not initialized")
-
     bandit_registry.update(
         decision_id=req.decision_id,
         reward=req.reward,

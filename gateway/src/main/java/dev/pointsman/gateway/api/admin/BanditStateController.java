@@ -197,12 +197,16 @@ public class BanditStateController {
                 .map(e -> {
                     double originalSeed = params.originalSeedStrengthFor(samplingKey, e.getKey());
                     double evidence = e.getValue().alpha() + e.getValue().beta() - 2.0;
+                    BanditParameters.Coverage coverage = params.coverageFor(samplingKey, e.getKey());
                     return new ArmBelief(e.getKey(), e.getValue().alpha(), e.getValue().beta(),
-                            mean(e.getValue()), originalSeed, Math.max(0.0, evidence - originalSeed));
+                            mean(e.getValue()), originalSeed, Math.max(0.0, evidence - originalSeed),
+                            Math.max(0.0, evidence), coverage == null ? null : coverage.observed(),
+                            coverage == null ? null : coverage.rated());
                 })
                 .sorted(Comparator.comparingDouble(ArmBelief::mean).reversed())
                 .toList();
-        return new Workload(samplingKey, tenant, taskType, parsed.compositionLabel(), beliefs);
+        return new Workload(samplingKey, tenant, taskType, parsed.compositionLabel(),
+                parsed.ts2() ? "ts2" : "ts1", beliefs);
     }
 
     private static double mean(Beta b) {
@@ -220,7 +224,14 @@ public class BanditStateController {
     /**
      * One arm's current Beta belief. The posterior mean travels with it so the UI ranks identically.
      *
-     * <p><b>alpha+beta is an OBSERVATION COUNT, and not every observation cost one request.</b> A
+     * <p><b>ts2 workloads (accountable-learning contract, 17 Oct 2026) do not have the problem the next paragraph
+     * describes.</b> Under ts2 every terminal observation is ONE unit and a rating revises its decision's unit instead
+     * of adding pseudo-observations, so a rating workload does not gain confidence faster per request.
+     * {@code effective_mass} is the discounted evidence alpha+beta-2 the sampler draws from; {@code observed_decisions}
+     * and {@code rated_decisions} count applied observations and the rated ones among them. The paragraph below holds
+     * for ts1 workloads (frozen legacy keys, {@code learning_semantics: "ts1"}), where both counts are null.
+     *
+     * <p><b>ts1: alpha+beta is an OBSERVATION COUNT, and not every observation cost one request.</b> A
      * late signal (an explicit rating) is delivered as {@code weights.explicit} observations so its
      * configured weight survives arriving after the composition it belonged to. That inflates
      * CONFIDENCE as well as influence: a workload that rates every answer accumulates evidence
@@ -248,7 +259,14 @@ public class BanditStateController {
      */
     public record ArmBelief(String arm, double alpha, double beta, double mean,
                            @JsonProperty("seeded_observations") double originalSeedStrength,
-                           @JsonProperty("live_observations") double liveObservations) { }
+                           @JsonProperty("live_observations") double liveObservations,
+                           // ts2 (accountable-learning contract): three different quantities, never blended. The
+                           // discounted mass the posterior holds now (alpha + beta - 2), the terminal observations
+                           // applied, and how many of those carry a rating. The counts are null for a ts1 workload,
+                           // whose alpha + beta counted weighted rating pseudo-observations and cannot be split.
+                           @JsonProperty("effective_mass") double effectiveMass,
+                           @JsonProperty("observed_decisions") Long observedDecisions,
+                           @JsonProperty("rated_decisions") Long ratedDecisions) { }
 
     /**
      * One sampling key = one workload (tenant x task type x reward composition), arms ranked by
@@ -266,6 +284,8 @@ public class BanditStateController {
             String tenant,
             @JsonProperty("task_type") String taskType,
             @JsonProperty("reward_composition") String rewardComposition,
+            // ts2 or ts1: the rule this workload's evidence was learned under (ts1 workloads are frozen legacy keys)
+            @JsonProperty("learning_semantics") String learningSemantics,
             List<ArmBelief> arms) { }
 
     /**

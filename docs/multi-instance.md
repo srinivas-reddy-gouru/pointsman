@@ -106,8 +106,9 @@ L2. Each replica owns its own entries and eviction history.
 about. Until multi-instance slice B (finding M-2) that lookup was a per-instance memo, so a rating
 correlated only if the balancer returned it to the instance that decided - one time in N, with the
 rest dropped and counted on `gateway.bandit.feedback.uncorrelated`. That is worse than the ratio
-suggests: an explicit rating carries `p/(1-p)` observations of weight, so the survivors were an
-arbitrary sample weighted as though they were the whole. Responses now also carry
+suggests: an explicit rating then carried `p/(1-p)` observations of weight (the ts1 semantics; under
+ts2 a rating revises its one decision instead), so the survivors were an arbitrary sample weighted
+as though they were the whole. Responses now also carry
 `X-Decision-Receipt`, a signed copy of the facts, and a rating quoting it is attributable on any
 instance. The memo is still consulted first and still wins on the instance that decided; the
 receipt is the fallback for the other N-1. The counter stays, and now reads zero when correlation

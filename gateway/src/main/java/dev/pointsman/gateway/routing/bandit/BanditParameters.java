@@ -29,7 +29,29 @@ import java.util.Map;
  */
 public record BanditParameters(long version, Map<String, Map<String, Beta>> keys, long fetchedAtMs,
                                Map<String, Map<String, LinTSSampling.Arm>> lintsKeys,
-                               Map<String, Map<String, Double>> originalSeedStrength) {
+                               Map<String, Map<String, Double>> originalSeedStrength,
+                               Map<String, Map<String, Coverage>> coverage) {
+
+    /**
+     * ts2 (accountable-learning contract, 17 Oct 2026): how much of an arm's belief came from what - published APART
+     * from the posterior and, like the seed strength, never read on the sampling path. {@code observed} is the number
+     * of terminal observations applied (one per decision attempt on this arm); {@code rated} is how many of them carry
+     * a rating now; the effective discounted mass is {@code alpha + beta - 2}. Three different quantities: a sparse,
+     * voluntary rating sample is a biased one, and a surface that blends them over-reads it.
+     */
+    public record Coverage(long observed, long rated) { }
+
+    /** Pre-ts2 shape: no coverage published. */
+    public BanditParameters(long version, Map<String, Map<String, Beta>> keys, long fetchedAtMs,
+                            Map<String, Map<String, LinTSSampling.Arm>> lintsKeys,
+                            Map<String, Map<String, Double>> originalSeedStrength) {
+        this(version, keys, fetchedAtMs, lintsKeys, originalSeedStrength, Map.of());
+    }
+
+    /** The arm's published ts2 coverage, or null for a ts1 key or a learner that publishes none. */
+    public Coverage coverageFor(String key, String armId) {
+        return coverage.getOrDefault(key, Map.of()).get(armId);
+    }
 
     /** Thompson-only shape (pre-R5 call sites and tests). */
     public BanditParameters(long version, Map<String, Map<String, Beta>> keys, long fetchedAtMs) {

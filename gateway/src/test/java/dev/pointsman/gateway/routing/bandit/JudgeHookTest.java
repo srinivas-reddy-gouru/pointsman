@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -65,7 +66,8 @@ class JudgeHookTest {
     @SuppressWarnings("unchecked")
     private Map<String, Double> componentsSentToTheLog() {
         ArgumentCaptor<Map<String, Double>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(decisionLogger).recordReward(anyString(), anyDouble(), anyLong(), anyDouble(),
+        // the fixture declares no prices, so the cost is UNKNOWN and logged as null, never a zero bill (audit A3)
+        verify(decisionLogger).recordReward(anyString(), anyDouble(), anyLong(), isNull(),
                 captor.capture(), anyString());
         return captor.getValue();
     }

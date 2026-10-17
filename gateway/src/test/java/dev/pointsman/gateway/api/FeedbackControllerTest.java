@@ -115,7 +115,7 @@ class FeedbackControllerTest {
 
         // WP3 1d: dispatch is synchronous ENQUEUE into the reporter's bounded queue - the
         // controller's contract is "hand the score to the reporter", verified directly.
-        verify(rewardReporter).reportFeedback(eq(decisionId), eq(1.0), any(), eq(0L));
+        verify(rewardReporter).reportFeedback(eq(decisionId), eq(1.0), any(), eq(0L), eq(false));
     }
 
     @Test
@@ -127,7 +127,31 @@ class FeedbackControllerTest {
                 .content(body(decisionId, -1)))
                .andExpect(status().isAccepted());
 
-        verify(rewardReporter).reportFeedback(eq(decisionId), eq(0.0), any(), eq(0L));
+        verify(rewardReporter).reportFeedback(eq(decisionId), eq(0.0), any(), eq(0L), eq(false));
+    }
+
+    /** ts2: a retraction is its own operation - it withdraws the rating, it is not a rating of zero. */
+    @Test
+    void aRetractionWithdrawsTheRatingAsItsOwnOperation() throws Exception {
+        mockMvc.perform(post("/v1/feedback")
+                .header("Authorization", "Bearer " + freshToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"decision_id\":\"dec-retract\",\"retract\":true,\"revision\":1}"))
+               .andExpect(status().isAccepted());
+        verify(rewardReporter).reportFeedback(eq("dec-retract"), eq(0.0), any(), eq(1L), eq(true));
+    }
+
+    @Test
+    void aRetractionCarryingARatingAndARatingMissingBothAreRefused() throws Exception {
+        for (String body : new String[] {"{\"decision_id\":\"dec-x\",\"retract\":true,\"rating\":1}",
+                "{\"decision_id\":\"dec-x\"}"}) {
+            mockMvc.perform(post("/v1/feedback")
+                    .header("Authorization", "Bearer " + freshToken())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body))
+                   .andExpect(status().isBadRequest());
+        }
+        verify(rewardReporter, never()).reportFeedback(eq("dec-x"), anyDouble(), any(), anyLong(), anyBoolean());
     }
 
     // -- input validation ------------------------------------------------------

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 #: The longest identifier the learner keys on. Tenants, task types, arms and composition tags
 #: become SQLite keys and log lines; nothing legitimate is anywhere near this.
@@ -54,6 +54,46 @@ class DecisionContext(BaseModel):
         return _identifier(v, "decision_context.task_type") or v
 
 
+#: The cost_absent_reason values under which the request's cost itself is unknown (not merely uninformative).
+UNKNOWN_COST_REASONS = frozenset({"unknown_price", "no_usage", "estimated_usage", "invalid_usage"})
+
+
+class RewardContext(BaseModel):
+    """ts2 (accountable-learning contract, section 3): the IMMUTABLE context of one decision's outcome, captured by the
+    gateway when the outcome was known - the composition, the preference and weights in force, what was measured and how
+    it was priced. The learner recomposes from this, never from the current configuration, so a later edit cannot
+    reprice or reweight a past decision. Values are bounded here, at the boundary."""
+
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    composition: Literal["additive", "rate"]
+    quality_preference: float = Field(ge=0.0, le=1.0)
+    weights: dict[str, float]
+    latency_target_ms: int = Field(gt=0, le=86_400_000)
+    latency_ms: int = Field(ge=0, le=86_400_000)
+    components: dict[str, float]
+    cost_absent_reason: Literal["unknown_price", "cache_write", "no_alternatives", "degenerate_range", "no_usage",
+                                "estimated_usage", "invalid_usage"] | None = None
+    cost_usd: float | None = Field(default=None, ge=0.0)
+    price_class: Literal["declared", "free", "unknown"]
+    served_provider: str | None = None
+    served_model: str | None = None
+
+    @field_validator("weights")
+    @classmethod
+    def _weights(cls, value: dict[str, float]) -> dict[str, float]:
+        if len(value) > 16 or any(not 0.0 <= w <= 1000.0 for w in value.values()):
+            raise ValueError("weights must be at most 16 components with values in [0, 1000]")
+        return value
+
+    @field_validator("components")
+    @classmethod
+    def _components(cls, value: dict[str, float]) -> dict[str, float]:
+        if len(value) > 16 or any(not 0.0 <= v <= 1.0 for v in value.values()) or "explicit" in value:
+            raise ValueError("components are at most 16 present values in [0, 1]; a rating is never part of the base")
+        return value
+
+
 class RewardRequest(BaseModel):
     """One reward EVENT. Its identity is ``decision_id`` + ``signal_kind`` + ``revision`` (ruling R6,
     September 2026 review): a completion observation, a failure and an explicit rating legitimately
@@ -72,8 +112,12 @@ class RewardRequest(BaseModel):
     signal_kind: Literal["completion", "failure", "feedback"] = "completion"
     revision: int = Field(default=0, ge=0)
     reward: float = Field(ge=0.0, le=1.0)
-    latency_ms: int = Field(ge=0)
-    cost_usd: float = Field(ge=0.0)
+    # Measured facts of the request. Every ts1 event carries both (required below). Under ts2 none is ever invented: a
+    # rating carries neither (it must not create an instant, free service cycle - audit A2c), a failure carries neither
+    # (its target is the floor), and a completion carries its measured latency and its cost only when the price was known
+    # (an unpriced model is unknown, never free - audit A3); both must equal what its reward_context recorded.
+    latency_ms: int | None = Field(default=None, ge=0)
+    cost_usd: float | None = Field(default=None, ge=0.0)
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)  # thumbs-up/down or LLM-as-judge
     # WP3 1b — SELF-DESCRIBING rewards (gateway samples in-process, decision_id is
     # gateway-minted): all three present → the Thompson posterior for (tenant, task_type)
@@ -107,6 +151,48 @@ class RewardRequest(BaseModel):
     # the per-tenant decay/cap/change-point config below, and task_type is one-hot encoded into
     # the LinTS feature vector, so a tag inside either would silently corrupt both.
     reward_composition: str | None = None
+    # ts2 (accountable-learning contract, 17 Oct 2026). Absent = ts1, the legacy weighted semantics an older gateway
+    # posts, kept readable and attributable to its own algorithm. ts2 events carry the decision time the gateway minted
+    # (the history window is measured against it), the completion's immutable context, and a rating's quality (or a
+    # retraction) - never a caller-supplied weight, cost or timestamp beyond the decision's own.
+    learning_semantics: Literal["ts1", "ts2"] | None = None
+    reward_context: RewardContext | None = None
+    decision_at_ms: int | None = Field(default=None, ge=0)
+    retract: bool = False
+
+    @model_validator(mode="after")
+    def _ts2_shape(self) -> RewardRequest:
+        if self.learning_semantics != "ts2":
+            if self.latency_ms is None or self.cost_usd is None:
+                raise ValueError("latency_ms and cost_usd are required on a ts1 event")
+            return self
+        if self.signal_kind != "completion" and (self.latency_ms is not None or self.cost_usd is not None):
+            raise ValueError("a ts2 rating or failure carries no latency or cost: nothing is invented for it")
+        if self.decision_at_ms is None:
+            raise ValueError("a ts2 event carries the decision time the gateway minted (decision_at_ms)")
+        if self.weight != 1.0:
+            raise ValueError("ts2 has no event weights: a rating revises its decision, it is never worth more answers")
+        if self.signal_kind == "completion":
+            ctx = self.reward_context
+            if ctx is None:
+                raise ValueError("a ts2 completion carries its immutable reward_context")
+            if self.latency_ms != ctx.latency_ms or self.cost_usd != ctx.cost_usd:
+                raise ValueError("a ts2 completion's latency_ms and cost_usd are its reward_context's, unchanged")
+            if (ctx.cost_usd is None) != (ctx.cost_absent_reason in UNKNOWN_COST_REASONS):
+                raise ValueError("cost_usd is absent exactly when the cost cannot be known (price or usage)")
+            if (ctx.price_class == "unknown") != (ctx.cost_absent_reason == "unknown_price"):
+                raise ValueError("an unknown price is the unknown_price reason, and only it")
+            if ("cost" in ctx.components) != (ctx.cost_absent_reason is None):
+                raise ValueError("a cost component is present exactly when no cost_absent_reason is given")
+        if self.signal_kind != "completion" and self.reward_context is not None:
+            raise ValueError("only a completion carries a reward_context")
+        if self.signal_kind == "feedback" and self.quality_score is None and not self.retract:
+            raise ValueError("a ts2 rating carries a quality_score, or retract=true")
+        if self.signal_kind != "feedback" and self.retract:
+            raise ValueError("only a rating can be retracted")
+        if self.signal_kind in ("completion", "failure") and self.revision != 0:
+            raise ValueError("a ts2 observation is terminal; it is revised only through a rating of its decision")
+        return self
 
     @field_validator("decision_id", "tenant", "task_type", "arm", "decision_provenance")
     @classmethod
@@ -143,6 +229,12 @@ class RewardRequest(BaseModel):
                 "task_type": self.decision_context.task_type,
                 "log_prompt_length": round(self.decision_context.log_prompt_length, 9),
             },
+            # ts2 fields join the material only for ts2, so every ts1 event keeps the hash it always had
+            **({} if self.learning_semantics != "ts2" else {
+                "learning_semantics": "ts2", "signal_kind": self.signal_kind,
+                "decision_at_ms": self.decision_at_ms, "quality_score": self.quality_score, "retract": self.retract,
+                "reward_context": None if self.reward_context is None else self.reward_context.model_dump(),
+            }),
         }
 
 
@@ -155,6 +247,9 @@ class RewardAck(BaseModel):
     applied: bool
     #: The registry version after this event was first applied; a duplicate repeats it.
     version: int
+    #: ts2: why an accepted event was not applied (pending_awaiting_completion, stale_revision_not_applied,
+    #: ignored_zero_influence, outside_history_window); absent when it was applied.
+    reason: str | None = None
 
 
 class ArmPosterior(BaseModel):

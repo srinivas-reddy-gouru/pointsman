@@ -67,7 +67,7 @@ class BanditKillPythonTest {
     private static final String OPENAI_ARM = "openai:gpt-4o-mini";
     private static final String PARAMETERS_DOC = """
             {"version": 42, "sampler": "thompson", "keys": {
-               "_anon:chat": {"arms": {
+               "_anon:chat|ls=ts2": {"arms": {
                  "openai:gpt-4o-mini":         {"alpha": 999.0, "beta": 1.0},
                  "anthropic:claude-haiku-4-5": {"alpha": 1.0,   "beta": 999.0}}}}}""";
     private static final String OPENAI_CHAT_RESPONSE = """
@@ -155,7 +155,10 @@ class BanditKillPythonTest {
                         .withRequestBody(WireMock.containing("\"task_type\":\"chat\""))
                         .withRequestBody(WireMock.containing("\"arm\":\"" + OPENAI_ARM + "\""))
                         // 1c: the learner knows each reward's ORIGIN - these were learned decisions.
-                        .withRequestBody(WireMock.containing("\"decision_provenance\":\"posterior\""))));
+                        .withRequestBody(WireMock.containing("\"decision_provenance\":\"posterior\""))
+                        // ts2: the event names the semantics it is learned under, and carries its context
+                        .withRequestBody(WireMock.containing("\"learning_semantics\":\"ts2\""))
+                        .withRequestBody(WireMock.containing("\"reward_context\":{"))));
     }
 
     /** The pick (openai, Beta(999,1)) answers 500 before any byte; anthropic streams the answer. */

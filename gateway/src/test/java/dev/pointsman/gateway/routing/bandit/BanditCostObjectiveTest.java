@@ -99,7 +99,7 @@ class BanditCostObjectiveTest {
         objectives("g-cost");
         RoutingDecision d = bandit.select(ctx("g-other"), List.of(DEAR, CHEAP));
         assertThat(d.provenance()).isIn(BanditStrategy.PROVENANCE_POSTERIOR, BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
-        assertThat(d.samplingKey()).isEqualTo("tenant-1:summarize");
+        assertThat(d.samplingKey()).isEqualTo("tenant-1:summarize|ls=ts2");
         assertThat(d.constraint()).isNull();
         assertThat(RoutingOutcome.learned(d)).isTrue();
     }

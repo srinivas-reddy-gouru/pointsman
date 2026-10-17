@@ -74,6 +74,12 @@ class RewardEventRow:
     lints_reward: float | None
     ack_version: int
     applied: bool
+    #: ts2 (17 Oct 2026): the original acknowledgement, stated rather than inferred. A rating that corrects an observation
+    #: was applied without adding a pull, so delta_pulls cannot say so; None for every row written before this column.
+    ack_flag: bool | None = None
+    #: The original acknowledgement's typed reason (ignored_zero_influence, stale_revision_not_applied, pending, ...), so
+    #: a retry receives the original receipt verbatim, reason included. None for rows written before this column.
+    ack_reason: str | None = None
 
     @property
     def ack_applied(self) -> bool:
@@ -85,6 +91,8 @@ class RewardEventRow:
         on supersession. Existing ledgers already preserve this distinction, so
         returning the original acknowledgment requires no migration or reseeding.
         """
+        if self.ack_flag is not None:
+            return self.ack_flag
         return self.delta_pulls > 0
 
 
@@ -240,6 +248,57 @@ class BanditStore:
                     PRIMARY KEY (arm_key, model)
                 )
             """)
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("ALTER TABLE reward_events ADD COLUMN ack_applied_flag INTEGER")
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("ALTER TABLE reward_events ADD COLUMN ack_reason TEXT")
+            # ts2 (accountable-learning contract, 17 Oct 2026): one row per OBSERVATION (decision, attempted arm), with
+            # its immutable context, its fixed uniform draw and the mass it was applied with, so a late rating can
+            # replace exactly its surviving contribution. Additive: an older learner never reads these tables.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ts2_observations (
+                    decision_id    TEXT NOT NULL,
+                    arm            TEXT NOT NULL,
+                    arm_key        TEXT NOT NULL,
+                    kind           TEXT NOT NULL,
+                    u              REAL NOT NULL,
+                    base_target    REAL,
+                    context        TEXT,
+                    target         REAL,
+                    b              REAL,
+                    scale_at_apply REAL,
+                    mass_at_apply  REAL,
+                    epoch_at_apply INTEGER,
+                    decision_at_ms INTEGER,
+                    feedback_revision INTEGER NOT NULL DEFAULT -1,
+                    rated          INTEGER NOT NULL DEFAULT 0,
+                    applied        INTEGER NOT NULL DEFAULT 0,
+                    lints_x        TEXT,
+                    PRIMARY KEY (decision_id, arm)
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS ts2_observations_time ON ts2_observations (decision_at_ms)")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ts2_pending_feedback (
+                    decision_id    TEXT PRIMARY KEY,
+                    revision       INTEGER NOT NULL,
+                    quality        REAL,
+                    retract        INTEGER NOT NULL DEFAULT 0,
+                    decision_at_ms INTEGER
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ts2_arm_counts (
+                    arm_key TEXT NOT NULL, model TEXT NOT NULL, rated INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (arm_key, model)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS detector_state (
+                    arm_key TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL,
+                    PRIMARY KEY (arm_key, model)
+                )
+            """)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS reward_evidence_mass (
                     decision_id TEXT NOT NULL, signal_kind TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -326,18 +385,19 @@ class BanditStore:
     @staticmethod
     def _row(row: tuple[Any, ...]) -> RewardEventRow:
         (decision_id, signal_kind, revision, payload_hash, arm_key, model, d_alpha, d_beta,
-         d_pulls, d_uniform, lints_x, lints_reward, ack_version, applied) = row
+         d_pulls, d_uniform, lints_x, lints_reward, ack_version, applied, ack_flag, ack_reason) = row
         return RewardEventRow(
             str(decision_id), str(signal_kind), int(revision), str(payload_hash),
             str(arm_key), str(model), float(d_alpha), float(d_beta),
             int(d_pulls), int(d_uniform),
             None if lints_x is None else [float(v) for v in json.loads(str(lints_x))],
             None if lints_reward is None else float(lints_reward),
-            int(ack_version), bool(applied))
+            int(ack_version), bool(applied), None if ack_flag is None else bool(ack_flag),
+            None if ack_reason is None else str(ack_reason))
 
     _EVENT_COLUMNS = ("decision_id, signal_kind, revision, payload_hash, arm_key, model, "
                       "delta_alpha, delta_beta, delta_pulls, delta_uniform, lints_x, "
-                      "lints_reward, ack_version, applied")
+                      "lints_reward, ack_version, applied, ack_applied_flag, ack_reason")
 
     def find_event(self, decision_id: str, signal_kind: str, revision: int,
                    conn: sqlite3.Connection) -> RewardEventRow | None:
@@ -366,11 +426,12 @@ class BanditStore:
         self.set_meta("reward_event_count", str(count + 1), conn=conn)
         conn.execute(
             f"INSERT INTO reward_events ({self._EVENT_COLUMNS}, applied_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
             (event.decision_id, event.signal_kind, event.revision, event.payload_hash,
              event.arm_key, event.model, event.delta_alpha, event.delta_beta, event.delta_pulls,
              event.delta_uniform, None if event.lints_x is None else json.dumps(event.lints_x),
-             event.lints_reward, event.ack_version, 1 if event.applied else 0))
+             event.lints_reward, event.ack_version, 1 if event.applied else 0,
+             None if event.ack_flag is None else (1 if event.ack_flag else 0), event.ack_reason))
 
     def evidence_mass(self, key: str, arm: str, conn: sqlite3.Connection) -> tuple[float, int]:
         row = conn.execute("SELECT log_scale, epoch FROM arm_evidence_mass WHERE arm_key=? AND model=?",
@@ -430,6 +491,63 @@ class BanditStore:
             "UPDATE reward_events SET applied = 0"
             " WHERE decision_id = ? AND signal_kind = ? AND revision = ?",
             (decision_id, signal_kind, revision))
+
+    # ── ts2 observations, pending ratings, rated counts, detector state ───────────
+
+    _OBS_COLUMNS = ("decision_id, arm, arm_key, kind, u, base_target, context, target, b, scale_at_apply, "
+                    "mass_at_apply, epoch_at_apply, decision_at_ms, feedback_revision, rated, applied, lints_x")
+
+    def ts2_observation(self, decision_id: str, arm: str, conn: sqlite3.Connection) -> dict[str, Any] | None:
+        row = conn.execute(f"SELECT {self._OBS_COLUMNS} FROM ts2_observations WHERE decision_id=? AND arm=?",
+                           (decision_id, arm)).fetchone()
+        return None if row is None else self._obs(row)
+
+    def ts2_completion(self, decision_id: str, conn: sqlite3.Connection) -> dict[str, Any] | None:
+        row = conn.execute(f"SELECT {self._OBS_COLUMNS} FROM ts2_observations WHERE decision_id=? AND kind='completion'",
+                           (decision_id,)).fetchone()
+        return None if row is None else self._obs(row)
+
+    def _obs(self, row: tuple[Any, ...]) -> dict[str, Any]:
+        names = [c.strip() for c in self._OBS_COLUMNS.split(",")]
+        out = dict(zip(names, row, strict=True))
+        out["context"] = None if out["context"] is None else json.loads(str(out["context"]))
+        out["lints_x"] = None if out["lints_x"] is None else [float(v) for v in json.loads(str(out["lints_x"]))]
+        return out
+
+    def save_ts2_observation(self, obs: dict[str, Any], conn: sqlite3.Connection) -> None:
+        names = [c.strip() for c in self._OBS_COLUMNS.split(",")]
+        values = [json.dumps(obs[n], sort_keys=True) if n in ("context", "lints_x") and obs.get(n) is not None
+                  else obs.get(n) for n in names]
+        conn.execute(f"INSERT OR REPLACE INTO ts2_observations ({self._OBS_COLUMNS}) VALUES "
+                     f"({', '.join('?' for _ in names)})", values)
+
+    def ts2_pending(self, decision_id: str, conn: sqlite3.Connection) -> tuple[int, float | None, bool] | None:
+        row = conn.execute("SELECT revision, quality, retract FROM ts2_pending_feedback WHERE decision_id=?",
+                           (decision_id,)).fetchone()
+        return None if row is None else (int(row[0]), None if row[1] is None else float(row[1]), bool(row[2]))
+
+    def save_ts2_pending(self, decision_id: str, revision: int, quality: float | None, retract: bool,
+                         decision_at_ms: int | None, conn: sqlite3.Connection) -> None:
+        conn.execute("INSERT OR REPLACE INTO ts2_pending_feedback VALUES (?, ?, ?, ?, ?)",
+                     (decision_id, revision, quality, 1 if retract else 0, decision_at_ms))
+
+    def delete_ts2_pending(self, decision_id: str, conn: sqlite3.Connection) -> None:
+        conn.execute("DELETE FROM ts2_pending_feedback WHERE decision_id=?", (decision_id,))
+
+    def add_rated(self, key: str, arm: str, delta: int, conn: sqlite3.Connection) -> None:
+        conn.execute("INSERT INTO ts2_arm_counts VALUES (?, ?, MAX(?, 0)) ON CONFLICT(arm_key, model) "
+                     "DO UPDATE SET rated = MAX(rated + ?, 0)", (key, arm, delta, delta))
+
+    def rated_counts(self) -> dict[tuple[str, str], int]:
+        with self._connect() as conn:
+            return {(str(k), str(m)): int(n) for k, m, n in conn.execute("SELECT arm_key, model, rated FROM ts2_arm_counts")}
+
+    def detector(self, key: str, arm: str, conn: sqlite3.Connection) -> dict[str, float] | None:
+        row = conn.execute("SELECT state FROM detector_state WHERE arm_key=? AND model=?", (key, arm)).fetchone()
+        return None if row is None else dict(json.loads(str(row[0])))
+
+    def save_detector(self, key: str, arm: str, state: dict[str, float], conn: sqlite3.Connection) -> None:
+        conn.execute("INSERT OR REPLACE INTO detector_state VALUES (?, ?, ?)", (key, arm, json.dumps(state, sort_keys=True)))
 
     # ── LinUCB persistence ────────────────────────────────────────────────────
 

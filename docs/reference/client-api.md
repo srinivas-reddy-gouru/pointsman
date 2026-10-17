@@ -237,8 +237,11 @@ jq -n --arg decision "$POINTSMAN_DECISION" '{
 | Field | Contract |
 |---|---|
 | `decision_id` | Required nonblank signed receipt or eligible decision ID. Ownership and age are checked. |
-| `rating` | Required integer: 1 for positive or −1 for negative. Zero is refused. |
-| `revision` | Optional integer, defaults to 0; range 0 through 9,007,199,254,740,991. Reuse a revision on a retry; increase it for an edited rating. |
+| `rating` | Integer: 1 for positive or −1 for negative. Zero is refused. Required unless `retract` is true, and refused with it. |
+| `revision` | Optional integer, defaults to 0; range 0 through 9,007,199,254,740,991. Reuse a revision on a retry; increase it for an edited rating or a retraction. |
+| `retract` | Optional boolean. `true` withdraws the decision's rating (send it with a higher `revision` and no `rating`); the decision returns to its unrated reward. Not available for decisions made before the learning semantics changed (17 October 2026). |
+
+A rating revises the decision it names; it does not count as an extra observation.
 
 A valid submission normally returns `202 {"accepted":true}`. **This acknowledges
 submission, not proof that a policy changed.** Unknown, expired or ineligible

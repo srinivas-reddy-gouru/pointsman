@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 class LearnedWeightsRouterTest {
 
     private static final String ARM_A = "openai:gpt-4o-mini";
-    private static final String KEY = "_anon:chat";
+    private static final String KEY = "_anon:chat|ls=ts2";
 
     @org.junit.jupiter.api.BeforeEach
     void tenantInMdc() {

@@ -19,7 +19,7 @@ public interface DecisionLogRepository extends JpaRepository<DecisionLogEntry, L
             + "d.costUsd = :costUsd, d.rewardComponents = :components, d.rewardAt = :at, "
             + "d.servedArm = :servedArm WHERE d.decisionId = :decisionId")
     int updateReward(@Param("decisionId") String decisionId, @Param("reward") double reward,
-                     @Param("latencyMs") long latencyMs, @Param("costUsd") double costUsd,
+                     @Param("latencyMs") Long latencyMs, @Param("costUsd") Double costUsd,
                      @Param("components") String components, @Param("at") Instant at,
                      @Param("servedArm") String servedArm);
 

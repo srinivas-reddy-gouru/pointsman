@@ -124,18 +124,27 @@ public class PolicyClient {
             // sampler draws from Beta(α,β) whatever produced them, and nothing on the sampling
             // path branches on how an arm was seeded.
             Map<String, Map<String, Double>> originalSeedStrength = new HashMap<>();
+            Map<String, Map<String, BanditParameters.Coverage>> coverage = new HashMap<>();
             doc.keys().forEach((key, arms) -> {
                 Map<String, ThompsonSampling.Beta> byArm = new HashMap<>();
                 Map<String, Double> strengthByArm = new HashMap<>();
+                Map<String, BanditParameters.Coverage> coverageByArm = new HashMap<>();
                 arms.arms().forEach((arm, b) -> {
                     byArm.put(arm, new ThompsonSampling.Beta(b.alpha(), b.beta()));
                     if (b.originalSeedStrength() > 0) {
                         strengthByArm.put(arm, b.originalSeedStrength());
                     }
+                    if (b.observed() != null) {
+                        coverageByArm.put(arm, new BanditParameters.Coverage(b.observed(),
+                                b.rated() == null ? 0L : b.rated()));
+                    }
                 });
                 keys.put(key, Map.copyOf(byArm));
                 if (!strengthByArm.isEmpty()) {
                     originalSeedStrength.put(key, Map.copyOf(strengthByArm));
+                }
+                if (!coverageByArm.isEmpty()) {
+                    coverage.put(key, Map.copyOf(coverageByArm));
                 }
             });
             Map<String, Map<String, LinTSSampling.Arm>> lints = new HashMap<>();
@@ -153,7 +162,8 @@ public class PolicyClient {
                 });
             }
             return Optional.of(new BanditParameters(doc.version(), Map.copyOf(keys),
-                    System.currentTimeMillis(), Map.copyOf(lints), Map.copyOf(originalSeedStrength)));
+                    System.currentTimeMillis(), Map.copyOf(lints), Map.copyOf(originalSeedStrength),
+                    Map.copyOf(coverage)));
         } catch (Exception e) {
             log.debug("PolicyClient.fetchParameters failed (registry stays on last snapshot): {}",
                     e.getMessage());
@@ -170,9 +180,11 @@ public class PolicyClient {
         // September 2026 review) is ADDITIVE and defaults to 0 when a learner does not publish
         // it (Jackson leaves a missing primitive at 0, and unknown-property failure is off), so
         // an older learner and a newer gateway keep working - the same posture as `change_points`.
+        // ts2: `observed` and `rated` are published for ts2 keys only (null otherwise, and from an older learner)
         record BetaDto(double alpha, double beta,
                        @com.fasterxml.jackson.annotation.JsonProperty("original_seed_strength")
-                       double originalSeedStrength) { }
+                       double originalSeedStrength,
+                       Long observed, Long rated) { }
         record LinTSKeyDto(Map<String, LinTSArmDto> arms) { }
         record LinTSArmDto(java.util.List<Double> theta, java.util.List<java.util.List<Double>> chol) { }
     }

@@ -21,6 +21,21 @@ class PageHinkley:
         self._cumulative = 0.0   # Σ (mean_i − x_i − δ): grows when observations run BELOW the mean
         self._minimum = 0.0
 
+    def to_state(self) -> dict[str, float]:
+        """The detector as data, persisted with the posterior in one transaction (ts2: detection continues across a
+        restart instead of silently starting cold)."""
+        return {"delta": self._delta, "lambda": self._lambda, "count": float(self._count), "mean": self._mean,
+                "cumulative": self._cumulative, "minimum": self._minimum}
+
+    @classmethod
+    def from_state(cls, state: dict[str, float]) -> PageHinkley:
+        d = cls(float(state["delta"]), float(state["lambda"]))
+        d._count = int(state["count"])
+        d._mean = float(state["mean"])
+        d._cumulative = float(state["cumulative"])
+        d._minimum = float(state["minimum"])
+        return d
+
     def observe(self, x: float) -> bool:
         """Feed one raw reward; True = change detected (caller resets the posterior AND this)."""
         self._count += 1

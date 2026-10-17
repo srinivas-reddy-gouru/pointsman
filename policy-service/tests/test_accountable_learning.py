@@ -3,10 +3,12 @@
 Each test states the contract the learner must keep. Written first against the candidate's existing API so the defects
 are shown failing before any production change; the guards (idle-arm forgetting, genuine degradation detection) pass
 on both sides and prove the repair keeps what already worked.
+
+The zero-influence and detector-input rules below apply to BOTH semantics (they remove a hazard rather than change a
+meaning). The one-unit-per-decision, per-attempt identity and one-aging-rule regressions, recorded red on 60e438ad with
+the legacy API, live in test_ts2_semantics.py: a ts1 key keeps its recorded weighted meaning by design.
 """
 from __future__ import annotations
-
-import pytest
 
 from policy_service.bandits.store import BanditStore
 from policy_service.bandits.thompson_registry import ThompsonRegistry
@@ -66,17 +68,6 @@ def test_a_genuine_run_of_terminal_failures_is_still_detected(tmp_path) -> None:
 # ── A2: a rating is not many observations ─────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="ts2 semantics (Phase 2): proven red on 60e438ad, fixed by the new rule")
-def test_one_request_and_its_rating_are_one_unit_of_evidence(tmp_path) -> None:
-    """The audit's reproduction: one completion plus one rating at the maximum preference weight produced posterior mass
-    102. Preference changes what the decision is worth, not how many independent answers were seen."""
-    r = _registry(tmp_path, "unit", bandit_decay_gamma=1.0, bandit_posterior_cap=1_000_000)
-    r.update("t", "code", "a", 1.0, decision_id="one-request")
-    r.update("t", "code", "a", 1.0, weight=99, signal_kind="feedback", decision_id="one-request")
-    alpha, beta, _ = _state(r, "t:code", "a")
-    assert alpha + beta - 2.0 <= 1.0 + 1e-9, f"one decision became {alpha + beta - 2.0:.1f} units of evidence"
-
-
 def test_independent_requests_still_add_evidence(tmp_path) -> None:
     """Guard: bounding a decision's contribution must not stop genuine new decisions from counting."""
     r = _registry(tmp_path, "many", bandit_decay_gamma=1.0, bandit_posterior_cap=1_000_000)
@@ -87,19 +78,6 @@ def test_independent_requests_still_add_evidence(tmp_path) -> None:
 
 
 # ── A2b: distinct failed attempts are distinct observations ───────────────────────────────────────
-
-
-@pytest.mark.xfail(strict=True, reason="ts2 semantics (Phase 2): proven red on 60e438ad, fixed by the new rule")
-def test_two_failed_attempts_of_one_decision_on_two_arms_are_two_observations(tmp_path) -> None:
-    """The ladder tried arm x, then arm y, both failed, then arm z served. x and y each failed once; neither failure may be
-    refused as a conflicting duplicate of the other."""
-    r = _registry(tmp_path, "attempts", bandit_decay_gamma=1.0)
-    r.update("t", "code", "x", 0.0, signal_kind="failure", decision_id="d-1")
-    r.update("t", "code", "y", 0.0, signal_kind="failure", decision_id="d-1")
-    r.update("t", "code", "z", 1.0, signal_kind="completion", decision_id="d-1")
-    for arm in ("x", "y"):
-        alpha, beta, pulls = _state(r, "t:code", arm)
-        assert pulls == 1 and abs(beta - 2.0) < 1e-9, f"arm {arm} did not learn its failure"
 
 
 # ── A5: one aging rule ───────────────────────────────────────────────────────────────────────────
@@ -118,18 +96,3 @@ def test_an_idle_arm_forgets_toward_the_prior(tmp_path) -> None:
     assert abs((alpha - 1.0) / (beta - 1.0) - 10.0 / 90.0) < 1e-6, "aging changed the idle arm's mean"
 
 
-@pytest.mark.xfail(strict=True, reason="ts2 semantics (Phase 2): proven red on 60e438ad, fixed by the new rule")
-def test_the_observed_arm_and_its_siblings_age_by_the_same_prior_preserving_rule(tmp_path) -> None:
-    """Both arms start with the same evidence. One observation of 'a' must age 'a' exactly as it ages its sibling 'b'
-    (evidence relative to Beta(1,1) times gamma), and then add one unit to 'a'."""
-    gamma = 0.9
-    r = _registry(tmp_path, "rule", bandit_decay_gamma=gamma, bandit_posterior_cap=1_000_000,
-                  bandit_changepoint_enabled=False)
-    r.seed({"t:code": {"a": 0.5, "b": 0.5}}, strength=10)
-    ea0 = sum(_state(r, "t:code", "a")[:2]) - 2.0
-    eb0 = sum(_state(r, "t:code", "b")[:2]) - 2.0
-    r.update("t", "code", "a", 1.0, decision_id="tick")
-    ea1 = sum(_state(r, "t:code", "a")[:2]) - 2.0
-    eb1 = sum(_state(r, "t:code", "b")[:2]) - 2.0
-    assert abs(eb1 - gamma * eb0) < 1e-9
-    assert abs(ea1 - (gamma * ea0 + 1.0)) < 1e-9, f"the observed arm aged differently: {ea1} vs {gamma * ea0 + 1.0}"

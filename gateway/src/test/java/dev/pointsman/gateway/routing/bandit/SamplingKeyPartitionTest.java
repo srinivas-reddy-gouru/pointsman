@@ -22,17 +22,31 @@ class SamplingKeyPartitionTest {
     private static final String TENANT = UUID.randomUUID().toString();
 
     /**
-     * M-KEY-DEFAULT-UNCHANGED. Under the default shape every key is byte-identical to the key this
-     * project has always written. The flip is not a migration: nothing persisted, published or
-     * polled changes unless an operator opts in.
+     * M-KEY-SEMANTICS-PARTITIONS (replaces M-KEY-DEFAULT-UNCHANGED, accountable-learning contract, 17 Oct 2026). The
+     * old pin - the default shape writes byte-for-byte the key this project always wrote - held while evidence kept one
+     * meaning. ts2 changes what a unit of evidence MEANS (one bounded unit per observation, ratings revise and never add),
+     * so the key now carries the semantics as a SUFFIX: every key this gateway composes is the legacy key plus
+     * {@code |ls=ts2}. The same partition-not-migrate move as the composition tag, for the same reason: the ts1 posteriors
+     * freeze intact under their untagged keys, readable and attributable to their own rule, and are never pooled with ts2.
      */
     @Test
-    void M_KEY_DEFAULT_UNCHANGED_theAdditiveShapeWritesExactlyTheKeyItAlwaysDid() {
+    void M_KEY_SEMANTICS_PARTITIONS_everyComposedKeyIsTheLegacyKeyPlusTheSemanticsTag() {
         assertThat(SamplingKey.compose(TENANT, "chat", RewardComposition.ADDITIVE))
-                .isEqualTo(TENANT + ":chat");
+                .isEqualTo(TENANT + ":chat|ls=ts2");
         assertThat(SamplingKey.compose(TENANT, "chat", null))
-                .isEqualTo(TENANT + ":chat");
+                .isEqualTo(TENANT + ":chat|ls=ts2");
+        assertThat(SamplingKey.compose(TENANT, "chat", RewardComposition.RATE))
+                .isEqualTo(TENANT + ":chat|rc=rate|ls=ts2");
         assertThat(RewardComposition.ADDITIVE.tag()).isEmpty();
+
+        // a legacy key is still read, as ts1, and round-trips untouched - never silently upgraded
+        for (String legacy : new String[] {TENANT + ":chat", TENANT + ":chat|rc=rate"}) {
+            SamplingKey parsed = SamplingKey.parse(legacy);
+            assertThat(parsed.ts2()).isFalse();
+            assertThat(parsed).hasToString(legacy);
+        }
+        assertThat(SamplingKey.parse(SamplingKey.compose(TENANT, "chat", null)).ts2()).isTrue();
+        assertThat(SamplingKey.parse(TENANT + ":chat|ls=ts9").ts2()).as("an unknown semantics is not ts2").isFalse();
     }
 
     /**
@@ -46,7 +60,8 @@ class SamplingKeyPartitionTest {
         String rate = SamplingKey.compose(TENANT, "chat", RewardComposition.RATE);
 
         assertThat(rate).isNotEqualTo(additive);
-        assertThat(rate).startsWith(additive);   // the prefix predicate below still works
+        assertThat(rate).startsWith(TENANT + ":chat");       // the prefix predicate below still works
+        assertThat(additive).startsWith(TENANT + ":chat");
         assertThat(SamplingKey.compose(TENANT, "chat", RewardComposition.ADDITIVE))
                 .isEqualTo(additive);            // flipping back resumes, never merges
     }
@@ -83,6 +98,12 @@ class SamplingKeyPartitionTest {
         for (RewardComposition c : RewardComposition.values()) {
             String key = SamplingKey.compose(TENANT, "summarize", c);
             assertThat(SamplingKey.parse(key)).hasToString(key);
+            // the learner reassembles (tenant, task_type, reward_composition) and appends ITS tag: the same string
+            SamplingKey parsed = SamplingKey.parse(key);
+            String reassembled = parsed.tenant() + ":" + parsed.taskType()
+                    + (parsed.composition().isEmpty() ? "" : SamplingKey.TAG_SEPARATOR + parsed.composition())
+                    + SamplingKey.SEMANTICS_SEPARATOR + SamplingKey.LEARNING_SEMANTICS;
+            assertThat(reassembled).isEqualTo(key);
         }
     }
 

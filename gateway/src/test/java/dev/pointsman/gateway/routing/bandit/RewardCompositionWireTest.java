@@ -114,17 +114,43 @@ class RewardCompositionWireTest {
     }
 
     /**
-     * M-WIRE-NO-QUALITY-DELIVERS-NOTHING. A request the composition cannot score (no usage at all,
-     * so no quality component was observed) delivers NOTHING and increments its own counter. Not a
-     * zero - which would punish the arm for a missing signal - and not a neutral 0.5, which would
-     * invent an observation. Under the default shape the same request still scores, on latency
-     * alone: the difference is the ruling, not an accident.
+     * M-WIRE-NO-QUALITY-DELIVERS-NO-REWARD. A request the composition cannot score (no usage at all, so no quality
+     * component was observed) delivers NO REWARD and increments its own counter: not a zero - which would punish the arm
+     * for a missing signal - and not a neutral 0.5, which would invent an observation. Under the default shape the same
+     * request still scores, on latency alone: the difference is the ruling, not an accident.
+     *
+     * <p>ts2 (accountable-learning contract, 17 Oct 2026) changes what travels, not that ruling: the completion is sent
+     * with its immutable CONTEXT and a placeholder reward the learner never applies - it is recorded unapplied
+     * ({@code awaiting_quality}) - because a later rating must be divided by THIS request's consumption, and before ts2
+     * that consumption was lost and the rating composed against an invented instant, free cycle (audit A2c). A legacy
+     * (ts1) key still delivers nothing at all.
      */
     @Test
-    void M_WIRE_NO_QUALITY_DELIVERS_NOTHING_andIsCounted() {
+    void M_WIRE_NO_QUALITY_DELIVERS_NO_REWARD_ONLY_ITS_CONTEXT_andIsCounted() {
         RewardReporter reporter = reporterFor(RewardComposition.RATE);
         reporter.reportAsync(outcome("gw-rc-3", RewardComposition.RATE), 900L, "gpt-4o-mini",
                 null, null, null);   // no Usage => no length component => no numerator
+        reporter.awaitIdle(java.time.Duration.ofSeconds(5));
+
+        PolicyRewardRequest wire = captureOne();
+        assertThat(wire.learningSemantics()).isEqualTo("ts2");
+        assertThat(wire.reward()).as("a placeholder the learner refuses to apply, never a score").isZero();
+        PolicyRewardRequest.RewardContextDto context = wire.rewardContext();
+        assertThat(context.composition()).isEqualTo("rate");
+        assertThat(context.latencyMs()).isEqualTo(900L);
+        assertThat(context.components()).containsOnlyKeys(RewardProperties.LATENCY);   // nothing on the quality side
+        assertThat(context.costUsd()).as("no usage: the cost is unknown, not zero").isNull();
+        assertThat(wire.costUsd()).isNull();
+        assertThat(meters.counter("gateway.bandit.rewards.no_quality_signal").count())
+                .isEqualTo(1.0);
+    }
+
+    @Test
+    void M_WIRE_NO_QUALITY_UNDER_A_LEGACY_KEY_STILL_DELIVERS_NOTHING() {
+        RewardReporter reporter = reporterFor(RewardComposition.RATE);
+        reporter.reportAsync(new RoutingOutcome("gw-rc-3b", System.currentTimeMillis(), "openai:gpt-4o-mini",
+                BanditStrategy.NAME, "tenant-42:chat|rc=rate", BanditStrategy.PROVENANCE_POSTERIOR, null),
+                900L, "gpt-4o-mini", null, null, null);
         reporter.awaitIdle(java.time.Duration.ofSeconds(5));
 
         verify(policyClient, never()).rewardOrThrow(org.mockito.ArgumentMatchers.any());

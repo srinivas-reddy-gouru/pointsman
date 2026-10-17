@@ -114,6 +114,52 @@ public class RewardComputer {
         return props.weightFor(tenant, component);
     }
 
+    /** The components a ts2 context can carry, plus the late rating: every weight a recomposition may read. */
+    private static final List<String> CONTEXT_WEIGHTED = List.of(RewardProperties.LATENCY, RewardProperties.LENGTH,
+            RewardProperties.COST, RewardProperties.EXPLICIT, RewardProperties.JUDGE);
+
+    /**
+     * ts2 (accountable-learning contract, section 3): the weights IN FORCE for {@code tenant}, for every component a
+     * reward context can carry and for the rating that may revise it later. The learner recomposes a late rating from
+     * these, frozen in the context, never from configuration read when the rating arrives.
+     */
+    public Map<String, Double> contextWeights(String tenant) {
+        Map<String, Double> weights = new LinkedHashMap<>();
+        for (String c : CONTEXT_WEIGHTED) {
+            weights.put(c, weightOf(c, tenant));
+        }
+        return weights;
+    }
+
+    /** The task's quality preference in force - frozen into a ts2 context. */
+    public double qualityPreferenceFor(String taskType) {
+        return props.qualityPreferenceFor(taskType);
+    }
+
+    /** The latency target in force - RATE's reference cycle, frozen into a ts2 context. */
+    public long latencyTargetMs() {
+        return props.latencyTargetMs();
+    }
+
+    /**
+     * Why a successful request's breakdown has no cost component, in the closed vocabulary a ts2 context carries; null
+     * when it has one. The precedence mirrors {@link #compute}: a cache write stands the term down first, then too few
+     * PRICED alternatives, then a range with no spread. ({@code unknown_price}, {@code no_usage} and
+     * {@code invalid_usage} are decided by the caller, which withholds the costs.)
+     */
+    public static String costAbsentReason(RewardSignals s, RewardBreakdown breakdown) {
+        if (breakdown.components().containsKey(RewardProperties.COST)) {
+            return null;
+        }
+        if (s.wroteCache()) {
+            return "cache_write";
+        }
+        if (s.candidateCosts() == null || s.candidateCosts().size() < 2) {
+            return "no_alternatives";
+        }
+        return "degenerate_range";
+    }
+
     /** Pre-preference arity: no task type in hand, the global preference applies. */
     public RewardBreakdown compute(RewardSignals s, String tenant) {
         return compute(s, tenant, null);

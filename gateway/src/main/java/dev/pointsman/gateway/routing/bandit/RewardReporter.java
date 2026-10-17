@@ -7,6 +7,7 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import dev.pointsman.gateway.api.dto.Usage;
 import dev.pointsman.gateway.registry.ModelRegistry;
+import dev.pointsman.gateway.registry.RegistrySnapshot;
 import dev.pointsman.gateway.routing.RoutingOutcome;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -79,9 +80,19 @@ public class RewardReporter implements SmartLifecycle {
                                  io.micrometer.tracing.TraceContext traceContext,
                                  // F03: the context the decision was MADE with; null for a
                                  // pre-F03 outcome or a rating correlated only by envelope
-                                 dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) {
+                                 dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext,
+                                 // A3: the prices the request was ADMITTED with, frozen at enqueue as a minimal
+                                 // record (the served model and the candidates only); null on a failure or a rating
+                                 RegistrySnapshot prices,
+                                 // ts2: when the gateway made the decision (the learner's history window)
+                                 long decisionAtMs,
+                                 // ts2: a rating revision that withdraws the rating
+                                 boolean retract,
+                                 // the key's learning semantics: ts2 for every key this gateway composes; ts1 only
+                                 // for a rating carried by an envelope minted before the semantics changed
+                                 boolean ts2) {
         boolean isFeedback() {
-            return feedbackScore != null;
+            return feedbackScore != null || retract;
         }
     }
 
@@ -90,7 +101,8 @@ public class RewardReporter implements SmartLifecycle {
     private record CorrelationMemo(String samplingKey, String armId, String provenance,
                                    java.util.UUID ownerKeyId,   // NEW-1: the key that MADE this decision
                                    io.micrometer.tracing.TraceContext traceContext,
-                                   dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) { }
+                                   dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext,
+                                   long decisionAtMs) { }
 
     private final PolicyClient     policyClient;
     private final RewardComputer   rewardComputer;
@@ -267,6 +279,17 @@ public class RewardReporter implements SmartLifecycle {
      */
     public void reportAsync(RoutingOutcome outcome, long latencyMs,
                             String model, Usage usage, String finishReason, java.util.UUID ownerKeyId) {
+        reportAsync(outcome, latencyMs, model, usage, finishReason, ownerKeyId, null);
+    }
+
+    /**
+     * As above, priced with the snapshot the request was ADMITTED with ({@code admitted}; null reads the live registry
+     * HERE, on the request path, which is the same moment for a caller that recorded none). Audit A3: the reward worker
+     * consumes only what the request path froze, so a model repriced while its reward waits in the queue cannot reach
+     * the reward of a request admitted before.
+     */
+    public void reportAsync(RoutingOutcome outcome, long latencyMs, String model, Usage usage, String finishReason,
+                            java.util.UUID ownerKeyId, RegistrySnapshot admitted) {
         // M-KEY-REDERIVED holds: the KEY is copied verbatim from the decision and never rebuilt.
         // What happens here is the reverse - the key is SPLIT into the parts the wire carries, so
         // the learner reassembles the identical key from (tenant, task_type, reward_composition).
@@ -275,12 +298,45 @@ public class RewardReporter implements SmartLifecycle {
         io.micrometer.tracing.TraceContext trace = tracing.captureContext();
         recentDecisions.put(outcome.decisionId(),
                 new CorrelationMemo(outcome.samplingKey(), outcome.armId(), outcome.provenance(),
-                        ownerKeyId, trace, outcome.decisionContext()));
+                        ownerKeyId, trace, outcome.decisionContext(), outcome.callStartMs()));
 
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(), outcome.armId(),
                 outcome.provenance(), latencyMs, model, usage, finishReason, null,
-                outcome.candidateArms(), false, 0L, trace, outcome.decisionContext()));
+                outcome.candidateArms(), false, 0L, trace, outcome.decisionContext(),
+                frozenPrices(admitted, model, outcome.candidateArms()), outcome.callStartMs(), false, key.ts2()));
+    }
+
+    /**
+     * The minimal immutable price record (audit A3): the served model's and the candidates' registry entries, each
+     * resolved now and keyed by the exact name the worker will look up, in a snapshot holding nothing else - never the
+     * whole registry, so a queued reward retains a few entries rather than the catalogue. Entries are immutable records.
+     */
+    private RegistrySnapshot frozenPrices(RegistrySnapshot admitted, String model, java.util.List<String> candidates) {
+        RegistrySnapshot from = admitted != null ? admitted : registry.snapshot();
+        if (from == null) {
+            return null;
+        }
+        java.util.Map<String, RegistrySnapshot.ModelEntry> entries = new java.util.HashMap<>();
+        freeze(entries, from, model);
+        if (candidates != null) {
+            for (String arm : candidates) {
+                freeze(entries, from, modelOf(arm));
+            }
+        }
+        return new RegistrySnapshot(from.version(), entries, java.util.Map.of(), java.util.Map.of(), java.util.Map.of());
+    }
+
+    private static void freeze(java.util.Map<String, RegistrySnapshot.ModelEntry> entries, RegistrySnapshot from,
+                               String model) {
+        RegistrySnapshot.ModelEntry e = model == null ? null : from.entry(model);
+        if (e != null) {
+            entries.put(model, e);
+        }
+    }
+
+    private static String modelOf(String arm) {
+        return arm == null ? null : arm.contains(":") ? arm.substring(arm.indexOf(':') + 1) : arm;
     }
 
     /**
@@ -297,7 +353,8 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(),
                 outcome.armId(), outcome.provenance(), 0L, null, null, null, null,
-                null, true, 0L, tracing.captureContext(), outcome.decisionContext()));
+                null, true, 0L, tracing.captureContext(), outcome.decisionContext(),
+                null, outcome.callStartMs(), false, key.ts2()));
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -338,13 +395,23 @@ public class RewardReporter implements SmartLifecycle {
     }
 
     public boolean reportFeedback(String submitted, double score, java.util.UUID submitterKeyId, long revision) {
+        return reportFeedback(submitted, score, submitterKeyId, revision, false);
+    }
+
+    /**
+     * With {@code retract}: a rating revision that WITHDRAWS the decision's rating (contract section 4), returning the
+     * decision to its base composition - a separate operation from a rating of zero, which is a rating. The score is
+     * ignored on a retraction. A ts1 (pre-semantics) decision has no retraction; it is refused and counted uncorrelated.
+     */
+    public boolean reportFeedback(String submitted, double score, java.util.UUID submitterKeyId, long revision,
+                                  boolean retract) {
         if (revision < 0) throw new IllegalArgumentException("feedback revision must be non-negative");
         String decisionId = DecisionEnvelope.looksLikeEnvelope(submitted)
                 ? DecisionEnvelope.unverifiedDecisionId(submitted).orElse(submitted)
                 : submitted;
         CorrelationMemo memo = recentDecisions.getIfPresent(decisionId);
         if (memo == null) {
-            return correlateByEnvelope(submitted, decisionId, score, submitterKeyId, revision);
+            return correlateByEnvelope(submitted, decisionId, score, submitterKeyId, revision, retract);
         }
         // NEW-1: only the KEY that made the decision may reward it. An anonymous decision (null owner) and
         // an anonymous submitter (null key) NEVER influence learning — an anon caller has no stable identity
@@ -357,17 +424,22 @@ public class RewardReporter implements SmartLifecycle {
             return false;
         }
         SamplingKey key = SamplingKey.parse(memo.samplingKey());
+        if (retract && !key.ts2()) {
+            uncorrelatedFeedback.increment();
+            return false;
+        }
         offer(new PendingReward(decisionId, key.tenant(), key.taskType(), key.composition(),
-                memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
+                memo.armId(), memo.provenance(), 0L, null, null, null, retract ? null : score, null, false,
                 revision,
                 memo.traceContext(),     // the ORIGINATING request's trace, not the feedback call's
-                memo.decisionContext()));   // F03: the context it was decided with
+                memo.decisionContext(),     // F03: the context it was decided with
+                null, memo.decisionAtMs(), retract, key.ts2()));
         return true;
     }
 
     /** The memo missed: another instance decided this. Verify what the rating carried (M-2). */
     private boolean correlateByEnvelope(String submitted, String decisionId, double score,
-                                        java.util.UUID submitterKeyId, long revision) {
+                                        java.util.UUID submitterKeyId, long revision, boolean retract) {
         DecisionEnvelopeSeal seal = envelopeSeal;
         DecisionEnvelopeSeal.Opened opened = seal == null
                 ? new DecisionEnvelopeSeal.Opened(DecisionEnvelopeSeal.Verdict.NOT_AN_ENVELOPE, null)
@@ -376,11 +448,16 @@ public class RewardReporter implements SmartLifecycle {
             case OK -> {
                 DecisionEnvelope envelope = opened.envelope();
                 SamplingKey key = SamplingKey.parse(envelope.samplingKey());
+                if (retract && !key.ts2()) {
+                    uncorrelatedFeedback.increment();
+                    return false;
+                }
+                // ts2: the decision time is the SIGNED envelope's own, never a caller-supplied timestamp
                 offer(new PendingReward(envelope.decisionId(), key.tenant(), key.taskType(),
                         key.composition(), envelope.armId(), envelope.provenance(), 0L, null, null,
-                        null, score, null, false, revision,
+                        null, retract ? null : score, null, false, revision,
                         tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled()),
-                        envelope.decisionContext()));
+                        envelope.decisionContext(), null, envelope.issuedAtMs(), retract, key.ts2()));
                 return true;
             }
             case BAD_SIGNATURE -> {
@@ -456,13 +533,14 @@ public class RewardReporter implements SmartLifecycle {
             // R4 monitoring: the per-arm reward stream as a live metric — a dashboard computes
             // windowed rate-change over it (the "this arm is drifting" proxy). Arm cardinality is
             // bounded by the candidate catalog. Recorded at computed-reward time, delivery-independent.
-            if (p.arm() != null) {
+            Double observed = observedReward(request);
+            if (p.arm() != null && observed != null) {
                 io.micrometer.core.instrument.DistributionSummary
                         .builder("gateway.bandit.reward.observed")
                         .tag("arm", p.arm())
                         .description("Composed rewards per arm — windowed rate change is the drift proxy")
                         .register(meters)
-                        .record(request.reward());
+                        .record(observed);
             }
             // The reward SPAN: created on this dispatch thread, parented to the ORIGINATING
             // request's trace (context captured at enqueue) — the closed learning loop made
@@ -476,9 +554,12 @@ public class RewardReporter implements SmartLifecycle {
                 // score (gen_ai.evaluation.*, Development status). Slice ③ keeps the reward pure of
                 // lifecycle policy, so this score honestly means OUTCOME QUALITY ∈ [0,1]. Tied to the
                 // pointsman.decision_id above. pointsman.reward is GONE — a rename, not an addition.
-                dev.pointsman.gateway.observability.GatewayTracing.tag(span, "gen_ai.evaluation.name", "bandit_reward");
-                dev.pointsman.gateway.observability.GatewayTracing.tag(span, "gen_ai.evaluation.score.value",
-                        String.format(java.util.Locale.ROOT, "%.4f", request.reward()));
+                if (observed != null) {
+                    dev.pointsman.gateway.observability.GatewayTracing.tag(span, "gen_ai.evaluation.name",
+                            "bandit_reward");
+                    dev.pointsman.gateway.observability.GatewayTracing.tag(span, "gen_ai.evaluation.score.value",
+                            String.format(java.util.Locale.ROOT, "%.4f", observed));
+                }
                 retry.executeRunnable(() -> policyClient.rewardOrThrow(request));
             });
             delivered.increment();
@@ -490,22 +571,29 @@ public class RewardReporter implements SmartLifecycle {
     }
 
     private PolicyRewardRequest buildRequest(PendingReward p) {
+        String semantics = p.ts2() ? PolicyRewardRequest.SEMANTICS_TS2 : null;
         if (p.isFeedback()) {
             // R2: the observed feedback joins the decision log regardless of learner delivery —
             // OPE cares about the reward that HAPPENED, not whether the learner received it.
-            if (decisionLogger != null) {
+            if (decisionLogger != null && p.feedbackScore() != null) {
                 decisionLogger.recordFeedback(p.decisionId(), p.feedbackScore());
             }
-            // THE WEIGHT TRAVELS WITH THE EVENT. Feedback arrives long after the request-time
-            // reward was composed and sent, so it cannot join that composition - it goes as its
-            // own event carrying the weight it WOULD have had in it. Without this the configured
-            // explicit weight applies to nothing on the live path: two equal events, and a
-            // provider that is fast, well-formed and CONFIDENTLY WRONG earns a perfect
-            // request-time score that one contradicting rating exactly cancels, forever. That is
-            // the most dangerous failure mode in model routing, and it was structurally
-            // unlearnable. (Cost, stated at ThompsonSampler.update: a pseudocount narrows the
-            // posterior as well as moving it.)
             watchQualitySignal(p.taskType(), true);
+            if (p.ts2()) {
+                // ts2 (contract section 4): a rating is not an observation. It REVISES the target of its decision's
+                // completion, which the learner recomposes from that completion's immutable context with this score as
+                // the explicit component - so it carries no weight (one decision is one unit at any preference), and
+                // no latency or cost: the decision already has both, and inventing an instant, free cycle here is what
+                // erased RATE's denominator (audit A2c). The decision time is the memo's or the signed envelope's.
+                return new PolicyRewardRequest(p.decisionId(), p.feedbackScore() == null ? 0.0 : p.feedbackScore(),
+                        null, null, p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(), 1.0, null,
+                        p.composition(), PolicyRewardRequest.SIGNAL_FEEDBACK, p.revision(),
+                        PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()), semantics, null,
+                        p.decisionAtMs(), p.retract() ? Boolean.TRUE : null);
+            }
+            // ts1 (a rating whose envelope predates the semantics tag): the legacy weighted event, kept so the frozen
+            // ts1 posterior it belongs to keeps its recorded meaning. THE WEIGHT TRAVELS WITH THE EVENT there: feedback
+            // arrived too late to join the composition, so it went as its own event carrying p/(1-p) observations.
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
                     rewardComputer.lateExplicitWeight(p.taskType()), null,
@@ -516,6 +604,18 @@ public class RewardReporter implements SmartLifecycle {
         if (p.failed()) {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
                     RewardComputer.RewardSignals.failure(), p.tenant(), p.taskType());
+            if (p.ts2()) {
+                // one observation of THIS arm, target 0; no latency or cost was measured, so none is invented
+                if (decisionLogger != null) {
+                    decisionLogger.recordReward(p.decisionId(), floor.reward(), null, null, floor.components(),
+                            p.arm());
+                }
+                return new PolicyRewardRequest(p.decisionId(), floor.reward(), null, null, null, p.tenant(),
+                        p.taskType(), p.arm(), p.provenance(), 1.0, null, p.composition(),
+                        PolicyRewardRequest.SIGNAL_FAILURE, 0L,
+                        PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()), semantics, null,
+                        p.decisionAtMs(), null);
+            }
             if (decisionLogger != null) {
                 decisionLogger.recordReward(p.decisionId(), floor.reward(), 0L, 0.0,
                         floor.components(), p.arm());
@@ -525,28 +625,38 @@ public class RewardReporter implements SmartLifecycle {
                     p.composition(), PolicyRewardRequest.SIGNAL_FAILURE, 0L,
                     PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));   // F03, same rule
         }
-        int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
-        int completion = p.usage() != null ? p.usage().completionTokens() : 0;
-        BigDecimal cost = registry.snapshot().cost(p.model(), prompt, completion);
-        // An unpriced arm prices as ZERO here and teaches the learner it is free (filed under
-        // cost and pricing; the STRATEGY excludes it, the reward still does not). Not fixed by
-        // this slice, which changes no behaviour - but counted, so it is no longer silent.
-        var entry = registry.snapshot().entry(p.model());
-        if (entry == null || entry.inputPer1k() == null || entry.outputPer1k() == null) {
+        // ── a completion, priced ONLY from what the request path froze (audit A3) ──
+        Usage usage = p.usage();
+        String usageProblem = usageProblem(usage);
+        RegistrySnapshot prices = p.prices();
+        String model = p.model();
+        boolean priced = prices != null && model != null && prices.isPriced(model);
+        String priceClass = !priced ? PRICE_UNKNOWN : isFree(prices.entry(model)) ? PRICE_FREE : PRICE_DECLARED;
+        // Unknown is not free: no price, no usage, or usage that does not add up means no cost - neither a zero bill
+        // nor a cost component. The SAME pricing function the ledger settles with, at the same admitted prices.
+        String costAbsent = !priced ? "unknown_price" : usageProblem;
+        BigDecimal cost = costAbsent == null ? dev.pointsman.gateway.tenancy.UsageCosts.cost(prices, model, usage, null)
+                : null;
+        if (!priced) {
             Counter.builder("pointsman.bandit.reward.unpriced_arm")
-                    .description("Rewards computed for an arm with no declared price, which the "
-                            + "cost component scores as free")
-                    .tag("model", p.model())
+                    .description("Rewards for an arm with no declared price: the cost is unknown, so the reward has "
+                            + "no cost component and no cost (an unknown price is not a free one)")
+                    .tag("model", String.valueOf(model))
                     .register(meters)
                     .increment();
         }
-        // R3 relative cost: the candidate set's hypothetical costs at THIS request's token counts.
+        // R3 relative cost: the candidate set's hypothetical costs at THIS request's token counts, under the same
+        // admitted prices. An alternative with no declared price is not on the table at any price: excluded, never 0.
         java.util.List<Double> candidateCosts = null;
-        if (p.candidateArms() != null && p.candidateArms().size() >= 2) {
-            candidateCosts = p.candidateArms().stream()
-                    .map(arm -> arm.contains(":") ? arm.substring(arm.indexOf(':') + 1) : arm)
-                    .map(m -> registry.snapshot().cost(m, prompt, completion).doubleValue())
-                    .toList();
+        if (cost != null && p.candidateArms() != null && p.candidateArms().size() >= 2) {
+            java.util.List<Double> pricedAlternatives = new java.util.ArrayList<>();
+            for (String arm : p.candidateArms()) {
+                String m = modelOf(arm);
+                if (m != null && prices.isPriced(m)) {
+                    pricedAlternatives.add(prices.cost(m, usage.promptTokens(), usage.completionTokens()).doubleValue());
+                }
+            }
+            candidateCosts = pricedAlternatives;
         }
         // R3 Layer-4 hook: the judge fires only when a scorer bean exists, the tenant/operator
         // enabled it, AND the unbiased sampling gate admits this request (it costs a model call —
@@ -554,29 +664,33 @@ public class RewardReporter implements SmartLifecycle {
         Double judgeScore = null;
         if (judgeScorer.isPresent() && rewardProps.judge().enabled()
                 && java.util.concurrent.ThreadLocalRandom.current().nextDouble() < rewardProps.judge().sampleRate()) {
-            judgeScore = judgeScorer.get().score(p.model(), p.taskType()).orElse(null);
+            judgeScore = judgeScorer.get().score(model, p.taskType()).orElse(null);
         }
-        RewardComputer.RewardBreakdown breakdown = rewardComputer.compute(
-                new RewardComputer.RewardSignals(false, p.latencyMs(), p.finishReason(),
-                        p.usage() != null ? p.usage().promptTokens() : null,
-                        p.usage() != null ? p.usage().completionTokens() : null,
-                        cost.doubleValue(), candidateCosts, null, judgeScore),
-                p.tenant(), p.taskType());
+        boolean usable = usageProblem == null;
+        RewardComputer.RewardSignals signals = new RewardComputer.RewardSignals(false, p.latencyMs(),
+                p.finishReason(), usable ? usage.promptTokens() : null, usable ? usage.completionTokens() : null,
+                cost == null ? 0.0 : cost.doubleValue(), candidateCosts, null, judgeScore,
+                usable && usage.wroteCache());
+        RewardComputer.RewardBreakdown breakdown = rewardComputer.compute(signals, p.tenant(), p.taskType());
         watchQualitySignal(p.taskType(), judgeScore != null);
+        Double costUsd = cost == null ? null : cost.doubleValue();
         if (!breakdown.present()) {
             // No quality component was observed at all, under a composition whose numerator IS
             // quality. There is no rate to report and both fillings are dishonest (see
-            // RewardComposition). Nothing is delivered and nothing joins the decision log: a null
-            // reward column reads as "not observed", which is the truth. Counted, never silent.
+            // RewardComposition). Nothing joins the decision log: a null reward column reads as
+            // "not observed", which is the truth. Counted, never silent.
             noQualitySignal.increment();
             log.debug("[bandit] no reward for decisionId={}: composition needs a quality signal "
                     + "and none was observed (provider returned no usage?)", p.decisionId());
-            return null;
-        }
-        if (decisionLogger != null) {
+            if (!p.ts2()) {
+                return null;
+            }
+            // ts2 still delivers the completion, with its context and no reward: the learner records it UNAPPLIED
+            // (awaiting_quality) and applies it at its first rating, which then has the consumption to divide by.
+        } else if (decisionLogger != null) {
             // p.arm() is the SERVED arm (the withArm re-based outcome) - the divergence column.
-            decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(),
-                    cost.doubleValue(), breakdown.components(), p.arm());
+            decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(), costUsd,
+                    breakdown.components(), p.arm());
         }
         // R5: ship raw ln(prompt tokens) so the learner can update LinTS state. Since F03 this
         // is the DECISION-TIME estimate the arm was sampled with, when the decision carried one;
@@ -589,13 +703,95 @@ public class RewardReporter implements SmartLifecycle {
         } else {
             // not a ternary: a primitive branch beside a null one unboxes the null (an NPE
             // that dropped every context-less reward with no usage, caught by the wire pins)
-            logPromptLength = prompt > 0 ? Math.log(prompt) : null;
+            logPromptLength = usable && usage.promptTokens() > 0 ? Math.log(usage.promptTokens()) : null;
         }
-        return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
-                cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
-                1.0,   // the request-time reward IS the composition - it carries no extra weight
-                logPromptLength, p.composition(), PolicyRewardRequest.SIGNAL_COMPLETION, 0L,
-                PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));
+        if (!p.ts2()) {
+            return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
+                    costUsd == null ? 0.0 : costUsd, null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
+                    1.0,   // the request-time reward IS the composition - it carries no extra weight
+                    logPromptLength, p.composition(), PolicyRewardRequest.SIGNAL_COMPLETION, 0L,
+                    PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));
+        }
+        java.util.Map<String, Double> base = new java.util.LinkedHashMap<>(breakdown.components());
+        base.remove(RewardProperties.EXPLICIT);   // never present on the request path; a rating is never the base
+        PolicyRewardRequest.RewardContextDto context = new PolicyRewardRequest.RewardContextDto(
+                rewardComputer.composition() == RewardComposition.RATE ? "rate" : "additive",
+                rewardComputer.qualityPreferenceFor(p.taskType()), rewardComputer.contextWeights(p.tenant()),
+                rewardComputer.latencyTargetMs(), p.latencyMs(), base,
+                costAbsent != null ? costAbsent : RewardComputer.costAbsentReason(signals, breakdown),
+                costUsd, priceClass, providerOf(p.arm()), model);
+        return new PolicyRewardRequest(p.decisionId(), breakdown.present() ? breakdown.reward() : 0.0, p.latencyMs(),
+                costUsd, null, p.tenant(), p.taskType(), p.arm(), p.provenance(), 1.0, logPromptLength,
+                p.composition(), PolicyRewardRequest.SIGNAL_COMPLETION, 0L,
+                PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()), semantics, context, p.decisionAtMs(),
+                null);
+    }
+
+    /**
+     * The reward a request actually reports, or null when its {@code reward} field is only a placeholder the learner
+     * never applies: a ts2 retraction (it withdraws a rating, it scores nothing) and a ts2 RATE completion with no
+     * quality component (recorded unapplied until its first rating). Neither may feed the per-arm reward stream or the
+     * span's evaluation score - a stream of placeholder zeros reads as an arm failing.
+     */
+    static Double observedReward(PolicyRewardRequest request) {
+        if (Boolean.TRUE.equals(request.retract())) {
+            return null;
+        }
+        PolicyRewardRequest.RewardContextDto context = request.rewardContext();
+        if (context != null && "rate".equals(context.composition())) {
+            double qualityWeight = 0.0;
+            for (String component : context.components().keySet()) {
+                if (!RewardProperties.CONSUMPTION_COMPONENTS.contains(component)) {
+                    qualityWeight += context.weights().getOrDefault(component, 0.0);
+                }
+            }
+            if (qualityWeight <= 0) {
+                return null;
+            }
+        }
+        return request.reward();
+    }
+
+    static final String PRICE_DECLARED = "declared";
+    static final String PRICE_FREE = "free";
+    static final String PRICE_UNKNOWN = "unknown";
+
+    /** A declared price of zero on both sides: a FREE model, which is a price - unlike an unknown one. */
+    private static boolean isFree(RegistrySnapshot.ModelEntry e) {
+        return e != null && (e.inputPer1k() == null || e.inputPer1k().signum() == 0)
+                && (e.outputPer1k() == null || e.outputPer1k().signum() == 0);
+    }
+
+    /**
+     * Why a completion's usage cannot price it (contract section 3, audit A3), or null when it can: none reported
+     * ({@code no_usage}); a gateway estimate, which is not a provider's bill ({@code estimated_usage}); or counts that
+     * are negative or whose cache breakdown does not add up to the prompt ({@code invalid_usage}) - never a favourable
+     * reward from a number the provider did not stand behind.
+     */
+    static String usageProblem(Usage u) {
+        if (u == null) {
+            return "no_usage";
+        }
+        if (Boolean.TRUE.equals(u.estimated())) {
+            return "estimated_usage";
+        }
+        Integer uncached = u.uncachedPromptTokens();
+        Integer read = u.cacheReadTokens();
+        Integer write = u.cacheWriteTokens();
+        if (u.promptTokens() < 0 || u.completionTokens() < 0 || (uncached != null && uncached < 0)
+                || (read != null && read < 0) || (write != null && write < 0)) {
+            return "invalid_usage";
+        }
+        if (uncached != null && (long) uncached + (read == null ? 0 : read) + (write == null ? 0 : write)
+                != u.promptTokens()) {
+            return "invalid_usage";
+        }
+        return null;
+    }
+
+    /** The provider half of an arm id ({@code provider:model}) - the deployment that actually served. */
+    private static String providerOf(String arm) {
+        return arm != null && arm.contains(":") ? arm.substring(0, arm.indexOf(':')) : null;
     }
 
     // ── Lifecycle: graceful, bounded drain ────────────────────────────────────

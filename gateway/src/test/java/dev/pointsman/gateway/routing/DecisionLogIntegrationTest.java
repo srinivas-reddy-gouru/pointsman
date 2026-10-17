@@ -40,7 +40,7 @@ class DecisionLogIntegrationTest {
 
     private static final String PARAMETERS_DOC = """
             {"version": 7, "sampler": "thompson", "keys": {
-               "_anon:chat": {"arms": {
+               "_anon:chat|ls=ts2": {"arms": {
                  "openai:gpt-4o-mini":         {"alpha": 999.0, "beta": 1.0},
                  "anthropic:claude-haiku-4-5": {"alpha": 1.0,   "beta": 999.0}}}}}""";
 
@@ -135,7 +135,8 @@ class DecisionLogIntegrationTest {
             assertThat(row.paramsVersion()).isEqualTo(7L);
             assertThat(row.candidates()).contains("openai:gpt-4o-mini")
                     .contains("anthropic:claude-haiku-4-5");            // what COULD have been chosen
-            assertThat(row.context()).contains("_anon:chat");
+            assertThat(row.context()).contains("_anon:chat|ls=ts2");
+            assertThat(row.context()).contains("\"learning_semantics\":\"ts2\"");
         });
 
         // ── Thompson, uniform_prior provenance (unpublished key): exactly 1/n ──

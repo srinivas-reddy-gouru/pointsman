@@ -46,7 +46,7 @@ class BanditStrategyTest {
     void selectsTheDominantArmUnderPublishedPosteriors() {
         // Beta(999,1) vs Beta(1,999): P(B\u2019s draw beating A\u2019s) is astronomically small.
         parameters.swap(new BanditParameters(7, Map.of(
-                "tenant-1:chat", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
+                "tenant-1:chat|ls=ts2", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
                 System.currentTimeMillis()));
 
         for (int i = 0; i < 20; i++) {
@@ -54,7 +54,7 @@ class BanditStrategyTest {
             assertThat(decision.candidate()).isEqualTo(A);
             assertThat(decision.strategy()).isEqualTo(BanditStrategy.NAME);
             assertThat(decision.decisionId()).isNotNull();          // gateway-minted
-            assertThat(decision.samplingKey()).isEqualTo("tenant-1:chat");
+            assertThat(decision.samplingKey()).isEqualTo("tenant-1:chat|ls=ts2");
             assertThat(decision.provenance()).isEqualTo(BanditStrategy.PROVENANCE_POSTERIOR);
         }
         assertThat(decisions("posterior")).isEqualTo(20.0);
@@ -105,7 +105,7 @@ class BanditStrategyTest {
     @Test
     void decisionIdsAreMintedFreshPerDecision() {
         parameters.swap(new BanditParameters(1, Map.of(
-                "tenant-1:chat", Map.of(A.id(), new Beta(9, 1), B.id(), new Beta(1, 9))),
+                "tenant-1:chat|ls=ts2", Map.of(A.id(), new Beta(9, 1), B.id(), new Beta(1, 9))),
                 System.currentTimeMillis()));
         String first  = strategy.select(CTX, List.of(A, B)).decisionId();
         String second = strategy.select(CTX, List.of(A, B)).decisionId();
@@ -123,7 +123,7 @@ class BanditStrategyTest {
         // The 1b behavior change, pinned: cold-start decisions are reward-correlatable too —
         // learning bootstraps from them (Beta(1,1) is the learner\u2019s own cold-start prior).
         assertThat(RoutingOutcome.from(decision, 1L).decisionId()).isNotNull();
-        assertThat(decision.samplingKey()).isEqualTo("tenant-1:chat");
+        assertThat(decision.samplingKey()).isEqualTo("tenant-1:chat|ls=ts2");
         // 1c: attributed, tagged, distinguishable — degraded never masquerades as learned.
         assertThat(decision.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
         assertThat(decisions("uniform_prior")).isEqualTo(1.0);
@@ -133,7 +133,7 @@ class BanditStrategyTest {
     @Test
     void unpublishedKeyCountsAsDefaultPriorsEvenWithASnapshotPresent() {
         parameters.swap(new BanditParameters(3, Map.of(
-                "OTHER-tenant:chat", Map.of(A.id(), new Beta(5, 5))), System.currentTimeMillis()));
+                "OTHER-tenant:chat|ls=ts2", Map.of(A.id(), new Beta(5, 5))), System.currentTimeMillis()));
 
         RoutingDecision decision = strategy.select(CTX, List.of(A, B));
 
@@ -148,7 +148,7 @@ class BanditStrategyTest {
 
         RoutingDecision decision = strategy.select(codeCtx, List.of(A, B));
 
-        assertThat(decision.samplingKey()).isEqualTo("tenant-1:code");
+        assertThat(decision.samplingKey()).isEqualTo("tenant-1:code|ls=ts2");
     }
 
     @Test
@@ -161,7 +161,7 @@ class BanditStrategyTest {
 
         RoutingDecision decision = strategy.select(hinted, List.of(A, B));
 
-        assertThat(decision.samplingKey()).isEqualTo("tenant-1:reasoning");
+        assertThat(decision.samplingKey()).isEqualTo("tenant-1:reasoning|ls=ts2");
         // The reward wire carries the DECISION's key BY VALUE (RoutingOutcome.from copies
         // decision.samplingKey(); RewardReporter reads outcome.samplingKey(); nothing on the
         // reward path re-classifies). This assertion pins the copy for a HINTED key, because the
@@ -169,7 +169,7 @@ class BanditStrategyTest {
         // type from the messages would sample from :reasoning and pay :chat - the sampled
         // posterior never learns, the paid one is polluted by decisions it never made.
         assertThat(RoutingOutcome.from(decision, 1L).samplingKey())
-                .isEqualTo("tenant-1:reasoning");
+                .isEqualTo("tenant-1:reasoning|ls=ts2");
     }
 
     // ── The 1a fallback seam, intact ──────────────────────────────────────────
@@ -200,7 +200,7 @@ class BanditStrategyTest {
     void aVeryConfidentBadArmIsStillSelectedAtApproximatelyTheFloorRate() {
         // Posterior says B is hopeless — without the floor, B effectively never samples.
         parameters.swap(new BanditParameters(1, Map.of(
-                "tenant-1:chat", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
+                "tenant-1:chat|ls=ts2", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
                 System.currentTimeMillis()));
         BanditStrategy floored = new BanditStrategy(parameters, new WeightedRandomStrategy(),
                 meters, null, new ExplorationProperties(0.2, null), 0.5);   // test-high ε for tight stats
@@ -228,7 +228,7 @@ class BanditStrategyTest {
     @Test
     void floorZeroNeverFiresAndPerTenantOverrideApplies() {
         parameters.swap(new BanditParameters(1, Map.of(
-                "tenant-1:chat", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
+                "tenant-1:chat|ls=ts2", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
                 System.currentTimeMillis()));
         // Default 0 but tenant-1 overridden to certainty: EVERY pick is a floor pick.
         BanditStrategy tenantFloored = new BanditStrategy(parameters, new WeightedRandomStrategy(),
@@ -267,7 +267,7 @@ class BanditStrategyTest {
 
             // Parameters arrive → first posterior-capable decision INFOs recovery, once.
             parameters.swap(new BanditParameters(9, Map.of(
-                    "tenant-1:chat", Map.of(A.id(), new Beta(9, 1), B.id(), new Beta(1, 9))),
+                    "tenant-1:chat|ls=ts2", Map.of(A.id(), new Beta(9, 1), B.id(), new Beta(1, 9))),
                     System.currentTimeMillis()));
             strategy.select(CTX, List.of(A, B));
             strategy.select(CTX, List.of(A, B));
@@ -308,7 +308,7 @@ class BanditStrategyTest {
         // make every draw site's randomness drive the sequence, so ambient RNG at ANY of the three
         // sites diverges the two sequences almost surely within 200 picks.
         parameters.swap(new BanditParameters(1, Map.of(
-                "tenant-1:chat", Map.of(A.id(), new Beta(6, 5), B.id(), new Beta(5, 6))),
+                "tenant-1:chat|ls=ts2", Map.of(A.id(), new Beta(6, 5), B.id(), new Beta(5, 6))),
                 System.currentTimeMillis()));
 
         java.util.Random seedOne = new java.util.Random(7);

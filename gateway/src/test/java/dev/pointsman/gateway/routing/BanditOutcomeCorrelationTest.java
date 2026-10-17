@@ -64,7 +64,7 @@ class BanditOutcomeCorrelationTest {
     @org.junit.jupiter.api.BeforeEach
     void tenantInMdc() {
         // The router derives the sampling key's tenant from the MDC (as production's filters set
-        // it); a bare fixture must set it explicitly — the "_anon:chat" assertions below must not
+        // it); a bare fixture must set it explicitly — the "_anon:chat|ls=ts2" assertions below must not
         // depend on the worker thread's MDC being clean when a prior class ran on it.
         org.slf4j.MDC.put(dev.pointsman.gateway.observability.RequestCorrelationFilter.MDC_TENANT_ID, "_anon");
     }
@@ -109,7 +109,7 @@ class BanditOutcomeCorrelationTest {
         return new BanditParameters(1, Map.of(
                 // Router-level tenant is "_anon" (no auth context in this fixture) and these
                 // prompts classify as "chat".
-                "_anon:chat", Map.of(winner, new Beta(999, 1), loser, new Beta(1, 999))),
+                "_anon:chat|ls=ts2", Map.of(winner, new Beta(999, 1), loser, new Beta(1, 999))),
                 System.currentTimeMillis());
     }
 
@@ -139,7 +139,7 @@ class BanditOutcomeCorrelationTest {
         // Gateway-minted per decision: all distinct — a stale-carrier bug would duplicate one.
         assertThat(List.of(first.get().decisionId(), second.get().decisionId(), third.get().decisionId()))
                 .doesNotHaveDuplicates();
-        assertThat(first.get().samplingKey()).isEqualTo("_anon:chat");
+        assertThat(first.get().samplingKey()).isEqualTo("_anon:chat|ls=ts2");
     }
 
     @Test
@@ -170,7 +170,7 @@ class BanditOutcomeCorrelationTest {
         RoutingOutcome outcome = serveOneRequest(router);             // …and B serves.
 
         assertThat(outcome.decisionId()).isNotNull();                 // still this decision\u2019s reward
-        assertThat(outcome.samplingKey()).isEqualTo("_anon:chat");
+        assertThat(outcome.samplingKey()).isEqualTo("_anon:chat|ls=ts2");
         assertThat(outcome.armId())
                 .as("the reward must land on the arm that SERVED, not the sampler\u2019s pick")
                 .isEqualTo(ARM_B);
@@ -188,7 +188,7 @@ class BanditOutcomeCorrelationTest {
         RoutingOutcome outcome = serveOneRequest(router);
 
         assertThat(outcome.decisionId()).isNotNull();                 // bootstrap learning
-        assertThat(outcome.samplingKey()).isEqualTo("_anon:chat");
+        assertThat(outcome.samplingKey()).isEqualTo("_anon:chat|ls=ts2");
         assertThat(outcome.strategy()).isEqualTo(BanditStrategy.NAME);
         // The outcome\u2019s arm IS the arm whose provider returned the response:
         assertThat(outcome.armId()).isIn(ARM_A, ARM_B);

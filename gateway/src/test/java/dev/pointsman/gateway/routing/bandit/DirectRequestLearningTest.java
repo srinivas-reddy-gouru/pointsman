@@ -97,7 +97,9 @@ class DirectRequestLearningTest {
         assertThat(cost.get("v:cheap")[0]).isEqualTo(1.0);
         // the balanced group: one completion reward, marked direct, under the request's tenant:task key, for the served arm
         ArgumentCaptor<RoutingOutcome> o = ArgumentCaptor.forClass(RoutingOutcome.class);
-        verify(reporter).reportAsync(o.capture(), anyLong(), eq("cheap"), any(Usage.class), eq("stop"), isNull());
+        // A3: the reward is priced with the admitted snapshot (here the live one, no admitted snapshot was recorded)
+        verify(reporter).reportAsync(o.capture(), anyLong(), eq("cheap"), any(Usage.class), eq("stop"), isNull(),
+                eq(registry.snapshot()));
         assertThat(o.getValue().provenance()).isEqualTo("direct");
         assertThat(o.getValue().strategy()).isEqualTo("direct");
         assertThat(o.getValue().samplingKey()).isEqualTo(parameters.samplingKey("tenant-1", "chat"));
@@ -114,6 +116,7 @@ class DirectRequestLearningTest {
         verifyNoInteractions(reporter);
         // the same model behind another provider is no group's member: no learner reward, no cost observation
         on.observe(SCOPE, served("x:cheap"), answer(), true, false);
+        verify(reporter, never()).reportAsync(any(), anyLong(), any(), any(), any(), any(), any());
         verify(reporter, never()).reportAsync(any(), anyLong(), any(), any(), any(), any());
         assertThat(sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost"))).isEmpty();
     }

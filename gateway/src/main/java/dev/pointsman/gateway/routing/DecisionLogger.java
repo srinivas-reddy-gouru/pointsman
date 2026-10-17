@@ -70,7 +70,7 @@ public class DecisionLogger implements SmartLifecycle {
 
     private sealed interface Op {
         record Insert(DecisionLogEntry entry) implements Op { }
-        record RewardUpdate(String decisionId, double reward, long latencyMs, double costUsd,
+        record RewardUpdate(String decisionId, double reward, Long latencyMs, Double costUsd,
                             String componentsJson, String servedArm) implements Op { }
         record FeedbackUpdate(String decisionId, double score) implements Op { }
     }
@@ -194,8 +194,10 @@ public class DecisionLogger implements SmartLifecycle {
     /** The sampler versions a decision record names; bump when the draw's arithmetic changes. */
     public static final String SAMPLER_THOMPSON = "thompson-v1";
     public static final String SAMPLER_LINTS = "lints-v1";
-    /** The decision record's own version, in the context column's {@code v} field. */
-    public static final int DECISION_RECORD_VERSION = 2;
+    /** The decision record's own version, in the context column's {@code v} field. 3 adds
+     *  {@code learning_semantics} (accountable-learning contract, 17 Oct 2026): ts2 rows and ts1 rows are learned
+     *  under different rules and an offline reader must never pool their rewards. */
+    public static final int DECISION_RECORD_VERSION = 3;
 
     /**
      * The honest propensity: a posterior draw is NULL (reconstructed offline from the snapshot
@@ -241,6 +243,9 @@ public class DecisionLogger implements SmartLifecycle {
         Map<String, Object> record = new LinkedHashMap<>();
         record.put("v", DECISION_RECORD_VERSION);
         record.put("sampling_key", samplingKey);
+        // the semantics the posteriors were trained under and this row's reward will be learned under: the key's tag
+        record.put("learning_semantics",
+                dev.pointsman.gateway.routing.bandit.SamplingKey.parse(samplingKey).ts2() ? "ts2" : "ts1");
         record.put("candidates", candidates.stream().map(RouteCandidate::id).toList());
         record.put("selection_weights", selectionWeights == null ? unitWeights(candidates) : selectionWeights);
         record.put("exploration_floor", explorationFloor);
@@ -294,8 +299,9 @@ public class DecisionLogger implements SmartLifecycle {
      *  {@code servedArm} is the arm that EARNED this reward - the row's action column stays the
      *  sampler's pick, so a ladder re-route (rule elimination, failed attempt) is visible as
      *  served_arm != action instead of silently miscounting the picked arm's traffic share. */
-    public void recordReward(String decisionId, double reward, long latencyMs, double costUsd,
+    public void recordReward(String decisionId, double reward, Long latencyMs, Double costUsd,
                              Map<String, Double> components, String servedArm) {
+        // ts2: null is NOT MEASURED (a failure's latency, an unknown price's cost) - never a zero that reads as free
         offer(new Op.RewardUpdate(decisionId, reward, latencyMs, costUsd, json(components), servedArm));
     }
 

@@ -37,15 +37,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * separate Caffeine window — independent of the per-key request RPM configured on the virtual key
  * — to prevent reward poisoning via bulk feedback injection.
  *
- * <p><b>THIS LIMIT AND THE QUALITY PREFERENCE ARE ONE CONTROL IN TWO PROPERTIES.</b> Each
- * accepted rating is delivered to the learner as {@code p/(1-p)} OBSERVATIONS, where p is the
- * task's {@code pointsman.bandit.reward.quality-preference} (the knob that replaced the raw
- * explicit weight, 2026-09-01) - so the real per-key ceiling is
- * {@code feedback-rpm-limit x p/(1-p)} observations a minute: at the 0.3 default, 5 x 0.43;
- * at a knowledge preference of 0.9, 5 x 9. Raising EITHER property raises the poisoning
- * ceiling multiplicatively, and a high per-task preference deserves a correspondingly
- * suspicious look at that task's feedback volume. The arithmetic lives here so whoever
- * changes one prices the other.
+ * <p><b>What one rating can move (ts2, accountable-learning contract, 17 Oct 2026).</b> A rating no longer arrives as
+ * {@code p/(1-p)} observations: it REVISES the target of the one decision it names, which the learner recomposes from
+ * that decision's immutable context with the rating as its explicit component, and the decision stays ONE unit of
+ * evidence at every preference. So the per-key ceiling is {@code feedback-rpm-limit} decisions revised a minute, each
+ * bounded to the unit it already contributed, and the quality preference changes how far a rating moves that unit's
+ * target - never how many observations it is worth. (Under ts1, still read for decisions sealed before the change, the
+ * old multiplicative ceiling {@code feedback-rpm-limit x p/(1-p)} applies to those decisions only.)
  */
 @RestController
 @RequestMapping("/v1")
@@ -137,8 +135,9 @@ public class FeedbackController {
     @PostMapping("/feedback")
     public ResponseEntity<Map<String, Object>> feedback(@Valid @RequestBody FeedbackRequest req) {
 
-        if (req.rating() == 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "rating must be 1 or -1");
+        if (req.retracts() ? req.rating() != null : req.rating() == null || req.rating() == 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    req.retracts() ? "a retraction carries no rating" : "rating must be 1 or -1");
         }
 
         if (rewardReporter == null) {
@@ -157,7 +156,7 @@ public class FeedbackController {
                             "type", "rate_limit_error")));
         }
 
-        double score     = req.rating() > 0 ? 1.0 : 0.0;
+        double score     = !req.retracts() && req.rating() > 0 ? 1.0 : 0.0;
         String decisionId = req.decisionId();
 
         // WP3 1d: feedback correlates through the reporter's decision memory and dispatches on
@@ -168,7 +167,8 @@ public class FeedbackController {
         // NEW-1: the reward is applied ONLY if this decision was made by the SUBMITTING key (ownership) —
         // reportFeedback rejects a decisionId the caller didn't make, and anonymous feedback (null key)
         // never influences learning. Closes targeted reward poisoning. Response stays fire-and-forget 202.
-        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId(), req.revision() == null ? 0L : req.revision());
+        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId(),
+                req.revision() == null ? 0L : req.revision(), req.retracts());
         log.debug("[feedback] decisionId={} score={} applied={}", decisionId, score, applied);
 
         return ResponseEntity.accepted().body(Map.of("accepted", true));

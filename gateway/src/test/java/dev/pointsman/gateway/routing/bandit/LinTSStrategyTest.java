@@ -54,7 +54,7 @@ class LinTSStrategyTest {
             picked.add(d.candidate().id());
             assertThat(d.strategy()).isEqualTo("lints");
             assertThat(d.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
-            assertThat(d.samplingKey()).isEqualTo("tenant-1:chat");
+            assertThat(d.samplingKey()).isEqualTo("tenant-1:chat|ls=ts2");
             // Reward-correlatable: LinTS is a learning strategy — rewards must flow (R5).
             assertThat(RoutingOutcome.from(d, 1L).decisionId()).isNotNull();
         }
@@ -70,7 +70,7 @@ class LinTSStrategyTest {
                 List.of(new ChatMessage("user", "Write a function to sort a list")), "reasoning");
 
         assertThat(strategy.select(hinted, List.of(A, B)).samplingKey())
-                .isEqualTo("tenant-1:reasoning");
+                .isEqualTo("tenant-1:reasoning|ls=ts2");
     }
 
     @Test
@@ -78,7 +78,7 @@ class LinTSStrategyTest {
         // Published LinTS state: A moderately better than B on every dimension, modest evidence.
         double[][] identity = LinTSSampling.Arm.prior(5).chol();
         parameters.swap(new BanditParameters(3, Map.of(), System.currentTimeMillis(), Map.of(
-                "tenant-1:chat", Map.of(
+                "tenant-1:chat|ls=ts2", Map.of(
                         A.id(), new LinTSSampling.Arm(new double[]{0.4, 0, 0, 0, 0.4}, identity),
                         B.id(), new LinTSSampling.Arm(new double[]{0.2, 0, 0, 0, 0.2}, identity)))));
 

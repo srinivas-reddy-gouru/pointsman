@@ -31,6 +31,7 @@ harmless (pseudo-counts either way). The 1c ``uniform_pulls`` receipts are untou
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import logging
@@ -38,12 +39,15 @@ import math
 import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.random import default_rng
 from numpy.typing import NDArray
 
 from ..settings import LearnerSettings
+from . import ts2
 from .lints import LinTSSampler
 from .linucb import D, build_feature_vector
 from .page_hinkley import PageHinkley
@@ -51,6 +55,15 @@ from .store import VERSION_META_KEY, BanditStore, RewardEventRow
 from .thompson import ThompsonSampler
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Ts2Change:
+    """What one ts2 event changes beside the arm states, collected inside the transaction, installed after it."""
+
+    uniform: int = 0
+    rated: int = 0
+    lints: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
 
 
 class EventConflict(Exception):
@@ -103,6 +116,9 @@ class ThompsonRegistry:
         #: nothing, a stale revision is recorded and not applied, a conflict is refused. Observational
         #: only - nothing reads these to decide anything. Durable truth is the reward_events ledger.
         self._receipt_counts: dict[str, dict[str, int]] = {}
+        #: ts2: decisions whose completion carries an applied rating, per arm - published beside observed decisions and
+        #: effective mass, which are different quantities (contract, section 10).
+        self._rated: dict[tuple[str, str], int] = dict(store.rated_counts())
         self._load_persisted()
         self._load_lints_persisted()
 
@@ -201,6 +217,11 @@ class ThompsonRegistry:
         signal_kind: str = "completion",
         revision: int = 0,
         event_hash: str | None = None,
+        semantics: str | None = None,
+        context: dict[str, object] | None = None,
+        quality: float | None = None,
+        retract: bool = False,
+        decision_at_ms: int | None = None,
     ) -> dict[str, object]:
         """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior, as
         ONE EVENT with an identity, committed before memory moves. Returns the acknowledgement
@@ -218,6 +239,13 @@ class ThompsonRegistry:
         that can never collide, so every update goes through the same ledger and the same
         transaction; nothing has a second path.
         """
+        if semantics == ts2.SEMANTICS:
+            if decision_id is None or event_hash is None or decision_at_ms is None:
+                raise ValueError("a ts2 event needs its decision id, payload hash and decision time")
+            return self._update_ts2(
+                tenant, task_type, arm, reward, provenance=provenance, log_prompt_length=log_prompt_length,
+                composition=composition, decision_id=decision_id, signal_kind=signal_kind, revision=revision,
+                event_hash=event_hash, context=context, quality=quality, retract=retract, decision_at_ms=decision_at_ms)
         key = self._key(tenant, task_type, composition)
         if decision_id is None:
             decision_id = f"unkeyed:{uuid.uuid4()}"
@@ -248,7 +276,8 @@ class ThompsonRegistry:
                     # The ORIGINAL acknowledgement, verbatim: `applied` says whether the event
                     # ever moved the state, not whether this particular post did.
                     self._count_receipt(signal_kind, "duplicate")
-                    return {"accepted": True, "applied": existing.ack_applied, "version": existing.ack_version}
+                    return {"accepted": True, "applied": existing.ack_applied, "version": existing.ack_version,
+                            "reason": existing.ack_reason}
 
                 prior = self._store.latest_applied_event(decision_id, signal_kind, conn)
                 if prior is not None and prior.revision > revision:
@@ -256,9 +285,11 @@ class ThompsonRegistry:
                     # duplicates are recognised, never applied over the newer contribution.
                     self._store.insert_event(RewardEventRow(
                         decision_id, signal_kind, revision, event_hash, key, arm,
-                        0.0, 0.0, 0, 0, None, None, self._version, applied=False), conn)
+                        0.0, 0.0, 0, 0, None, None, self._version, applied=False,
+                        ack_reason="stale_revision_not_applied"), conn)
                     self._count_receipt(signal_kind, "stale_revision_not_applied")
-                    return {"accepted": True, "applied": False, "version": self._version}
+                    return {"accepted": True, "applied": False, "version": self._version,
+                            "reason": "stale_revision_not_applied"}
 
                 if weight <= 0.0:
                     # ZERO INFLUENCE (accountable-learning contract, section 5; audit A4): an event that can carry no
@@ -268,9 +299,11 @@ class ThompsonRegistry:
                     # recorded as an ignored receipt so a retry is recognised and the ledger says what happened.
                     self._store.insert_event(RewardEventRow(
                         decision_id, signal_kind, revision, event_hash, key, arm,
-                        0.0, 0.0, 0, 0, None, None, self._version, applied=False), conn)
+                        0.0, 0.0, 0, 0, None, None, self._version, applied=False,
+                        ack_reason="ignored_zero_influence"), conn)
                     self._count_receipt(signal_kind, "ignored_zero_influence")
-                    return {"accepted": True, "applied": False, "version": self._version}
+                    return {"accepted": True, "applied": False, "version": self._version,
+                            "reason": "ignored_zero_influence"}
 
                 old_lints_events = self._store.active_decision_events(decision_id, conn)
                 after_commit: list[Callable[[], None]] = []
@@ -454,6 +487,235 @@ class ThompsonRegistry:
             self._count_receipt(signal_kind, "applied")
             return {"accepted": True, "applied": True, "version": new_version}
 
+    # ── ts2: one observation per (decision, attempted arm); a rating revises, never adds ─────────────
+
+    def _update_ts2(
+        self, tenant: str, task_type: str, arm: str, reward: float, *,
+        provenance: str | None, log_prompt_length: float | None, composition: str | None,
+        decision_id: str, signal_kind: str, revision: int, event_hash: str,
+        context: dict[str, object] | None, quality: float | None, retract: bool, decision_at_ms: int,
+    ) -> dict[str, object]:
+        """The accountable-learning contract (17 Oct 2026), sections 1-7. See ``ts2`` for the arithmetic.
+
+        Identity: a completion is ``(decision, completion, 0)``; a failure is ``(decision, failure@arm, 0)`` - each failed
+        arm of one decision is its own observation (A2b); a rating is ``(decision, feedback, revision)``.
+        """
+        key = self._key(tenant, task_type, composition) + ts2.TAG
+        ident = f"failure@{arm}" if signal_kind == "failure" else signal_kind
+        with self._lock:
+            with self._store.transaction() as conn:
+                existing = self._store.find_event(decision_id, ident, revision, conn)
+                if existing is not None:
+                    if existing.payload_hash != event_hash:
+                        self._count_receipt(signal_kind, "conflict")
+                        raise EventConflict(
+                            f"event {decision_id}|{ident}|{revision} was already recorded with a different payload")
+                    self._count_receipt(signal_kind, "duplicate")
+                    return {"accepted": True, "applied": existing.ack_applied, "version": existing.ack_version,
+                            "reason": existing.ack_reason}
+                self._check_history_window(decision_at_ms, conn)
+                sampler = self._samplers.get(key) or self._new_sampler(key)
+                proposed: dict[str, tuple[float, float, int]] = {}
+                installs: list[Callable[[], None]] = []
+                change = _Ts2Change()
+
+                def current(a: str) -> tuple[float, float, int]:
+                    return proposed[a] if a in proposed else sampler.state(a)
+
+                def unapplied(reason: str) -> dict[str, object]:
+                    self._store.insert_event(RewardEventRow(
+                        decision_id, ident, revision, event_hash, key, arm, 0.0, 0.0, 0, 0, None, None,
+                        self._version, applied=False, ack_flag=False, ack_reason=reason), conn)
+                    self._count_receipt(signal_kind, reason)
+                    return {"accepted": True, "applied": False, "version": self._version, "reason": reason}
+
+                def feature_vector() -> list[float] | None:
+                    if log_prompt_length is None:
+                        return None
+                    return [float(v) for v in build_feature_vector({"log_prompt_length": log_prompt_length}, task_type)]
+
+                def apply_observation(obs: dict[str, Any], target: float, detector_input: float | None) -> float:
+                    """A NEW terminal observation: optional detector input, one aging tick for every arm of the key, the
+                    unit (b, 1-b) on this arm, the cap. Records the observation's mass so a later rating can replace
+                    exactly what survives of it. Returns the cap factor (the unit's mass right after application)."""
+                    b = ts2.binarise(float(obs["u"]), target)
+                    alpha0, beta0, pulls0 = current(arm)
+                    scale, epoch = self._store.evidence_mass(key, arm, conn)
+                    if self._changepoint_for(key) and detector_input is not None:
+                        stored = self._store.detector(key, arm, conn)
+                        detector = (PageHinkley.from_state(stored) if stored is not None
+                                    else PageHinkley(self._ph_delta, self._ph_lambda))
+                        if detector.observe(detector_input):
+                            alpha0, beta0 = 1.0, 1.0
+                            scale, epoch = 0.0, epoch + 1
+                            detector = PageHinkley(self._ph_delta, self._ph_lambda)
+                            installs.append(lambda: setattr(self, "_change_points", self._change_points + 1))
+                            logger.warning("CHANGE-POINT detected: key=%s arm=%s - posterior RESET to the prior "
+                                           "(fresh terminal observations shifted down; Page-Hinkley)", key, arm)
+                        self._store.save_detector(key, arm, detector.to_state(), conn)
+                    gamma = sampler._gamma
+                    log_gamma = math.log(gamma)
+                    for sib in list(sampler._alpha):
+                        if sib == arm:
+                            continue
+                        s_alpha, s_beta, s_pulls = current(sib)
+                        s_alpha, s_beta = ts2.age(s_alpha, s_beta, gamma)
+                        proposed[sib] = (s_alpha, s_beta, s_pulls)
+                        s_scale, s_epoch = self._store.evidence_mass(key, sib, conn)
+                        self._store.save_arm_mass(key, sib, s_scale + log_gamma, s_epoch, conn)
+                    alpha1, beta1, factor = ts2.observe(alpha0, beta0, b, gamma, sampler._cap)
+                    proposed[arm] = (alpha1, beta1, pulls0 + 1)
+                    scale_after = scale + log_gamma + math.log(factor)
+                    self._store.save_arm_mass(key, arm, scale_after, epoch, conn)
+                    change.uniform = 1 if provenance == "uniform_prior" else 0
+                    x = obs.get("lints_x")
+                    if x is not None:
+                        xv = np.asarray(x, dtype=np.float64)
+                        change.lints = (np.outer(xv, xv), target * xv)
+                    obs.update(target=target, b=b, scale_at_apply=scale_after, mass_at_apply=factor,
+                               epoch_at_apply=epoch, applied=1)
+                    self._store.save_ts2_observation(obs, conn)
+                    return factor
+
+                if signal_kind in ("completion", "failure"):
+                    obs: dict[str, Any] = {
+                        "decision_id": decision_id, "arm": arm, "arm_key": key, "kind": signal_kind,
+                        "u": ts2.coupled_uniform(key, decision_id, arm), "context": context,
+                        "decision_at_ms": decision_at_ms, "feedback_revision": -1, "rated": 0, "applied": 0,
+                        "lints_x": feature_vector(), "base_target": 0.0, "target": None, "b": None,
+                        "scale_at_apply": None, "mass_at_apply": None, "epoch_at_apply": None}
+                    if signal_kind == "completion":
+                        if context is None:
+                            raise ts2.CompositionMismatch("a ts2 completion carries its context")
+                        base = ts2.compose(context, None)
+                        if base is not None and abs(base - reward) > ts2.COMPOSITION_TOLERANCE:
+                            raise ts2.CompositionMismatch(
+                                f"gateway composed {reward!r}, the learner recomposes {base!r} from the same context")
+                        obs["base_target"] = base
+                        target = base
+                        pending = self._store.ts2_pending(decision_id, conn)
+                        if pending is not None:
+                            p_revision, p_quality, p_retract = pending
+                            recomposed = base if p_retract else ts2.compose(context, p_quality)
+                            if recomposed is not None:
+                                target = recomposed
+                                obs.update(feedback_revision=p_revision, rated=0 if p_retract else 1)
+                                self._store.delete_ts2_pending(decision_id, conn)
+                        if target is None:
+                            # RATE with no quality component yet: recorded with its context and NOT applied - no
+                            # evidence, no aging tick, no detector input. Its first rating applies it.
+                            self._store.save_ts2_observation(obs, conn)
+                            return unapplied("awaiting_quality")
+                        detector_input = base
+                    else:
+                        target, detector_input = 0.0, 0.0
+                    change.rated = int(obs["rated"])
+                    factor = apply_observation(obs, target, detector_input)
+                    b = float(obs["b"])
+                    event = RewardEventRow(decision_id, ident, revision, event_hash, key, arm,
+                                           b * factor, (1.0 - b) * factor, 1, change.uniform, obs["lints_x"],
+                                           target if obs["lints_x"] is not None else None, self._version + 1,
+                                           applied=True, ack_flag=True)
+                    receipt = "applied"
+                else:
+                    prior = self._store.latest_applied_event(decision_id, "feedback", conn)
+                    if prior is not None and prior.revision > revision:
+                        return unapplied("stale_revision_not_applied")
+                    found = self._store.ts2_completion(decision_id, conn)
+                    if found is None:
+                        pending = self._store.ts2_pending(decision_id, conn)
+                        if pending is not None and pending[0] > revision:
+                            return unapplied("stale_revision_not_applied")
+                        self._store.save_ts2_pending(decision_id, revision, quality, retract, decision_at_ms, conn)
+                        return unapplied("pending_awaiting_completion")
+                    obs = dict(found)
+                    if obs["arm_key"] != key or obs["arm"] != arm:
+                        raise EventConflict(f"rating {decision_id} names {key}/{arm}, its decision is "
+                                            f"{obs['arm_key']}/{obs['arm']}")
+                    if prior is not None:
+                        self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
+                    ctx = dict(obs["context"] or {})
+                    base = obs["base_target"]
+                    recomposed = base if retract else ts2.compose(ctx, quality)
+                    now_rated = 0 if retract else 1
+                    if not obs["applied"]:
+                        if recomposed is None:
+                            return unapplied("awaiting_quality")
+                        # the first quality for a RATE decision: it becomes an observation now - an operational target
+                        # it never had, so no detector input
+                        obs.update(feedback_revision=revision, rated=now_rated)
+                        change.rated = now_rated
+                        factor = apply_observation(obs, float(recomposed), None)
+                        b = float(obs["b"])
+                        event = RewardEventRow(decision_id, ident, revision, event_hash, key, arm,
+                                               b * factor, (1.0 - b) * factor, 1, change.uniform, None,
+                                               float(recomposed), self._version + 1, applied=True, ack_flag=True)
+                        receipt = "applied_first_quality"
+                    else:
+                        new_target = float(base if recomposed is None else recomposed)
+                        b_old = float(obs["b"])
+                        b_new = ts2.binarise(float(obs["u"]), new_target)
+                        scale_now, epoch_now = self._store.evidence_mass(key, arm, conn)
+                        mass = ts2.surviving(float(obs["mass_at_apply"]), float(obs["scale_at_apply"]),
+                                             int(obs["epoch_at_apply"]), scale_now, epoch_now)
+                        alpha0, beta0, pulls0 = current(arm)
+                        if mass > 0.0 and b_new != b_old:
+                            proposed[arm] = (*ts2.correct(alpha0, beta0, mass, b_old, b_new), pulls0)
+                        change.rated = now_rated - int(obs["rated"])
+                        if obs["lints_x"] is not None:
+                            xv = np.asarray(obs["lints_x"], dtype=np.float64)
+                            change.lints = (np.zeros((D, D), dtype=np.float64),
+                                            (new_target - float(obs["target"])) * xv)
+                        obs.update(target=new_target, b=b_new, feedback_revision=revision, rated=now_rated)
+                        self._store.save_ts2_observation(obs, conn)
+                        event = RewardEventRow(decision_id, ident, revision, event_hash, key, arm,
+                                               mass * (b_new - b_old), mass * (b_old - b_new), 0, 0, None, new_target,
+                                               self._version + 1, applied=True, ack_flag=True)
+                        receipt = "applied_correction"
+
+                rated_delta = change.rated
+                if rated_delta:
+                    self._store.add_rated(key, arm, rated_delta, conn)
+                new_version = self._version + 1
+                uniform_after = self._uniform_pulls.get((key, arm), 0) + change.uniform
+                for a, (alpha, beta, pulls) in proposed.items():
+                    self._store.save_arm(key, a, alpha, beta, pulls,
+                                         uniform_after if a == arm else self._uniform_pulls.get((key, a), 0),
+                                         self._original_seed_strength.get((key, a), 0.0), conn=conn)
+                lints_after: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
+                lints_delta = change.lints
+                if lints_delta is not None:
+                    current_lints = self._lints.get(key)
+                    if current_lints is not None and arm in current_lints._A:
+                        a_m, b_v = current_lints._A[arm].copy(), current_lints._b[arm].copy()
+                    else:
+                        a_m, b_v = np.eye(D, dtype=np.float64), np.zeros(D, dtype=np.float64)
+                    lints_after = (a_m + lints_delta[0], b_v + lints_delta[1])
+                    self._store.save_lints_arm(key, arm, lints_after[0], lints_after[1], conn=conn)
+                self._store.insert_event(dataclasses.replace(event, ack_reason=receipt), conn)
+                self._store.set_meta(VERSION_META_KEY, str(new_version), conn=conn)
+
+            # COMMITTED. Only now does memory move, and it moves to exactly what is durable.
+            for install in installs:
+                install()
+            target_sampler = self._samplers.setdefault(key, sampler)
+            for a, (alpha, beta, pulls) in proposed.items():
+                target_sampler.set_state(a, alpha, beta, pulls)
+            self._uniform_pulls[(key, arm)] = uniform_after
+            if rated_delta:
+                self._rated[(key, arm)] = max(self._rated.get((key, arm), 0) + rated_delta, 0)
+            if lints_after is not None:
+                lints = self._lints.setdefault(key, LinTSSampler())
+                lints._ensure_arm(arm)
+                lints._A[arm], lints._b[arm] = lints_after
+            self._version = new_version
+            self._count_receipt(signal_kind, receipt)
+            return {"accepted": True, "applied": True, "version": new_version, "reason": receipt}
+
+    def _check_history_window(self, decision_at_ms: int, conn: object) -> None:
+        """The history-window fence (contract section 9; implemented with the lifecycle in Phase 4)."""
+        return None
+
     #: R7: the RULED shipped default for how many live observations an offline prior is WORTH.
     #: See seed() for the four reasons. The per-process value is BANDIT_SEED_STRENGTH.
     DEFAULT_SEED_STRENGTH = 10.0
@@ -583,9 +845,15 @@ class ThompsonRegistry:
                         arm: {"alpha": sampler._alpha[arm], "beta": sampler._beta[arm],
                               # R8: what the arm was seeded with originally, not a share of the
                               # current belief. Additive on the wire.
-                              "original_seed_strength": self._original_seed_strength.get((key, arm), 0.0)}
+                              "original_seed_strength": self._original_seed_strength.get((key, arm), 0.0),
+                              # ts2: three DIFFERENT quantities, published apart (contract, section 10)
+                              **({"observed": sampler._pulls[arm],
+                                  "rated": self._rated.get((key, arm), 0),
+                                  "effective_mass": sampler._alpha[arm] + sampler._beta[arm] - 2.0}
+                                 if key.endswith(ts2.TAG) else {})}
                         for arm in sampler._alpha
-                    }
+                    },
+                    **({"learning_semantics": ts2.SEMANTICS} if key.endswith(ts2.TAG) else {}),
                 }
                 for key, sampler in self._samplers.items()
             }

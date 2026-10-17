@@ -103,11 +103,17 @@ curl -s -X POST localhost:8080/v1/feedback \
 answers are noise between integrations, thumbs are comparable.
 
 **Feedback is rate-limited to 5 per key per minute by default, and that is a security control,
-not a throughput bug.** A rating carries a weight of `p / (1 - p)` observations, where `p`
-is the quality preference (0.43 at the default of 0.3, three at 0.75), so an unthrottled
-feedback endpoint would let any single key vote a model up or down at will. If a legitimate integration rates every answer - an agent
-loop, a batch evaluator - raise `POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT` for real, but know that
-you are raising the poisoning ceiling by the same factor.
+not a throughput bug.** A rating revises the reward of the decision it names, and the quality
+preference decides how far: at a high preference one rating can swing that decision from a
+success to a failure. It never makes the decision count as more than one observation, but an
+unthrottled endpoint would still let a single key re-score every decision it made. If a
+legitimate integration rates every answer - an agent loop, a batch evaluator - raise
+`POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT` for real, but know that you are raising the poisoning
+ceiling by the same factor.
+
+To withdraw a rating, send `{"decision_id": ..., "retract": true, "revision": <higher>}` with no
+`rating`: the decision returns to the reward it had before it was rated. A rating of `-1` is a
+rating, not a withdrawal.
 
 A `503` from this endpoint means the bandit is not enabled - the endpoint tells you about the
 misconfiguration rather than silently swallowing ratings.
@@ -129,6 +135,12 @@ From the gateway this page was written against, after a few hundred requests:
 {"arm": "anthropic:claude-sonnet-4-5", "mean": 0.670, "live_observations": 193.2},
 {"arm": "kimi:kimi-k2.6",          "mean": 0.119, "live_observations": 211.7}
 ```
+
+(Since the learning semantics `ts2`, 17 October 2026, each workload also reports `learning_semantics`,
+and each arm `effective_mass`, `observed_decisions` and `rated_decisions`: a rating revises its
+decision, so rated decisions are a subset of the observed ones, never extra evidence. After the
+upgrade every workload starts from fair coin flips under its new `|ls=ts2` key; the old beliefs are
+kept, frozen, under their `ts1` keys.)
 
 Read `mean` as the learned score and `live_observations` as how much evidence it rests on
 (what `alpha` and `beta` are, and why the sum matters as much as the ratio:

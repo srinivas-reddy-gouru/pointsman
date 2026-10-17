@@ -176,7 +176,7 @@ public class DirectRequestLearning {
             String finish = response.choices() != null && !response.choices().isEmpty()
                     ? response.choices().get(0).finishReason() : null;
             reporter.reportAsync(o, System.currentTimeMillis() - served.callStartMs(), response.model(),
-                    response.usage(), finish, null);
+                    response.usage(), finish, null, prices);
             count("completion");
         }
     }
