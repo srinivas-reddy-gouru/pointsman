@@ -67,10 +67,33 @@ minimum entry weight cannot exceed its byte ceiling. Large values still require 
 | `POINTSMAN_ROUTING_AFFINITY_TTL_MS` | 300000 | Sliding conversation affinity lifetime, milliseconds; this does not extend provider-side prompt cache lifetime. |
 | `POINTSMAN_PROVIDERS_MODEL_CACHE_MAX_ENTRIES` | 64 | Maximum dynamic provider/credential client entries; new entries at capacity are refused. |
 | `POINTSMAN_PROVIDERS_CLOSE_QUEUE_CAPACITY` | 100 | Queued retired clients awaiting closure; saturation runs the close on the caller, never drops it. |
+| `POINTSMAN_COST_SAMPLER_MAX_SCOPES` | 10000 | In-memory cost-learning states (one per tenant and `objective: cost` group, or per organisation and `selection: cost` profile). Beyond it the least recently used state is dropped, which returns it to declared prices; counted as `pointsman_cost_sampler_evictions_total`. Measured 17 October 2026 at the cap with 8 arms each: about 10 MB of heap (about 1 KB per state), a choice in 0.8 us (p99 4.4 us); under continuous churn of 100,000 new states the heap stayed at 12 MB and a new state took p99 1.5 ms (eviction runs in batches of 1%). |
+| `POINTSMAN_COST_SAMPLER_MAX_ARMS_PER_SCOPE` | 64 | Members learned per state. A member beyond it is ranked from its declared price and not learned; counted as `kind=arm_cap`. |
+| `POINTSMAN_COST_SAMPLER_MAX_LABEL_SCOPES` | 100000 | Quality-label states (`feedback_floor`). Never evicted - forgetting a label could re-admit an excluded model - so a NEW organisation and profile beyond it records no labels (counted as `kind=label_scope_refused`, warned once). |
 
 Learner settings: `BANDIT_DB_TIMEOUT_SECS=5.0` bounds SQLite lock waiting, and
 `BANDIT_PENDING_SWEEP_INTERVAL_SECS=60.0` controls cleanup of the dormant decide endpoint's pending
 state. They are typed and range-validated in `LearnerSettings`; the live posterior algorithm is unchanged.
+
+## Learning capacity (measured 17 October 2026)
+
+**The learner** (policy service, one worker by invariant) applies rewards one at a time under one lock, each committed to
+SQLite. On the 16-core validation host an update took about 6 ms (p99 about 10 ms) whether a key had 2 or 64 arms and
+whether the store held 100 or 5,000 keys, so it sustains about 150 rewards per second. Above that rate the gateway's
+reward queue (`POINTSMAN_BANDIT_REWARD_QUEUE_SIZE`, 1,000) fills and drops the newest rewards, counted as
+`gateway_bandit_rewards_dropped_total{reason="overflow"}`; routing is not affected. At 5,000 keys the published parameter
+document was 1.9 MB (built in 30 ms) and a restart loaded the store in 0.17 s.
+
+**Learning has a cumulative horizon.** The learner keeps every reward event for idempotent retries and revisions, up to
+`BANDIT_REWARD_EVENT_LIMIT` (1,000,000). At the limit it refuses new rewards (503) rather than evict that history, and
+balanced bandit groups stop learning - they keep routing on the last posteriors. At a sustained R rewards per second the
+limit is reached after 1,000,000 / R seconds: about 2.3 days at 5 per second, 11.6 days at 1 per second. The limit can be
+raised to 100,000,000; the store grew by roughly 600 bytes per event in the measurement. There is no archival or
+checkpoint tool yet, so plan the limit against the expected reward rate. `objective: cost` groups learn in the gateway
+and do not use this store.
+
+**The gateway's cost sampler** is bounded by the three `POINTSMAN_COST_SAMPLER_*` settings above, and starts again from
+declared prices after a restart.
 
 ## Constants deliberately retained
 

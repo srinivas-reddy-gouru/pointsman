@@ -7,8 +7,9 @@
 
 # Pointsman
 
-**An open-source AI gateway whose router learns from results: a Thompson-sampling bandit that moves traffic off a
-degrading provider within a minute and back when it recovers, inside the set of models you allow.**
+**An open-source AI gateway whose router learns from results: a Thompson-sampling bandit that shifts traffic away from a
+degrading provider and back when it recovers, inside the set of models you allow. In one pre-registered run against
+simulated providers it left a slowed provider within the first minute ([the bandit under drift](#the-bandit-under-drift)).**
 
 [Quickstart](docs/tutorial/README.md) · [Documentation](docs/README.md) ·
 [API compatibility](docs/reference/compatibility.md) · [Benchmarks](docs/benchmarks.md) ·
@@ -44,20 +45,29 @@ and where you remain in control.
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 14 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
+**Release status — 17 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
 deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
-weighted-random; **bandit routing is opt-in per model group** (`strategy: bandit`). Its drift behaviour is measured in a
-pre-registered run against simulated providers ([the bandit under drift](#the-bandit-under-drift)); no real-provider
-cost or quality benefit is claimed, and the LinTS contextual variant stays experimental. The bandit described here is
-the one on this branch (every-arm forgetting and change-point detection, 15 October); the 14 October qualified images
-predate it. The current
-candidate passes its test suites, a fresh installation with migration-failure and backup-restore rehearsals, small live
-provider checks, a restore at representative data volume, and a staged-rollout rehearsal. The full endurance
-chain passed on 14 October 2026: preflight, slow-disk fault, 12 hours and 24 hours, with 4,320,000 requests in the
-measured day and zero errors ([24-hour soak](#24-hour-soak)). The three long-run requirements that chain did not
-exercise (the cache guard at its cap, traffic resuming after idle, an allocator trim probe) passed a supplementary
-two-hour run on 15 October. What remains is the requirement-by-requirement release decision. See
-[release status](docs/launch-status.md).
+weighted-random; **bandit routing is opt-in per model group** (`strategy: bandit`). Three builds matter here, and
+evidence belongs to the one it was gathered on:
+
+- **The previously qualified build** - source `efbfc9ca`, gateway image `9b09bbcf`, learner image `c32582a3`. Its test
+  suites, a fresh installation with migration-failure and backup-restore rehearsals, small live provider checks, a
+  restore at representative data volume and a staged-rollout rehearsal passed. Its full endurance chain passed on
+  12-14 October 2026: preflight, slow-disk fault, 12 hours and 24 hours, with 4,320,000 requests in the measured day
+  and zero errors ([24-hour soak](#24-hour-soak)). The three long-run requirements that chain did not exercise (the
+  cache guard at its cap, traffic resuming after idle, an allocator trim probe) passed the supplementary two-hour run
+  `cqc-s120` on 15 October, on the same image. Its release register has 123 cases and none open.
+- **The candidate on this branch** (`bandit/headline`) - newer than that build: the bandit's every-arm forgetting and
+  change-point detection, the bandit `objective` (`balanced` or `cost`), the omitted-model setting, per-key and tenant
+  default models, learning from direct requests, and the dashboard for them, plus the repairs of the 17 October
+  review. It passes its source test suites. It has **not** run the endurance chain, and its installation, upgrade,
+  restore and permission checks are being repeated on its own images. The bandit's drift run (`aqd3a`) was made on
+  this branch, not on the qualified image.
+- **The release artifact** - not yet frozen. It will be this candidate's images once those checks and the endurance
+  chain pass on them; until then, nothing above is a claim about it.
+
+No real-provider cost or quality benefit is claimed for bandit routing, and the LinTS contextual variant and
+quality-guarded routing stay experimental. See [release status](docs/launch-status.md).
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million
@@ -66,7 +76,7 @@ check passed. This includes intentional cancellation scenarios, not just success
 responses. The [qualification record](docs/project/record/qualification-12h-2026-09-30.md)
 identifies the exact tested snapshot and configuration. Main also includes newer
 dashboard and admin work; the combined revision still needs integration verification.
-It is superseded by the [24-hour soak](#24-hour-soak) on the current candidate. See
+It is superseded by the [24-hour soak](#24-hour-soak) on the image `9b09bbcf` (14 October). See
 [release status](docs/launch-status.md) for the full scope and limitations.
 
 <a id="try-it-locally"></a>
@@ -308,7 +318,9 @@ open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
   <img alt="Provider spend: 0 dollars, fake providers" src="https://img.shields.io/badge/provider_spend-%240_(fake_providers)-6e7781">
 </p>
 
-On 12-14 October 2026 the current candidate ran a four-stage endurance chain on one machine:
+On 12-14 October 2026 the previously qualified build (gateway image `9b09bbcf`, source `efbfc9ca`) ran a four-stage
+endurance chain on one machine. The candidate on this branch is newer and has not run it yet
+([release status](#what-it-is)):
 - a preflight;
 - a slow-disk fault;
 - 12 hours;

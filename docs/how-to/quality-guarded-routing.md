@@ -47,6 +47,11 @@ statistical qualification of any real model, enabled-mode endurance and release 
    whose Wilson 95% upper bound on labelled accuracy is below the floor is no longer chosen (all of
    them below: the declared baseline serves). Labels only ever remove a qualified model, only for
    the labelling organisation's own profile; a removed model is probed again as its labels age.
+   The removal is part of the request's quality boundary (17 October 2026), so it binds every
+   path, not only the cost choice: exploration, session affinity, family preference and every
+   fallback hop. The declared baseline chain is never removed. One request is judged against one
+   policy version: the boundary the router computed before its shortcuts is the one the choice
+   and the ladder use, and the decision record carries `feedback_floor` and `feedback_excluded`.
 5. No qualified candidate survived: the **declared baseline**, then its declared fallbacks. None
    survived either: `503 quality_policy_unavailable`. Never a random or unqualified model.
 6. Session affinity, family preference and **every fallback hop** are held to the same boundary;

@@ -98,13 +98,29 @@ down because "learns which model works" is easy to over-read. Turning it on:
   Not the same as the static **`cost`** strategy below: that one always takes the lowest *declared* price and never
   looks at a bill.
 
+  *Where each objective's state lives.* `balanced` learns in the policy service (the learner), which publishes
+  posteriors the gateway polls; it survives a gateway restart. `cost` learns in the gateway's memory, per tenant and
+  group: a restart starts again from declared prices, and the state is bounded (at most 10,000 tenant-group states, the
+  least recently used dropped beyond that, which only returns that group to declared prices; at most 64 members per
+  state; `pointsman.cost-sampler.*`). The cost-state read and the Observe > Belief page show it.
+
+  *Members are deployments.* Both objectives learn per **provider and model** (`provider:model`): the same model behind
+  two providers is two members with their own cost and reliability, and a failure at one never lowers the other.
+
+  *Free and unpriced models* (`objective: cost`). A model whose declared rates are both zero is free: it scores zero
+  and wins on cost; its successes and failures are still learned, and among free members the more reliable wins. A
+  model with no declared price is never treated as free: it is chosen last. Neither has a cost multiplier to learn. A
+  free model that fails is still subject to the health filter, the breaker, cooldown and the fallback ladder.
+
   *What `objective: cost` does not do:* judge answers. It optimises cost per completed call, so it will happily buy
   cheap wrong answers if the group contains models that are not good enough for the work. Put only models you trust
   for that work in such a group, or use quality-guarded routing with `selection: cost`, which restricts the same
   sampler to models qualified on your own labelled data.
 
   Measured in two pre-registered live runs on 16 October 2026, as `selection: cost` inside quality-guarded routing
-  (gateway-priced cost estimates, not invoices; see the adaptive-q1 cost reports):
+  (gateway-priced cost estimates, not invoices; see the adaptive-q1 cost reports), on development images `574b4085`
+  and `025971d7`, before the 17 October repairs (per-deployment state, free prices); they are evidence for those images,
+  not for this candidate, and not for a `strategy: bandit, objective: cost` group:
   - 0.33x and 0.48x a pinned Haiku 4.5;
   - 0.72x a static cheapest-qualified rule once a model's real cost rose about 1.9x without its price changing.
 
