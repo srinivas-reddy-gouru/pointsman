@@ -18,16 +18,20 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Sparse, late, revised and withdrawn ratings for the balanced group cohort (adaptive endurance packet, accountable-bandit
  * campaign, 17 Oct 2026). A deterministic draw on the request number - never on time or a shared random source - picks
- * {@code SOAK_RATING_BP} basis points of the measured {@code grp_bal} answers (default 200 = 2%); each is rated through
+ * {@code SOAK_RATING_BP} basis points of the measured {@code grp_bal} answers (default 50 = 0.5%); each is rated through
  * {@code POST /v1/feedback} with the answer's own {@code X-Decision-Receipt}, after a seeded delay of 1..300 s (inside the
  * decision memory). Of those, 10% are later revised once (revision 1, the opposite rating) and 5% withdrawn (revision 2,
- * {@code retract: true}; a withdrawal always carries a revision above the rating's). The receipt is a signed token: it is
- * sent, never written to evidence. What happened to every rating is counted by HTTP status and kind, and ratings still
+ * {@code retract: true}; a withdrawal always carries a revision above the rating's). Posts are PACED under the gateway's
+ * per-key feedback limit (a token bucket of 5 a minute, burst 5), as a well-behaved client paces itself: a post that
+ * comes due is sent at the first slot {@code SOAK_RATING_SPACING_MS} (default 15 s, above the bucket's 12 s refill)
+ * after the previous one, delayed and never dropped, so a refusal is the gateway's, never the workload's (rehearsal ar4
+ * rated 2% unpaced and 21% were refused 429). The receipt is a signed token: it is sent, never written to evidence. What happened to every rating is counted by HTTP status and kind, and ratings still
  * waiting when the measured window ends are cancelled and counted as such - the run is never extended to send them.
  */
 final class RatingSidecar {
 
-    static final long RATING_BP = Long.parseLong(SoakScenario.env("SOAK_RATING_BP", "200"));
+    static final long RATING_BP = Long.parseLong(SoakScenario.env("SOAK_RATING_BP", "50"));
+    static final long SPACING_MS = Long.parseLong(SoakScenario.env("SOAK_RATING_SPACING_MS", "15000"));
     static final long SEED = Long.parseLong(SoakScenario.env("SOAK_RATING_SEED", "20261017"));
 
     private static final ScheduledExecutorService TIMER = Executors.newScheduledThreadPool(2, r -> {
@@ -36,9 +40,29 @@ final class RatingSidecar {
         return t;
     });
     private static final Map<String, AtomicLong> COUNTS = new ConcurrentHashMap<>();
+    private static final Pacer PACER = new Pacer(SPACING_MS);
+    private static final AtomicLong MAX_WAIT_MS = new AtomicLong();
     private static volatile boolean open = true;
 
     private RatingSidecar() { }
+
+    /** Send slots at least {@code spacingMs} apart, reserved in the order posts come due (so a decision's revision or
+     * withdrawal, due 30 s after its rating, is always sent after it). */
+    static final class Pacer {
+        private final long spacingMs;
+        private long next = Long.MIN_VALUE;
+
+        Pacer(long spacingMs) {
+            this.spacingMs = spacingMs;
+        }
+
+        /** When a post due at {@code nowMs} may be sent: now, or one spacing after the previously reserved slot. */
+        synchronized long reserve(long nowMs) {
+            long slot = next == Long.MIN_VALUE ? nowMs : Math.max(nowMs, next);
+            next = slot + spacingMs;
+            return slot;
+        }
+    }
 
     /** splitmix64: a well-mixed, seeded, pure function of the request number. */
     static long mix(long n) {
@@ -84,11 +108,28 @@ final class RatingSidecar {
         long delay = delaySeconds(n);
         int first = rating(n);
         int follow = followUp(n);
-        TIMER.schedule(() -> post(receipt, first, 0, false, "rating"), delay, TimeUnit.SECONDS);
+        TIMER.schedule(() -> paced(receipt, first, 0, false, "rating"), delay, TimeUnit.SECONDS);
         if (follow == 1) {
-            TIMER.schedule(() -> post(receipt, -first, 1, false, "revision"), delay + 30, TimeUnit.SECONDS);
+            TIMER.schedule(() -> paced(receipt, -first, 1, false, "revision"), delay + 30, TimeUnit.SECONDS);
         } else if (follow == 2) {
-            TIMER.schedule(() -> post(receipt, 0, 2, true, "withdrawal"), delay + 30, TimeUnit.SECONDS);
+            TIMER.schedule(() -> paced(receipt, 0, 2, true, "withdrawal"), delay + 30, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A post that has come due: sent now if its slot is now, otherwise held to its slot (counted, with the longest wait). */
+    static void paced(String receipt, int rating, int revision, boolean retract, String kind) {
+        long now = System.currentTimeMillis();
+        long wait = PACER.reserve(now) - now;
+        if (wait <= 0) {
+            post(receipt, rating, revision, retract, kind);
+            return;
+        }
+        count("paced");
+        MAX_WAIT_MS.accumulateAndGet(wait, Math::max);
+        try {
+            TIMER.schedule(() -> post(receipt, rating, revision, retract, kind), wait, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException ended) {
+            count("not_sent_at_end");
         }
     }
 
@@ -117,7 +158,8 @@ final class RatingSidecar {
         int cancelled = TIMER.shutdownNow().size();
         for (int i = 0; i < cancelled; i++) count("not_sent_at_end");
         TIMER.awaitTermination(30, TimeUnit.SECONDS);
-        StringBuilder json = new StringBuilder("{\"rating_bp\": " + RATING_BP + ", \"seed\": " + SEED + ", \"counts\": {");
+        StringBuilder json = new StringBuilder("{\"rating_bp\": " + RATING_BP + ", \"seed\": " + SEED
+                + ", \"spacing_ms\": " + SPACING_MS + ", \"max_pacing_wait_ms\": " + MAX_WAIT_MS.get() + ", \"counts\": {");
         COUNTS.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e ->
                 json.append(json.charAt(json.length() - 1) == '{' ? "" : ", ")
                         .append('"').append(e.getKey()).append("\": ").append(e.getValue().get()));
