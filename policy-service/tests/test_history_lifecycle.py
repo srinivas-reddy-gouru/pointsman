@@ -175,6 +175,25 @@ def test_a_history_full_of_decisions_inside_the_window_refuses_typed_and_recover
     assert r.history_doc()["ts2_events"] <= 10
 
 
+def test_a_full_budget_of_rows_outside_the_window_is_compacted_inline_never_refused(tmp_path) -> None:
+    """Review (17 Oct): the budget was reached by rows that were only waiting for the next maintenance run, and the
+    event was refused history_full_within_window. They are compacted in the event's own transaction now."""
+    clock = Clock()
+    r = registry(tmp_path, "inline", clock, limit=10, batch=3)
+    for i in range(10):
+        complete(r, "a", f"old{i}", clock.ms())
+    clock.t += WINDOW_S + 1          # every retained decision is now outside the window; maintenance has not run
+    before = state(r)
+    ack = complete(r, "a", "new", clock.ms())
+    assert ack["applied"] is True
+    doc = r.history_doc()
+    assert doc["ts2_events"] == 1 and doc["maintenance"]["inline_compacted_events"] == 10
+    assert doc["watermark_ms"] == clock.ms() - WINDOW_S * 1000
+    assert state(r) != before
+    with pytest.raises(HistoryRefusal):
+        rate(r, "a", "old0", 0.5, 1, clock.ms() - (WINDOW_S + 1) * 1000)
+
+
 def test_ts1_rows_are_never_compacted_and_keep_their_own_cap(tmp_path) -> None:
     clock = Clock()
     r = registry(tmp_path, "ts1", clock)

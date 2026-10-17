@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from .bandits.registry import BanditRegistry
 from .bandits.store import EventCapacityError
 from .bandits.thompson_registry import EventConflict, HistoryRefusal, ThompsonRegistry, payload_hash
-from .bandits.ts2 import CompositionMismatch
+from .bandits.ts2 import CompositionMismatch, SemanticsMismatch
 from .context import ContextDepsMissing
 from .context import process as process_context
 from .schemas import (
@@ -281,6 +281,9 @@ def reward(req: RewardRequest) -> dict[str, object]:
             # ts2: the gateway's composed reward and this service's recomposition of the same context disagree - two
             # implementations drifted. Refused at the first event, never trained on.
             raise HTTPException(status_code=422, detail=f"composition_mismatch: {e}") from e
+        except SemanticsMismatch as e:
+            # a ts1 event naming a key another learning semantics owns: refused, never pooled
+            raise HTTPException(status_code=422, detail=f"semantics_mismatch: {e}") from e
         logger.debug(
             "reward(self-describing): key=%s:%s composition=%s arm=%s reward=%.3f event=%s/%s/%d applied=%s",
             req.tenant, req.task_type, req.reward_composition or "additive",

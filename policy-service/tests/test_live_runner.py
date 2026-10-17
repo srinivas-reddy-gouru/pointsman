@@ -91,8 +91,16 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
             u = urlsplit(self.path)
             e = fake.envelope
             if u.path == "/admin/control/effective":
+                # the gateway's own entries (ControlEffectiveService): groups keyed pointsman.routing.groups.<name>
+                groups = e.get("groups", {"bandit-group": {"strategy": "bandit", "objective": "balanced"},
+                                          "quality-group": {"strategy": "quality-guarded", "objective": None}})
                 doc: Any = {"routing": [{"key": "pointsman.fallback.max-attempts", "value": e["max_attempts"]},
-                                        {"key": "pointsman.jev.enabled", "value": e["jev"]}],
+                                        {"key": "pointsman.jev.enabled", "value": e["jev"]},
+                                        *([{"key": "pointsman.routing.default-strategy",
+                                            "value": e.get("default_strategy", "priority")}]
+                                          if e.get("default_strategy", "priority") is not None else []),
+                                        *({"key": "pointsman.routing.groups." + n, "value": g}
+                                          for n, g in groups.items())],
                             "guardrails": [], "budgets": [], "cache": []}
             elif u.path == "/admin/quality/status":
                 doc = {"enabled": e.get("quality", True), "cascade": {"enabled": e["cascade"]},
@@ -112,8 +120,13 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
                 with fake.lock:
                     fake.bandit_reads += 1
                     version = fake.bandit_reads
+                    hook = e.get("bandit_hook")
+                    if hook is not None:
+                        hook(fake.bandit_reads, e)
                 # the gateway's own shape (BeliefStateResponse, snake_case), not an invented one
-                doc = {"enabled": True, "fetched": True, "version": version + e.get("bandit_version_offset", 0),
+                doc = {"enabled": True, "fetched": e.get("bandit_fetched", True),
+                       "version": version + e.get("bandit_version_offset", 0),
+                       "age_seconds": e.get("bandit_age_s", 1), "poll_interval_ms": 10000,
                        "lints_key_count": 0,
                        "workloads": e.get("bandit_workloads", [{"sampling_key": f"{ORG}:chat|ls=ts2",
                                                                  "learning_semantics": "ts2", "arms": []}])}
@@ -1039,8 +1052,10 @@ def test_the_learner_state_of_the_evaluation_org_is_recorded_before_and_after(tm
     recs = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
     states = [r for r in recs if r.get("type") == "learner_state"]
     assert [r["phase"] for r in states] == ["before", "after"]
-    # read 1 is the isolation preflight; the record then reads the gateway's own field names
-    assert [r["version"] for r in states] == [2, 3] and states[0]["workloads"][0]["sampling_key"] == f"{ORG}:chat|ls=ts2"
+    # read 1 is the isolation preflight, read 3 the final envelope recheck's isolation check; the record then reads
+    # the gateway's own field names
+    assert [r["version"] for r in states] == [2, 4] and states[0]["workloads"][0]["sampling_key"] == f"{ORG}:chat|ls=ts2"
+    assert [r["params_version"] for r in recs if r.get("type") == "isolation_check"] == [3]
     assert states[0]["lints_key_count"] == 0
     iso = [r for r in recs if r.get("type") == "isolation"]
     assert len(iso) == 1 and iso[0]["org"] == ORG and iso[0]["fresh"] is True and iso[0]["params_version"] == 1
@@ -1095,6 +1110,105 @@ def test_a_resume_refuses_a_learner_that_came_back_without_this_runs_state(tmp_p
     fake.envelope["bandit_version_offset"] = -1000   # the learner's version went backwards: a lost or replaced store
     with pytest.raises(LiveRefused, match="learning_state_lost"):
         go(s)
+
+
+def test_a_resume_compares_with_the_highest_version_the_run_journalled_not_only_the_first(tmp_path: Path,
+                                                                                        fake: Fake) -> None:
+    """Review (17 Oct): the first record alone let a learner that lost only the run's LATER evidence pass a resume."""
+    fake.answers = {"q-d1": "yes"}
+    s = setup(tmp_path, fake, spec=two_arms(["learner"]))
+    go(s)
+    recs = [json.loads(x) for x in (Path(s.out) / JOURNAL).read_text().splitlines()]
+    first = next(r["params_version"] for r in recs if r.get("type") == "isolation")
+    top = max(r["params_version"] for r in recs if r.get("type") in ("isolation", "isolation_check"))
+    assert top > first + 1
+    # the next read would return fake.bandit_reads + 1 + offset: put it strictly between the first and the highest
+    fake.envelope["bandit_version_offset"] = (first + 1) - (fake.bandit_reads + 1)
+    with pytest.raises(LiveRefused, match="learning_state_lost"):
+        go(s)
+
+
+def test_a_resume_refuses_an_organization_whose_observed_decisions_went_down(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": "yes"}
+    fake.envelope["bandit_workloads"] = [{"sampling_key": f"{ORG}:chat|ls=ts2", "learning_semantics": "ts2",
+                                          "arms": [{"arm": "v:model-a", "alpha": 1.0, "beta": 1.0,
+                                                    "observed_decisions": 0}]}]
+
+    def grow(n: int, e: dict[str, Any]) -> None:   # the run's evidence arrives after the preflight read
+        if n > 1:
+            e["bandit_workloads"][0]["arms"][0].update(alpha=4.0, observed_decisions=3)
+    fake.envelope["bandit_hook"] = grow
+    s = setup(tmp_path, fake, spec=two_arms(["learner"]))
+    go(s)
+    fake.envelope["bandit_hook"] = None
+    fake.envelope["bandit_workloads"][0]["arms"][0].update(alpha=1.0, observed_decisions=0)   # versions still rise
+    with pytest.raises(LiveRefused, match="observed decisions went from 3 to 0"):
+        go(s)
+
+
+def test_a_learner_that_loses_its_state_mid_run_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    fake.answers = {"q-d1": "yes"}
+
+    def lose(n: int, e: dict[str, Any]) -> None:
+        if n == 3:                                   # the final recheck: the learner came back empty
+            e["bandit_version_offset"] = -1000
+    fake.envelope["bandit_hook"] = lose
+    r = go(setup(tmp_path, fake, spec=two_arms(["learner"])))
+    assert r["status"] == "INCOMPLETE" and "learning_state_lost" in r["stop_reasons"]
+
+
+@pytest.mark.parametrize("over, match", [
+    ({"bandit_fetched": False}, "learning_state_stale"),
+    ({"bandit_age_s": 21}, "learning_state_stale"),
+])
+def test_a_learning_arm_refuses_a_belief_surface_that_does_not_reflect_the_learner(tmp_path: Path, fake: Fake,
+                                                                                   over: dict[str, Any],
+                                                                                   match: str) -> None:
+    """An unfetched or stale snapshot shows uniform priors whatever the learner holds: it would pass for fresh."""
+    fake.envelope.update(over)
+    with pytest.raises(LiveRefused, match=match):
+        go(setup(tmp_path, fake, spec=two_arms(["learner"])))
+    assert fake.requests == []
+
+
+def test_a_static_run_does_not_need_a_current_learner_snapshot(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["bandit_fetched"] = False
+    fake.answers = {"q-d1": "yes"}
+    spec = spec_doc(arms=[{"name": "pinned", "model": "model-a", "candidates": ["model-a"]}])
+    assert go(setup(tmp_path, fake, spec=spec))["status"] == "COMPLETE"
+
+
+@pytest.mark.parametrize("groups, default, declared, match", [
+    # the spec says nothing learns, the gateway routes the arm through the learner
+    (None, "priority", [], "undeclared_learning_arm"),
+    # a cost-objective group still counts: its fallback is the learner-backed path
+    ({"bandit-group": {"strategy": "bandit", "objective": "cost"}}, "priority", [], "undeclared_learning_arm"),
+    # the spec says the arm learns, the gateway routes it statically
+    ({"bandit-group": {"strategy": "priority", "objective": None}}, "priority", ["learner"],
+     "declared_learning_arm_does_not_learn"),
+    # a group with no strategy of its own takes the default, which the gateway does not report
+    ({"bandit-group": {"strategy": None, "objective": None}}, None, ["learner"], "learning_unverifiable"),
+    # not a named group, several candidates: the default strategy decides
+    ({}, "bandit", [], "undeclared_learning_arm"),
+])
+def test_which_arms_learn_is_derived_from_the_gateway_not_taken_from_the_spec(tmp_path: Path, fake: Fake,
+                                                                             groups: Any, default: Any,
+                                                                             declared: list[str], match: str) -> None:
+    if groups is not None:
+        fake.envelope["groups"] = groups
+    fake.envelope["default_strategy"] = default
+    with pytest.raises(LiveRefused, match=match):
+        go(setup(tmp_path, fake, spec=two_arms(declared)))
+    assert fake.requests == []
+
+
+def test_a_quality_arm_whose_profile_selects_by_bandit_is_a_learning_arm(tmp_path: Path, fake: Fake) -> None:
+    fake.envelope["policy_doc"] = {"profiles": [{"id": "p1", "group": "quality-group", "baseline": "model-b",
+                                                 "baseline_fallbacks": [], "qualified": [{"model": "model-a"}],
+                                                 "selection": "bandit"}]}
+    with pytest.raises(LiveRefused, match="undeclared_learning_arm"):
+        go(setup(tmp_path, fake))                    # spec_doc's quality arm, declared as learning nothing
+    assert fake.requests == []
 
 
 

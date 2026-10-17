@@ -18,7 +18,7 @@ import java.util.Base64;
  * hazard here. The envelope removes the state rather than sharing it, which is the same move
  * invariant 6 already makes for rewards: the id is self-describing on the wire.
  *
- * <p><b>Wire form:</b> {@code v1.<base64url payload>.<base64url signature>}. The payload is the
+ * <p><b>Wire form:</b> {@code v3.<base64url payload>.<base64url signature>}. The payload is the
  * fields below joined by newline, in order, so the decision id can be read (never trusted) before
  * verification; the memo lookup that precedes verification uses it, and the memo carries its own
  * ownership check. Fields may not contain a newline; sealing refuses if one does.
@@ -28,24 +28,45 @@ import java.util.Base64;
  * those are already disclosed by response headers on the same response. The owning key's row id is
  * deliberately NOT a field - it is an input to the signature instead (see the seal), so ownership
  * is enforced without disclosing an internal identifier.
+ *
+ * <p><b>v3 (17 Oct 2026): the decision time is its own field.</b> {@code issuedAtMs} is when the envelope was sealed
+ * (after the provider answered) and bounds its validity; {@code decisionAtMs} is when the call started, the same
+ * instant the deciding instance's memo records. A ts2 rating is identified by its decision time at the learner (its
+ * payload hash and its history window), so the two routes must send the same one: before v3 the envelope route sent
+ * the seal time and a retry that reached another instance was a 409 conflict, not a duplicate. The new prefix also
+ * keeps a pre-v3 gateway in a mixed fleet from opening a ts2 envelope at all - it would have read {@code t:chat|ls=ts2}
+ * as task type {@code chat|ls=ts2} and posted ts1 weighted evidence. A v2 envelope still opens until it expires, with
+ * its seal time standing in for the decision time, which is what it always meant.
  */
 public record DecisionEnvelope(String decisionId, String samplingKey, String armId,
                                String provenance, String traceId, String spanId,
                                boolean sampled, long issuedAtMs,
-                               dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) {
+                               dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext,
+                               long decisionAtMs) {
     public DecisionEnvelope(String decisionId, String samplingKey, String armId, String provenance,
                             String traceId, String spanId, boolean sampled, long issuedAtMs) {
-        this(decisionId, samplingKey, armId, provenance, traceId, spanId, sampled, issuedAtMs, null);
+        this(decisionId, samplingKey, armId, provenance, traceId, spanId, sampled, issuedAtMs, null, issuedAtMs);
+    }
+
+    public DecisionEnvelope(String decisionId, String samplingKey, String armId, String provenance,
+                            String traceId, String spanId, boolean sampled, long issuedAtMs,
+                            dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) {
+        this(decisionId, samplingKey, armId, provenance, traceId, spanId, sampled, issuedAtMs, decisionContext,
+                issuedAtMs);
     }
 
     /** The wire prefix; a version so a later field change is a new prefix, not a silent reinterpretation. */
-    public static final String VERSION = "v2";
+    public static final String VERSION = "v3";
+
+    /** The previous prefix: still opened until its envelopes expire (no decision time; the seal time stands in). */
+    static final String PREVIOUS = "v2";
 
     private static final String FIELD_SEPARATOR = "\n";
 
     /** Whether this string is shaped like an envelope at all - a bare decision id is not. */
     public static boolean looksLikeEnvelope(String submitted) {
-        return submitted != null && (submitted.startsWith(VERSION + ".") || submitted.startsWith("v1."));
+        return submitted != null && (submitted.startsWith(VERSION + ".") || submitted.startsWith(PREVIOUS + ".")
+                || submitted.startsWith("v1."));
     }
 
     /**
@@ -66,7 +87,8 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
                 Long.toString(issuedAtMs),
                 decisionContext == null ? "" : decisionContext.schema(),
                 decisionContext == null ? "" : decisionContext.taskType(),
-                decisionContext == null ? "" : Double.toString(decisionContext.logPromptLength())).getBytes(StandardCharsets.UTF_8);
+                decisionContext == null ? "" : Double.toString(decisionContext.logPromptLength()),
+                Long.toString(decisionAtMs)).getBytes(StandardCharsets.UTF_8);
     }
 
     /** True when no field would break the encoding (a newline would make the payload ambiguous). */
@@ -120,14 +142,20 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
     /** Rebuild the value from a payload whose signature has ALREADY been verified. */
     static java.util.Optional<DecisionEnvelope> fromVerifiedPayload(String[] fields) {
         boolean legacy = fields.length == 9 && "v1".equals(fields[0]);
-        if (!legacy && (fields.length != 12 || !VERSION.equals(fields[0]))) {
+        boolean previous = fields.length == 12 && PREVIOUS.equals(fields[0]);
+        if (!legacy && !previous && (fields.length != 13 || !VERSION.equals(fields[0]))) {
             return java.util.Optional.empty();
         }
         long issuedAt;
+        long decisionAt;
         try {
             issuedAt = Long.parseLong(fields[8]);
+            decisionAt = legacy || previous ? issuedAt : Long.parseLong(fields[12]);
         } catch (NumberFormatException malformed) {
             return java.util.Optional.empty();
+        }
+        if (decisionAt > issuedAt) {
+            return java.util.Optional.empty();   // a decision is made before its envelope is sealed, never after
         }
         dev.pointsman.gateway.routing.strategy.DecisionContext context = null;
         if (!legacy && !fields[9].isEmpty()) {
@@ -141,7 +169,7 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
         }
         return java.util.Optional.of(new DecisionEnvelope(fields[1], fields[2],
                 emptyToNull(fields[3]), emptyToNull(fields[4]), emptyToNull(fields[5]),
-                emptyToNull(fields[6]), Boolean.parseBoolean(fields[7]), issuedAt, context));
+                emptyToNull(fields[6]), Boolean.parseBoolean(fields[7]), issuedAt, context, decisionAt));
     }
 
     private static String nullToEmpty(String s) {

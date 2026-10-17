@@ -144,7 +144,11 @@ class FeedbackControllerTest {
     @Test
     void aRetractionCarryingARatingAndARatingMissingBothAreRefused() throws Exception {
         for (String body : new String[] {"{\"decision_id\":\"dec-x\",\"retract\":true,\"rating\":1}",
-                "{\"decision_id\":\"dec-x\"}"}) {
+                "{\"decision_id\":\"dec-x\"}",
+                // gateway review (17 Oct 2026): without a revision above the rating's it would collide with revision 0
+                // at the learner and be dropped as a conflict after a 202
+                "{\"decision_id\":\"dec-x\",\"retract\":true}",
+                "{\"decision_id\":\"dec-x\",\"retract\":true,\"revision\":0}"}) {
             mockMvc.perform(post("/v1/feedback")
                     .header("Authorization", "Bearer " + freshToken())
                     .contentType(MediaType.APPLICATION_JSON)

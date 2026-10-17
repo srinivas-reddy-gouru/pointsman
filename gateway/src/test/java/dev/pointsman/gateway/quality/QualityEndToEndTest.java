@@ -243,8 +243,23 @@ class QualityEndToEndTest {
         assertThat(epoch.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String epochId = (String) epoch.getBody().get("id");
         assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/epochs", spec(0.9)).getBody().get("id")).isEqualTo(epochId);
+        // Gateway review (17 Oct 2026): the same corpus registered again BEFORE either is adjudicated - reordered - saw
+        // no look at registration; it is the second look at promotion, whatever order they registered in.
+        Map<String, Object> twin = spec(0.9);
+        List<Map<String, Object>> reordered = new ArrayList<>((List<Map<String, Object>>) ((Map) twin.get("manifest")).get("tasks"));
+        java.util.Collections.reverse(reordered);
+        twin.put("manifest", Map.of("tasks", reordered));
+        ResponseEntity<Map> twinEpoch = admin("qadmin", HttpMethod.POST, "/admin/quality/epochs", twin);
+        assertThat(twinEpoch.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(twinEpoch.getBody().get("respecified_after_look")).isEqualTo(false);
+        String twinId = (String) twinEpoch.getBody().get("id");
         ResponseEntity<Map> adjudicated = admin("qadmin", HttpMethod.POST, "/admin/quality/epochs/" + epochId + "/adjudicate", batch(300, 300));
         assertThat(adjudicated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(admin("qadmin", HttpMethod.POST, "/admin/quality/epochs/" + twinId + "/adjudicate", batch(300, 300))
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map previewTwin = admin("qadmin", HttpMethod.POST, "/admin/quality/policy/preview", draft(twinId)).getBody();
+        assertThat(previewTwin.get("valid")).isEqualTo(false);
+        assertThat(previewTwin.get("errors").toString()).contains("repeated looks, counted at promotion");
         Map result = (Map) adjudicated.getBody().get("result");
         assertThat(((Map) ((Map) result.get("candidates")).get("gpt-4o-mini@2024-07-18")).get("verdict")).isEqualTo("QUALIFIED");
         // AQ22: one look per epoch; the second adjudication is refused and the first stays.

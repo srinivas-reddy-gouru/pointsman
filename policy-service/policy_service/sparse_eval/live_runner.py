@@ -624,6 +624,7 @@ class LiveRun:
                          "candidate_tree": self.permit.candidate_tree, "stage": self.spec.stage,
                          "envelope_sha256": self.envelope.digest}
         self.journal = Journal(self.out / JOURNAL, self.identity, started_at=clock())
+        self._quality_policy: dict[str, Any] | None = None
         if any(a.quality_mode for a in self.spec.arms):
             self._record_quality_policy()
         self._registry_snapshot: str | None = None
@@ -681,6 +682,7 @@ class LiveRun:
         if prior and (prior[0].get("version"), prior[0].get("sha256")) != (version, sha):
             raise LiveRefused("the promoted quality policy changed since this run started")
         (self.out / QUALITY_POLICY).write_bytes(raw)
+        self._quality_policy = document
         if not prior:
             self.journal.append({"type": "quality_policy", "version": version, "sha256": sha})
 
@@ -765,11 +767,34 @@ class LiveRun:
     def _verify_isolation(self) -> None:
         """A8a: the run's learning namespace (its evaluation organization) holds at most one learning arm and starts from
         the declared state; a resume reconnects only to the learner this run started with. Refuses before dispatch."""
+        est, effective = self._operator_get("/admin/control/effective")
+        if est != 200:
+            raise LiveRefused(f"/admin/control/effective unreadable (status {est}): which arms learn cannot be derived")
+        derived, unverifiable = isolation.derive_learning(self.spec.arms, effective, self._quality_policy)
+        isolation.check_derived(self.spec.learning_arms, derived, unverifiable)
         st, doc = self._operator_get(f"/admin/bandit/state?org={self.permit.evaluation_org_id}")
         rec = isolation.preflight(str(self.permit.evaluation_org_id), self.spec.learning_arms, self.spec.initial_state,
                                   st, doc, self.journal.records)
         if rec is not None:
             self.journal.append(rec)
+
+    def _recheck_isolation(self) -> None:
+        """A8a during the run: the learner this run trains must keep its state. A parameter version or an observed count
+        below this run's high-water mark stops the run (``learning_state_lost``); every read is journalled, so a resume
+        compares against the highest, not only the first."""
+        st, doc = self._operator_get(f"/admin/bandit/state?org={self.permit.evaluation_org_id}")
+        if st != 200 or not isinstance(doc, dict):
+            self.journal.append({"type": "isolation_check", "status": st, "params_version": None, "observed": None})
+            if self.spec.learning_arms:
+                self.ledger.stop("learning_state_unverifiable")
+            return
+        version = doc.get("version") if isinstance(doc.get("version"), int) else None
+        observed = isolation.observed_total(doc)
+        lost = isolation.check_not_lost(self.journal.records, version, observed)
+        self.journal.append({"type": "isolation_check", "status": st, "params_version": version, "observed": observed,
+                             "fetched": doc.get("fetched")})
+        if lost and self.spec.learning_arms:
+            self.ledger.stop("learning_state_lost")
 
     def _record_learner_state(self, phase: str) -> None:
         """E-3 (review 36): the legacy bandit routing belief for the evaluation org, read through the operator GET before and
@@ -796,6 +821,7 @@ class LiveRun:
             self.ledger.stop("envelope_changed")
             self.journal.append({"type": "envelope_changed", "before": self.envelope.values, "after": now.values})
         self._recheck_registry("during")
+        self._recheck_isolation()
 
     def _settle_from_attempts(self, outcome: Outcome, res: Reservation, arm: Arm, t_send: float,
                               attempt_id: str) -> tuple[int | None, int, str | None]:

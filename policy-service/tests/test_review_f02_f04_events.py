@@ -174,8 +174,10 @@ def test_revision_removes_only_evidence_surviving_decay(tmp_path, monkeypatch):
 
 def test_revision_removes_only_evidence_surviving_confidence_cap(tmp_path, monkeypatch):
     import pytest
+    # cap 2 is no longer configurable (17 Oct 2026: a cap at or below the prior's mass learns nothing under ts2); the
+    # ts1 arithmetic this pins still handles it, so the settings are built without validation
     r = ThompsonRegistry(BanditStore(str(tmp_path / "cap.db")),
-                         LearnerSettings(bandit_decay_gamma=1, bandit_posterior_cap=2))
+                         LearnerSettings.model_construct(bandit_decay_gamma=1, bandit_posterior_cap=2))
     monkeypatch.setattr(main, "thompson_registry", r)
     client = TestClient(main.app)
     assert client.post("/policy/reward", json=body(signal_kind="feedback")).status_code == 202

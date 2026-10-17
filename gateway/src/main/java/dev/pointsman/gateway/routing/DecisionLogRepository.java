@@ -30,6 +30,11 @@ public interface DecisionLogRepository extends JpaRepository<DecisionLogEntry, L
     int updateFeedback(@Param("decisionId") String decisionId, @Param("score") double score,
                        @Param("at") Instant at);
 
+    @Modifying
+    @Transactional
+    @Query("UPDATE DecisionLogEntry d SET d.feedbackScore = NULL, d.rewardAt = :at WHERE d.decisionId = :decisionId")
+    int clearFeedback(@Param("decisionId") String decisionId, @Param("at") Instant at);
+
     // deleteOlderThan retired with DecisionLogger.prune() (retention-a): RetentionService owns the
     // per-tenant, operator-capped purge via batched native SQL.
 }

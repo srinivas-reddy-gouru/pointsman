@@ -344,23 +344,60 @@ public class QualityEpochService {
         if (identity == null) {
             return 0;
         }
-        long looks = 0;
-        int page = 0;
+        long[] looks = {0};
+        forEachAdjudicated(spec.profileId(), e -> {
+            if (identity.equals(parse(e.getSpec(), EvaluationSpec.class, "spec_malformed").corpusIdentity())) {
+                looks[0]++;
+            }
+        });
+        return looks[0];
+    }
+
+    /**
+     * Repeated looks counted at PROMOTION (gateway review, 17 Oct 2026): another epoch of this profile on the same
+     * canonical corpus that was adjudicated BEFORE this one. Registration counts only the looks that had happened by
+     * then, so a corpus registered twice (reordered, or with other thresholds) before either was adjudicated escaped it;
+     * whichever of the two is adjudicated second is a second look whatever order they registered in, and only the first
+     * can promote. Empty when this epoch is the first look (or is not adjudicated).
+     */
+    public java.util.Optional<UUID> earlierLook(QualityEpoch epoch) {
+        if (epoch.getStatus() != QualityEpoch.Status.ADJUDICATED || epoch.getAdjudicatedAt() == null) {
+            return java.util.Optional.empty();
+        }
+        String identity = spec(epoch).corpusIdentity();
+        if (identity == null) {
+            return java.util.Optional.empty();
+        }
+        UUID[] found = {null};
+        forEachAdjudicated(epoch.getProfileId(), e -> {
+            if (found[0] == null && !e.getId().equals(epoch.getId()) && e.getAdjudicatedAt() != null
+                    && adjudicatedBefore(e, epoch)
+                    && identity.equals(parse(e.getSpec(), EvaluationSpec.class, "spec_malformed").corpusIdentity())) {
+                found[0] = e.getId();
+            }
+        });
+        return java.util.Optional.ofNullable(found[0]);
+    }
+
+    private static boolean adjudicatedBefore(QualityEpoch a, QualityEpoch b) {
+        int c = a.getAdjudicatedAt().compareTo(b.getAdjudicatedAt());
+        if (c == 0) {
+            c = a.getRegisteredAt().compareTo(b.getRegisteredAt());
+        }
+        return c != 0 ? c < 0 : a.getId().compareTo(b.getId()) < 0;
+    }
+
+    /** Every ADJUDICATED epoch of a profile, in keyset pages by id: none skipped or read twice while others change. */
+    private void forEachAdjudicated(String profileId, java.util.function.Consumer<QualityEpoch> each) {
+        UUID after = new UUID(0L, 0L);
         while (true) {
-            List<QualityEpoch> batch = epochs.findByProfileIdOrderByRegisteredAtDesc(spec.profileId(),
-                    org.springframework.data.domain.PageRequest.of(page++, 200));
-            for (QualityEpoch e : batch) {
-                if (e.getStatus() != QualityEpoch.Status.ADJUDICATED) {
-                    continue;
-                }
-                EvaluationSpec prior = parse(e.getSpec(), EvaluationSpec.class, "spec_malformed");
-                if (identity.equals(prior.corpusIdentity())) {
-                    looks++;
-                }
-            }
+            List<QualityEpoch> batch = epochs.findTop200ByProfileIdAndStatusAndIdGreaterThanOrderByIdAsc(profileId,
+                    QualityEpoch.Status.ADJUDICATED, after);
+            batch.forEach(each);
             if (batch.size() < 200) {
-                return looks;
+                return;
             }
+            after = batch.get(batch.size() - 1).getId();
         }
     }
 

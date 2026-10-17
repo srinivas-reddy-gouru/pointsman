@@ -119,18 +119,98 @@ class Ts2RewardWireTest {
     }
 
     @Test
-    void aRatingCorrelatedByTheSignedEnvelopeIsTimedByTheEnvelope() {
+    void aRatingCorrelatedByTheSignedEnvelopeIsTimedByItsDecisionNotItsSeal() {
         RewardReporter decider = reporter(prices(model("m", "0.001", "0.002")), 0.3);
         DecisionEnvelopeSeal seal = new DecisionEnvelopeSeal("ts2-wire-test-pepper", 15);
         decider.setEnvelopeSeal(seal);
         String envelope = decider.sealDecision(outcome("e", "v:m", null), OWNER).orElseThrow();
-        long sealedAt = seal.open(envelope, OWNER).envelope().issuedAtMs();
+        DecisionEnvelope opened = seal.open(envelope, OWNER).envelope();
+        assertThat(opened.decisionAtMs()).isEqualTo(DECIDED_AT);
+        assertThat(opened.issuedAtMs()).as("the seal time only bounds validity").isGreaterThan(DECIDED_AT);
         assertThat(decider.reportFeedback(envelope, 0.0, OWNER, 1L)).as("the memo missed: the envelope correlates")
                 .isTrue();
         PolicyRewardRequest q = only("e", PolicyRewardRequest.SIGNAL_FEEDBACK);
-        assertThat(q.decisionAtMs()).isEqualTo(sealedAt);
+        assertThat(q.decisionAtMs()).as("the signed decision time, the one the memo would send").isEqualTo(DECIDED_AT);
         assertThat(q.learningSemantics()).isEqualTo("ts2");
         assertThat(q.latencyMs()).isNull();
+    }
+
+    /**
+     * Gateway review (17 Oct 2026): the decision time is part of a ts2 rating's identity at the learner. A retry that
+     * reached another instance (or outlived the memo) sent the SEAL time, so the learner saw the same identity with
+     * another payload - a 409 conflict, not the duplicate it was. Both routes now send the same request.
+     */
+    @Test
+    void theMemoRouteAndTheEnvelopeRouteSendTheSameRating() {
+        DecisionEnvelopeSeal seal = new DecisionEnvelopeSeal("ts2-wire-test-pepper", 15);
+        RewardReporter decider = reporter(prices(model("m", "0.001", "0.002")), 0.3);
+        decider.setEnvelopeSeal(seal);
+        RoutingOutcome o = outcome("same", "v:m", null);
+        String envelope = decider.sealDecision(o, OWNER).orElseThrow();
+        decider.reportAsync(o, 120, "m", new Usage(100, 50, 150), "stop", OWNER);
+        decider.awaitIdle(Duration.ofSeconds(5));
+        assertThat(decider.reportFeedback(envelope, 1.0, OWNER, 1L)).as("memo route").isTrue();
+        PolicyRewardRequest viaMemo = only("same", PolicyRewardRequest.SIGNAL_FEEDBACK);
+        decider.stop();
+        org.mockito.Mockito.clearInvocations(client);
+
+        RewardReporter other = reporter(prices(model("m", "0.001", "0.002")), 0.3);   // another instance: no memo
+        other.setEnvelopeSeal(seal);
+        assertThat(other.reportFeedback(envelope, 1.0, OWNER, 1L)).as("envelope route").isTrue();
+        PolicyRewardRequest viaEnvelope = only("same", PolicyRewardRequest.SIGNAL_FEEDBACK);
+        assertThat(viaEnvelope.decisionAtMs()).isEqualTo(viaMemo.decisionAtMs()).isEqualTo(DECIDED_AT);
+        assertThat(viaEnvelope).usingRecursiveComparison().isEqualTo(viaMemo);
+    }
+
+    @Test
+    void aV2EnvelopeStillOpensWithItsSealTimeStandingInForTheDecisionTime() {
+        DecisionEnvelopeSeal seal = new DecisionEnvelopeSeal("ts2-wire-test-pepper", 15);
+        long now = System.currentTimeMillis();
+        DecisionEnvelope v3 = new DecisionEnvelope("old", "t:chat|ls=ts2", "v:m", "posterior", null, null, false, now);
+        String wire = seal.seal(v3, OWNER).orElseThrow();
+        String payload = new String(DecisionEnvelope.payloadOf(wire).orElseThrow(), java.nio.charset.StandardCharsets.UTF_8);
+        // the 12-field v2 form of the same facts, signed the way a pre-v3 instance signed it
+        String v2Payload = "v2" + payload.substring(2, payload.lastIndexOf('\n'));
+        String v2 = seal.sealPayload("v2", v2Payload.getBytes(java.nio.charset.StandardCharsets.UTF_8), OWNER);
+        DecisionEnvelopeSeal.Opened opened = seal.open(v2, OWNER);
+        assertThat(opened.ok()).isTrue();
+        assertThat(opened.envelope().decisionAtMs()).isEqualTo(now);
+    }
+
+    @Test
+    void aDecisionWhoseRatingHorizonOutrunsTheLearnersWindowIsCounted() {
+        RewardReporter r = reporter(prices(model("m", "0.001", "0.002")), 0.3);
+        when(client.lastHistory()).thenReturn(Optional.of(new PolicyClient.LearnerHistory(
+                7_200_000L, 300_000L, 900_000L, 0L, 0L, 1_000L, 0.0)));
+        r.reportAsync(new RoutingOutcome("recent", System.currentTimeMillis() - 1_000, "v:m", "bandit",
+                SamplingKey.compose("t", "chat", null), "posterior", null), 120, "m", new Usage(100, 50, 150), "stop", OWNER);
+        assertThat(meters.find("gateway.bandit.feedback.horizon_beyond_window").counter())
+                .as("one second plus a 15-minute memory fits a two-hour window").isNull();
+        // a request that ran for two hours: its rating may arrive two hours and fifteen minutes after its decision
+        r.reportAsync(new RoutingOutcome("long", System.currentTimeMillis() - 7_200_000L, "v:m", "bandit",
+                SamplingKey.compose("t", "chat", null), "posterior", null), 7_200_000L, "m", new Usage(100, 50, 150),
+                "stop", OWNER);
+        assertThat(meters.find("gateway.bandit.feedback.horizon_beyond_window").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void aRetractionClearsTheRatingFromTheDecisionLog() {
+        dev.pointsman.gateway.routing.DecisionLogger log = org.mockito.Mockito.mock(dev.pointsman.gateway.routing.DecisionLogger.class);
+        ModelRegistry registry = mock(ModelRegistry.class);
+        when(registry.snapshot()).thenReturn(prices(model("m", "0.001", "0.002")));
+        RewardProperties props = new RewardProperties(2000L, 1.0, null, null, null, 0.3, null);
+        reporter = new RewardReporter(client, new RewardComputer(props), registry, log, props, Optional.empty(),
+                GatewayTracing.disabled(), meters, 100, 1, 1, 1000, 15, 1000);
+        reporter.reportAsync(outcome("d", "v:m", null), 120, "m", new Usage(100, 50, 150), "stop", OWNER);
+        reporter.awaitIdle(Duration.ofSeconds(5));
+        assertThat(reporter.reportFeedback("d", 1.0, OWNER, 1L)).isTrue();
+        assertThat(reporter.reportFeedback("d", 0.0, OWNER, 2L, true)).isTrue();
+        reporter.awaitIdle(Duration.ofSeconds(5));
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(log);
+        order.verify(log).recordFeedback("d", 1.0);
+        order.verify(log).clearFeedback("d");
+        org.mockito.Mockito.verify(log, org.mockito.Mockito.times(1)).recordFeedback(org.mockito.ArgumentMatchers.eq("d"),
+                org.mockito.ArgumentMatchers.anyDouble());
     }
 
     @Test

@@ -192,15 +192,27 @@ public record EvaluationSpec(
 
     /**
      * The CANONICAL corpus identity ({@code corpus/v2}, audit A6) of any spec, whatever its schema: the SET of manifest
-     * entries - task id, group, the model subset (sorted; absent = every model) and the content hash when declared -
-     * sorted by task id. Order-independent by construction, so the same membership in another order is the same corpus
-     * (and a repeated look); every semantic change - a task, a group, a model, a content hash - is a different one.
-     * Duplicate ids are refused at validation, never folded. An audit window's identity is its own (window, profile).
+     * entries - task id, group, the model set and the content hash when declared - sorted by task id. Order-independent
+     * by construction, so the same membership in another order is the same corpus (and a repeated look); every semantic
+     * change - a task, a group, a model, a content hash - is a different one. Duplicate ids are refused at validation,
+     * never folded. An audit window's identity is its own (window, profile).
+     *
+     * <p>The model set is canonical too (gateway review, 17 Oct 2026): absent, every compared model listed, the same
+     * listed in another order or with a repeat - all mean "every compared model" (the only population A1 accepts) and
+     * are one spelling, {@code "*"}; otherwise the distinct sorted set (a stored legacy unpaired cohort). Before, the
+     * spellings hashed apart, and re-registering an adjudicated corpus under another one counted no look.
      */
     @com.fasterxml.jackson.annotation.JsonIgnore
     public String corpusIdentity() {
         if (manifest == null || manifest.tasks() == null) {
             return auditWindow == null ? null : derivedCorpusOfWindow();
+        }
+        java.util.Set<String> compared = new java.util.TreeSet<>();
+        if (baseline != null && baseline.model() != null) {
+            compared.add(baseline.model());
+        }
+        if (candidates != null) {
+            candidates.stream().filter(c -> c != null && c.model() != null).forEach(c -> compared.add(c.model()));
         }
         java.util.List<java.util.Map<String, Object>> entries = new java.util.ArrayList<>();
         for (ManifestTask t : manifest.tasks()) {
@@ -210,7 +222,9 @@ public record EvaluationSpec(
             java.util.Map<String, Object> e = new java.util.TreeMap<>();
             e.put("task_id", t.taskId());
             e.put("group", t.group());
-            e.put("models", t.models() == null ? "*" : t.models().stream().sorted().toList());
+            java.util.Set<String> listed = t.models() == null ? null : t.models().stream()
+                    .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new));
+            e.put("models", listed == null || listed.equals(compared) ? "*" : java.util.List.copyOf(listed));
             if (t.contentSha256() != null) {
                 e.put("content_sha256", t.contentSha256());
             }

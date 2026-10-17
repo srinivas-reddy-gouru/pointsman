@@ -370,6 +370,12 @@ public class QualityPolicyService {
                     + "(repeated looks); its verdict is recorded but cannot promote");
             return null;
         }
+        java.util.Optional<UUID> earlier = epochService.earlierLook(epoch);
+        if (earlier.isPresent()) {
+            errors.add(m + ": epoch " + epochId + " was adjudicated after epoch " + earlier.get() + " on the same corpus "
+                    + "(repeated looks, counted at promotion); its verdict is recorded but cannot promote");
+            return null;
+        }
         EvaluationSpec spec = epochService.spec(epoch);
         if (!spec.isV2() || epoch.getEvaluatedIdentity() == null) {
             errors.add(m + ": epoch " + epochId + " is a legacy (v1) epoch: its membership and evaluated identity were "

@@ -214,6 +214,10 @@ public class RewardReporter implements SmartLifecycle {
         }).record(task, wasRated);
     }
     private final MeterRegistry meters;
+    /** How long after its memo (or envelope) is written a rating may still arrive: the decision memory's TTL. */
+    private final long memoryTtlMs;
+    /** Whether the last completed decision's rating horizon exceeded the learner's history window (state-change log). */
+    private volatile boolean ratingHorizonBeyondWindow;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
                           ModelRegistry registry,
@@ -242,6 +246,7 @@ public class RewardReporter implements SmartLifecycle {
                 .maximumSize(memoryMax)
                 .expireAfterWrite(Duration.ofMinutes(memoryTtlMin))
                 .build();
+        this.memoryTtlMs = memoryTtlMin * 60_000L;
         this.retry = Retry.of("policy-reward", RetryConfig.custom()
                 .ignoreExceptions(PolicyClient.RewardRefused.class)   // a definitive answer: retrying cannot succeed
                 .maxAttempts(retryAttempts)
@@ -300,6 +305,7 @@ public class RewardReporter implements SmartLifecycle {
         recentDecisions.put(outcome.decisionId(),
                 new CorrelationMemo(outcome.samplingKey(), outcome.armId(), outcome.provenance(),
                         ownerKeyId, trace, outcome.decisionContext(), outcome.callStartMs()));
+        checkRatingHorizon(outcome.callStartMs());
 
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(), outcome.armId(),
@@ -371,11 +377,44 @@ public class RewardReporter implements SmartLifecycle {
             return java.util.Optional.empty();
         }
         io.micrometer.tracing.TraceContext trace = tracing.captureContext();
+        long now = System.currentTimeMillis();
+        // the decision time is the call's start - the instant the memo records - so both correlation routes post the
+        // same ts2 identity; the seal time only bounds the envelope's validity
+        long decidedAt = outcome.callStartMs() > 0 && outcome.callStartMs() <= now ? outcome.callStartMs() : now;
         return seal.seal(new DecisionEnvelope(outcome.decisionId(), outcome.samplingKey(),
                 outcome.armId(), outcome.provenance(),
                 trace == null ? null : trace.traceId(), trace == null ? null : trace.spanId(),
                 trace != null && Boolean.TRUE.equals(trace.sampled()),
-                System.currentTimeMillis(), outcome.decisionContext()), ownerKeyId);
+                now, outcome.decisionContext(), decidedAt), ownerKeyId);
+    }
+
+    /**
+     * A rating can arrive up to the request's own duration PLUS the decision memory's TTL after the decision time the
+     * learner files it under (the memo and the envelope are both written once the provider has answered). When that
+     * horizon exceeds the learner's published history window, authentic late ratings will be refused
+     * {@code outside_history_window}: counted per decision, logged on the change of state.
+     */
+    private void checkRatingHorizon(long decidedAtMs) {
+        if (decidedAtMs <= 0) {
+            return;
+        }
+        long horizon = Math.max(0L, System.currentTimeMillis() - decidedAtMs) + memoryTtlMs;
+        policyClient.lastHistory().ifPresent(h -> {
+            boolean beyond = horizon > h.windowMs();
+            if (beyond) {
+                Counter.builder("gateway.bandit.feedback.horizon_beyond_window")
+                        .description("Decisions whose rating horizon (request duration + decision-memory TTL) exceeds "
+                                + "the learner's history window: a late rating for them will be refused")
+                        .register(meters).increment();
+            }
+            if (beyond && !ratingHorizonBeyondWindow) {
+                log.warn("A decision's rating horizon ({} ms: its request duration plus the decision-memory TTL) exceeds "
+                        + "the learner's history window ({} ms): a late rating for it will be refused "
+                        + "outside_history_window. Raise BANDIT_HISTORY_WINDOW_S on the learner, or lower "
+                        + "pointsman.bandit.decision-memory-ttl-min.", horizon, h.windowMs());
+            }
+            ratingHorizonBeyondWindow = beyond;
+        });
     }
 
     /**
@@ -458,7 +497,7 @@ public class RewardReporter implements SmartLifecycle {
                         key.composition(), envelope.armId(), envelope.provenance(), 0L, null, null,
                         null, retract ? null : score, null, false, revision,
                         tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled()),
-                        envelope.decisionContext(), null, envelope.issuedAtMs(), retract, key.ts2()));
+                        envelope.decisionContext(), null, envelope.decisionAtMs(), retract, key.ts2()));
                 return true;
             }
             case BAD_SIGNATURE -> {
@@ -581,7 +620,9 @@ public class RewardReporter implements SmartLifecycle {
         if (p.isFeedback()) {
             // R2: the observed feedback joins the decision log regardless of learner delivery —
             // OPE cares about the reward that HAPPENED, not whether the learner received it.
-            if (decisionLogger != null && p.feedbackScore() != null) {
+            if (decisionLogger != null && p.retract()) {
+                decisionLogger.clearFeedback(p.decisionId());   // the withdrawn rating leaves the log with the learner
+            } else if (decisionLogger != null && p.feedbackScore() != null) {
                 decisionLogger.recordFeedback(p.decisionId(), p.feedbackScore());
             }
             watchQualitySignal(p.taskType(), true);
