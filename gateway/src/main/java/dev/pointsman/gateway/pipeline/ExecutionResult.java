@@ -32,10 +32,22 @@ import java.util.UUID;
  * @param provenance           whether the counts came from the provider or from this gateway
  * @param usage                the provider's usage object when one was reported (it carries the
  *                             cache-read and cache-write split the pricing reads), else null
+ * @param servedProvider       N5: the provider DEPLOYMENT whose send this settles, recorded by the router at
+ *                             dispatch - never re-derived from the registry's owner of the model. A coalesced
+ *                             follower carries its leader's (the answer came from that send; the spend is the
+ *                             leader's row's); a cache hit carries null (no provider served it)
  */
 public record ExecutionResult(String servedModel, UUID providerCredentialId, UUID attemptId,
                               Origin origin, int promptTokens, int completionTokens,
-                              BigDecimal cost, Provenance provenance, Usage usage) {
+                              BigDecimal cost, Provenance provenance, Usage usage, String servedProvider) {
+
+    /** Pre-N5 shape: no recorded deployment (unit callers without a routing capture). */
+    public ExecutionResult(String servedModel, UUID providerCredentialId, UUID attemptId, Origin origin,
+                           int promptTokens, int completionTokens, BigDecimal cost, Provenance provenance,
+                           Usage usage) {
+        this(servedModel, providerCredentialId, attemptId, origin, promptTokens, completionTokens, cost, provenance,
+                usage, null);
+    }
 
     /** Whose provider call this row describes. Written to {@code usage_events.origin}. */
     public enum Origin {
@@ -67,19 +79,33 @@ public record ExecutionResult(String servedModel, UUID providerCredentialId, UUI
     /** A completed provider call. Usage null means the provider reported nothing: UNKNOWN, zero. */
     public static ExecutionResult upstream(String servedModel, UUID providerCredentialId, UUID attemptId,
                                            Usage usage, BigDecimal cost) {
+        return upstream(servedModel, null, providerCredentialId, attemptId, usage, cost);
+    }
+
+    /** N5: a completed provider call, naming the deployment the router dispatched it to. */
+    public static ExecutionResult upstream(String servedModel, String servedProvider, UUID providerCredentialId,
+                                           UUID attemptId, Usage usage, BigDecimal cost) {
         if (usage == null) {
             return new ExecutionResult(servedModel, providerCredentialId, attemptId, Origin.UPSTREAM,
-                    0, 0, BigDecimal.ZERO, Provenance.UNKNOWN, null);
+                    0, 0, BigDecimal.ZERO, Provenance.UNKNOWN, null, servedProvider);
         }
         return new ExecutionResult(servedModel, providerCredentialId, attemptId, Origin.UPSTREAM,
-                usage.promptTokens(), usage.completionTokens(), cost, Boolean.TRUE.equals(usage.estimated()) ? Provenance.ESTIMATED : Provenance.OBSERVED, usage);
+                usage.promptTokens(), usage.completionTokens(), cost, Boolean.TRUE.equals(usage.estimated()) ? Provenance.ESTIMATED : Provenance.OBSERVED, usage,
+                servedProvider);
     }
 
     /** A completed provider call whose usage this gateway had to compute. */
     public static ExecutionResult estimated(String servedModel, UUID providerCredentialId, UUID attemptId,
                                             long promptTokens, long completionTokens, BigDecimal cost) {
+        return estimated(servedModel, null, providerCredentialId, attemptId, promptTokens, completionTokens, cost);
+    }
+
+    /** N5: the same, naming the deployment. */
+    public static ExecutionResult estimated(String servedModel, String servedProvider, UUID providerCredentialId,
+                                            UUID attemptId, long promptTokens, long completionTokens,
+                                            BigDecimal cost) {
         return new ExecutionResult(servedModel, providerCredentialId, attemptId, Origin.UPSTREAM,
-                (int) promptTokens, (int) completionTokens, cost, Provenance.ESTIMATED, null);
+                (int) promptTokens, (int) completionTokens, cost, Provenance.ESTIMATED, null, servedProvider);
     }
 
     /** A cache hit: the cached copy's counts, no attempt, no spend. */
@@ -94,7 +120,7 @@ public record ExecutionResult(String servedModel, UUID providerCredentialId, UUI
      *  reached the caller), the spend is the leader's, the attempt id is the leader's. */
     public ExecutionResult asCoalesced() {
         return new ExecutionResult(servedModel, null, attemptId, Origin.COALESCED,
-                promptTokens, completionTokens, BigDecimal.ZERO, provenance, usage);
+                promptTokens, completionTokens, BigDecimal.ZERO, provenance, usage, servedProvider);
     }
 
     /** The provider's own total when it reported one (a leader and its followers agree on it,

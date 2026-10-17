@@ -295,12 +295,9 @@ public class QualityCostSelector {
                 } else if (est == 0.0) {
                     score = 0.0;
                 } else {
-                    double nEff = a.n + N0;
-                    double mean = (a.sumLog + N0 * prior) / nEff;
-                    double var = Math.max(1e-6,
-                            (a.sumLog2 + N0 * (PRIOR_SD * PRIOR_SD + prior * prior)) / nEff - mean * mean);
-                    double mu = mean + r.nextGaussian() * Math.sqrt(var / nEff);
-                    double m = Math.exp(mu + var / 2.0);
+                    Posterior post = posterior(a, prior);
+                    double mu = post.meanLog() + r.nextGaussian() * Math.sqrt(post.varLog() / post.nEff());
+                    double m = Math.exp(mu + post.varLog() / 2.0);
                     double p = beta(r, a.ok, a.bad);
                     score = m * est / Math.max(p, 1e-3);
                 }
@@ -321,6 +318,20 @@ public class QualityCostSelector {
      * price against observed members whose bills came in far below theirs, which starved it (an unobserved deployment of
      * the same model, or a cheaper member added later, was practically never tried). Day one is unchanged.
      */
+    /**
+     * The posterior of an arm's {@code ln m} under the scope's pooled prior - THE statistics, shared by selection and
+     * every read (finding CS, 17 Oct 2026: the read used to drop the pooled prior and showed 1.00x for an arm selection
+     * judged at the group's multiplier). Caller holds the arm's lock.
+     */
+    record Posterior(double nEff, double meanLog, double varLog) { }
+
+    private static Posterior posterior(Arm a, double prior) {
+        double nEff = a.n + N0;
+        double mean = (a.sumLog + N0 * prior) / nEff;
+        double var = Math.max(1e-6, (a.sumLog2 + N0 * (PRIOR_SD * PRIOR_SD + prior * prior)) / nEff - mean * mean);
+        return new Posterior(nEff, mean, var);
+    }
+
     private static double pooledPrior(Scope s) {
         double n = 0;
         double sum = 0;
@@ -604,27 +615,38 @@ public class QualityCostSelector {
         return snapshotOf(key(org, profileId));
     }
 
-    /** The state of one scope: arm id ({@code provider:model}) -> {n, mean ln m, success mean}. */
+    /** The state of one scope: arm id ({@code provider:model}) -> {n, posterior mean of ln m (the centre selection draws
+     *  around, pooled prior included), success mean}. */
     public Map<String, double[]> snapshotOf(String scope) {
         Map<String, double[]> out = new HashMap<>();
         Scope s = state.get(scope);
         if (s == null) {
             return out;
         }
+        double prior = pooledPrior(s);
         s.arms.forEach((id, a) -> {
             synchronized (a) {
-                double nEff = a.n + N0;
-                out.put(id, new double[] {a.n, a.sumLog / nEff, a.ok / (a.ok + a.bad)});
+                out.put(id, new double[] {a.n, posterior(a, prior).meanLog(), a.ok / (a.ok + a.bad)});
             }
         });
         return out;
     }
 
+    /** The scope's pooled prior multiplier: what an arm with no evidence of its own is judged at (1.0 on day one). */
+    public double priorCostVsDeclared(String scope) {
+        Scope s = state.get(scope);
+        return s == null ? 1.0 : Math.exp(pooledPrior(s));
+    }
+
     /**
      * One arm as the cost-state read shows it.
      *
-     * @param costVsDeclared the learned multiplier on the declared-price estimate (1.0 = as declared); null for a free
-     *                       or unpriced arm, which has no multiplier
+     * @param costVsDeclared the multiplier on the declared-price estimate at the CENTRE selection draws around:
+     *                       {@code exp} of the posterior mean of {@code ln m} under the scope's pooled prior - the same
+     *                       statistic selection uses, so an arm with no evidence of its own reads at the group's pooled
+     *                       multiplier, not 1.0 (1.0 = as declared, which is day one). Selection scores the lognormal mean,
+     *                       {@code exp(var/2)} above this, a factor that is equal for members with equal evidence. Null
+     *                       for a free or unpriced arm, which has no multiplier
      * @param price          {@link #PRICE_DECLARED}, {@link #PRICE_FREE}, {@link #PRICE_UNKNOWN}, or null before the
      *                       arm was first priced
      */
@@ -638,12 +660,12 @@ public class QualityCostSelector {
             return List.of();
         }
         List<ArmView> out = new ArrayList<>();
+        double prior = pooledPrior(s);
         s.arms.values().forEach(a -> {
             synchronized (a) {
-                double nEff = a.n + N0;
                 boolean multiplier = a.price == null || PRICE_DECLARED.equals(a.price);
-                out.add(new ArmView(a.provider, a.model, a.n, multiplier ? Math.exp(a.sumLog / nEff) : null,
-                        a.ok / (a.ok + a.bad), a.price));
+                out.add(new ArmView(a.provider, a.model, a.n,
+                        multiplier ? Math.exp(posterior(a, prior).meanLog()) : null, a.ok / (a.ok + a.bad), a.price));
             }
         });
         out.sort(Comparator.comparing(ArmView::provider).thenComparing(ArmView::model));

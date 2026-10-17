@@ -86,6 +86,7 @@ public class ModelRouter {
                                                                          boolean streaming) {
         java.util.UUID dispatchId = java.util.UUID.randomUUID();
         capture.physicalAttemptId(dispatchId);
+        capture.servedProvider(candidate.providerName());   // N5: the deployment this send goes to, journal or not
         if (usageJournal == null || !usageJournal.enabled()) return null;
         java.util.UUID requestId = capture.requestIdentity().requestId();
         if (requestId == null) {

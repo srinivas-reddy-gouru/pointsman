@@ -123,6 +123,7 @@ class AccountableRewardWireTest {
             return null;
         }).when(client).rewardOrThrow(any());
         AtomicReference<RegistrySnapshot> live = new AtomicReference<>(snapshot(1, model("m", "0.001", "0.002", null, null)));
+        // regression 1 also changes OWNERSHIP while the reward waits: the observation names the deployment that served
         ModelRegistry registry = mock(ModelRegistry.class);
         when(registry.snapshot()).thenAnswer(inv -> live.get());
         RewardReporter r = reporter(client, registry, RewardComposition.ADDITIVE, null);
@@ -130,13 +131,19 @@ class AccountableRewardWireTest {
                 "stop", OWNER);
         r.reportAsync(outcome("queued", "vendor:m", null, RewardComposition.ADDITIVE), 100, "m",
                 new Usage(1000, 1000, 2000), "stop", OWNER);
-        // the model is repriced (ten times dearer) while the reward waits in the queue
-        live.set(snapshot(2, model("m", "0.01", "0.02", null, null)));
+        // the model is repriced (ten times dearer) and handed to another provider while the reward waits in the queue
+        live.set(snapshot(2, new RegistrySnapshot.ModelEntry("other-vendor", "m", new BigDecimal("0.01"),
+                new BigDecimal("0.02"), 128_000, null, Map.of(), null, null, List.of(), null, null, null, null, null,
+                null, null, null, null)));
         release.countDown();
         r.awaitIdle(Duration.ofSeconds(5));
         PolicyRewardRequest queued = sent.stream().filter(q -> "queued".equals(q.decisionId())).findFirst().orElseThrow();
         assertThat(queued.costUsd()).as("priced at the admitted rates: 1000 x 0.001 + 1000 x 0.002 per 1k")
                 .isEqualTo(0.003);
+        assertThat(queued.rewardContext().costUsd()).isEqualTo(0.003);
+        assertThat(queued.rewardContext().servedProvider()).as("the arm that served, not the new owner")
+                .isEqualTo("vendor");
+        assertThat(queued.rewardContext().priceClass()).isEqualTo("declared");
     }
 
     @Test
@@ -152,6 +159,33 @@ class AccountableRewardWireTest {
         ArgumentCaptor<PolicyRewardRequest> cap = ArgumentCaptor.forClass(PolicyRewardRequest.class);
         verify(client).rewardOrThrow(cap.capture());
         assertThat(cap.getValue().costUsd()).isEqualTo(0.00048);
+    }
+
+    /**
+     * Regression 2: the cost the learner is told is EXACTLY the request's pricing evidence - the ledger's own function
+     * ({@link dev.pointsman.gateway.tenancy.UsageCosts}) at the same admitted prices - for a cached and an ordinary
+     * request alike. Two implementations of one bill would drift; this pins them to one.
+     */
+    @Test
+    void a3_theLearnersCostReconcilesWithTheLedgersPricingForCachedAndOrdinaryUsage() {
+        PolicyClient client = mock(PolicyClient.class);
+        ModelRegistry registry = mock(ModelRegistry.class);
+        RegistrySnapshot prices = snapshot(1, model("m", "0.001", "0.002", "0.0001", "0.00125"));
+        when(registry.snapshot()).thenReturn(prices);
+        RewardReporter r = reporter(client, registry, RewardComposition.ADDITIVE, null);
+        Map<String, Usage> usages = Map.of("cached", new Usage(1000, 100, 1100, 200, 800, 0),
+                "ordinary", new Usage(1000, 100, 1100), "written", new Usage(1000, 100, 1100, 200, 0, 800));
+        usages.forEach((id, u) -> r.reportAsync(outcome(id, "vendor:m", null, RewardComposition.ADDITIVE), 100, "m", u,
+                "stop", OWNER, prices));
+        r.awaitIdle(Duration.ofSeconds(5));
+        ArgumentCaptor<PolicyRewardRequest> cap = ArgumentCaptor.forClass(PolicyRewardRequest.class);
+        verify(client, atLeastOnce()).rewardOrThrow(cap.capture());
+        for (PolicyRewardRequest q : cap.getAllValues()) {
+            BigDecimal ledger = dev.pointsman.gateway.tenancy.UsageCosts.cost(prices, "m", usages.get(q.decisionId()),
+                    BigDecimal.ZERO);
+            assertThat(q.costUsd()).as(q.decisionId()).isEqualTo(ledger.doubleValue());
+        }
+        assertThat(cap.getAllValues()).hasSize(3);
     }
 
     @Test

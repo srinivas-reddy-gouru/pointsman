@@ -283,6 +283,37 @@ class ModelRouterTest {
     }
 
     /**
+     * N5 (17 Oct 2026): after a fallback the request's capture names the deployment that SERVED - the provider of the
+     * last dispatched send - which is what the ledger row is attributed to, never the registry's owner of the model
+     * the caller asked for. Deliberately broken control: without the router's {@code servedProvider} write the capture
+     * stays null and this fails.
+     */
+    @Test
+    void n5_theCaptureNamesTheDeploymentThatServedAfterAFallback() {
+        var req         = request("gpt-4o-mini");
+        var fallbackReq = request(PROPS.anthropicFallbackModel());
+        when(openAiProvider.complete(req))
+                .thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        when(anthropicProvider.complete(fallbackReq)).thenReturn(dummyResponse(PROPS.anthropicFallbackModel()));
+        RoutingOutcome.Capture capture = new RoutingOutcome.Capture();
+
+        router.complete(req, Map.of(), capture, pipeline("gpt-4o-mini"));
+
+        assertThat(capture.servedProvider()).isEqualTo("anthropic");
+    }
+
+    @Test
+    void n5_aDirectServeNamesItsOwnDeployment() {
+        var req = request("gpt-4o-mini");
+        when(openAiProvider.complete(req)).thenReturn(dummyResponse("gpt-4o-mini"));
+        RoutingOutcome.Capture capture = new RoutingOutcome.Capture();
+
+        router.complete(req, Map.of(), capture, pipeline("gpt-4o-mini"));
+
+        assertThat(capture.servedProvider()).isEqualTo("openai");
+    }
+
+    /**
      * A non-retryable error (context window exceeded) must NOT trigger the fallback
      * chain — the same prompt would fail at every other provider for the same reason.
      */

@@ -234,6 +234,23 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
             return servedProviderCredential;
         }
 
+        /**
+         * N5 (17 Oct 2026): the PROVIDER of the send about to run, recorded by the router at every dispatch - last
+         * write wins exactly like the credential above, so after the walk it names the deployment that SERVED (or, on
+         * a failure, the last one a send went to). The ledger reads it from here and never re-derives ownership from
+         * the registry at settlement: one model behind two providers is two deployments, and the registry row names
+         * only one of them. Null = no send was dispatched for this request.
+         */
+        private volatile String servedProvider;
+
+        public void servedProvider(String provider) {
+            this.servedProvider = provider;
+        }
+
+        public String servedProvider() {
+            return servedProvider;
+        }
+
         /** Whether a provider's stream was actually subscribed for this request. */
         private volatile java.util.UUID physicalAttemptId;
         public void physicalAttemptId(java.util.UUID id) { physicalAttemptId = id; }

@@ -86,6 +86,10 @@ public class RequestAdmission {
      *  hook does not add a zero row on top of it. One row per request, as the accounting gate pins. */
     public static final String SETTLED_ATTRIBUTE = "pointsman.admission.settled";
 
+    /** N5: the request's {@code RoutingOutcome.Capture}, so a failure row can name the deployment a send last went to
+     *  (null provider when none was dispatched) instead of the registry's owner of the requested model. */
+    public static final String CAPTURE_ATTRIBUTE = "pointsman.routing.capture";
+
     private final EffectiveAllowSetCalculator allowSetCalculator;
     private final AllowSetShadow allowSetShadow;
     private final ModelResolver modelResolver;
@@ -1083,7 +1087,7 @@ public class RequestAdmission {
             if (bundle == null || result == null || result.upstream() || result.servedModel() == null) {
                 return;
             }
-            usageRecorder.secureRequestIdentity(bundle, requestIdentity, result.servedModel());
+            usageRecorder.secureRequestIdentity(bundle, requestIdentity, result.servedModel(), result.servedProvider());
         }
 
         /** Persists the durable {@code usage_events} row (async, fail-safe) from the settlement

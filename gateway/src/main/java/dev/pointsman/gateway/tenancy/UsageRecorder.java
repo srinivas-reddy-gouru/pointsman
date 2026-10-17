@@ -62,9 +62,10 @@ public class UsageRecorder {
      * {@link UsageJournal.JournalUnavailableException}; a no-op without the journal or a request id, or when the
      * request already holds its intent.
      */
-    public void secureRequestIdentity(IdentityBundle bundle, RequestIdentity identity, String model) {
+    public void secureRequestIdentity(IdentityBundle bundle, RequestIdentity identity, String model, String provider) {
         if (bundle == null || journal == null || !journal.enabled()) return;
-        journal.beginRequest(bundle, identity, model, model == null ? null : providerName(model));
+        // N5: the delivery's own provider (a coalesced follower's leader; null for a cache hit), never the registry's
+        journal.beginRequest(bundle, identity, model, provider);
     }
 
     /** V52: a settled provider send. Durable only with the journal: without it dispatch records are not kept. */
@@ -221,7 +222,9 @@ public class UsageRecorder {
             persist(settling(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     result.servedModel(),
-                    result.servedModel() == null ? null : providerName(result.servedModel()),
+                    // N5: the deployment the router dispatched to, carried on the value - never re-derived from the
+                    // registry's owner of the model (one model behind two providers is two deployments)
+                    result.servedProvider(),
                     result.promptTokens(), result.completionTokens(), (int) result.totalTokens(),
                     result.upstream() ? result.cost() : BigDecimal.ZERO,
                     result.origin() == ExecutionResult.Origin.CACHE, traceId,
@@ -308,13 +311,22 @@ public class UsageRecorder {
                                 BigDecimal cost, Long latencyMs, String traceId,
                                 java.util.UUID providerCredentialId, java.util.UUID attemptId,
                                 RequestIdentity identity, int clientStatus, SettlementReservation reservation) {
+        recordUnsettled(bundle, model, null, promptTokens, cost, latencyMs, traceId, providerCredentialId, attemptId,
+                identity, clientStatus, reservation);
+    }
+
+    /** N5: the same write, naming the deployment whose stream was subscribed. */
+    public void recordUnsettled(IdentityBundle bundle, String model, String provider, int promptTokens,
+                                BigDecimal cost, Long latencyMs, String traceId,
+                                java.util.UUID providerCredentialId, java.util.UUID attemptId,
+                                RequestIdentity identity, int clientStatus, SettlementReservation reservation) {
         if (bundle == null) {
             return;
         }
         try {
             persist(settling(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
-                    model, model == null ? null : providerName(model),
+                    model, provider,
                     promptTokens, 0, promptTokens, cost, false, traceId,
                     clientStatus, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
                     "UPSTREAM", attemptId, "ESTIMATED"), identity), reservation));   // V48: an estimate, and labelled as one
@@ -333,13 +345,23 @@ public class UsageRecorder {
     /** The same write, carrying the client request's identity (V52). */
     public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
                               Long latencyMs, String traceId, RequestIdentity identity) {
+        recordFailure(bundle, model, null, status, errorType, latencyMs, traceId, identity);
+    }
+
+    /**
+     * N5: the same write, naming the deployment a send LAST went to ({@code provider}; null when no send was
+     * dispatched - a refusal, a budget gate). A failure row carries no tokens and no spend, so this names where the
+     * request failed, never an invented send; every attempt and its provider is in {@code provider_dispatches}.
+     */
+    public void recordFailure(IdentityBundle bundle, String model, String provider, int status, String errorType,
+                              Long latencyMs, String traceId, RequestIdentity identity) {
         if (bundle == null) {
             return;
         }
         try {
             persist(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
-                    model, model == null ? null : providerName(model),
+                    model, provider,
                     0, 0, 0, BigDecimal.ZERO, false, traceId,
                     status, errorType, latencyMs, null,
                     "UPSTREAM", null, "UNKNOWN"), identity));   // V48: nothing is known about what a failure billed
@@ -351,7 +373,12 @@ public class UsageRecorder {
     }
 
     /**
-     * The provider that owns this model, from the REGISTRY SNAPSHOT — the same source of truth
+     * N5 (17 Oct 2026): read ONLY by the pre-settlement-value {@link #recordNewPath} shape, which no production path
+     * calls any more. Every settlement, request intent, unsettled and failure row names the deployment the router
+     * dispatched to (carried on the value or the capture); the registry's owner of a model is not the provider that
+     * served it when one model sits behind two providers.
+     *
+     * <p>The provider that owns this model, from the REGISTRY SNAPSHOT — the same source of truth
      * routing reads (an immutable in-memory value; safe and cheap on the async thread). The model
      * arriving here is the SERVED id from the response body, so a live registry model resolves
      * directly; {@code "unknown"} remains only for the honest rare case — a model the snapshot

@@ -288,7 +288,7 @@ class JournalRefusalFailureRowTest {
         assertThat(r.getStatusCode().value()).isEqualTo(503);
         UUID id = UUID.fromString(r.getHeaders().getFirst(RequestCorrelationFilter.GATEWAY_REQUEST_ID_HEADER));
         ArgumentCaptor<RequestIdentity> ids = ArgumentCaptor.forClass(RequestIdentity.class);
-        verify(recorder, atLeast(1)).recordFailure(any(), any(), anyInt(), any(), any(), any(), ids.capture());
+        verify(recorder, atLeast(1)).recordFailure(any(), any(), any(), anyInt(), any(), any(), any(), ids.capture());
         assertThat(ids.getAllValues()).as("an ordinary I/O failure keeps its failure-row attempt")
                 .anyMatch(i -> id.equals(i.requestId()));
     }
@@ -319,7 +319,7 @@ class JournalRefusalFailureRowTest {
 
     private void assertNoFailureRowAttempt(UUID id) {
         ArgumentCaptor<RequestIdentity> ids = ArgumentCaptor.forClass(RequestIdentity.class);
-        verify(recorder, atLeast(0)).recordFailure(any(), any(), anyInt(), any(), any(), any(), ids.capture());
+        verify(recorder, atLeast(0)).recordFailure(any(), any(), any(), anyInt(), any(), any(), any(), ids.capture());
         assertThat(ids.getAllValues()).as("no optional failure-row attempt after a clean journal refusal")
                 .noneMatch(i -> i != null && id.equals(i.requestId()));
     }

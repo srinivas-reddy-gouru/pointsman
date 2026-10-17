@@ -449,6 +449,12 @@ public class ChatCompletionsController {
         final java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed =
                 new java.util.concurrent.atomic.AtomicReference<>();
         final RoutingOutcome.Capture billedRouting = new RoutingOutcome.Capture();
+        // N5: the failure-row hook (GatewayExceptionHandler) names the deployment a send last went to from this cell
+        var captureAttrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (captureAttrs != null) {
+            captureAttrs.setAttribute(RequestAdmission.CAPTURE_ATTRIBUTE, billedRouting,
+                    org.springframework.web.context.request.RequestAttributes.SCOPE_REQUEST);
+        }
         // V52: read on the request thread, carried explicitly to every writer from here.
         billedRouting.requestIdentity(dev.pointsman.gateway.tenancy.RequestIdentity.current());
         RequestAdmission.Admission admission = requestAdmission.admit(bundle, tenantId,
@@ -820,7 +826,7 @@ public class ChatCompletionsController {
                             directives, budgetGate);
                     // THE VALUE IS BUILT HERE, before the output stage sees the answer: the provider
                     // has billed, and whatever applyOutput decides, that bill is what settles.
-                    ExecutionResult upstream = ExecutionResult.upstream(raw.model(),
+                    ExecutionResult upstream = ExecutionResult.upstream(raw.model(), routing.servedProvider(),
                             routing.servedProviderCredential(), routing.physicalAttemptId(), raw.usage(),
                             requestAdmission.costOf(pipeline.snapshot(), raw.model(), raw.usage()));
                     billed.set(upstream);
@@ -1399,12 +1405,14 @@ public class ChatCompletionsController {
     private ExecutionResult streamResult(ChatCompletionResponse assembled, ChatCompletionRequest request,
                                          StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
         if (assembled.usage() != null) {
-            return ExecutionResult.upstream(assembled.model(), routing.servedProviderCredential(),
+            return ExecutionResult.upstream(assembled.model(), routing.servedProvider(),
+                    routing.servedProviderCredential(),
                     routing.physicalAttemptId(), assembled.usage(), requestAdmission.costOf(routing.pricingSnapshot(), assembled.model(), assembled.usage()));
         }
         long prompt = admittedPrompt(request, routing);
         long completion = accumulator.estimatedCompletionTokens();
-        return ExecutionResult.estimated(assembled.model(), routing.servedProviderCredential(),
+        return ExecutionResult.estimated(assembled.model(), routing.servedProvider(),
+                routing.servedProviderCredential(),
                 routing.physicalAttemptId(), prompt, completion, costOf(assembled.model(), prompt, completion, routing));
     }
 
@@ -1642,9 +1650,9 @@ public class ChatCompletionsController {
                                 ? routing.startedStreamModel() : request.model();
                         BigDecimal estimatedCost = costOf(attemptedModel, unsettledPrompt, 0L, routing);
                         ruleCount.reconcile(unsettledPrompt, estimatedCost);
-                        usageRecorder.recordUnsettled(bundle, attemptedModel, (int) unsettledPrompt,
-                                estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
-                                routing.servedProviderCredential(), routing.physicalAttemptId(),
+                        usageRecorder.recordUnsettled(bundle, attemptedModel, routing.servedProvider(),
+                                (int) unsettledPrompt, estimatedCost, System.currentTimeMillis() - receiptMs,
+                                streamTraceId, routing.servedProviderCredential(), routing.physicalAttemptId(),
                                 routing.requestIdentity(), clientStatus, ruleCount.settlementReservation());
                         log.warn("[stream] settlement unavailable for a served request ({}): a send left or may "
                                 + "have left and no provider usage arrived (provider usage UNKNOWN), so the prompt "
@@ -1679,7 +1687,7 @@ public class ChatCompletionsController {
                         // Every send was proven not to have left: no exposure and refunded above, but still one
                         // request row, so the request intent written at the first dispatch settles now and not at
                         // the next restart.
-                        usageRecorder.recordFailure(bundle, request.model(), clientStatus,
+                        usageRecorder.recordFailure(bundle, request.model(), routing.servedProvider(), clientStatus,
                                 streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
                                 streamTraceId, routing.requestIdentity());
                     } else if (!routing.didStartProviderStream() && streamError.get() != null) {
@@ -1699,9 +1707,10 @@ public class ChatCompletionsController {
                             if (cleanRefusal) {
                                 rowOutcome = "skipped";
                             } else {
-                                usageRecorder.recordFailure(bundle, request.model(), clientStatus,
-                                        streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
-                                        streamTraceId, routing.requestIdentity());
+                                usageRecorder.recordFailure(bundle, request.model(), routing.servedProvider(),
+                                        clientStatus, streamErrorType(streamError.get(), request),
+                                        System.currentTimeMillis() - receiptMs, streamTraceId,
+                                        routing.requestIdentity());
                             }
                         } catch (dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException unavailable) {
                             rowOutcome = unavailable.admissionRefused() ? "refused" : "failed";

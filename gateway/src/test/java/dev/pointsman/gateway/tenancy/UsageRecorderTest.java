@@ -75,6 +75,59 @@ class UsageRecorderTest {
         assertThat(e.isCacheHit()).isFalse();
     }
 
+    // ── N5 (17 Oct 2026): the ledger names the deployment that served, never the registry's owner ────────
+
+    private UsageEvent saved() {
+        ArgumentCaptor<UsageEvent> captor = ArgumentCaptor.forClass(UsageEvent.class);
+        verify(repo).save(captor.capture());
+        return captor.getValue();
+    }
+
+    /** The audit's E3 shape: one model behind two providers. The registry row says openai owns gpt-4o-mini; the send
+     *  went to a second deployment, and the row must say so. */
+    @Test
+    void n5_aSettlementNamesTheDeploymentThatServedNotTheRegistryOwner() {
+        UUID attempt = UUID.randomUUID();
+        recorder().record(bundle(), dev.pointsman.gateway.pipeline.ExecutionResult.upstream("gpt-4o-mini",
+                "openai-second", null, attempt, new Usage(10, 5, 15), new BigDecimal("0.00001")),
+                200, null, null, 12L);
+        UsageEvent e = saved();
+        assertThat(e.getProvider()).isEqualTo("openai-second");
+        assertThat(e.getModel()).isEqualTo("gpt-4o-mini");
+        assertThat(e.getCostUsd()).isEqualByComparingTo("0.00001");
+    }
+
+    @Test
+    void n5_aCoalescedDeliveryNamesItsLeadersDeploymentAndSpendsNothing() {
+        var leader = dev.pointsman.gateway.pipeline.ExecutionResult.upstream("gpt-4o-mini", "openai-second", null,
+                UUID.randomUUID(), new Usage(10, 5, 15), new BigDecimal("0.00001"));
+        recorder().record(bundle(), leader.asCoalesced(), 200, null, null, 3L);
+        UsageEvent e = saved();
+        assertThat(e.getProvider()).isEqualTo("openai-second");
+        assertThat(e.getCostUsd()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void n5_aCacheHitNamesNoProviderBecauseNoneServedIt() {
+        recorder().record(bundle(), dev.pointsman.gateway.pipeline.ExecutionResult.cache("gpt-4o-mini",
+                new Usage(10, 5, 15)), 200, null, null, 1L);
+        assertThat(saved().getProvider()).as("not the registry owner: no send was made").isNull();
+    }
+
+    @Test
+    void n5_aFailureNamesTheLastDispatchedDeploymentOrNoneWhenNothingWasSent() {
+        recorder().recordFailure(bundle(), "gpt-4o-mini", null, 503, "budget_recovering", 2L, null,
+                RequestIdentity.NONE);
+        assertThat(saved().getProvider()).as("refused before any send").isNull();
+    }
+
+    @Test
+    void n5_anUnsettledStreamNamesTheDeploymentWhoseStreamWasSubscribed() {
+        recorder().recordUnsettled(bundle(), "gpt-4o-mini", "openai-second", 100, new BigDecimal("0.00002"), 5L,
+                null, null, UUID.randomUUID(), RequestIdentity.NONE, 499, null);
+        assertThat(saved().getProvider()).isEqualTo("openai-second");
+    }
+
     @Test
     void cacheHitCostsNothingButIsStillLogged() {
         recorder().recordNewPath(bundle(), "gpt-4o-mini", new Usage(1000, 500, 1500),
@@ -193,6 +246,30 @@ class UsageRecorderTest {
                 .doesNotThrowAnyException();
         assertThat(journalRecordExists(journalDir, request + ".json")).as("the record stays for replay").isTrue();
         assertThat(meters.counter("gateway.usage.settlement.delivery_failures").count()).isEqualTo(1);
+        journal.close();
+    }
+
+    /** N5, regression 5 (journal replay): the deployment the settlement named survives the journal - the record holds
+     *  the row as built and replay writes that row, never a provider re-derived from the registry at replay time. */
+    @Test
+    void n5_aJournalReplayKeepsTheDeploymentTheSettlementNamed() throws Exception {
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        UsageJournal journal = new UsageJournal(repo, meters, journalDir.toString(), 10);
+        UUID request = UUID.randomUUID();
+        SettlementDelivery delivery = new SettlementDelivery() {
+            @Override public boolean enabled() { return true; }
+            @Override public Result deliver(UsageEvent event, UsageEventRepository ledger) { throw new AssertionError("left for replay"); }
+        };
+        journaled(journal, delivery, meters).record(bundle(), new RequestIdentity(request, "c-1"),
+                dev.pointsman.gateway.pipeline.ExecutionResult.estimated("gpt-4o-mini", "openai-second", null,
+                        UUID.randomUUID(), 25, 50, new BigDecimal("0.000035")), 200, null, "trace", 5L, null);
+        journal.replay();
+        ArgumentCaptor<UsageEvent> replayed = ArgumentCaptor.forClass(UsageEvent.class);
+        verify(repo, org.mockito.Mockito.atLeastOnce()).saveAndFlush(replayed.capture());
+        assertThat(replayed.getAllValues()).anySatisfy(e -> {
+            assertThat(e.getEventId()).isEqualTo(request);
+            assertThat(e.getProvider()).as("not the registry owner, openai").isEqualTo("openai-second");
+        });
         journal.close();
     }
 

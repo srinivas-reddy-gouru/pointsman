@@ -120,7 +120,11 @@ public class GatewayExceptionHandler {
                     dev.pointsman.gateway.observability.RequestCorrelationFilter.REQUEST_START_MS);
             Long latency = start instanceof Long s ? System.currentTimeMillis() - s : null;
             var trace = tracing.getIfAvailable();
-            recorder.recordFailure(apiKey.identity(), model, status,
+            // N5: the deployment a send last went to, from the request's capture; null when nothing was dispatched
+            Object capture = request.getAttribute(dev.pointsman.gateway.pipeline.RequestAdmission.CAPTURE_ATTRIBUTE);
+            String provider = capture instanceof dev.pointsman.gateway.routing.RoutingOutcome.Capture c
+                    ? c.servedProvider() : null;
+            recorder.recordFailure(apiKey.identity(), model, provider, status,
                     code != null ? code : type, latency, trace == null ? null : trace.currentTraceId(),
                     dev.pointsman.gateway.tenancy.RequestIdentity.of(request));   // V52: the request's identity
             return "written";

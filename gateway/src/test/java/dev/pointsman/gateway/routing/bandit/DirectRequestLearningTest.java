@@ -182,8 +182,10 @@ class DirectRequestLearningTest {
         double[] st = sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost")).get("v:cheap");
         double admittedRatio = Math.log((1000 * 0.002 + 200 * 0.00025) / (1000 * 0.002 + 256 * 0.00025));
         double liveRatio = Math.log((1000 * 0.00025 + 200 * 0.002) / (1000 * 0.00025 + 256 * 0.002));
-        assertThat(st[1]).isCloseTo(admittedRatio / (1 + QualityCostSelector.N0), org.assertj.core.data.Offset.offset(1e-9));
-        assertThat(Math.abs(st[1] - liveRatio / (1 + QualityCostSelector.N0))).isGreaterThan(0.01);
+        // the snapshot reads the posterior selection uses (finding CS): with this arm the scope's only evidence, the
+        // pooled prior is its own log-ratio and the centre is exactly that ratio - the admitted one, not the live one
+        assertThat(st[1]).isCloseTo(admittedRatio, org.assertj.core.data.Offset.offset(1e-9));
+        assertThat(Math.abs(st[1] - liveRatio)).isGreaterThan(0.01);
     }
 
     @Test

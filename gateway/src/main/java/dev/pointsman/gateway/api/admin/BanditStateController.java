@@ -158,7 +158,7 @@ public class BanditStateController {
                             .map(a -> new CostMember(a.provider(), a.model(), a.observations(), a.costVsDeclared(),
                                     a.completed(), a.price()))
                             .toList();
-                    return new CostScope(n.kind(), n.tenant(), n.name(), members);
+                    return new CostScope(n.kind(), n.tenant(), n.name(), sampler.priorCostVsDeclared(k), members);
                 })
                 .toList();
         return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, keys.size(), rows);
@@ -301,8 +301,9 @@ public class BanditStateController {
      */
     /**
      * One cost-sampler member: {@code observations} is the decayed count its estimate rests on (0 = the declared price
-     * alone); {@code cost_vs_declared} is the learned multiplier on the declared-price estimate (1.0 = as declared,
-     * shrunk toward 1.0 while observations are few); {@code completed} is the estimated share of calls that returned.
+     * alone); {@code cost_vs_declared} is the multiplier on the declared-price estimate that selection centres on,
+     * shrunk toward the group's pooled multiplier ({@code prior_cost_vs_declared}) while its own observations are few
+     * - 1.0 = as declared, which is day one; {@code completed} is the estimated share of calls that returned.
      */
     /**
      * One ARM of a cost-sampler state (review 17 Oct 2026, F2/F3): the same model behind two providers is two members.
@@ -313,8 +314,14 @@ public class BanditStateController {
     public record CostMember(String provider, String model, double observations,
                              @JsonProperty("cost_vs_declared") Double costVsDeclared, double completed, String price) { }
 
-    /** One cost-sampler state: a bandit group of one tenant ({@code group}) or a quality profile ({@code profile}). */
-    public record CostScope(String kind, String tenant, String name, List<CostMember> members) { }
+    /**
+     * One cost-sampler state: a bandit group of one tenant ({@code group}) or a quality profile ({@code profile}).
+     * {@code prior_cost_vs_declared} is the group's pooled multiplier, what a member with no evidence of its own is judged
+     * at (1.0 on day one); each member's {@code cost_vs_declared} is shrunk toward it (finding CS, 17 Oct 2026).
+     */
+    public record CostScope(String kind, String tenant, String name,
+                            @JsonProperty("prior_cost_vs_declared") double priorCostVsDeclared,
+                            List<CostMember> members) { }
 
     /** {@code learn_from_direct} is the operator's setting (off | observe), null when the bean is absent. */
     @JsonInclude(JsonInclude.Include.ALWAYS)
