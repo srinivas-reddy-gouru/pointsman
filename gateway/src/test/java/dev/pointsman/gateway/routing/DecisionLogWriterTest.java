@@ -115,7 +115,7 @@ class DecisionLogWriterTest {
         logger();
         var ctx = dev.pointsman.gateway.routing.strategy.DecisionContext.of("chat", 120);
         logger.logStatic(new RoutingDecision(CANDIDATES.get(0), "d-cost", "bandit", null, "cost", ctx,
-                new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|org-1|g", List.of("gpt-4o-mini"),
+                new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|org-1|g", List.of(dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini")),
                         "org-1")), CANDIDATES);
         logger.awaitIdle(Duration.ofSeconds(5));
         assertThat(captured.get().tenant()).as("the tenant reads its own row").isEqualTo("org-1");
@@ -125,7 +125,7 @@ class DecisionLogWriterTest {
 
         // a constraint that names no tenant keeps the row tenant-less, as before
         logger.logStatic(new RoutingDecision(CANDIDATES.get(0), "d-cost-2", "bandit", null, "cost", ctx,
-                new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|org-1|g", List.of("gpt-4o-mini"))),
+                new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|org-1|g", List.of(dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini")))),
                 CANDIDATES);
         logger.awaitIdle(Duration.ofSeconds(5));
         assertThat(captured.get().tenant()).isNull();

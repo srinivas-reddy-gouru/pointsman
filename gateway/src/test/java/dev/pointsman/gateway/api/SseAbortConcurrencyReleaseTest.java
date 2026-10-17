@@ -687,6 +687,251 @@ class SseAbortConcurrencyReleaseTest {
         }
     }
 
+    // ---- R3 (review 17 Oct 2026): a learning observer that throws cannot cost the caller its answer --------------
+
+    @org.springframework.beans.factory.annotation.Autowired
+    dev.pointsman.gateway.quality.routing.QualityCostSelector costSampler;
+
+    /** The scope the router's decision is re-stamped with, so the controller's terminal exit feeds the cost sampler. */
+    static final dev.pointsman.gateway.routing.bandit.CostObjectiveScope THROWING_SCOPE =
+            new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|r3|cheap-chat",
+                    List.of(dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini")));
+
+    /** A cost sampler whose every observation throws, as a defective learner, a full map or a metrics fault would.
+     *  The overridden signatures are the ONLY lines that name the sampler's observation API. */
+    static final class ThrowingSampler extends dev.pointsman.gateway.quality.routing.QualityCostSelector {
+        ThrowingSampler() {
+            super(null, java.util.concurrent.ThreadLocalRandom::current);
+        }
+
+        @Override
+        public void servedIn(String scope, List<dev.pointsman.gateway.routing.strategy.RouteCandidate> group,
+                             dev.pointsman.gateway.routing.strategy.RouteCandidate arm,
+                             dev.pointsman.gateway.api.dto.Usage usage,
+                             dev.pointsman.gateway.registry.RegistrySnapshot reg, int promptTokensAtDecision) {
+            throw new IllegalStateException("r3: observer down");
+        }
+
+        @Override
+        public void failedIn(String scope, List<dev.pointsman.gateway.routing.strategy.RouteCandidate> group,
+                             dev.pointsman.gateway.routing.strategy.RouteCandidate arm) {
+            throw new IllegalStateException("r3: observer down");
+        }
+    }
+
+    private double observerFailures() {
+        var c = meterRegistry.find("pointsman.learning.observer_failures").tag("observer", "cost").counter();
+        return c == null ? 0.0 : c.count();
+    }
+
+    /** Runs {@code scene} with the throwing sampler wired and every routed request carrying the cost scope. */
+    private void withAThrowingCostObserver(ThrowingScene scene) throws Exception {
+        org.mockito.Mockito.doAnswer(inv -> {
+            Object r = inv.callRealMethod();
+            ((dev.pointsman.gateway.routing.RoutingOutcome.Capture) inv.getArgument(2)).routeConstraint(THROWING_SCOPE);
+            return r;
+        }).when(routerSpy).complete(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.doAnswer(inv -> {
+            Object r = inv.callRealMethod();   // the decision fires inside stream(), during Flux construction
+            ((dev.pointsman.gateway.routing.RoutingOutcome.Capture) inv.getArgument(2)).routeConstraint(THROWING_SCOPE);
+            return r;
+        }).when(routerSpy).stream(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+        controller.setQualityCostSelector(new ThrowingSampler());
+        try {
+            scene.run();
+        } finally {
+            controller.setQualityCostSelector(costSampler);
+            org.mockito.Mockito.reset(routerSpy);
+            openAiMock.resetAll();
+        }
+    }
+
+    @FunctionalInterface
+    interface ThrowingScene {
+        void run() throws Exception;
+    }
+
+    private String exchange(String body) throws Exception {
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
+                    + "Host: localhost:" + port + "\r\n"
+                    + "Authorization: Bearer " + dev.pointsman.gateway.identity.TestTokens.token("test-key") + "\r\n"
+                    + "Content-Type: application/json\r\n"
+                    + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
+                    + "Connection: close\r\n"
+                    + "\r\n" + body).getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return readToEnd(socket.getInputStream());
+        }
+    }
+
+    private List<dev.pointsman.gateway.tenancy.UsageEvent> newRows(java.util.Set<Long> before) throws Exception {
+        List<dev.pointsman.gateway.tenancy.UsageEvent> rows = List.of();
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (System.currentTimeMillis() < deadline) {
+            rows = usageEventsRepo.findAll().stream().filter(e -> !before.contains(e.getId())).toList();
+            if (!rows.isEmpty()) break;
+            Thread.sleep(100);
+        }
+        Thread.sleep(500);   // a second (duplicate) settlement would land inside this window
+        return usageEventsRepo.findAll().stream().filter(e -> !before.contains(e.getId())).toList();
+    }
+
+    private java.util.Set<Long> rowIds() {
+        return usageEventsRepo.findAll().stream().map(dev.pointsman.gateway.tenancy.UsageEvent::getId)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    @Test
+    void r3_aThrowingCostObserverCannotTurnAnAnsweredSyncRequestIntoAnError() throws Exception {
+        withAThrowingCostObserver(() -> {
+            openAiMock.resetAll();
+            openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse().withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"gpt-4o-mini\","
+                            + "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello\"},"
+                            + "\"finish_reason\":\"stop\"}],"
+                            + "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2,\"total_tokens\":9}}")));
+            java.util.Set<Long> before = rowIds();
+            double failuresBefore = observerFailures();
+            String response = exchange("{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                    + "\"content\":\"answer me\"}],\"stream\":false}");
+            assertThat(response).as("the provider answered; the observer's failure must not replace the answer")
+                    .startsWith("HTTP/1.1 200").contains("Hello");
+            awaitZcardZero(4_000);
+            assertThat(zcard()).as("the concurrency slot is released").isZero();
+            List<dev.pointsman.gateway.tenancy.UsageEvent> rows = newRows(before);
+            assertThat(rows).as("exactly one settlement for the request").hasSize(1);
+            assertThat(rows.get(0).getStatus()).as("settled as the success it was").isEqualTo(200);
+            assertThat(rows.get(0).getErrorType()).isNull();
+            assertThat(observerFailures() - failuresBefore).as("the contained failure is counted").isEqualTo(1.0);
+        });
+    }
+
+    @Test
+    void r3_aThrowingCostObserverAfterACompletedStreamIsContainedAndCounted() throws Exception {
+        withAThrowingCostObserver(() -> {
+            openAiMock.resetAll();
+            // the provider reports usage in a final chunk (include_usage), so the stream reaches the cost observer
+            openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse().withStatus(200)
+                    .withHeader("Content-Type", "text/event-stream").withBody(OPENAI_STREAM_RESPONSE.replace(
+                            "data: [DONE]",
+                            "data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\","
+                                    + "\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":4,"
+                                    + "\"total_tokens\":9}}\n\ndata: [DONE]"))));
+            java.util.Set<Long> before = rowIds();
+            double failuresBefore = observerFailures();
+            String response = exchange("{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                    + "\"content\":\"stream please\"}],\"stream\":true}");
+            assertThat(response).contains("Hel").contains("[DONE]");
+            awaitZcardZero(4_000);
+            assertThat(zcard()).as("the concurrency slot is released").isZero();
+            List<dev.pointsman.gateway.tenancy.UsageEvent> rows = newRows(before);
+            assertThat(rows).as("exactly one settlement for the stream").hasSize(1);
+            assertThat(rows.get(0).getErrorType()).isNull();
+            // abaee9c6 already kept this answer (the emitter completes before the observer runs, and Reactor drops the
+            // consumer's exception); what was missing is that anyone could see the observer fail
+            assertThat(observerFailures() - failuresBefore).as("the contained failure is counted").isEqualTo(1.0);
+        });
+    }
+
+    @Test
+    void r3_aThrowingCostObserverOnAStreamThatBrokeStillSendsTheInBandErrorAndSettlesOnce() throws Exception {
+        withAThrowingCostObserver(() -> {
+            openAiMock.resetAll();
+            openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse().withStatus(200)
+                    .withHeader("Content-Type", "text/event-stream")
+                    .withBody("data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\","
+                            + "\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,"
+                            + "\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},"
+                            + "\"finish_reason\":null}]}\n\ndata: nope\n\n")));
+            java.util.Set<Long> before = rowIds();
+            double failuresBefore = observerFailures();
+            String response = exchange("{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                    + "\"content\":\"stream then break\"}],\"stream\":true}");
+            assertThat(response).as("the in-band error event still reaches the client and the stream ends")
+                    .contains("\"error\"").doesNotContain("[DONE]");
+            awaitZcardZero(4_000);
+            assertThat(zcard()).as("the concurrency slot is released").isZero();
+            assertThat(newRows(before)).as("exactly one settlement for the broken stream").hasSize(1);
+            assertThat(observerFailures() - failuresBefore).as("the contained failure is counted").isEqualTo(1.0);
+        });
+    }
+
+    // ---- F2 + R1 (review 17 Oct 2026): the controller observes the serving ARM, priced as admitted ----------------
+
+    /** Records what the controller's terminal exit taught the cost sampler. */
+    static final class RecordingSampler extends dev.pointsman.gateway.quality.routing.QualityCostSelector {
+        final java.util.List<Object[]> served = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        RecordingSampler() {
+            super(null, java.util.concurrent.ThreadLocalRandom::current);
+        }
+
+        @Override
+        public void servedIn(String scope, List<dev.pointsman.gateway.routing.strategy.RouteCandidate> group,
+                             dev.pointsman.gateway.routing.strategy.RouteCandidate arm,
+                             dev.pointsman.gateway.api.dto.Usage usage,
+                             dev.pointsman.gateway.registry.RegistrySnapshot reg, int promptTokensAtDecision) {
+            served.add(new Object[] {scope, group, arm, reg});
+        }
+    }
+
+    @Test
+    void f2r1_theControllerTeachesTheServingArmPricedWithTheAdmittedSnapshotEvenAfterARegistryChange() throws Exception {
+        var openaiArm = dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini");
+        var otherArm = dev.pointsman.gateway.routing.strategy.RouteCandidate.of("other-host", "gpt-4o-mini");
+        var scope = new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|f2|two-hosts",
+                List.of(openaiArm, otherArm));
+        // what the request was admitted under, standing in for a registry that changed while it was in flight: the
+        // controller must price with THIS, not with whatever the live registry says when the answer arrives
+        var admitted = dev.pointsman.gateway.registry.TestRegistries.ofPricing(
+                new dev.pointsman.gateway.tenancy.PricingProperties(java.util.Map.of("gpt-4o-mini",
+                        new dev.pointsman.gateway.tenancy.PricingProperties.ModelRate(
+                                new java.math.BigDecimal("0.0042"), new java.math.BigDecimal("0.0042"))))).snapshot();
+        RecordingSampler recorder = new RecordingSampler();
+        org.mockito.Mockito.doAnswer(inv -> {
+            Object r = inv.callRealMethod();
+            var capture = (dev.pointsman.gateway.routing.RoutingOutcome.Capture) inv.getArgument(2);
+            capture.routeConstraint(scope);
+            capture.pricingSnapshot(admitted);
+            return r;
+        }).when(routerSpy).complete(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+        controller.setQualityCostSelector(recorder);
+        try {
+            openAiMock.resetAll();
+            openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse().withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"id\":\"c2\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"gpt-4o-mini\","
+                            + "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hi\"},"
+                            + "\"finish_reason\":\"stop\"}],"
+                            + "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2,\"total_tokens\":9}}")));
+            String response = exchange("{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                    + "\"content\":\"which arm\"}],\"stream\":false}");
+            assertThat(response).startsWith("HTTP/1.1 200");
+            assertThat(recorder.served).as("one observation for the request").hasSize(1);
+            Object[] o = recorder.served.get(0);
+            assertThat(o[0]).isEqualTo("group|f2|two-hosts");
+            var arm = (dev.pointsman.gateway.routing.strategy.RouteCandidate) o[2];
+            assertThat(arm.providerName()).as("the provider that served, structurally").isEqualTo("openai");
+            assertThat(arm.model()).isEqualTo("gpt-4o-mini");
+            assertThat((List<?>) o[1]).as("both deployments are members, not one merged model").hasSize(2);
+            assertThat(o[3]).as("priced with the request's admitted snapshot").isSameAs(admitted);
+        } finally {
+            controller.setQualityCostSelector(costSampler);
+            org.mockito.Mockito.reset(routerSpy);
+            openAiMock.resetAll();
+        }
+    }
+
     private long unsettledRows() {
         return usageEventsRepo.findAll().stream()
                 .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE

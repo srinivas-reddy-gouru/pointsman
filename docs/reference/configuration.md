@@ -257,6 +257,12 @@ Whether a request routed to ONE concrete model (named by the caller, or the key 
 
 - `POINTSMAN_BANDIT_LEARN_FROM_DIRECT` - defaults to `off`.
 
+The in-process cost sampler (objective: cost groups and quality profiles with selection: cost) keeps per-tenant state in memory. It is bounded: beyond max-scopes the least recently used tenant/group state is dropped, which only returns that group to declared prices; an arm beyond max-arms-per-scope is ranked from its declared price and not learned; label scopes (the feedback floor's memory) are never dropped, and a new one beyond max-label-scopes is refused and counted. Gauges: pointsman_cost_sampler_scopes, _arms, _label_scopes; drops: pointsman_cost_sampler_evictions_total.
+
+- `POINTSMAN_COST_SAMPLER_MAX_SCOPES` - defaults to `10000`.
+- `POINTSMAN_COST_SAMPLER_MAX_ARMS_PER_SCOPE` - defaults to `64`.
+- `POINTSMAN_COST_SAMPLER_MAX_LABEL_SCOPES` - defaults to `100000`.
+
 The exploration floor, applied by the Thompson strategy (a LinTS group applies no floor). The router rolls once against this rate and, when the roll lands, picks uniformly among the candidates, so each arm's guaranteed share is the floor DIVIDED BY the candidate count, not the floor itself: at 0.05 with five arms a losing arm keeps about 1 percent of traffic. That share is what stops a losing arm being permanently abandoned, so a provider that improves can be noticed. It also sets how long a judged comparison takes to resolve. As an illustration under one assumed effect size and noise level, not a threshold: separating two arms at two sigma might need about 75 observations of the losing arm, which at a 1 percent share is about 7,500 requests.
 
 - `POINTSMAN_BANDIT_EXPLORATION_FLOOR` - defaults to `0.05`.

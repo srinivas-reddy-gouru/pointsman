@@ -733,7 +733,8 @@ export const ORG_DEFAULT_MODEL = { org_id: "org-acme", default_model: "claude-ha
 // ── D2 (16 Oct 2026; dev preview only, illustrative values) ──
 export const COST_STATE = { learn_from_direct: "off", page: 0, size: 100, total_items: 1, scopes: [
   { kind: "group", tenant: "org-acme", name: "support-cheap", members: [
-    { model: "deepseek-flash", observations: 412.4, cost_vs_declared: 1.86, completed: 0.99 },
-    { model: "gpt-5-mini", observations: 388.1, cost_vs_declared: 0.94, completed: 1.0 },
+    { provider: "deepseek", model: "deepseek-flash", observations: 412.4, cost_vs_declared: 1.86, completed: 0.99, price: "declared" },
+    { provider: "openai", model: "gpt-5-mini", observations: 388.1, cost_vs_declared: 0.94, completed: 1.0, price: "declared" },
+    { provider: "local", model: "llama-local", observations: 0, cost_vs_declared: null, completed: 0.97, price: "free" },
   ] },
 ] };

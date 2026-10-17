@@ -284,6 +284,8 @@ public class ChatCompletionsController {
         // could not tell "never failed" from "never exported". The soak's stability gate refuses an absent counter.
         meters.counter("gateway.stream.settlement.failures");
         meters.counter("gateway.stream.cancel.contained");
+        meters.counter("pointsman.learning.observer_failures", "observer", "cost");
+        meters.counter("pointsman.learning.observer_failures", "observer", "direct");
         meters.counter("gateway.stream.truncated");
         this.affordabilityFilter   = affordabilityFilter;
         this.budgetOracle          = budgetOracle;
@@ -1088,14 +1090,47 @@ public class ChatCompletionsController {
         }
     }
 
+    /** Contained observer failures, for the rate-limited WARN (the counter carries every one). */
+    private final java.util.concurrent.atomic.AtomicLong observerFailures = new java.util.concurrent.atomic.AtomicLong();
+
     /**
-     * {@code selection: cost}: teach the cost sampler what this request's attempts did - every qualified model that
-     * failed before the serving one, the serving one's realised cost (cache-aware registry price of the usage the
-     * provider reported) when it served, or its failure when it broke mid-serve. Called exactly once per request, at
-     * the request's terminal exit. Only models of the request's qualified set are ever observed.
+     * The request's terminal learning observation (cost sampler or direct learning), CONTAINED (review 17 Oct 2026, R3):
+     * learning is never a reason to fail a request. A {@link RuntimeException} from an observer is counted as
+     * {@code pointsman.learning.observer_failures{observer}} and logged (the first, then every thousandth), and the
+     * request continues to its answer and its one settlement exactly as if the observer had succeeded. An
+     * {@link Error} is not caught.
      */
     private void observeCost(RoutingOutcome.Capture routing, ChatCompletionResponse response, boolean servedUpstream,
                              boolean servedArmFailed) {
+        try {
+            observeCostUnguarded(routing, response, servedUpstream, servedArmFailed);
+        } catch (RuntimeException e) {
+            String observer = routing != null
+                    && routing.routeConstraint() instanceof dev.pointsman.gateway.routing.bandit.DirectObservationScope
+                    ? "direct" : "cost";
+            meters.counter("pointsman.learning.observer_failures", "observer", observer).increment();
+            long n = observerFailures.incrementAndGet();
+            if (n == 1 || n % 1000 == 0) {
+                log.warn("[learning] the {} observer failed and was contained; the request was answered and settled "
+                        + "normally, but this observation was not learned ({} contained so far): {}",
+                        observer, n, e.toString());
+            }
+        }
+    }
+
+    /**
+     * {@code selection: cost} and {@code objective: cost}: teach the cost sampler what this request's attempts did -
+     * every member ARM that failed before the serving one, the serving arm's realised cost (cache-aware registry price
+     * of the usage the provider reported) when it served, or its failure when it broke mid-serve. Called exactly once
+     * per request, at the request's terminal exit.
+     *
+     * <p>Arms are resolved structurally (review 17 Oct 2026, F2): a quality profile observes the arms the router noted
+     * whose model is in the request's qualified set or baseline chain; a cost group observes only its own member arms.
+     * Prices are the request's ADMITTED registry snapshot (R1), the one its choice was priced with, so a registry change
+     * while the request was in flight does not re-normalise its usage with newer metadata.
+     */
+    private void observeCostUnguarded(RoutingOutcome.Capture routing, ChatCompletionResponse response,
+                                      boolean servedUpstream, boolean servedArmFailed) {
         // learn-from-direct: observe - a request routed to one concrete model teaches the bandit groups containing it.
         // First, and independent of the cost sampler: a balanced group learns through the policy service.
         if (routing != null
@@ -1110,50 +1145,49 @@ public class ChatCompletionsController {
         if (cs == null || routing == null) {
             return;
         }
-        // Two kinds of cost scope share the sampler: a quality profile with selection: cost (observed models = the
-        // qualified set plus the declared baseline chain it may also choose), and a bandit group with objective: cost
-        // (observed models = the group members the choice was made among).
+        // Two kinds of cost scope share the sampler: a quality profile with selection: cost (observed arms = those of
+        // the qualified set plus the declared baseline chain it may also choose), and a bandit group with
+        // objective: cost (observed arms = the group members the choice was made among).
         String scope;
-        java.util.Set<String> observed;
+        java.util.function.Function<String, dev.pointsman.gateway.routing.strategy.RouteCandidate> member;
+        java.util.List<dev.pointsman.gateway.routing.strategy.RouteCandidate> group;
         if (routing.routeConstraint() instanceof dev.pointsman.gateway.quality.routing.QualityRouteConstraint q
                 && q.costSelection() && q.refusal() == null) {
             scope = dev.pointsman.gateway.quality.routing.QualityCostSelector.key(q.orgId(), q.profileId());
-            observed = new java.util.TreeSet<>(q.qualified());
-            observed.addAll(q.baselineChain());
+            java.util.Set<String> models = new java.util.HashSet<>(q.qualified());
+            models.addAll(q.baselineChain());
+            member = id -> {
+                var arm = routing.arm(id);
+                return arm != null && models.contains(arm.model()) ? arm : null;
+            };
+            group = routing.notedArms().stream().filter(a -> models.contains(a.model())).toList();
         } else if (routing.routeConstraint() instanceof dev.pointsman.gateway.routing.bandit.CostObjectiveScope s) {
             scope = s.scope();
-            observed = new java.util.TreeSet<>(s.candidateModels());
+            member = s::member;
+            group = s.candidates();
         } else {
             return;
         }
-        java.util.List<String> group = java.util.List.copyOf(observed);
         for (RoutingOutcome failed : routing.failedAttempts()) {
-            String m = modelOfArm(failed.armId());
-            if (observed.contains(m)) {
-                cs.failedIn(scope, group, m);
+            var arm = member.apply(failed.armId());
+            if (arm != null) {
+                cs.failedIn(scope, group, arm);
             }
         }
         RoutingOutcome served = routing.get();
-        String m = served == null ? null : modelOfArm(served.armId());
-        if (m == null || !observed.contains(m)) {
+        var arm = served == null ? null : member.apply(served.armId());
+        if (arm == null) {
             return;
         }
         if (servedArmFailed) {
-            cs.failedIn(scope, group, m);
+            cs.failedIn(scope, group, arm);
         } else if (servedUpstream && response != null && response.usage() != null) {
             int tokens = served.decisionContext() == null ? 1
                     : (int) Math.max(1, Math.round(Math.exp(served.decisionContext().logPromptLength())));
-            cs.servedIn(scope, group, m, response.usage(), modelRegistry.snapshot(), tokens);
+            var admitted = routing.pricingSnapshot();
+            cs.servedIn(scope, group, arm, response.usage(), admitted != null ? admitted : modelRegistry.snapshot(),
+                    tokens);
         }
-    }
-
-    /** The model of a {@code provider:model} arm id. */
-    private static String modelOfArm(String armId) {
-        if (armId == null) {
-            return null;
-        }
-        int i = armId.indexOf(':');
-        return i < 0 ? armId : armId.substring(i + 1);
     }
 
     /** R3 error_penalty: report the FLOOR reward for a failed request's bandit decision. */

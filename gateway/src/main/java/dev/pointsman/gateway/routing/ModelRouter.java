@@ -599,6 +599,7 @@ public class ModelRouter {
                     sessionAffinity.pin(outcome.conversationKey(), candidate.providerName());
                     // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
                     // RT-3 (REQ-S7-04): re-base the reward cost-baseline to the SERVING rung's candidates.
+                    outcome.noteArm(candidate);
                     if (!candidate.id().equals(decided.armId())) {
                         outcome.record(decided.withArm(candidate.id(),
                                 ladder.servingRungCandidateIds(candidate.id())));
@@ -703,6 +704,7 @@ public class ModelRouter {
     private void attemptBookkeeping(ProviderCallOutcome callOutcome, RouteCandidate candidate,
                                     RoutingOutcome decided, RoutingOutcome.Capture outcome) {
         if (callOutcome.penalizesArm() && decided != null) {
+            outcome.noteArm(candidate);
             outcome.recordFailedAttempt(decided.withArm(candidate.id()));   // REQ-S9-07
         }
         if (callOutcome.cooldownsProvider()) {
@@ -975,6 +977,7 @@ public class ModelRouter {
                         meters.summary("gateway.fallback.rung_depth").record(ladder.attempts());
                         // The serving arm is the one whose first chunk reached the client. Its budget
                         // reconcile DEFERS to stream completion (B-3): the controller has the tally.
+                        outcome.noteArm(attempt);
                         if (!attempt.id().equals(decided.armId())) {
                             outcome.record(decided.withArm(attempt.id(),           // RT-3 (REQ-S7-04)
                                     ladder.servingRungCandidateIds(attempt.id())));
@@ -1222,6 +1225,8 @@ public class ModelRouter {
             }
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
+            candidates.forEach(outcome::noteArm);
+            outcome.noteArm(decision.candidate());
             outcome.record(decided);
             observe(group, candidates, decision, request);
             outcome.routeConstraint(decision.constraint());
@@ -1524,8 +1529,14 @@ public class ModelRouter {
                 jevMemo.resolveSkip(dev.pointsman.gateway.routing.jev.JevReason.TOOLS_DECLARED);
             }
         }
-        RoutingDecision chosen = strategy.select(RoutingContext.of(request.model(), currentTenant(),
-                request.messages(), MDC.get(TASK_TYPE), group.name(), jevMemo, pinnedRegistry), candidates);
+        RoutingContext context = RoutingContext.of(request.model(), currentTenant(),
+                request.messages(), MDC.get(TASK_TYPE), group.name(), jevMemo, pinnedRegistry);
+        // A constraining strategy chooses within the boundary computed above - the one the shortcuts and the ladder
+        // use - so one request is judged by one policy identity (review 17 Oct 2026, F1).
+        RoutingDecision chosen = constraint != null
+                && strategy instanceof dev.pointsman.gateway.routing.strategy.ConstrainingStrategy within
+                ? within.selectWithin(context, candidates, constraint)
+                : strategy.select(context, candidates);
         if (constraint != null && chosen.constraint() == null) {
             chosen = chosen.withConstraint(constraint);
         }

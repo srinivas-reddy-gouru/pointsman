@@ -176,15 +176,48 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
             baselineReason = qualified.isEmpty() ? (stale > 0 ? "evidence_stale" : "none_qualified")
                     : "no_qualified_eligible";
         }
+        // F1 (review 17 Oct 2026): a qualified model this organisation's quality labels put below the profile's
+        // feedback floor is OUTSIDE this request's boundary, so no path can serve it - not the cost choice, not
+        // exploration, not affinity or family preference, not a ladder hop. The floor comes from the SAME loaded
+        // profile as the rest of the boundary. The declared baseline chain is never excluded. In memory only.
+        Double floor = profile.feedbackFloor();
+        Set<String> excluded = new HashSet<>();
+        var cs = costSelector;
+        if (floor != null && cs != null && !qualified.isEmpty()) {
+            for (String model : qualified) {
+                if (!profile.baselineChain().contains(model) && cs.belowFloor(org, profile.id(), model, floor)) {
+                    excluded.add(model);
+                }
+            }
+            qualified.removeAll(excluded);
+            versions.keySet().removeAll(excluded);
+            if (qualified.isEmpty()) {
+                baselineReason = "feedback_floor";
+            }
+        }
         return new QualityRouteConstraint(decisionId, group, profile.id(), profile.profileDigest(), pipeline,
                 loaded.version(), Set.copyOf(qualified), Map.copyOf(versions), profile.baselineChain(),
                 baselineReason, null, profile.epsilon(), org, profile.rubricId(), profile.rubricVersion(),
-                resolved.reason(), profile.selection());
+                resolved.reason(), profile.selection(), floor, excluded);
     }
 
     @Override
     public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
-        QualityRouteConstraint c = constraintFor(context, candidates);
+        return selectWithin(context, candidates, constraintFor(context, candidates));
+    }
+
+    /**
+     * Chooses inside {@code constraint}, the boundary the router fixed for this request (F1): the same policy version,
+     * qualified set and feedback exclusions its shortcuts and ladder use. A constraint of another kind (never passed by
+     * the router) is replaced by this strategy's own.
+     */
+    @Override
+    public RoutingDecision selectWithin(RoutingContext context, List<RouteCandidate> candidates,
+                                        dev.pointsman.gateway.routing.strategy.RouteConstraint constraint) {
+        QualityRouteConstraint c = constraint instanceof QualityRouteConstraint q ? q : constraintFor(context, candidates);
+        if (!c.feedbackExcluded().isEmpty()) {
+            count("feedback_excluded");
+        }
         if (c.refusal() != null) {
             count("refused_" + c.refusal());
             throw new QualityPolicyUnavailableException(c.group(), c.refusal());
@@ -207,16 +240,11 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                     // classify had only Kimi qualified, at 11.9x Haiku's cost per request).
                     List<RouteCandidate> options = new ArrayList<>(eligible);
                     baselineCandidate(candidates, c).filter(b -> !options.contains(b)).ifPresent(options::add);
-                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), options, registryOf(context), tokens,
-                            feedbackFloor(c));
-                    if (chosen != null) {
-                        count("cost");
-                        return new RoutingDecision(chosen, c.decisionId(), NAME, null, "quality:cost",
-                                dev.pointsman.gateway.routing.strategy.DecisionContext.of(context.taskType(), tokens), c);
-                    }
-                    // every qualified candidate is below the profile's feedback floor: the declared baseline serves
-                    count("cost_all_below_feedback_floor");
-                    return baselineOrRefuse(candidates, c, "feedback_floor");
+                    // the feedback floor is already applied: label-excluded models are not in c.qualified (F1)
+                    RouteCandidate chosen = cs.choose(c.orgId(), c.profileId(), options, registryOf(context), tokens);
+                    count("cost");
+                    return new RoutingDecision(chosen, c.decisionId(), NAME, null, "quality:cost",
+                            dev.pointsman.gateway.routing.strategy.DecisionContext.of(context.taskType(), tokens), c);
                 }
                 count("cost_unavailable");
             }
@@ -265,15 +293,6 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
                 "quality:bandit:" + d.provenance(), d.context(), c);
     }
 
-    /** The profile's feedback floor, read from the same in-memory snapshot the constraint came from (no I/O). */
-    private Double feedbackFloor(QualityRouteConstraint c) {
-        return snapshot.current()
-                .map(l -> l.byGroup().getOrDefault(c.group(), List.of()).stream()
-                        .filter(p -> p.id().equals(c.profileId())).findFirst()
-                        .map(QualityPolicySnapshot.RuntimeProfile::feedbackFloor).orElse(null))
-                .orElse(null);
-    }
-
     /** The first model of the declared baseline chain that survived the filters, if any. */
     private static Optional<RouteCandidate> baselineCandidate(List<RouteCandidate> candidates, QualityRouteConstraint c) {
         for (String model : c.baselineChain()) {
@@ -284,19 +303,6 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
             }
         }
         return Optional.empty();
-    }
-
-    /** The declared baseline chain's first surviving candidate, or the typed refusal. */
-    private RoutingDecision baselineOrRefuse(List<RouteCandidate> candidates, QualityRouteConstraint c, String why) {
-        for (String model : c.baselineChain()) {
-            for (RouteCandidate x : candidates) {
-                if (model.equals(x.model())) {
-                    return decision(x, c, "quality:baseline:" + why);
-                }
-            }
-        }
-        count("refused_no_eligible_baseline");
-        throw new QualityPolicyUnavailableException(c.group(), "no_eligible_baseline");
     }
 
     private static RoutingDecision decision(RouteCandidate chosen, QualityRouteConstraint c, String provenance) {

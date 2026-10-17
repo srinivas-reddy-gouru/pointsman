@@ -52,10 +52,15 @@ class QualityCostSelectionTest {
     final RandomGenerator rng = java.util.random.RandomGeneratorFactory.<RandomGenerator>of("L64X128MixRandom").create(20261016L);
     final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     final QualityCostSelector selector = new QualityCostSelector(meters, () -> rng);
-    final List<String> group = List.of("cheap", "dear", "mid");
+    final List<RouteCandidate> group = cands("cheap", "dear", "mid");
 
     static PricingProperties.ModelRate rate(String in, String out) {
         return new PricingProperties.ModelRate(new BigDecimal(in), new BigDecimal(out));
+    }
+
+    /** One arm of the test's single provider (review 17 Oct 2026, F2: the sampler's state is per arm). */
+    static RouteCandidate arm(String model) {
+        return RouteCandidate.of("vendor", model);
     }
 
     static List<RouteCandidate> cands(String... models) {
@@ -76,7 +81,7 @@ class QualityCostSelectionTest {
 
     /** One served answer of {@code completion} tokens on a 1000-token prompt. */
     void serve(String model, int completion) {
-        selector.served(ORG, P, group, model, new Usage(1000, completion, 1000 + completion), reg(), 1000);
+        selector.served(ORG, P, group, arm(model), new Usage(1000, completion, 1000 + completion), reg(), 1000);
     }
 
     @Test
@@ -100,8 +105,8 @@ class QualityCostSelectionTest {
         // an upstream update: the cheap model now writes 20x as much (its price is unchanged, so a price rule stays)
         QualityCostSelector fresh = new QualityCostSelector(meters, () -> rng);
         for (int i = 0; i < 60; i++) {
-            fresh.served(ORG, P, group, "cheap", new Usage(1000, 4000, 5000), reg(), 1000);   // 0.25 + 8.0 = 8.25 m$
-            fresh.served(ORG, P, group, "mid", new Usage(1000, 200, 1200), reg(), 1000);      // 1.0 + 1.0 = 2.0 m$
+            fresh.served(ORG, P, group, arm("cheap"), new Usage(1000, 4000, 5000), reg(), 1000);   // 0.25 + 8.0 = 8.25 m$
+            fresh.served(ORG, P, group, arm("mid"), new Usage(1000, 200, 1200), reg(), 1000);      // 1.0 + 1.0 = 2.0 m$
         }
         int mid = 0;
         for (int i = 0; i < 300; i++) {
@@ -110,8 +115,8 @@ class QualityCostSelectionTest {
         assertThat(mid / 300.0).isGreaterThan(0.95);
         // the update is rolled back: cheap answers in 200 tokens again; forgetting lets the evidence turn
         for (int i = 0; i < 400; i++) {
-            fresh.served(ORG, P, group, "cheap", new Usage(1000, 200, 1200), reg(), 1000);
-            fresh.served(ORG, P, group, "mid", new Usage(1000, 200, 1200), reg(), 1000);
+            fresh.served(ORG, P, group, arm("cheap"), new Usage(1000, 200, 1200), reg(), 1000);
+            fresh.served(ORG, P, group, arm("mid"), new Usage(1000, 200, 1200), reg(), 1000);
         }
         int cheap = 0;
         for (int i = 0; i < 300; i++) {
@@ -123,7 +128,7 @@ class QualityCostSelectionTest {
     @Test
     void aModelThatKeepsFailingIsLeftBecauseEveryFailureIsPaidAgainOnTheFallback() {
         for (int i = 0; i < 40; i++) {
-            selector.failed(ORG, P, group, "cheap");
+            selector.failed(ORG, P, group, arm("cheap"));
             serve("mid", 200);
         }
         assertThat(share("mid", 300, "cheap", "mid")).isGreaterThan(0.9);
@@ -142,9 +147,9 @@ class QualityCostSelectionTest {
     void stateIsPerOrganisationAndProfile() {
         QualityCostSelector s = new QualityCostSelector(meters, () -> rng);
         for (int i = 0; i < 60; i++) {
-            s.served(ORG, P, group, "cheap", new Usage(1000, 4000, 5000), reg(), 1000);
+            s.served(ORG, P, group, arm("cheap"), new Usage(1000, 4000, 5000), reg(), 1000);
         }
-        assertThat(s.snapshot(ORG, P)).containsKey("cheap");
+        assertThat(s.snapshot(ORG, P)).containsKey("vendor:cheap");
         assertThat(s.snapshot(ORG, "other")).isEmpty();
         assertThat(s.snapshot(UUID.randomUUID(), P)).isEmpty();
     }
@@ -208,19 +213,22 @@ class QualityCostSelectionTest {
         for (int i = 0; i < 30; i++) {   // interleaved: each model's own evidence survives the others' labels
             for (String m : List.of("cheap", "mid", "dear")) selector.labelled(ORG, P, m, false);
         }
-        // the baseline is itself a cost candidate (it is acceptable by definition), so it is chosen normally
+        // every qualified model is outside the request's boundary (F1, 17 Oct 2026: the exclusion is the boundary's,
+        // not the cost choice's), so the declared baseline serves on the typed baseline path
         RoutingDecision d = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
         assertThat(d.candidate().model()).isEqualTo("base");
-        assertThat(d.provenance()).isEqualTo("quality:cost");
-        // and if its labels put it below the floor too, nothing is left to choose: the baseline still serves, typed
+        assertThat(d.provenance()).isEqualTo("quality:baseline:feedback_floor");
+        assertThat(((QualityRouteConstraint) d.constraint()).baselineReason()).isEqualTo("feedback_floor");
+        assertThat(((QualityRouteConstraint) d.constraint()).feedbackExcluded()).containsExactlyInAnyOrder("cheap", "mid", "dear");
+        // and the baseline's own labels never exclude it: the declared baseline is the explicit exception
         for (int i = 0; i < 60; i++) {   // all four interleaved: each tends to 1/(1-0.95*0.995^3) ~ 15.6 >= MIN_LABELS
             for (String m : List.of("cheap", "mid", "dear", "base")) selector.labelled(ORG, P, m, false);
         }
         RoutingDecision all = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
         assertThat(all.candidate().model()).isEqualTo("base");
         assertThat(all.provenance()).isEqualTo("quality:baseline:feedback_floor");
-        assertThat(meters.counter("pointsman.quality.decisions", "outcome", "cost_all_below_feedback_floor").count())
-                .isEqualTo(1.0);
+        assertThat(meters.counter("pointsman.quality.decisions", "outcome", "baseline_feedback_floor").count())
+                .isEqualTo(2.0);
     }
 
     @Test
@@ -280,8 +288,8 @@ class QualityCostSelectionTest {
         strategy.setCostSelector(selector);
         // make "unq" (unqualified, nearly free) irresistible on price and "cheap" expensive in practice
         for (int i = 0; i < 60; i++) {
-            selector.served(ORG, P, group, "cheap", new Usage(1000, 4000, 5000), reg(), 1000);
-            selector.served(ORG, P, group, "mid", new Usage(1000, 200, 1200), reg(), 1000);
+            selector.served(ORG, P, group, arm("cheap"), new Usage(1000, 4000, 5000), reg(), 1000);
+            selector.served(ORG, P, group, arm("mid"), new Usage(1000, 200, 1200), reg(), 1000);
         }
         for (int i = 0; i < 50; i++) {
             RoutingDecision d = strategy.select(ctx(), cands("unq", "cheap", "mid", "dear", "base"));
@@ -350,8 +358,8 @@ class QualityCostSelectionTest {
                 .as("a profile serving every organisation belongs to no tenant")
                 .isEqualTo(new QualityCostSelector.ScopeName("profile", null, "extract"));
         QualityCostSelector s = new QualityCostSelector(new SimpleMeterRegistry(), () -> java.util.random.RandomGenerator.of("L64X128MixRandom"));
-        s.failedObservedIn("group|b|g", "m");
-        s.failedObservedIn("-|p", "m");
+        s.failedObservedIn("group|b|g", arm("m"));
+        s.failedObservedIn("-|p", arm("m"));
         assertThat(s.scopes()).containsExactly("-|p", "group|b|g");
     }
 }

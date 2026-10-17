@@ -4,8 +4,10 @@ import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.config.RoutingProperties;
 import dev.pointsman.gateway.quality.routing.QualityCostSelector;
 import dev.pointsman.gateway.registry.ModelRegistry;
+import dev.pointsman.gateway.registry.RegistrySnapshot;
 import dev.pointsman.gateway.routing.RoutingOutcome;
 import dev.pointsman.gateway.routing.strategy.DecisionContext;
+import dev.pointsman.gateway.routing.strategy.RouteCandidate;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -106,7 +108,11 @@ public class DirectRequestLearning {
         RoutingOutcome served = capture.get();
         List<RoutingOutcome> failed = capture.failedAttempts();
         var sampler = costSampler.getIfAvailable();
+        // R1 (review 17 Oct 2026): priced with the request's ADMITTED snapshot, the configuration it was served under;
+        // the live registry only when no admitted snapshot was recorded (a caller outside the request path)
         var reg = registry.getIfAvailable();
+        RegistrySnapshot prices = capture.pricingSnapshot() != null ? capture.pricingSnapshot()
+                : reg == null ? null : reg.snapshot();
         TreeSet<String> balancedArms = new TreeSet<>();
         for (Map.Entry<String, RoutingProperties.ModelGroup> e : props.groups().entrySet()) {
             RoutingProperties.ModelGroup g = e.getValue();
@@ -114,28 +120,31 @@ public class DirectRequestLearning {
                 continue;
             }
             // membership is by ARM (provider:model), as the group's own decisions are: the same model behind another
-            // provider is not this group's member, and its cost or failures say nothing about the member
-            List<String> members = g.candidates().stream().map(c -> c.provider() + ":" + c.model()).toList();
+            // provider is not this group's member, and its cost or failures say nothing about the member. The member is
+            // the group's own structured (provider, model) pair; the outcome's arm id is only compared with it.
+            List<RouteCandidate> members = g.candidates().stream()
+                    .map(c -> RouteCandidate.of(c.provider(), c.model())).toList();
             if (RoutingProperties.ModelGroup.OBJECTIVE_COST.equals(g.objectiveOrDefault())) {
-                if (sampler == null || reg == null) {
+                if (sampler == null || prices == null) {
                     continue;
                 }
                 String scope = CostObjectiveScope.scopeOf(d.tenant(), e.getKey());
                 for (RoutingOutcome f : failed) {
-                    if (f.armId() != null && members.contains(f.armId())) {
-                        sampler.failedObservedIn(scope, modelOf(f.armId()));
+                    RouteCandidate arm = memberOf(members, f.armId());
+                    if (arm != null) {
+                        sampler.failedObservedIn(scope, arm);
                     }
                 }
-                if (served != null && served.armId() != null && members.contains(served.armId())) {
-                    String m = modelOf(served.armId());
+                RouteCandidate arm = served == null ? null : memberOf(members, served.armId());
+                if (arm != null) {
                     if (servedArmFailed) {
-                        sampler.failedObservedIn(scope, m);
+                        sampler.failedObservedIn(scope, arm);
                     } else if (servedUpstream && response != null && response.usage() != null) {
-                        sampler.observedIn(scope, m, response.usage(), reg.snapshot(), d.promptTokens());
+                        sampler.observedIn(scope, arm, response.usage(), prices, d.promptTokens());
                     }
                 }
             } else {
-                balancedArms.addAll(members);
+                members.forEach(m -> balancedArms.add(m.id()));
             }
         }
         if (balancedArms.isEmpty()) {
@@ -176,12 +185,17 @@ public class DirectRequestLearning {
         return new RoutingOutcome(UUID.randomUUID().toString(), start, arm, "direct", key, "direct", arms, ctx);
     }
 
-    private static String modelOf(String armId) {
+    /** The group member whose arm id this is, or null (compared, never parsed). */
+    private static RouteCandidate memberOf(List<RouteCandidate> members, String armId) {
         if (armId == null) {
             return null;
         }
-        int i = armId.indexOf(':');
-        return i < 0 ? armId : armId.substring(i + 1);
+        for (RouteCandidate m : members) {
+            if (armId.equals(m.id())) {
+                return m;
+            }
+        }
+        return null;
     }
 
     private void count(String kind) {

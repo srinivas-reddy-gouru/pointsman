@@ -54,15 +54,18 @@ export interface BeliefState {
   lints_key_count: number;
 }
 
-/** One member of a cost-sampler state (16 Oct 2026). */
+/** One member ARM of a cost-sampler state (16 Oct 2026; per provider and model since 17 Oct 2026). */
 export interface CostMember {
+  provider: string;
   model: string;
   /** decayed count the estimate rests on; 0 = the declared price alone */
   observations: number;
-  /** learned multiplier on the declared-price estimate; 1.0 = as declared */
-  cost_vs_declared: number;
+  /** learned multiplier on the declared-price estimate; 1.0 = as declared; null for a free or unpriced model */
+  cost_vs_declared: number | null;
   /** estimated share of calls that returned */
   completed: number;
+  /** declared (a positive price), free (declared zero) or unknown (no price, never treated as free); null before priced */
+  price: "declared" | "free" | "unknown" | null;
 }
 
 /** One cost-sampler state: a lowest-cost bandit group of one tenant, or a quality profile with selection: cost. */

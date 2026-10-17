@@ -220,8 +220,7 @@ public class BanditStrategy implements RoutingStrategy {
         costDecisions.increment();
         return new RoutingDecision(chosen, UUID.randomUUID().toString(), NAME, null, PROVENANCE_COST,
                 dev.pointsman.gateway.routing.strategy.DecisionContext.of(taskType, tokens),
-                new CostObjectiveScope(scope, candidates.stream().map(RouteCandidate::model).distinct().toList(),
-                        context.tenantId()));
+                new CostObjectiveScope(scope, candidates, context.tenantId()));
     }
 
     @Override

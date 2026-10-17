@@ -93,8 +93,8 @@ class DirectRequestLearningTest {
         on.observe(SCOPE, served("v:cheap"), answer(), true, false);
         // the cost group: the served model's estimate moved; its sibling was NOT discounted (no choice was made)
         Map<String, double[]> cost = sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost"));
-        assertThat(cost).containsOnlyKeys("cheap");
-        assertThat(cost.get("cheap")[0]).isEqualTo(1.0);
+        assertThat(cost).containsOnlyKeys("v:cheap");
+        assertThat(cost.get("v:cheap")[0]).isEqualTo(1.0);
         // the balanced group: one completion reward, marked direct, under the request's tenant:task key, for the served arm
         ArgumentCaptor<RoutingOutcome> o = ArgumentCaptor.forClass(RoutingOutcome.class);
         verify(reporter).reportAsync(o.capture(), anyLong(), eq("cheap"), any(Usage.class), eq("stop"), isNull());
@@ -122,8 +122,50 @@ class DirectRequestLearningTest {
     void aFailedDirectCallLowersTheModelsSuccessAndPostsAFailure() {
         DirectRequestLearning on = learning("observe");
         on.observe(SCOPE, served("v:cheap"), null, false, true);
-        assertThat(sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost")).get("cheap")[2]).isLessThan(0.9);
+        assertThat(sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost")).get("v:cheap")[2]).isLessThan(0.9);
         verify(reporter).reportFailure(any(RoutingOutcome.class));
+    }
+
+    /** F2 (review 17 Oct 2026): a cost group with the same model behind two providers has two members. */
+    @Test
+    void f2_theSameModelBehindTwoProvidersIsTwoArmsAndAFailureOnOneLeavesTheOther() {
+        RoutingProperties two = new RoutingProperties(List.of(), "v", Map.of(
+                "g-two", new RoutingProperties.ModelGroup("bandit", List.of(new RoutingProperties.Candidate("v", "cheap", 1),
+                        new RoutingProperties.Candidate("x", "cheap", 1)), null, null, null, null, null, "cost")));
+        DirectRequestLearning on = new DirectRequestLearning("observe", of(two), of(parameters), of(reporter), of(sampler),
+                of(registry), meters);
+        for (int i = 0; i < 5; i++) {
+            on.observe(SCOPE, served("v:cheap"), null, false, true);
+        }
+        on.observe(SCOPE, served("x:cheap"), answer(), true, false);
+        on.observe(SCOPE, served("y:cheap"), answer(), true, false);   // an unrelated provider of the same model
+        Map<String, double[]> s = sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-two"));
+        assertThat(s).containsOnlyKeys("v:cheap", "x:cheap");
+        assertThat(s.get("v:cheap")[2]).as("the failing deployment").isLessThan(0.8);
+        assertThat(s.get("x:cheap")[2]).as("the healthy one is untouched by its sibling's failures").isGreaterThan(0.9);
+        assertThat(s.get("x:cheap")[0]).isEqualTo(1.0);
+        assertThat(s.get("v:cheap")[0]).isZero();
+    }
+
+    /**
+     * R1 (review 17 Oct 2026): the observation is priced with the request's ADMITTED snapshot. Here the registry changed
+     * after admission (the live row swapped cheap's input and output prices); the realised-to-estimate ratio must be the
+     * admitted configuration's, not a re-normalisation of old usage under newer metadata.
+     */
+    @Test
+    void r1_aDirectObservationIsPricedWithTheRequestsAdmittedSnapshotNotTheLiveRegistry() {
+        DirectRequestLearning on = learning("observe");
+        ModelRegistry admitted = TestRegistries.ofPricing(new PricingProperties(Map.of(
+                "cheap", new PricingProperties.ModelRate(new BigDecimal("0.002"), new BigDecimal("0.00025")),
+                "dear", new PricingProperties.ModelRate(new BigDecimal("0.001"), new BigDecimal("0.005")))));
+        RoutingOutcome.Capture c = served("v:cheap");
+        c.pricingSnapshot(admitted.snapshot());
+        on.observe(SCOPE, c, answer(), true, false);   // usage 1000 prompt + 200 completion, estimated at 1000 tokens
+        double[] st = sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost")).get("v:cheap");
+        double admittedRatio = Math.log((1000 * 0.002 + 200 * 0.00025) / (1000 * 0.002 + 256 * 0.00025));
+        double liveRatio = Math.log((1000 * 0.00025 + 200 * 0.002) / (1000 * 0.00025 + 256 * 0.002));
+        assertThat(st[1]).isCloseTo(admittedRatio / (1 + QualityCostSelector.N0), org.assertj.core.data.Offset.offset(1e-9));
+        assertThat(Math.abs(st[1] - liveRatio / (1 + QualityCostSelector.N0))).isGreaterThan(0.01);
     }
 
     @Test

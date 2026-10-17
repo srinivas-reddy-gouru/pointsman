@@ -96,10 +96,10 @@ class BanditStateApiTest {
             + "a profile serving every org and other tenants' state reach an ADMIN only")
     void costStateIsTenantScoped() {
         String globalProfile = "-|global-" + orgA;
-        costSampler.failedObservedIn(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(orgA.toString(), "cheap"), "m-a");
-        costSampler.failedObservedIn(dev.pointsman.gateway.quality.routing.QualityCostSelector.key(orgA, "prof-a"), "m-a");
-        costSampler.failedObservedIn(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(orgB.toString(), "cheap"), "m-b");
-        costSampler.failedObservedIn(globalProfile, "m-g");
+        costSampler.failedObservedIn(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(orgA.toString(), "cheap"), dev.pointsman.gateway.routing.strategy.RouteCandidate.of("v", "m-a"));
+        costSampler.failedObservedIn(dev.pointsman.gateway.quality.routing.QualityCostSelector.key(orgA, "prof-a"), dev.pointsman.gateway.routing.strategy.RouteCandidate.of("v", "m-a"));
+        costSampler.failedObservedIn(dev.pointsman.gateway.routing.bandit.CostObjectiveScope.scopeOf(orgB.toString(), "cheap"), dev.pointsman.gateway.routing.strategy.RouteCandidate.of("v", "m-b"));
+        costSampler.failedObservedIn(globalProfile, dev.pointsman.gateway.routing.strategy.RouteCandidate.of("v", "m-g"));
 
         Map<String, Object> mine = get("tenantA", "/admin/bandit/cost-state?org=" + orgB).getBody();
         List<Map<String, Object>> scopes = (List<Map<String, Object>>) mine.get("scopes");
@@ -113,6 +113,9 @@ class BanditStateApiTest {
         assertThat(((Number) member.get("observations")).doubleValue()).as("a failure adds no cost observation").isZero();
         assertThat(((Number) member.get("cost_vs_declared")).doubleValue()).as("no observation: as declared").isEqualTo(1.0);
         assertThat(((Number) member.get("completed")).doubleValue()).isLessThan(0.9);
+        assertThat(member.get("provider")).as("an arm is a deployment: provider and model (F2)").isEqualTo("v");
+        assertThat(member.get("model")).isEqualTo("m-a");
+        assertThat(member).as("not priced yet: the read says so rather than guessing").containsEntry("price", null);
 
         Map<String, Object> all = get("admin", "/admin/bandit/cost-state?size=100").getBody();
         assertThat((List<Map<String, Object>>) all.get("scopes")).extracting(s -> String.valueOf(s.get("name")))

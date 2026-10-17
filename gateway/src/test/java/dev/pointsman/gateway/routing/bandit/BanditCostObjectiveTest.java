@@ -65,7 +65,7 @@ class BanditCostObjectiveTest {
             assertThat(d.constraint()).isInstanceOf(CostObjectiveScope.class);
             CostObjectiveScope s = (CostObjectiveScope) d.constraint();
             assertThat(s.scope()).isEqualTo("group|tenant-1|g-cost");
-            assertThat(s.candidateModels()).containsExactly("dear", "cheap");
+            assertThat(s.candidates()).containsExactly(DEAR, CHEAP);   // arms, not model names (F2)
             assertThat(s.permits(RouteCandidate.of("anything", "else"))).isTrue();   // restricts nothing
             assertThat(RoutingOutcome.learned(d)).isFalse();
             assertThat(RoutingOutcome.from(d, 0L).decisionId()).isNull();          // no reward, no X-Decision-Id
@@ -82,8 +82,8 @@ class BanditCostObjectiveTest {
         objectives("g-cost");
         String scope = CostObjectiveScope.scopeOf("tenant-1", "g-cost");
         for (int i = 0; i < 80; i++) {   // "cheap" now writes 20x as much; "dear" answers briefly
-            sampler.servedIn(scope, List.of("cheap", "dear"), "cheap", new Usage(10, 5000, 5010), registry.snapshot(), 10);
-            sampler.servedIn(scope, List.of("cheap", "dear"), "dear", new Usage(10, 50, 60), registry.snapshot(), 10);
+            sampler.servedIn(scope, List.of(CHEAP, DEAR), CHEAP, new Usage(10, 5000, 5010), registry.snapshot(), 10);
+            sampler.servedIn(scope, List.of(CHEAP, DEAR), DEAR, new Usage(10, 50, 60), registry.snapshot(), 10);
         }
         int dear = 0;
         for (int i = 0; i < 200; i++) {

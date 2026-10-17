@@ -35,14 +35,35 @@ import java.util.UUID;
  *                       {@code classifier_version_mismatch}, {@code jev_no_profile})
  * @param selection      how a model is chosen inside the qualified set: {@code cheapest} (declared price, the default)
  *                       or {@code bandit} (the reward-learning sampler, only ever over qualified candidates)
+ * @param feedbackFloor  the profile's {@code feedback_floor} the exclusions were judged against, or null
+ * @param feedbackExcluded qualified models this organisation's quality LABELS put below the floor (review 17 Oct 2026,
+ *                       F1). They are already REMOVED from {@link #qualified}, so they are outside this boundary for
+ *                       every path - the strategy, exploration, affinity, family preference and every ladder hop. The
+ *                       declared baseline chain is never excluded; when every qualified model is excluded,
+ *                       {@link #baselineReason} is {@code feedback_floor}.
  */
 public record QualityRouteConstraint(String decisionId, String group, String profileId, String profileDigest,
                                      String pipelineDigest, Long policyVersion, Set<String> qualified,
                                      java.util.Map<String, String> modelVersions, List<String> baselineChain,
                                      String baselineReason, String refusal, double epsilon, UUID orgId,
                                      String rubricId, String rubricVersion, String profileReason,
-                                     String selection)
+                                     String selection, Double feedbackFloor, Set<String> feedbackExcluded)
         implements RouteConstraint {
+
+    public QualityRouteConstraint {
+        feedbackExcluded = feedbackExcluded == null ? Set.of() : Set.copyOf(feedbackExcluded);
+    }
+
+    /** Without feedback exclusions (every profile without a {@code feedback_floor}). */
+    public QualityRouteConstraint(String decisionId, String group, String profileId, String profileDigest,
+                                  String pipelineDigest, Long policyVersion, Set<String> qualified,
+                                  java.util.Map<String, String> modelVersions, List<String> baselineChain,
+                                  String baselineReason, String refusal, double epsilon, UUID orgId,
+                                  String rubricId, String rubricVersion, String profileReason, String selection) {
+        this(decisionId, group, profileId, profileDigest, pipelineDigest, policyVersion, qualified, modelVersions,
+                baselineChain, baselineReason, refusal, epsilon, orgId, rubricId, rubricVersion, profileReason,
+                selection, null, Set.of());
+    }
 
     public static final String LABEL = "quality-guarded";
 
@@ -126,6 +147,10 @@ public record QualityRouteConstraint(String decisionId, String group, String pro
         r.put("policy_version", policyVersion);
         r.put("profile", profileId);
         r.put("profile_reason", profileReason);
+        if (feedbackFloor != null) {
+            r.put("feedback_floor", feedbackFloor);
+            r.put("feedback_excluded", feedbackExcluded.stream().sorted().toList());
+        }
         return r;
     }
 

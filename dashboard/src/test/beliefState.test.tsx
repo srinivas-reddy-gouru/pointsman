@@ -70,8 +70,8 @@ describe("cost learning - the gateway's own cost belief, never drawn as a Beta",
     stateMock.mockResolvedValue(base({}));
     costStateMock.mockResolvedValue({ learn_from_direct: "observe", page: 0, size: 100, total_items: 1, scopes: [
       { kind: "group", tenant: "org-a", name: "support-cheap", members: [
-        { model: "deepseek-flash", observations: 412.4, cost_vs_declared: 1.8612, completed: 0.991 },
-        { model: "gpt-5-mini", observations: 0, cost_vs_declared: 1, completed: 0.9 },
+        { provider: "deepseek", model: "deepseek-flash", observations: 412.4, cost_vs_declared: 1.8612, completed: 0.991, price: "declared" },
+        { provider: "openai", model: "gpt-5-mini", observations: 0, cost_vs_declared: 1, completed: 0.9, price: "declared" },
       ] },
     ] });
     renderPage();
@@ -83,6 +83,43 @@ describe("cost learning - the gateway's own cost belief, never drawn as a Beta",
     expect(card).toHaveTextContent("none yet");          // no observation: the declared price alone, said plainly
     expect(card).toHaveTextContent("org-a");             // an operator sees whose state it is
     expect(screen.getByTestId("learn-from-direct")).toHaveTextContent("observe");
+    expect(screen.queryByTestId("cost-price-note")).toBeNull();
+  });
+
+  it("M-COST-ARM-IDENTITY: the same model behind two providers is two rows, each with its provider", async () => {
+    stateMock.mockResolvedValue(base({}));
+    costStateMock.mockResolvedValue({ learn_from_direct: "off", page: 0, size: 100, total_items: 1, scopes: [
+      { kind: "group", tenant: "org-a", name: "two-hosts", members: [
+        { provider: "host-a", model: "llama-70b", observations: 40, cost_vs_declared: 1.2, completed: 0.6, price: "declared" },
+        { provider: "host-b", model: "llama-70b", observations: 40, cost_vs_declared: 0.9, completed: 0.99, price: "declared" },
+      ] },
+    ] });
+    renderPage();
+    const card = await screen.findByTestId("cost-scope-two-hosts");
+    const rows = card.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("host-a");
+    expect(rows[0]).toHaveTextContent("60%");
+    expect(rows[1]).toHaveTextContent("host-b");
+    expect(rows[1]).toHaveTextContent("99%");
+  });
+
+  it("M-COST-FREE-PRICE: a declared-free model reads free and an unpriced one reads no price, never as a multiplier", async () => {
+    stateMock.mockResolvedValue(base({}));
+    costStateMock.mockResolvedValue({ learn_from_direct: "off", page: 0, size: 100, total_items: 1, scopes: [
+      { kind: "group", tenant: "org-a", name: "mixed-prices", members: [
+        { provider: "local", model: "llama-local", observations: 0, cost_vs_declared: null, completed: 0.97, price: "free" },
+        { provider: "lab", model: "mystery", observations: 0, cost_vs_declared: null, completed: 0.9, price: "unknown" },
+      ] },
+    ] });
+    renderPage();
+    const card = await screen.findByTestId("cost-scope-mixed-prices");
+    const rows = card.querySelectorAll("tbody tr");
+    expect(rows[0]).toHaveTextContent("free");
+    expect(rows[1]).toHaveTextContent("no price");
+    expect(rows[0]).not.toHaveTextContent(/\dx/);
+    expect(rows[1]).not.toHaveTextContent(/\dx/);
+    expect(screen.getByTestId("cost-price-note")).toHaveTextContent("never treated as free");
   });
 
   it("with no cost state it says so, and a tenant is told it is their organization", async () => {

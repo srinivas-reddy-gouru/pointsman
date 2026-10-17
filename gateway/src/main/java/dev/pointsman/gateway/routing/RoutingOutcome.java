@@ -164,6 +164,33 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
          */
         private volatile String conversationKey;
 
+        /**
+         * Every arm this request decided among or attempted, by arm id (review 17 Oct 2026, F2): the router notes the
+         * structured candidate (provider and model) wherever it records an arm id, so a learning observer resolves an
+         * outcome's arm without parsing the id. Bounded by the decision's candidates plus the ladder's hops.
+         */
+        private final java.util.Map<String, dev.pointsman.gateway.routing.strategy.RouteCandidate> arms =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        /** Notes an arm the request decided among or attempted. No-op for null. */
+        public void noteArm(dev.pointsman.gateway.routing.strategy.RouteCandidate candidate) {
+            if (candidate != null && candidate.id() != null) {
+                arms.putIfAbsent(candidate.id(), candidate);
+            }
+        }
+
+        /** The noted arm with this id, or null when the router never noted it. */
+        public dev.pointsman.gateway.routing.strategy.RouteCandidate arm(String armId) {
+            return armId == null ? null : arms.get(armId);
+        }
+
+        /** Every noted arm, in arm-id order. */
+        public java.util.List<dev.pointsman.gateway.routing.strategy.RouteCandidate> notedArms() {
+            return arms.values().stream()
+                    .sorted(java.util.Comparator.comparing(dev.pointsman.gateway.routing.strategy.RouteCandidate::id))
+                    .toList();
+        }
+
         /** Records the outcome of the (latest) routing decision for this request. */
         public void record(RoutingOutcome outcome) {
             this.value = outcome;

@@ -3,20 +3,27 @@ package dev.pointsman.gateway.quality.routing;
 import dev.pointsman.gateway.api.dto.Usage;
 import dev.pointsman.gateway.registry.RegistrySnapshot;
 import dev.pointsman.gateway.routing.strategy.RouteCandidate;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.random.RandomGenerator;
 
 /**
  * {@code selection: cost}: inside a quality profile's QUALIFIED, already-filtered candidates, Thompson sampling on each
- * model's OBSERVED cost of a completed call, started from the registry's declared prices.
+ * arm's OBSERVED cost of a completed call, started from the registry's declared prices.
  *
  * <h2>Why a separate sampler</h2>
  * The blended bandit reward (latency, length, cost RELATIVE to the other candidates, a uniform exploration floor) is a
@@ -29,7 +36,10 @@ import java.util.random.RandomGenerator;
  * quality labels at all. Correctness is decided once, offline, by qualification; a qualified model that later gets
  * worse is not detected here (live cost run, 16 Oct 2026: zero labels consumed during evaluation).
  *
- * <h2>The model, per (organisation, profile, candidate model)</h2>
+ * <h2>The model, per scope and ARM</h2>
+ * An arm is one deployment, {@code provider:model} (review 17 Oct 2026, F2): the same model behind two providers is two
+ * arms with their own cost and reliability, and a failure on one never lowers the other. Prices are the model's
+ * registry price; quality LABELS stay per model, because a qualification and a rating are about the model's answers.
  * <ul>
  *   <li>a cost MULTIPLIER {@code m = realised cost / list-price estimate}, log-normal: discounted count and the sums of
  *       {@code ln m} and {@code (ln m)^2}, with a prior {@code ln m ~ N(0, PRIOR_SD)} worth {@link #N0} observations - on
@@ -40,9 +50,26 @@ import java.util.random.RandomGenerator;
  * The estimate for a request is {@code (prompt tokens x input + C0 x output) / 1000} at the registry's declared prices
  * ({@code C0} = 256 nominal completion tokens), and the realised cost is the registry's cache-aware price of the usage
  * the provider reported - so prompt-cache discounts and verbosity both show up as a multiplier. Every observation in a
- * key discounts all of that key's models by {@link #GAMMA} (forgetting), so a model whose cost or reliability changes
+ * scope discounts all of that scope's arms by {@link #GAMMA} (forgetting), so an arm whose cost or reliability changes
  * is re-ranked within a few hundred requests. There is no uniform exploration floor: exploration is the posterior's own
- * width, so a model at twenty times the price is practically never tried.
+ * width, so an arm at twenty times the price is practically never tried.
+ *
+ * <h2>Free and unknown prices (review 17 Oct 2026, F3)</h2>
+ * A DECLARED zero price is a price: the arm's estimate is 0 and it scores 0, whatever its success. A MISSING price is not
+ * a price: the arm scores worst and is never treated as free. Neither has a multiplier to learn (there is no ratio to an
+ * estimate of 0 or of nothing), so their observations record success and failure only; the same holds for an answer
+ * whose realised cost is 0 on a priced arm. There is no positive price floor and no logarithm of 0. On an exact score
+ * tie (two free arms, two unpriced arms) the higher posterior success wins, then candidate order - deterministic for a
+ * given state. A free arm that fails is still protected by the router's health filter, breaker, cooldown and fallback
+ * ladder, and among free arms its falling success loses the tie.
+ *
+ * <h2>Capacity (review 17 Oct 2026, R2)</h2>
+ * State is bounded: at most {@code max-scopes} scopes (the least recently used scope is evicted beyond it, which
+ * returns that scope to declared prices - the static rule - and is counted), at most {@code max-arms-per-scope} arms per
+ * scope (an arm beyond it is ranked from the prior and its observations are dropped, counted), and at most
+ * {@code max-label-scopes} label scopes (labels are never evicted, because forgetting a label could re-admit a model a
+ * feedback floor excluded; a NEW label scope beyond the cap is refused, counted and warned once). The caps are soft
+ * under concurrency by at most the number of concurrent creators.
  *
  * <p>State is in-process (one gateway instance, the release scope); a restart starts again from declared prices, which
  * is the static rule. Selection reads only this object and the request's registry snapshot - no I/O.
@@ -52,6 +79,8 @@ import java.util.random.RandomGenerator;
  * (scope = tenant and group, candidates = the group's filtered members). The class name predates the second user.
  */
 public class QualityCostSelector {
+
+    private static final Logger log = LoggerFactory.getLogger(QualityCostSelector.class);
 
     public static final double GAMMA = 0.995;
     public static final double N0 = 3.0;
@@ -68,24 +97,72 @@ public class QualityCostSelector {
     /** A model is judged on its labels only once it has at least this many (discounted). */
     public static final double MIN_LABELS = 8.0;
 
-    /** Per (organisation, profile, model): discounted label successes and failures. */
+    public static final int DEFAULT_MAX_SCOPES = 10_000;
+    public static final int DEFAULT_MAX_ARMS_PER_SCOPE = 64;
+    public static final int DEFAULT_MAX_LABEL_SCOPES = 100_000;
+
+    /** What an arm's price is: declared and positive, declared zero, or not declared. */
+    public static final String PRICE_DECLARED = "declared";
+    public static final String PRICE_FREE = "free";
+    public static final String PRICE_UNKNOWN = "unknown";
+
+    /** Per (organisation, profile) label scope, per MODEL: discounted label successes and failures. */
     private final Map<String, Map<String, double[]>> labels = new ConcurrentHashMap<>();
 
-    private final Map<String, Map<String, Arm>> state = new ConcurrentHashMap<>();
+    private final Map<String, Scope> state = new ConcurrentHashMap<>();
     private final MeterRegistry meters;
     private final Supplier<RandomGenerator> rng;
+    private final int maxScopes;
+    private final int maxArmsPerScope;
+    private final int maxLabelScopes;
+    private final AtomicLong tick = new AtomicLong();
+    private final Object evictionLock = new Object();
+    private final AtomicBoolean labelCapWarned = new AtomicBoolean();
 
     public QualityCostSelector(MeterRegistry meters, Supplier<RandomGenerator> rng) {
+        this(meters, rng, DEFAULT_MAX_SCOPES, DEFAULT_MAX_ARMS_PER_SCOPE, DEFAULT_MAX_LABEL_SCOPES);
+    }
+
+    public QualityCostSelector(MeterRegistry meters, Supplier<RandomGenerator> rng, int maxScopes, int maxArmsPerScope,
+                               int maxLabelScopes) {
+        if (maxScopes < 1 || maxArmsPerScope < 1 || maxLabelScopes < 1) {
+            throw new IllegalArgumentException("cost sampler capacities must be at least 1 (scopes " + maxScopes
+                    + ", arms per scope " + maxArmsPerScope + ", label scopes " + maxLabelScopes + ")");
+        }
         this.meters = meters;
         this.rng = rng;
+        this.maxScopes = maxScopes;
+        this.maxArmsPerScope = maxArmsPerScope;
+        this.maxLabelScopes = maxLabelScopes;
+        if (meters != null) {
+            Gauge.builder("pointsman.cost_sampler.scopes", state, Map::size).strongReference(true).register(meters);
+            Gauge.builder("pointsman.cost_sampler.arms", this, QualityCostSelector::armCount).strongReference(true)
+                    .register(meters);
+            Gauge.builder("pointsman.cost_sampler.label_scopes", labels, Map::size).strongReference(true)
+                    .register(meters);
+        }
+    }
+
+    static final class Scope {
+        final Map<String, Arm> arms = new ConcurrentHashMap<>();
+        volatile long used;
     }
 
     static final class Arm {
+        final String provider;
+        final String model;
         double n;
         double sumLog;
         double sumLog2;
         double ok = 9.0;
         double bad = 1.0;
+        /** The price class last seen for this arm's model (null until it is estimated). */
+        volatile String price;
+
+        Arm(String provider, String model) {
+            this.provider = provider;
+            this.model = model;
+        }
     }
 
     public static String key(UUID org, String profileId) {
@@ -118,14 +195,21 @@ public class QualityCostSelector {
         return state.keySet().stream().sorted().toList();
     }
 
-    /** The list-price estimate of one request on {@code model}; null when the model declares no price. */
+    /**
+     * The list-price estimate of one request on {@code model}: null when the model declares no price (UNKNOWN, never
+     * free), 0 for a model whose declared rates are both zero (FREE), positive otherwise.
+     */
     static Double estimate(RegistrySnapshot reg, String model, int promptTokens) {
-        RegistrySnapshot.ModelEntry e = reg.entry(model);
+        RegistrySnapshot.ModelEntry e = reg == null ? null : reg.entry(model);
         if (e == null || e.inputPer1k() == null || e.outputPer1k() == null) {
             return null;
         }
         double v = (Math.max(1, promptTokens) * e.inputPer1k().doubleValue() + C0 * e.outputPer1k().doubleValue()) / 1000.0;
-        return v > 0 ? v : null;
+        return v >= 0 && Double.isFinite(v) ? v : null;
+    }
+
+    static String priceOf(Double estimate) {
+        return estimate == null ? PRICE_UNKNOWN : estimate == 0.0 ? PRICE_FREE : PRICE_DECLARED;
     }
 
     // ── the quality-profile surface: scope = organisation and profile ─────────────────────────
@@ -140,9 +224,9 @@ public class QualityCostSelector {
         return chooseIn(key(org, profileId), eligible, reg, promptTokens, feedbackFloor);
     }
 
-    public void served(UUID org, String profileId, List<String> group, String model, Usage usage, RegistrySnapshot reg,
-                       int promptTokensAtDecision) {
-        servedIn(key(org, profileId), group, model, usage, reg, promptTokensAtDecision);
+    public void served(UUID org, String profileId, List<RouteCandidate> group, RouteCandidate arm, Usage usage,
+                       RegistrySnapshot reg, int promptTokensAtDecision) {
+        servedIn(key(org, profileId), group, arm, usage, reg, promptTokensAtDecision);
     }
 
     public void labelled(UUID org, String profileId, String model, boolean success) {
@@ -155,15 +239,15 @@ public class QualityCostSelector {
         return belowFloorIn(key(org, profileId), model, floor);
     }
 
-    public void failed(UUID org, String profileId, List<String> group, String model) {
-        failedIn(key(org, profileId), group, model);
+    public void failed(UUID org, String profileId, List<RouteCandidate> group, RouteCandidate arm) {
+        failedIn(key(org, profileId), group, arm);
     }
 
     // ── the scope surface: any caller-defined scope (a bandit group: group|tenant|name) ───────
 
     /**
-     * The candidate with the lowest SAMPLED expected cost per completed call. A model without a declared price ranks
-     * last (never as free); ties keep candidate order.
+     * The candidate with the lowest SAMPLED expected cost per completed call: a declared-free arm scores 0, an unpriced
+     * arm scores worst (never as free); an exact tie goes to the higher posterior success, then to candidate order.
      */
     public RouteCandidate chooseIn(String scope, List<RouteCandidate> eligible, RegistrySnapshot reg, int promptTokens) {
         return chooseIn(scope, eligible, reg, promptTokens, null);
@@ -173,9 +257,8 @@ public class QualityCostSelector {
      * As {@link #chooseIn(String, List, RegistrySnapshot, int)}, first removing every candidate whose quality
      * LABELS show it below {@code feedbackFloor}: at least {@link #MIN_LABELS} (discounted) labels and a Wilson 95%
      * upper bound on its labelled accuracy under the floor. Labels can only remove a qualified model, never add one.
-     * Null when every candidate was removed - the caller then serves the declared baseline. A removed model comes back
-     * on its own: other models' labels discount its counts until it no longer has {@link #MIN_LABELS}, and it is probed
-     * again.
+     * Null when every candidate was removed. (The quality strategy applies the floor in the request's boundary
+     * instead, so every path honours it; this overload remains for callers that choose without one.)
      */
     public RouteCandidate chooseIn(String scope, List<RouteCandidate> eligible, RegistrySnapshot reg, int promptTokens,
                                    Double feedbackFloor) {
@@ -190,84 +273,111 @@ public class QualityCostSelector {
             }
             eligible = kept;
         }
-        Map<String, Arm> arms = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
+        Scope s = scope(scope);
         RandomGenerator r = rng.get();
         RouteCandidate best = null;
         double bestScore = Double.POSITIVE_INFINITY;
+        double bestSuccess = -1;
         for (RouteCandidate c : eligible) {
             Double est = estimate(reg, c.model(), promptTokens);
+            Arm a = armForChoice(s, c);
             double score;
-            if (est == null) {
-                score = Double.MAX_VALUE;
-            } else {
-                Arm a = arms.computeIfAbsent(c.model(), m -> new Arm());
-                double m;
-                double p;
-                synchronized (a) {
+            double success;
+            synchronized (a) {
+                a.price = priceOf(est);
+                success = a.ok / (a.ok + a.bad);
+                if (est == null) {
+                    score = Double.POSITIVE_INFINITY;
+                } else if (est == 0.0) {
+                    score = 0.0;
+                } else {
                     double nEff = a.n + N0;
                     double mean = a.sumLog / nEff;
                     double var = Math.max(1e-6, (a.sumLog2 + N0 * PRIOR_SD * PRIOR_SD) / nEff - mean * mean);
                     double mu = mean + r.nextGaussian() * Math.sqrt(var / nEff);
-                    m = Math.exp(mu + var / 2.0);
-                    p = beta(r, a.ok, a.bad);
+                    double m = Math.exp(mu + var / 2.0);
+                    double p = beta(r, a.ok, a.bad);
+                    score = m * est / Math.max(p, 1e-3);
                 }
-                score = m * est / Math.max(p, 1e-3);
             }
-            if (best == null || score < bestScore) {
+            if (best == null || score < bestScore || (score == bestScore && success > bestSuccess)) {
                 best = c;
                 bestScore = score;
+                bestSuccess = success;
             }
         }
         return best;
     }
 
-    /** A served answer on {@code model}: its realised cost (registry, cache-aware) against the decision's estimate. */
-    public void servedIn(String scope, List<String> group, String model, Usage usage, RegistrySnapshot reg,
+    /**
+     * A served answer on {@code arm}: its realised cost (registry, cache-aware) against the decision's estimate, and one
+     * success. A free or unpriced arm, missing usage, or a realised cost of 0 records the success only.
+     */
+    public void servedIn(String scope, List<RouteCandidate> group, RouteCandidate arm, Usage usage, RegistrySnapshot reg,
                          int promptTokensAtDecision) {
-        Double est = estimate(reg, model, promptTokensAtDecision);
-        if (est == null || usage == null) {
+        if (arm == null || scope == null) {
             return;
         }
-        double realised = realisedCost(reg, model, usage).doubleValue();
-        Map<String, Arm> arms = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
-        discount(arms, group);
-        Arm a = arms.computeIfAbsent(model, m -> new Arm());
-        double lm = Math.log(Math.max(realised, 1e-9) / est);
+        Scope s = scope(scope);
+        discount(s, group);
+        Arm a = armForObservation(s, arm);
+        if (a == null) {
+            return;
+        }
+        Double est = estimate(reg, arm.model(), promptTokensAtDecision);
+        double lm = multiplier(reg, arm.model(), usage, est);
         synchronized (a) {
-            a.n += 1;
-            a.sumLog += lm;
-            a.sumLog2 += lm * lm;
+            a.price = priceOf(est);
+            if (!Double.isNaN(lm)) {
+                a.n += 1;
+                a.sumLog += lm;
+                a.sumLog2 += lm * lm;
+            }
             a.ok += 1;
         }
-        count("served");
+        count(Double.isNaN(lm) ? "served_reliability_only" : "served");
     }
 
     /**
-     * An OBSERVATION from outside the scope's own decisions (a direct request that named {@code model}): its realised cost
-     * enters the model's estimate, but nothing else in the scope is discounted, because no choice among the scope's
+     * An OBSERVATION from outside the scope's own decisions (a direct request that named the arm's model): its realised
+     * cost enters the arm's estimate, but nothing else in the scope is discounted, because no choice among the scope's
      * members was made.
      */
-    public void observedIn(String scope, String model, Usage usage, RegistrySnapshot reg, int promptTokensAtDecision) {
-        Double est = estimate(reg, model, promptTokensAtDecision);
-        if (est == null || usage == null) {
+    public void observedIn(String scope, RouteCandidate arm, Usage usage, RegistrySnapshot reg, int promptTokensAtDecision) {
+        if (arm == null || scope == null) {
             return;
         }
-        double realised = realisedCost(reg, model, usage).doubleValue();
-        Arm a = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>()).computeIfAbsent(model, m -> new Arm());
-        double lm = Math.log(Math.max(realised, 1e-9) / est);
+        Arm a = armForObservation(scope(scope), arm);
+        if (a == null) {
+            return;
+        }
+        Double est = estimate(reg, arm.model(), promptTokensAtDecision);
+        double lm = multiplier(reg, arm.model(), usage, est);
         synchronized (a) {
-            a.n = GAMMA * a.n + 1;
-            a.sumLog = GAMMA * a.sumLog + lm;
-            a.sumLog2 = GAMMA * a.sumLog2 + lm * lm;
+            a.price = priceOf(est);
+            a.n = GAMMA * a.n;
+            a.sumLog = GAMMA * a.sumLog;
+            a.sumLog2 = GAMMA * a.sumLog2;
+            if (!Double.isNaN(lm)) {
+                a.n += 1;
+                a.sumLog += lm;
+                a.sumLog2 += lm * lm;
+            }
             a.ok = 1.0 + GAMMA * (a.ok - 1.0) + 1;
             a.bad = 1.0 + GAMMA * (a.bad - 1.0);
         }
-        count("observed_direct");
+        count(Double.isNaN(lm) ? "observed_direct_reliability_only" : "observed_direct");
     }
 
-    /** A failed attempt observed outside the scope's own decisions: the model's success estimate falls, nothing else. */
-    public void failedObservedIn(String scope, String model) {
-        Arm a = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>()).computeIfAbsent(model, m -> new Arm());
+    /** A failed attempt observed outside the scope's own decisions: the arm's success estimate falls, nothing else. */
+    public void failedObservedIn(String scope, RouteCandidate arm) {
+        if (arm == null || scope == null) {
+            return;
+        }
+        Arm a = armForObservation(scope(scope), arm);
+        if (a == null) {
+            return;
+        }
         synchronized (a) {
             a.ok = 1.0 + GAMMA * (a.ok - 1.0);
             a.bad = 1.0 + GAMMA * (a.bad - 1.0) + 1;
@@ -275,12 +385,58 @@ public class QualityCostSelector {
         count("observed_direct_failure");
     }
 
+    /** A failed attempt on {@code arm} (the ladder moved on): its success estimate falls. */
+    public void failedIn(String scope, List<RouteCandidate> group, RouteCandidate arm) {
+        if (arm == null || scope == null) {
+            return;
+        }
+        Scope s = scope(scope);
+        discount(s, group);
+        Arm a = armForObservation(s, arm);
+        if (a == null) {
+            return;
+        }
+        synchronized (a) {
+            a.bad += 1;
+        }
+        count("failed");
+    }
+
+    /**
+     * {@code ln(realised / estimate)}, or NaN when there is no ratio to learn: no usage, an unknown or zero estimate, or
+     * a realised cost that is not positive. Never the logarithm of 0 and never a fabricated floor.
+     */
+    private static double multiplier(RegistrySnapshot reg, String model, Usage usage, Double est) {
+        if (usage == null || est == null || est <= 0.0) {
+            return Double.NaN;
+        }
+        BigDecimal realised = realisedCost(reg, model, usage);
+        if (realised == null || realised.signum() <= 0) {
+            return Double.NaN;
+        }
+        double lm = Math.log(realised.doubleValue() / est);
+        return Double.isFinite(lm) ? lm : Double.NaN;
+    }
+
     /** A quality label for an answer {@code model} served under this profile (first revision only). */
     public void labelledIn(String scope, String model, boolean success) {
         if (model == null || scope == null) {
             return;
         }
-        Map<String, double[]> m = labels.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
+        Map<String, double[]> m = labels.get(scope);
+        if (m == null) {
+            if (labels.size() >= maxLabelScopes) {
+                count("label_scope_refused");
+                if (labelCapWarned.compareAndSet(false, true)) {
+                    log.warn("[cost-sampler] label scopes at their cap ({}): labels for a NEW organisation and profile "
+                            + "are not recorded, so no feedback floor can exclude a model there (existing scopes are kept; "
+                            + "counted as pointsman.quality.cost_selector.observations, kind label_scope_refused)",
+                            maxLabelScopes);
+                }
+                return;
+            }
+            m = labels.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
+        }
         synchronized (m) {
             for (Map.Entry<String, double[]> e : m.entrySet()) {
                 double g = e.getKey().equals(model) ? LABEL_GAMMA_OWN : LABEL_GAMMA_OTHER;
@@ -318,17 +474,6 @@ public class QualityCostSelector {
         return upper < floor;
     }
 
-    /** A failed attempt on {@code model} (the ladder moved on): its success estimate falls. */
-    public void failedIn(String scope, List<String> group, String model) {
-        Map<String, Arm> arms = state.computeIfAbsent(scope, k -> new ConcurrentHashMap<>());
-        discount(arms, group);
-        Arm a = arms.computeIfAbsent(model, m -> new Arm());
-        synchronized (a) {
-            a.bad += 1;
-        }
-        count("failed");
-    }
-
     static BigDecimal realisedCost(RegistrySnapshot reg, String model, Usage u) {
         if (u.uncachedPromptTokens() != null || u.cacheReadTokens() != null || u.cacheWriteTokens() != null) {
             int read = u.cacheReadTokens() == null ? 0 : u.cacheReadTokens();
@@ -340,9 +485,76 @@ public class QualityCostSelector {
         return reg.cost(model, u.promptTokens(), u.completionTokens());
     }
 
-    private static void discount(Map<String, Arm> arms, List<String> group) {
-        for (String model : group) {
-            Arm a = arms.computeIfAbsent(model, m -> new Arm());
+    // ── state and capacity ────────────────────────────────────────────────────────────────────
+
+    /** The scope's state, created (and the least recently used scopes evicted beyond the cap) on first use. */
+    private Scope scope(String key) {
+        Scope s = state.get(key);
+        if (s == null) {
+            s = state.computeIfAbsent(key, k -> new Scope());
+            s.used = tick.incrementAndGet();
+            if (state.size() > maxScopes) {
+                evict(key);
+            }
+        } else {
+            s.used = tick.incrementAndGet();
+        }
+        return s;
+    }
+
+    /** Beyond the cap: drop the least recently used scopes (about 1% of the cap at once), never {@code keep}. */
+    private void evict(String keep) {
+        synchronized (evictionLock) {
+            int over = state.size() - maxScopes;
+            if (over <= 0) {
+                return;
+            }
+            int drop = over + Math.max(0, maxScopes / 100 - 1);
+            List<Map.Entry<String, Scope>> oldest = new ArrayList<>(state.entrySet());
+            oldest.sort(Comparator.comparingLong(e -> e.getValue().used));
+            int dropped = 0;
+            for (Map.Entry<String, Scope> e : oldest) {
+                if (dropped >= drop) {
+                    break;
+                }
+                if (!e.getKey().equals(keep) && state.remove(e.getKey(), e.getValue())) {
+                    dropped++;
+                }
+            }
+            if (meters != null && dropped > 0) {
+                meters.counter("pointsman.cost_sampler.evictions", "what", "scope").increment(dropped);
+            }
+        }
+    }
+
+    /** The arm to rank: the stored one, a new stored one under the cap, else a transient prior (ranked, not kept). */
+    private Arm armForChoice(Scope s, RouteCandidate c) {
+        Arm a = armForObservation(s, c);
+        return a != null ? a : new Arm(c.providerName(), c.model());
+    }
+
+    /** The stored arm, or a new one under the cap; null at the cap (the observation is dropped and counted). */
+    private Arm armForObservation(Scope s, RouteCandidate c) {
+        Arm a = s.arms.get(c.id());
+        if (a != null) {
+            return a;
+        }
+        if (s.arms.size() >= maxArmsPerScope) {
+            count("arm_cap");
+            return null;
+        }
+        return s.arms.computeIfAbsent(c.id(), k -> new Arm(c.providerName(), c.model()));
+    }
+
+    private void discount(Scope s, List<RouteCandidate> group) {
+        if (group == null) {
+            return;
+        }
+        for (RouteCandidate c : group) {
+            Arm a = armForObservation(s, c);
+            if (a == null) {
+                continue;
+            }
             synchronized (a) {
                 a.n *= GAMMA;
                 a.sumLog *= GAMMA;
@@ -353,20 +565,64 @@ public class QualityCostSelector {
         }
     }
 
-    /** The state of one key, for tests and the decision record: model -> {n, mean ln m, success mean}. */
+    private double armCount() {
+        long n = 0;
+        for (Scope s : state.values()) {
+            n += s.arms.size();
+        }
+        return n;
+    }
+
+    // ── reads ─────────────────────────────────────────────────────────────────────────────────
+
+    /** The state of one key, for tests and the decision record: arm id -> {n, mean ln m, success mean}. */
     public Map<String, double[]> snapshot(UUID org, String profileId) {
         return snapshotOf(key(org, profileId));
     }
 
-    /** The state of one scope: model -> {n, mean ln m, success mean}. */
+    /** The state of one scope: arm id ({@code provider:model}) -> {n, mean ln m, success mean}. */
     public Map<String, double[]> snapshotOf(String scope) {
         Map<String, double[]> out = new HashMap<>();
-        state.getOrDefault(scope, Map.of()).forEach((model, a) -> {
+        Scope s = state.get(scope);
+        if (s == null) {
+            return out;
+        }
+        s.arms.forEach((id, a) -> {
             synchronized (a) {
                 double nEff = a.n + N0;
-                out.put(model, new double[] {a.n, a.sumLog / nEff, a.ok / (a.ok + a.bad)});
+                out.put(id, new double[] {a.n, a.sumLog / nEff, a.ok / (a.ok + a.bad)});
             }
         });
+        return out;
+    }
+
+    /**
+     * One arm as the cost-state read shows it.
+     *
+     * @param costVsDeclared the learned multiplier on the declared-price estimate (1.0 = as declared); null for a free
+     *                       or unpriced arm, which has no multiplier
+     * @param price          {@link #PRICE_DECLARED}, {@link #PRICE_FREE}, {@link #PRICE_UNKNOWN}, or null before the
+     *                       arm was first priced
+     */
+    public record ArmView(String provider, String model, double observations, Double costVsDeclared, double completed,
+                          String price) { }
+
+    /** The arms of one scope, ordered by provider then model. */
+    public List<ArmView> arms(String scope) {
+        Scope s = state.get(scope);
+        if (s == null) {
+            return List.of();
+        }
+        List<ArmView> out = new ArrayList<>();
+        s.arms.values().forEach(a -> {
+            synchronized (a) {
+                double nEff = a.n + N0;
+                boolean multiplier = a.price == null || PRICE_DECLARED.equals(a.price);
+                out.add(new ArmView(a.provider, a.model, a.n, multiplier ? Math.exp(a.sumLog / nEff) : null,
+                        a.ok / (a.ok + a.bad), a.price));
+            }
+        });
+        out.sort(Comparator.comparing(ArmView::provider).thenComparing(ArmView::model));
         return out;
     }
 

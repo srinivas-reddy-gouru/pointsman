@@ -11,7 +11,7 @@ import { plainBelief } from "@/lib/plainLearning";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import { convergence, type ConvergenceState } from "@/lib/beta";
-import { bandit, type CostScope, type Workload } from "@/lib/bandit";
+import { bandit, type CostMember, type CostScope, type Workload } from "@/lib/bandit";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import { THIN_EVIDENCE_BELOW } from "@/lib/beta";
 
@@ -212,8 +212,15 @@ function CostLearning({ showTenant }: { showTenant: boolean }) {
   );
 }
 
+/** The cost column: the learned multiplier for a priced model, else what its price is. */
+function costCell(m: CostMember): string {
+  if (m.price === "free") return "free";
+  if (m.price === "unknown") return "no price";
+  return m.cost_vs_declared == null ? "-" : `${m.cost_vs_declared.toFixed(2)}x`;
+}
+
 function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: boolean }) {
-  const cheapest = [...scope.members].sort((a, b) => a.cost_vs_declared - b.cost_vs_declared)[0];
+  const learned = scope.members.filter((m) => m.cost_vs_declared != null && m.observations >= 0.05);
   return (
     <div data-testid={`cost-scope-${scope.name}`} className="rounded-(--radius-control) border border-hairline bg-ground px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-2">
@@ -225,25 +232,33 @@ function CostScopeCard({ scope, showTenant }: { scope: CostScope; showTenant: bo
       </div>
       <table className="mt-2 w-full text-left text-[12.5px]">
         <thead><tr className="text-[11px] text-ink-faint">
+          <th className="py-1 font-normal">Provider</th>
           <th className="py-1 font-normal">Model</th>
           <th className="py-1 text-right font-normal">Cost vs declared</th>
           <th className="py-1 text-right font-normal">Completed</th>
           <th className="py-1 text-right font-normal">Observations</th>
         </tr></thead>
         <tbody>{scope.members.map((m) => (
-          <tr key={m.model} className="border-t border-hairline">
+          <tr key={`${m.provider}:${m.model}`} className="border-t border-hairline">
+            <td className="py-1.5 font-data">{m.provider}</td>
             <td className="py-1.5 font-data">{m.model}</td>
-            <td className="py-1.5 text-right font-data">{m.cost_vs_declared.toFixed(2)}x</td>
+            <td className="py-1.5 text-right font-data">{costCell(m)}</td>
             <td className="py-1.5 text-right font-data">{Math.round(m.completed * 100)}%</td>
             <td className="py-1.5 text-right font-data">{m.observations < 0.05 ? "none yet" : m.observations.toFixed(1)}</td>
           </tr>
         ))}</tbody>
       </table>
-      {cheapest && cheapest.observations >= 0.05 && (
+      {learned.length > 0 && (
         <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-faint">
           A multiplier above 1 means calls to that model cost more than its declared price predicts (longer answers, more
           reasoning); below 1, less. Choices weigh this with each model's declared price, so the cheapest multiplier is not
           necessarily the model chosen.
+        </p>
+      )}
+      {scope.members.some((m) => m.price === "free" || m.price === "unknown") && (
+        <p data-testid="cost-price-note" className="mt-1.5 text-[11.5px] leading-relaxed text-ink-faint">
+          A model declared at zero price is chosen as free; one with no declared price is chosen last and never treated as
+          free. Neither has a multiplier, so only whether its calls completed is learned.
         </p>
       )}
     </div>

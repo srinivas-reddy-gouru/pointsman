@@ -154,9 +154,9 @@ public class BanditStateController {
         List<CostScope> rows = keys.stream().skip((long) boundedPage * boundedSize).limit(boundedSize)
                 .map(k -> {
                     QualityCostSelector.ScopeName n = QualityCostSelector.describe(k);
-                    List<CostMember> members = sampler.snapshotOf(k).entrySet().stream()
-                            .map(e -> new CostMember(e.getKey(), e.getValue()[0], Math.exp(e.getValue()[1]), e.getValue()[2]))
-                            .sorted(Comparator.comparing(CostMember::model))
+                    List<CostMember> members = sampler.arms(k).stream()
+                            .map(a -> new CostMember(a.provider(), a.model(), a.observations(), a.costVsDeclared(),
+                                    a.completed(), a.price()))
                             .toList();
                     return new CostScope(n.kind(), n.tenant(), n.name(), members);
                 })
@@ -284,8 +284,14 @@ public class BanditStateController {
      * alone); {@code cost_vs_declared} is the learned multiplier on the declared-price estimate (1.0 = as declared,
      * shrunk toward 1.0 while observations are few); {@code completed} is the estimated share of calls that returned.
      */
-    public record CostMember(String model, double observations,
-                             @JsonProperty("cost_vs_declared") double costVsDeclared, double completed) { }
+    /**
+     * One ARM of a cost-sampler state (review 17 Oct 2026, F2/F3): the same model behind two providers is two members.
+     * {@code cost_vs_declared} is null for a {@code free} or {@code unknown} price, which has no multiplier; {@code price}
+     * is null only before the arm was first priced.
+     */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record CostMember(String provider, String model, double observations,
+                             @JsonProperty("cost_vs_declared") Double costVsDeclared, double completed, String price) { }
 
     /** One cost-sampler state: a bandit group of one tenant ({@code group}) or a quality profile ({@code profile}). */
     public record CostScope(String kind, String tenant, String name, List<CostMember> members) { }
