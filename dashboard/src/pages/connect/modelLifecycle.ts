@@ -15,6 +15,15 @@ import type { Lifecycle, Model, ModelRequest } from "@/lib/registry";
  */
 
 export interface ModelDraft {
+  original_retirement_date?: string | null;
+  original_tags?: string[] | null;
+  original_aliases?: string[] | null;
+  original_family?: string | null;
+  capabilities: Record<string, unknown> | null;
+  max_input: string;
+  context_overflow: "REFUSE" | "TRUNCATE" | "";
+  family: string;
+  deprecated_at: string | null;
   provider_name: string;
   model_id: string;
   aliases: string;          // comma/space separated in the form
@@ -28,12 +37,7 @@ export interface ModelDraft {
   context_window: string;
   max_output: string;
   fallback_model: string;
-  /**
-   * NO UI control (resolution never reads per-model regexes — D-S3-1, "no
-   * fuzzy matching"). Kept in the draft as an invisible PASSTHROUGH: the
-   * server's PUT is a full-replace, so an edit that omitted this would
-   * silently wipe the stored column. fromModel fills it; nothing edits it.
-   */
+  /** Editable tags; original list is retained exactly until this field changes. */
   tags: string;
   lifecycle: Lifecycle;
   retirement_date: string;  // yyyy-mm-dd
@@ -74,9 +78,14 @@ const parseNum = (s: string): number | null => (s.trim() === "" ? null : Number(
 /** Draft → the snake_case wire request. Always sends lifecycle (never omits it). */
 export function draftToRequest(draft: ModelDraft): ModelRequest {
   return {
+    capabilities: draft.capabilities,
+    max_input: parseNum(draft.max_input),
+    context_overflow: draft.context_overflow || null,
+    family: draft.family === (draft.original_family ?? "") ? draft.original_family ?? null : draft.family.trim() || null,
+    deprecated_at: draft.deprecated_at,
     provider_name: draft.provider_name,
     model_id: draft.model_id.trim(),
-    aliases: parseList(draft.aliases, /[,\s]+/),
+    aliases: draft.aliases === (draft.original_aliases ?? []).join(", ") ? draft.original_aliases ?? [] : parseList(draft.aliases, /[,\s]+/),
     input_per1k: parseNum(draft.input_per1k),
     output_per1k: parseNum(draft.output_per1k),
     cache_read_per1k: parseNum(draft.cache_read_per1k),
@@ -84,9 +93,9 @@ export function draftToRequest(draft: ModelDraft): ModelRequest {
     context_window: parseNum(draft.context_window),
     max_output: parseNum(draft.max_output),
     fallback_model: draft.fallback_model.trim() || null,
-    tags: parseList(draft.tags, /[,\s]+/),
+    tags: draft.tags === (draft.original_tags ?? []).join(", ") ? draft.original_tags ?? [] : parseList(draft.tags, /[,\s]+/),
     lifecycle: draft.lifecycle,
-    retirement_date: draft.retirement_date.trim() ? new Date(draft.retirement_date).toISOString() : null,
+    retirement_date: draft.retirement_date === draft.original_retirement_date?.slice(0,10) ? draft.original_retirement_date : draft.retirement_date.trim() ? new Date(draft.retirement_date).toISOString() : null,
     successor_model: draft.successor_model.trim() || null,
     no_successor_ack: draft.no_successor_ack,
     enabled: draft.enabled,
@@ -95,6 +104,7 @@ export function draftToRequest(draft: ModelDraft): ModelRequest {
 
 export function emptyModelDraft(providerName: string): ModelDraft {
   return {
+    capabilities: null, max_input: "", context_overflow: "", family: "", deprecated_at: null,
     provider_name: providerName, model_id: "", aliases: "", input_per1k: "", output_per1k: "",
     cache_read_per1k: "", cache_write_per1k: "",
     context_window: "", max_output: "", fallback_model: "", tags: "",
@@ -105,6 +115,8 @@ export function emptyModelDraft(providerName: string): ModelDraft {
 
 export function fromModel(m: Model): ModelDraft {
   return {
+    original_retirement_date: m.retirement_date, original_tags: m.tags, original_aliases: m.aliases, original_family: m.family,
+    capabilities: m.capabilities, max_input: m.max_input?.toString() ?? "", context_overflow: m.context_overflow ?? "", family: m.family ?? "", deprecated_at: m.deprecated_at,
     provider_name: m.provider_name, model_id: m.model_id,
     aliases: (m.aliases ?? []).join(", "),
     input_per1k: m.input_per1k?.toString() ?? "", output_per1k: m.output_per1k?.toString() ?? "",
@@ -115,7 +127,7 @@ export function fromModel(m: Model): ModelDraft {
     tags: (m.tags ?? []).join(", "),
     lifecycle: m.lifecycle ?? "ACTIVE",
     retirement_date: m.retirement_date ? m.retirement_date.slice(0, 10) : "",
-    successor_model: m.successor_model ?? "", no_successor_ack: false,
+    successor_model: m.successor_model ?? "", no_successor_ack: m.lifecycle === "RETIRED" && !m.successor_model,
     enabled: m.enabled,
   };
 }

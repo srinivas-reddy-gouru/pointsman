@@ -15,7 +15,6 @@ import { LifecycleBadge } from "@/components/registry/StatusChip";
 import { NarrowingDisclosure } from "@/components/registry/NarrowingChip";
 import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
 import { ModelForm, emptyModelDraft, fromModel } from "@/pages/connect/ModelForm";
-import { draftToRequest, fromModel as draftFromModel } from "@/pages/connect/modelLifecycle";
 import { models, providers, type Model } from "@/lib/registry";
 
 /**
@@ -38,8 +37,7 @@ export default function Models() {
 
   const toggle = useMutation({
     mutationFn: (m: Model) => {
-      const draft = { ...draftFromModel(m), enabled: !m.enabled };
-      return models.update(m.id, draftToRequest(draft));
+      return models.edit(m.id, m.revision, { enabled: !m.enabled });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["models"] }),
   });

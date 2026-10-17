@@ -3,6 +3,13 @@ import type { ConfigEntry } from "@/lib/control";
 // Presentation metadata is deliberately separate from the export allowlist. Giving a
 // projected setting a readable name must never grant it write/export support.
 export const SETTING_LABELS: Record<string, string> = {
+  "pointsman.fallback.allow-tier-down": "Allow a lower fallback tier",
+  "pointsman.routing.default-tier": "Default tier group",
+  "pointsman.routing.balanced-tier": "Balanced tier group",
+  "pointsman.routing.quality-tier": "Quality tier group",
+  "pointsman.cache.context-mode": "Conversation context policy",
+  "pointsman.cache.temperature-mode": "Generation cache policy",
+  "pointsman.cache.verification": "Semantic hit verifier",
   "pointsman.routing.default-strategy": "Default model selection",
   "pointsman.routing.provider-limits": "Provider capacity limits",
   "pointsman.routing.capacity-threshold": "Provider capacity cutoff",

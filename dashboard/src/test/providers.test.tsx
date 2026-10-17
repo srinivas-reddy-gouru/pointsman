@@ -39,7 +39,7 @@ function json(status: number, body: unknown) {
 }
 
 const PROVIDER = (over: Record<string, unknown> = {}) => ({
-  id: "p1", name: "deepseek", adapter_type: "openai_compatible", base_url: "https://api.deepseek.com",
+  revision: "0", id: "p1", name: "deepseek", adapter_type: "openai_compatible", base_url: "https://api.deepseek.com",
   credential_ref: "env:DEEPSEEK_API_KEY", credential_resolves: true, quirks: {}, extra_headers: null,
   timeout_ms: 30000, enabled: false, probe_status: null, probe_at: null, ...over,
 });
@@ -126,7 +126,7 @@ describe("Ruling A - the first-provider wizard", () => {
         return Promise.resolve(json(201, PROVIDER({ enabled: false, probe_status: null })));
       if (url.endsWith("/probe"))
         return Promise.resolve(json(200, PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() })));
-      if (method === "PUT")
+      if (method === "PATCH")
         return Promise.resolve(json(200, PROVIDER({ enabled: true, probe_status: "ok" })));
       return Promise.resolve(json(200, {}));
     });
@@ -148,9 +148,9 @@ describe("Ruling A - the first-provider wizard", () => {
     expect(await screen.findByText(/is live/i)).toBeInTheDocument();
     // create was disabled, PUT enabled it
     const create = calls.find((c) => c.method === "POST" && c.url.endsWith("/providers"));
-    const enable = calls.find((c) => c.method === "PUT");
+    const enable = calls.find((c) => c.method === "PATCH");
     expect(create?.body.enabled).toBe(false);
-    expect(enable?.body.enabled).toBe(true);
+    expect(enable?.body).toEqual({expected_revision:"0",enabled:true});
   });
 });
 

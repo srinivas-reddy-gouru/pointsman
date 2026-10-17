@@ -1,22 +1,17 @@
+import { jevConfiguration, draftFromBaseline, reviewedJevYaml, type JevBaseline, verifyJevReferences } from "@/lib/jevConfiguration";
 import { JevRankings } from "@/components/workspace/JevRankings";
 import { useAuth } from "@/auth/AuthContext";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { control } from "@/lib/control";
 import { models } from "@/lib/registry";
-import { jevYaml, evaluateJev, type JevDraft } from "@/lib/jevSetup";
+import { jevYaml, evaluateJev, type JevDraft, ADVANCED_JEV_LIMITS } from "@/lib/jevSetup";
 import { downloadText } from "@/lib/delivery";
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryProblem } from "@/components/observe/QueryStatus";
 export default function JevSetup() {
   const { me } = useAuth();
-  const q = useQuery({
-    queryKey: ["control-effective"],
-    queryFn: control.effective,
-    enabled: me?.role === "ADMIN",
-  });
   const [draft, setDraft] = useState<JevDraft>({
     model: "jev-1.13.0",
     endpoint: "https://api.typesafe.ai/v1/systemone",
@@ -32,6 +27,10 @@ export default function JevSetup() {
     queryFn: () => models.availableIds(selectedIds),
     enabled: me?.role === "ADMIN",
   });
+  const baselineQuery=useQuery({queryKey:["jev-baseline"],queryFn:jevConfiguration.baseline,enabled:me?.role==="ADMIN",refetchOnWindowFocus:false});
+  const [baseline,setBaseline]=useState<JevBaseline|null>(null);
+  const [mode,setMode]=useState<"starter"|"deployed">("starter");
+  const [reviewing,setReviewing]=useState(false);
   const [yaml, setYaml] = useState("");
   const [error, setError] = useState("");
   const [evaluation, setEvaluation] = useState<ReturnType<
@@ -46,9 +45,6 @@ export default function JevSetup() {
   const rankingAvailable = Object.values(draft.rankings)
     .flatMap((v) => v.split(",").filter(Boolean))
     .every((id) => registry.data?.includes(id));
-  const enabled = q.data?.routing.find(
-    (e) => e.key === "pointsman.jev.enabled",
-  )?.value;
   if (me?.role !== "ADMIN")
     return (
       <p role="alert">This setup workspace requires a gateway administrator.</p>
@@ -56,6 +52,7 @@ export default function JevSetup() {
   return (
     <div className="space-y-6">
       <header>
+        <Link to="/control/readiness" className="text-sm text-primary-deep">Operational readiness</Link>
         <PageTitle page="jev">Jev task routing</PageTitle>
         <p className="text-xs text-warn my-2">Experimental | Local configuration draft</p>
         <p className="text-sm text-ink-soft">
@@ -65,13 +62,7 @@ export default function JevSetup() {
       <section className="collection-toolbar">
         <h2 className="font-semibold">
           Observed configuration:{" "}
-          {q.isError
-            ? "unavailable"
-            : enabled === true
-              ? "Jev enabled"
-              : enabled === false
-                ? "Jev disabled"
-                : "not reported"}
+          {baselineQuery.isError ? "unavailable" : baselineQuery.data?.state ?? "not observed"}
         </h2>
         <p className="mt-2 text-sm">
           Enabling Jev permits accepted conversation text to leave the gateway
@@ -79,16 +70,21 @@ export default function JevSetup() {
           and task rankings. It does not grant model access or bypass budgets.
         </p>
         <p className="mt-2 text-xs">
-          The form starts with this gateway version's defaults, not a copy of
-          every deployed setting. Inspect and merge the draft. Edits are held
-          only on this page.
+          New setup starts with explicit unmeasured defaults. Edit deployed configuration loads an authorized baseline and exports only intentional changes. Unknown current values remain unknown.
         </p>
       </section>
-      {(q.isError || registry.isError) && (
+      <section className="collection-toolbar space-y-3"><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>{setMode("starter");setBaseline(null);setYaml("");}}>New setup (starter template)</Button><Button variant="outline" disabled={!baselineQuery.data} onClick={()=>{const b=baselineQuery.data!;setBaseline(b);setDraft(draftFromBaseline(b));setMode("deployed");setYaml("");}}>Edit deployed configuration</Button></div>
+      {mode==="deployed"&&<Button variant="outline" disabled={baselineQuery.isFetching} onClick={async()=>{const fresh=await baselineQuery.refetch();if(fresh.data&&!fresh.isError){setBaseline(fresh.data);setDraft(draftFromBaseline(fresh.data));setYaml("");setError("");}else setError("Could not load a fresh baseline. Your local draft is retained.");}}>Reload baseline and replace local draft</Button>}
+      {mode==="deployed"&&<p className="text-xs">Reload deliberately replaces local edits. A stale review leaves your current fields intact until you choose to reload.</p>}
+      <p className="text-sm">{mode==="starter"?"Starter template; does not represent current deployment.":`Editing baseline ${baseline?.revision.slice(0,12)}; ${baseline?.state}; ${baseline?.source}`}</p>
+      <p className="text-xs">Credential: {baselineQuery.data?baselineQuery.data.credentialPresent?"present on this instance":"not provisioned on this instance":"presence unknown"}. Keep values in the secret manager; deployed drafts preserve its existing binding.</p>
+      {baselineQuery.isError&&<QueryProblem title="Current Jev configuration unavailable; starter template only" onRetry={()=>void baselineQuery.refetch()} />}
+      <label className="text-sm flex gap-2"><input type="checkbox" checked={draft.enabled??true} onChange={e=>change({enabled:e.target.checked})}/>Enable conversation export to classifier in this draft</label></section>
+      {registry.isError && (
         <QueryProblem
           title="Could not verify Jev setup context"
           onRetry={() => {
-            void q.refetch();
+            void baselineQuery.refetch();
             void registry.refetch();
           }}
         />
@@ -132,6 +128,7 @@ export default function JevSetup() {
             I have reviewed classifier data transfer for these tenants.
           </label>
         </section>
+        <details className="collection-toolbar"><summary className="cursor-pointer font-medium">Advanced classifier limits</summary><div className="grid gap-4 mt-4 sm:grid-cols-2">{ADVANCED_JEV_LIMITS.map(key=><label className="text-sm" key={key}>{key.replaceAll("-"," ")}{key.endsWith("-ms")?" (ms)":key.endsWith("-bytes")?" (bytes)":""}<input type="number" min={1} className="studio-select w-full mt-1" value={draft.limits?.[key]??({"connect-timeout-ms":250,"max-concurrent":4,"requests-per-minute":600,"max-calls-per-process":10000,"breaker-failures":5,"breaker-open-ms":10000,"max-input-characters":8000,"max-messages":32,"max-request-bytes":16384,"max-response-bytes":16384} as Record<string,number>)[key]} onChange={e=>change({limits:{...draft.limits,[key]:e.target.value}})}/></label>)}</div><p className="text-xs mt-3">Calls/process resets with the process; it is neither a durable dollar budget nor a cluster-wide quota. Connection timeout cannot exceed total timeout. Probability tolerance: {draft.probabilityTolerance??0.000001} (read-only protocol setting).</p></details>
         <section className="collection-toolbar space-y-4">
           <h2 className="font-semibold">2. Rank models by task</h2>
           <p className="text-xs">
@@ -143,21 +140,17 @@ export default function JevSetup() {
             onChange={(rankings) => change({ rankings })} />
           <Button
             disabled={
-              !q.data || q.isError || !registry.data || registry.isError
+              reviewing || !registry.data || registry.isError
             }
-            onClick={() => {
+            onClick={async () => {
+              setReviewing(true);
               try {
-                setYaml(
-                  jevYaml(
-                    draft,
-                    registry.data!,
-                  ),
-                );
+                const exact=await verifyJevReferences(draft);
+                jevYaml(draft,exact);
+                if(mode==="deployed") {if(!baseline)throw new Error("Load a deployed baseline first.");const result=await jevConfiguration.review(baseline,draft);setYaml(reviewedJevYaml(result));}
+                else setYaml(jevYaml(draft,exact));
                 setError("");
-              } catch (e) {
-                setYaml("");
-                setError((e as Error).message);
-              }
+              }catch(e){setYaml("");setError((e as Error).message);}finally{setReviewing(false);}
             }}
           >
             Review Jev configuration
@@ -180,21 +173,11 @@ export default function JevSetup() {
           />
           <Button
             disabled={
-              q.isError ||
               registry.isError ||
               registry.isFetching ||
               !rankingAvailable
             }
-            onClick={() =>
-              downloadText(
-                "pointsman-jev.yml",
-                jevYaml(
-                  draft,
-                  registry.data!,
-                ),
-                "application/yaml",
-              )
-            }
+            onClick={async()=>{try{const exact=await verifyJevReferences(draft);jevYaml(draft,exact);const output=mode==="deployed"?reviewedJevYaml(await jevConfiguration.review(baseline!,draft)):jevYaml(draft,exact);downloadText("pointsman-jev.yml",output,"application/yaml");}catch(e){setYaml("");setError((e as Error).message);}}}
           >
             Download Jev draft
           </Button>

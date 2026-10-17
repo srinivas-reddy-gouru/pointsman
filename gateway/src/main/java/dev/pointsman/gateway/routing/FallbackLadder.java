@@ -120,6 +120,8 @@ public class FallbackLadder {
     }
 
     /** Whether the ladder may escalate to a pricier tier, for the same reason. */
+    public boolean allowTierDown() { return allowTierDown; }
+
     public boolean allowTierUp() {
         return allowTierUp;
     }

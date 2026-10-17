@@ -312,6 +312,11 @@ public class GatewayExceptionHandler {
      * and type are carried on the exception, so an admin 404 never falls through to the global 502
      * catch-all below. More specific than {@link Exception}, so it wins for {@link AdminException}.
      */
+    @ExceptionHandler(org.springframework.dao.OptimisticLockingFailureException.class)
+    public ResponseEntity<Map<String, Object>> handleStaleRegistry(org.springframework.dao.OptimisticLockingFailureException ex) {
+        return handleAdmin(AdminException.conflict("The configuration changed concurrently. Reload and review your retained draft before retrying."));
+    }
+
     @ExceptionHandler(AdminException.class)
     public ResponseEntity<Map<String, Object>> handleAdmin(AdminException ex) {
         log.warn("Admin API error [{}]: {}", ex.getStatus().value(), ex.getMessage());

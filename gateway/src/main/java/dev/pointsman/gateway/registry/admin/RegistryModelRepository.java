@@ -28,7 +28,7 @@ public interface RegistryModelRepository extends JpaRepository<RegistryModel, UU
             @org.springframework.data.repository.query.Param("enabledOnly") boolean enabledOnly,
             org.springframework.data.domain.Pageable pageable);
 
-    @org.springframework.data.jpa.repository.Query("select distinct m.modelId from RegistryModel m where m.enabled = true and m.modelId in :ids")
+    @org.springframework.data.jpa.repository.Query("select distinct m.modelId from RegistryModel m, RegistryProvider p where m.providerId = p.id and p.enabled = true and m.enabled = true and m.modelId in :ids")
     List<String> availableIds(@org.springframework.data.repository.query.Param("ids") java.util.Collection<String> ids);
 
     List<RegistryModel> findByModelIdIn(java.util.Collection<String> ids);

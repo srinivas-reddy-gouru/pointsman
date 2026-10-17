@@ -22,15 +22,18 @@ const mockSeen = new Set<string>();
 export function mockApi(): Plugin {
   const scale = process.env.VITE_SCALE_PREVIEW === "1";
   const failedSearches=new Set<string>();
-  const providers = scale ? Array.from({ length: 200 }, (_, i) => ({ ...F.PROVIDERS[2],
+  const providerRows = scale ? Array.from({ length: 200 }, (_, i) => ({ ...F.PROVIDERS[2],
     id: `preview-provider-${i}`, name: `sample-provider-${String(i).padStart(3, "0")}`,
     base_url: `https://provider-${i}.example.invalid/v1`, credential_ref: null, enabled: true,
   })) : F.PROVIDERS;
-  const models = scale ? Array.from({ length: 2000 }, (_, i) => ({ ...F.MODELS[0],
+  const providers = providerRows.map(p=>({...p,revision:"0"}));
+  const modelRows = scale ? Array.from({ length: 2000 }, (_, i) => ({ ...F.MODELS[0],
     id: `preview-model-${i}`, model_id: `sample-model-${String(i).padStart(4, "0")}`,
     provider_name: providers[i % providers.length].name, family: "Synthetic preview",
     fallback_model: null, enabled: i % 11 !== 0,
   })) : F.MODELS;
+  const models = modelRows.map(m=>({...m,revision:"0"}));
+  const jevSettings = { enabled:false,endpoint:"https://classifier.example.invalid/v1",model:"jev-1.13.0","timeout-ms":1337,"connect-timeout-ms":123,"minimum-confidence":0.93,"max-concurrent":7,"requests-per-minute":97,"max-calls-per-process":54321,"breaker-failures":11,"breaker-open-ms":34000,"max-input-characters":15432,"max-messages":61,"max-request-bytes":45678,"max-response-bytes":33445,"probability-tolerance":0.000001,"allowed-tenants":["preview-org-249"],"task-models":{code:["sample-model-1999","sample-model-0001"]} };
   return {
     name: "pointsman-mock-api",
     apply: "serve",
@@ -50,6 +53,14 @@ export function mockApi(): Plugin {
           res.end(JSON.stringify(body));
         };
 
+        const readBody=(handle:(body:Record<string,unknown>)=>void)=>{let raw="";req.on("data",chunk=>{raw+=chunk;});req.on("end",()=>{try{handle(JSON.parse(raw));}catch{return send({error:{message:"Invalid preview JSON"}},400);}});};
+        if(url==="/admin/lookup/organization-ids"){readBody(body=>send(body));return;}
+        if(url==="/admin/control/jev-configuration") return send({revision:"preview-jev-1",state:"disabled",source:"synthetic configured baseline",credentialPresent:false,settings:jevSettings});
+        if(url==="/admin/control/jev-configuration/review") {readBody(body=>{if(body.expectedRevision!=="preview-jev-1")return send({error:{message:"Baseline changed; reload and review."}},409);const settings=body.settings as Record<string,unknown>;return send({baselineRevision:"preview-jev-1",changes:Object.fromEntries(Object.entries(settings).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(jevSettings[k as keyof typeof jevSettings]))),instructions:"Partial local draft. Preserve omitted keys; replace task-models completely and remove deleted tasks. No activation."});});return;}
+        if(url==="/admin/control/operational-readiness")return send({observedAt:new Date().toISOString(),scope:"synthetic preview only",sections:[{title:"Tokenizer admission",source:"synthetic holder fixture",status:"effective fixture",values:{activeCapacity:3,waitingCapacity:19,waitMs:17},guidance:"Waiting capacity bounds queued tokenizations. This preview does not prove backend capacity.",documentation:"docs/reference/operational-limits.md"},{title:"Streaming limits",source:"synthetic holder fixture",status:"effective fixture",values:{firstEventMs:9876,idleMs:45678,totalSseMs:234567},guidance:"First event, per-chunk idle and total SSE limits have different meanings.",documentation:"docs/reference/operational-limits.md"},{title:"Journal and stores",source:"synthetic holder fixture",status:"not observed",values:{admissionWaitingQ:32,volumeDurability:"not verified",collectorDelivery:"unknown"},guidance:"Q is waiting capacity. No probe, refresh or recovery is performed.",documentation:"docs/operations/journal-epochs.md"}]});
+        if(url==="/admin/registry/providers/entry"){const name=new URL(req.url??"/","http://localhost").searchParams.get("name");return send(providers.find(p=>p.name===name)??{error:{message:"No provider"}},providers.some(p=>p.name===name)?200:404);}
+        const registryRow=/^\/admin\/registry\/(providers|models)\/([^/]+)$/.exec(url);
+        if(registryRow && !["page","availability"].includes(registryRow[2])){const rows=registryRow[1]==="providers"?providers:models;const row=rows.find(r=>r.id===registryRow[2]);if(!row)return send({error:{message:"No row"}},404);if(req.method==="PATCH"){readBody(body=>{if(body.expected_revision!==row.revision)return send({error:{message:"Row changed. Reload and review your retained draft."}},409);const {expected_revision,...patch}=body;void expected_revision;Object.assign(row,patch,{revision:String(Number(row.revision)+1)});return send(row);});return;}return send(row);}
         const query = new URL(req.url??"/","http://localhost").searchParams;
         if(scale&&req.method==="GET"&&query.get("search")==="__error_once__"&&!failedSearches.has(url)) {
           failedSearches.add(url);return send({error:{message:"Synthetic preview read failure; retry is safe.",type:"preview_failure"}},503);

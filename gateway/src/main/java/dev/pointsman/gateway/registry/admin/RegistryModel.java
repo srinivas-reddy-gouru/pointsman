@@ -32,6 +32,13 @@ import java.util.UUID;
 @Table(name = "models", uniqueConstraints = @UniqueConstraint(columnNames = {"provider_id", "model_id"}))
 public class RegistryModel {
 
+    /** All JPA writers, including legacy PUT, import and probes, participate. */
+    @jakarta.persistence.Version
+    @Column(name = "edit_version", nullable = false)
+    private long editVersion;
+
+    public String getRevision() { return Long.toUnsignedString(editVersion, 36); }
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     @Column(nullable = false, updatable = false)

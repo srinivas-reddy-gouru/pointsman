@@ -35,12 +35,12 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
   const [credentialRef, setCredentialRef] = useState("");
   const [created, setCreated] = useState<Provider | null>(null);
 
-  const needsUrl = adapterType === "openai_compatible" || adapterType === "ollama";
+  const needsUrl = adapterType === "openai_compatible";
 
   const create = useMutation({
     mutationFn: () => providers.create({
       name: name.trim(), adapter_type: adapterType,
-      base_url: baseUrl.trim() || null, credential_ref: credentialRef.trim() || null,
+      base_url: needsUrl ? baseUrl.trim() || null : null, credential_ref: needsUrl ? credentialRef.trim() || null : null,
       enabled: false,
     }),
     onSuccess: (p) => { setCreated(p); setStep("probe"); qc.invalidateQueries({ queryKey: ["providers"] }); },
@@ -52,11 +52,7 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
   });
 
   const enable = useMutation({
-    mutationFn: () => providers.update(created!.id, {
-      name: created!.name, adapter_type: created!.adapter_type,
-      base_url: created!.base_url, credential_ref: created!.credential_ref,
-      quirks: created!.quirks ?? {}, timeout_ms: created!.timeout_ms, enabled: true,
-    }),
+    mutationFn: () => providers.edit(created!.id, created!.revision, { enabled: true }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["providers"] }); setStep("done"); },
   });
 
@@ -105,16 +101,17 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
                 <Input id="wz-url" className="font-data" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
               </div>
             )}
-            <div className="space-y-1.5">
+            {!needsUrl && <p className="text-sm text-ink-soft">This built-in adapter uses deployment-owned Spring AI endpoint, credential and client settings. This wizard only registers its routing availability.</p>}
+            <fieldset disabled={!needsUrl} className="space-y-1.5">
               <Label htmlFor="wz-cred">Credential reference</Label>
               <Input id="wz-cred" className="font-data" value={credentialRef}
                 onChange={(e) => setCredentialRef(e.target.value)} placeholder="env:DEEPSEEK_API_KEY" />
               <p className="text-xs text-ink-faint">Set this env var where the gateway runs. We check it exists on the next step - we never read its value.</p>
-            </div>
+            </fieldset>
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => setStep("adapter")}>Back</Button>
               <Button className="flex-1" disabled={create.isPending} onClick={() => create.mutate()}>
-                {create.isPending ? "Creating..." : "Create & probe"}
+                {create.isPending ? "Creating..." : needsUrl ? "Create & probe" : "Create registration"}
               </Button>
             </div>
             {create.error instanceof ApiError && <p role="alert" className="text-sm text-danger">{create.error.message}</p>}
@@ -125,17 +122,17 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
           <div className="mt-8 space-y-5">
             <div>
               <h2 className="text-xl font-semibold tracking-tight text-ink">Test the connection</h2>
-              <p className="mt-1 text-sm text-ink-soft">A one-token call confirms the credential and endpoint before you route real traffic.</p>
+              <p className="mt-1 text-sm text-ink-soft">An explicit one-token probe may be billable; it is advisory and does not qualify real traffic. Built-in adapters use deployment-owned health signals.</p>
             </div>
             <div className="flex items-center gap-3 rounded-(--radius-control) border border-hairline bg-ground/70 p-4">
               <span className="text-sm text-ink-soft">Status</span>
               <ProbeChip status={created.probe_status} probedAt={created.probe_at} />
             </div>
             <div className="flex gap-2">
-              <Button variant="outline" disabled={probe.isPending} onClick={() => probe.mutate()}>
+              <Button variant="outline" disabled={!needsUrl || probe.isPending} onClick={() => probe.mutate()}>
                 {probe.isPending ? "Probing..." : created.probe_status ? "Probe again" : "Run probe"}
               </Button>
-              <Button className="flex-1" disabled={enable.isPending || created.probe_status !== "ok"}
+              <Button className="flex-1" disabled={enable.isPending || (needsUrl && created.probe_status !== "ok")}
                 onClick={() => enable.mutate()}>
                 {enable.isPending ? "Enabling..." : "Enable provider"}
               </Button>

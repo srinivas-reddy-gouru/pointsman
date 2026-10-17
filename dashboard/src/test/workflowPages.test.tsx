@@ -1,3 +1,5 @@
+import {verifyJevReferences} from "@/lib/jevConfiguration";
+vi.mock("@/lib/jevConfiguration", async importOriginal=>({...await importOriginal<typeof import("@/lib/jevConfiguration")>(), verifyJevReferences:vi.fn().mockResolvedValue(["model-a"])}));
 import Delivery from "@/pages/control/Delivery";
 import JevSetup from "@/pages/control/JevSetup";
 import { control } from "@/lib/control";
@@ -54,6 +56,7 @@ const row = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(verifyJevReferences).mockResolvedValue(["model-a"]);
   me.role = "ADMIN";
   vi.mocked(accounts.page).mockResolvedValue({ items: [
     { id: "self", username: "operator", role: "ADMIN", enabled: true },
@@ -282,12 +285,12 @@ it("uses ordered model selection for Jev and invalidates an edited review", asyn
     "tenant-a",
   );
   await userEvent.click(screen.getByRole("button", { name: "Add model-a to code" }));
-  await userEvent.click(screen.getByRole("checkbox"));
+  await userEvent.click(screen.getByRole("checkbox", {name:/I have reviewed classifier data transfer/}));
   await userEvent.click(
     screen.getByRole("button", { name: "Review Jev configuration" }),
   );
   expect(
-    (screen.getByLabelText("Jev YAML") as HTMLTextAreaElement).value,
+    ((await screen.findByLabelText("Jev YAML")) as HTMLTextAreaElement).value,
   ).toContain("JEV_API_KEY");
   await userEvent.click(
     screen.getByRole("button", { name: "Remove model-a from code" }),

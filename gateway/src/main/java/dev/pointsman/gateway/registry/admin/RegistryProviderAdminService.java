@@ -110,6 +110,12 @@ public class RegistryProviderAdminService {
     }
 
     @Transactional(readOnly = true)
+    public RegistryProviderResponse entry(String name) {
+        if (name == null || !NAME.matcher(name).matches()) throw AdminException.badRequest("Invalid provider name");
+        return RegistryProviderResponse.of(providers.findByName(name).orElseThrow(() -> AdminException.notFound("No provider")));
+    }
+
+    @Transactional(readOnly = true)
     public List<RegistryProviderResponse> list() {
         return providers.findAll().stream().map(RegistryProviderResponse::of).toList();
     }
@@ -146,6 +152,13 @@ public class RegistryProviderAdminService {
         row.touch();
         providers.save(row);
         return mutated(row, "registry.provider.update");
+    }
+
+    @Transactional
+    public RegistryProviderResponse edit(UUID id, RegistryProviderEdit edit) {
+        var row = providers.findById(id).orElseThrow(() -> AdminException.notFound("no registry row " + id));
+        edit.check(row.getRevision());
+        return update(id, edit.merge(row));
     }
 
     @Transactional
@@ -192,6 +205,7 @@ public class RegistryProviderAdminService {
         row.setProbeAt(Instant.now());
         row.touch();
         providers.save(row);
+        providers.flush();
         // No bump/publish: probe fields are operator telemetry, not snapshot data.
         auditor.record("registry.provider.probe", "registry_provider", row.getId(),
                 Map.of("provider", row.getName(), "model", modelId,
@@ -204,6 +218,7 @@ public class RegistryProviderAdminService {
      *  the write would be invisible to this instance until restart (the registry twin of gap
      *  G-3, found by scripts/pipeline-smoke.sh). */
     private RegistryProviderResponse mutated(RegistryProvider row, String action) {
+        providers.flush();
         versions.bump();
         long version = versions.currentVersion().orElse(0L);
         Map<String, Object> detail = new LinkedHashMap<>();

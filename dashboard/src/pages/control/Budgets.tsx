@@ -33,6 +33,7 @@ export default function ControlBudgets() {
   return (
     <div className="space-y-5">
       <header>
+        <Link to="/control/readiness" className="text-sm text-primary-deep">Operational readiness</Link>
         <PageTitle page="budgets" className="text-2xl font-semibold tracking-tight text-ink">Budgets &amp; limits</PageTitle>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
           Three layers: engine-wide ceilings (gateway config), per-organization limits

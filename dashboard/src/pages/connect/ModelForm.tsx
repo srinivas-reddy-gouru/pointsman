@@ -1,15 +1,17 @@
+import {ModelIdSuggestions} from "@/components/registry/ModelIdSuggestions";
+import { EditConflict } from "@/components/registry/EditConflict";
+import { ModelAdvanced } from "@/components/registry/ModelAdvanced";
 import { ProviderPicker } from "@/components/workspace/ProviderPicker";
 import { SearchableSelect } from "@/components/workspace/SearchableSelect";
 import { useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { models, type Model } from "@/lib/registry";
-import { ApiError } from "@/lib/api";
+import { models, providers, changedRegistryFields, type Model } from "@/lib/registry";
 import {
   type ModelDraft, validateLifecycle, draftToRequest, emptyModelDraft, fromModel,
   dailyCostEstimate,
@@ -23,7 +25,7 @@ import {
  * <p>No routing-patterns control: resolution is deterministic (exact → alias →
  * successor → normalized → prefix; D-S3-1 "no fuzzy matching") and never reads
  * per-model regexes — an editable regex field would be a control that lies.
- * The stored column passes through the draft untouched (edits don't wipe it).
+ * The retired field is not authored; the server leaves its historical column alone.
  */
 export function ModelForm({
   initial,
@@ -39,7 +41,14 @@ export function ModelForm({
   onDone: () => void;
 }) {
   const qc = useQueryClient();
+  const [revision,setRevision]=useState(editing?.revision);
   const [draft, setDraft] = useState<ModelDraft>(initial);
+  const provider = useQuery({queryKey:["providers","entry",draft.provider_name],queryFn:()=>providers.entry(draft.provider_name),enabled:!!draft.provider_name});
+  const [reviewed,setReviewed]=useState("");
+  const impact=(d:ModelDraft)=>({capabilities:d.capabilities,family:d.family,context_window:d.context_window,max_output:d.max_output,max_input:d.max_input,context_overflow:d.context_overflow});
+  const impactFingerprint=JSON.stringify(impact(draft));
+  const needsReview=!!editing && impactFingerprint!==JSON.stringify(impact(initial));
+  const [numericError,setNumericError]=useState("");
   const [submitted, setSubmitted] = useState(false);
   const [fallbackInfo, setFallbackInfo] = useState(false);
 
@@ -54,7 +63,7 @@ export function ModelForm({
   const save = useMutation({
     mutationFn: () =>
       editing
-        ? models.update(editing.id, draftToRequest(draft))
+        ? models.edit(editing.id, revision, changedRegistryFields(draftToRequest(initial),draftToRequest(draft)))
         : models.create(draftToRequest(draft)),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["models"] }); onDone(); },
   });
@@ -63,6 +72,11 @@ export function ModelForm({
     e.preventDefault();
     setSubmitted(true);
     if (!validation.ok) return;   // client-side gate — never eat a raw 400
+    const numbers = [draft.input_per1k,draft.output_per1k,draft.cache_read_per1k,draft.cache_write_per1k];
+    if(numbers.some(v=>v.trim()!==""&&(!Number.isFinite(Number(v))||Number(v)<0))) {setNumericError("Prices must be finite and non-negative; blank is undeclared, zero is free.");return;}
+    if([draft.max_input,draft.max_output,draft.context_window].some(v=>v.trim()!==""&&(!Number.isSafeInteger(Number(v))||Number(v)<1)) || (draft.max_input && draft.context_window && Number(draft.max_input)>Number(draft.context_window))) {setNumericError("Token limits must be positive integers. Maximum input cannot exceed the context window.");return;}
+    if(needsReview&&reviewed!==impactFingerprint){setNumericError("Review the changed model declarations before saving.");return;}
+    setNumericError("");
     save.mutate();
   }
 
@@ -94,22 +108,23 @@ export function ModelForm({
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="mf-in">Input $/1k tokens</Label>
-          <Input id="mf-in" type="number" step="0.0001" className="font-data" value={draft.input_per1k}
+          <Input id="mf-in" type="number" step="any" min="0" className="font-data" value={draft.input_per1k}
             onChange={(e) => setDraft({ ...draft, input_per1k: e.target.value })} placeholder="0.0002" />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="mf-out">Output $/1k tokens</Label>
-          <Input id="mf-out" type="number" step="0.0001" className="font-data" value={draft.output_per1k}
+          <Input id="mf-out" type="number" step="any" min="0" className="font-data" value={draft.output_per1k}
             onChange={(e) => setDraft({ ...draft, output_per1k: e.target.value })} placeholder="0.0006" />
         </div>
       </div>
-      {(draft.input_per1k || draft.output_per1k) && (
+      {(draft.input_per1k && draft.output_per1k && Number.isFinite(cost) && cost>=0) && (
         <p className="text-xs text-ink-soft">
           ≈ <span className="font-data font-medium text-ink">${cost.toFixed(2)}/day</span> at 1k requests
           <span className="text-ink-faint"> (500 in / 500 out per call)</span>
         </p>
       )}
 
+      {(!draft.input_per1k || !draft.output_per1k) && <p className="text-xs text-ink-soft">Complete both rates for a cost scenario; blank is undeclared.</p>}
       {/* Prompt-cache rates. Blank is not "free" and not "zero" - it is UNDECLARED, and the
           gateway then prices cached tokens at the full input rate. That errs by overstating (a
           budget refuses early rather than late), but it also means a model serving 90% from cache
@@ -118,14 +133,14 @@ export function ModelForm({
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="mf-cache-read">Cache read $/1k tokens</Label>
-          <Input id="mf-cache-read" type="number" step="0.0001" className="font-data"
+          <Input id="mf-cache-read" type="number" step="any" min="0" className="font-data"
             value={draft.cache_read_per1k}
             onChange={(e) => setDraft({ ...draft, cache_read_per1k: e.target.value })}
             placeholder="optional" />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="mf-cache-write">Cache write $/1k tokens</Label>
-          <Input id="mf-cache-write" type="number" step="0.0001" className="font-data"
+          <Input id="mf-cache-write" type="number" step="any" min="0" className="font-data"
             value={draft.cache_write_per1k}
             onChange={(e) => setDraft({ ...draft, cache_write_per1k: e.target.value })}
             placeholder="optional" />
@@ -164,6 +179,7 @@ export function ModelForm({
         </div>
         <Input id="mf-fallback" className="font-data" value={draft.fallback_model}
           onChange={(e) => setDraft({ ...draft, fallback_model: e.target.value })} placeholder="gpt-4o-mini" />
+        <ModelIdSuggestions onSelect={id=>setDraft({...draft,fallback_model:id})} />
         {fallbackInfo && (
           // the height EASES open (grid-rows expand), it doesn't snap
           <div className="grid animate-expand-in">
@@ -217,6 +233,7 @@ export function ModelForm({
               <Input id="mf-successor" className="font-data" value={draft.successor_model}
                 disabled={draft.no_successor_ack}
                 onChange={(e) => setDraft({ ...draft, successor_model: e.target.value })} placeholder="deepseek-v3" />
+              {!draft.no_successor_ack&&<ModelIdSuggestions onSelect={id=>setDraft({...draft,successor_model:id})} />}
             </div>
             <label className="flex items-center gap-2 text-sm text-ink-soft">
               <input type="checkbox" checked={draft.no_successor_ack}
@@ -228,6 +245,10 @@ export function ModelForm({
         )}
       </div>
 
+      {provider.isError&&<p role="alert" className="text-xs text-danger">Could not verify the selected provider adapter. Existing declarations are retained. <button type="button" className="underline" onClick={()=>void provider.refetch()}>Retry provider lookup</button></p>}
+      <ModelAdvanced draft={draft} change={patch=>setDraft({...draft,...patch})} reasoningAllowed={provider.data?.adapter_type==="openai_compatible"} />
+      {needsReview&&<section className="border border-warn rounded-xl p-3 space-y-2"><h3 className="text-sm font-medium">Review changed model declarations</h3><p className="text-xs">Scope: this provider/model registration. Context, capability or generation changes may change eligibility or invalidate evaluated evidence.</p><details><summary>Before and proposed values</summary><pre className="max-h-52 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify({before:impact(initial),proposed:impact(draft)},null,2)}</pre></details><label className="text-sm flex gap-2"><input type="checkbox" checked={reviewed===impactFingerprint} onChange={e=>setReviewed(e.target.checked?impactFingerprint:"")}/>I reviewed these declarations</label></section>}
+      {numericError && <p role="alert" className="text-xs text-danger">{numericError}</p>}
       <div className="flex items-center justify-between border-t border-hairline pt-4">
         <div className="flex items-center gap-2">
           <Switch id="mf-enabled" checked={draft.enabled}
@@ -242,7 +263,8 @@ export function ModelForm({
         </div>
       </div>
 
-      {save.error instanceof ApiError && <p role="alert" className="text-sm text-danger">{save.error.message}</p>}
+      {editing && <EditConflict error={save.error} load={()=>models.entry(editing.id)} onReviewed={r=>{setRevision(r);save.reset();}} />}
+      {save.error instanceof Error && <p role="alert" className="text-sm text-danger">{save.error.message}</p>}
     </form>
   );
 }

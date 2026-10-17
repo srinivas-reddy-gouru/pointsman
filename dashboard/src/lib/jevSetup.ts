@@ -7,6 +7,7 @@ export const JEV_TASKS = [
   "reasoning",
   "knowledge",
 ] as const;
+export const ADVANCED_JEV_LIMITS = ["connect-timeout-ms", "max-concurrent", "requests-per-minute", "max-calls-per-process", "breaker-failures", "breaker-open-ms", "max-input-characters", "max-messages", "max-request-bytes", "max-response-bytes"];
 export interface JevDraft {
   model: string;
   endpoint: string;
@@ -15,9 +16,12 @@ export interface JevDraft {
   confidence: string;
   rankings: Record<string, string>;
   consent: boolean;
+  enabled?: boolean;
+  limits?: Record<string, string>;
+  probabilityTolerance?: number;
 }
 export function jevYaml(d: JevDraft, models: string[]): string {
-  if (!d.consent)
+  if (d.enabled !== false && !d.consent)
     throw new Error(
       "Acknowledge the conversation-data export before preparing enabled configuration.",
     );
@@ -40,7 +44,7 @@ export function jevYaml(d: JevDraft, models: string[]): string {
   if (!/^jev-\d+\.\d+\.\d+$/.test(d.model))
     throw new Error("Pin a Jev model version (jev-x.y.z).");
   const tenants = d.tenants.split(/[\s,]+/).filter(Boolean);
-  if (!tenants.length || tenants.includes("*"))
+  if ((d.enabled !== false && !tenants.length) || tenants.includes("*"))
     throw new Error(
       "List explicit tenant identifiers; wildcard access is not supported.",
     );
@@ -49,7 +53,7 @@ export function jevYaml(d: JevDraft, models: string[]): string {
   if (
     !d.timeout.trim() ||
     !Number.isSafeInteger(timeout) ||
-    timeout < 250 ||
+    timeout < Number(d.limits?.["connect-timeout-ms"] ?? 250) ||
     timeout > 2147483647
   )
     throw new Error(
@@ -72,6 +76,7 @@ export function jevYaml(d: JevDraft, models: string[]): string {
       .filter(Boolean);
     if (ranked.length) {
       if (
+        ranked.length>1000 ||
         new Set(ranked).size !== ranked.length ||
         ranked.some((m) => !models.includes(m))
       )
@@ -79,32 +84,35 @@ export function jevYaml(d: JevDraft, models: string[]): string {
       rankings[task] = ranked;
     }
   }
-  if (!Object.keys(rankings).length)
+  if (d.enabled !== false && !Object.keys(rankings).length)
     throw new Error("Provide at least one task ranking.");
+  for(const [key,value] of Object.entries(d.limits ?? {})) {
+    if(!ADVANCED_JEV_LIMITS.includes(key) || !value.trim() || !Number.isSafeInteger(Number(value)) || Number(value)<1 || Number(value)>(key==="max-calls-per-process"?Number.MAX_SAFE_INTEGER:2147483647)) throw new Error(`Invalid positive integer limit: ${key}`);
+  }
   return (
     "# LOCAL DRAFT - NOT APPLIED. Merge, validate, restart, then test.\n# Set JEV_API_KEY in your secret manager; no secret is included here.\n# Limits below are explicit per-process starter values, not measured capacity.\n" +
     stringify({
       pointsman: {
         jev: {
-          enabled: true,
+          enabled: d.enabled ?? true,
           endpoint: d.endpoint,
           model: d.model,
           "api-key": "${JEV_API_KEY}",
           "allowed-tenants": [...new Set(tenants)],
           "task-models": rankings,
           "timeout-ms": timeout,
-          "connect-timeout-ms": 250,
+          "connect-timeout-ms": Number(d.limits?.["connect-timeout-ms"] ?? 250),
           "minimum-confidence": confidence,
-          "max-concurrent": 4,
-          "requests-per-minute": 600,
-          "max-calls-per-process": 10000,
-          "breaker-failures": 5,
-          "breaker-open-ms": 10000,
-          "max-input-characters": 8000,
-          "max-messages": 32,
-          "max-request-bytes": 16384,
-          "max-response-bytes": 16384,
-          "probability-tolerance": 0.000001,
+          "max-concurrent": Number(d.limits?.["max-concurrent"] ?? 4),
+          "requests-per-minute": Number(d.limits?.["requests-per-minute"] ?? 600),
+          "max-calls-per-process": Number(d.limits?.["max-calls-per-process"] ?? 10000),
+          "breaker-failures": Number(d.limits?.["breaker-failures"] ?? 5),
+          "breaker-open-ms": Number(d.limits?.["breaker-open-ms"] ?? 10000),
+          "max-input-characters": Number(d.limits?.["max-input-characters"] ?? 8000),
+          "max-messages": Number(d.limits?.["max-messages"] ?? 32),
+          "max-request-bytes": Number(d.limits?.["max-request-bytes"] ?? 16384),
+          "max-response-bytes": Number(d.limits?.["max-response-bytes"] ?? 16384),
+          "probability-tolerance": d.probabilityTolerance ?? 0.000001,
         },
       },
     })

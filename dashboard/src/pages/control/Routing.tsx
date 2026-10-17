@@ -69,6 +69,7 @@ export default function ControlRouting() {
     <div className="mx-auto max-w-[1380px] space-y-5">
       <ControlWorkspaces active="routing" />
       <header>
+        <Link to="/control/readiness" className="text-sm text-primary-deep">Operational readiness</Link>
         <PageTitle page="routing" className="text-2xl font-semibold tracking-tight text-ink">Routing</PageTitle>
         <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">{WHAT_IS_ROUTING.lead}</p>
         <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=routing">Explore configuration drafts</Link></Button>

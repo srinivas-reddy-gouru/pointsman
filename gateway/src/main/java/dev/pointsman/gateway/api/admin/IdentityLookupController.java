@@ -33,6 +33,13 @@ public class IdentityLookupController {
         if (result.getTotalElements() > 1000) throw AdminException.badRequest("Too many ambiguous organization names; use smaller batches");
         return result.getContent();
     }
+    @PostMapping("/organization-ids")
+    @Transactional(readOnly = true)
+    public List<String> organizationIds(@RequestBody List<String> ids) {
+        authorize(); validate(ids);
+        try { return orgs.findAllById(ids.stream().distinct().map(java.util.UUID::fromString).toList()).stream().map(o -> o.getId().toString()).toList(); }
+        catch (IllegalArgumentException invalid) { throw AdminException.badRequest("Use exact organization UUIDs"); }
+    }
     @PostMapping("/accounts")
     @Transactional(readOnly = true)
     public List<AdminAccountRepository.NameRow> accounts(@RequestBody List<String> usernames) {

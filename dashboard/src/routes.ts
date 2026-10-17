@@ -1,3 +1,4 @@
+import OperationalReadiness from "@/pages/control/OperationalReadiness";
 import RecoveryAssistant from "@/pages/observe/RecoveryAssistant";
 import Investigate from "@/pages/observe/Investigate";
 import JevSetup from "@/pages/control/JevSetup";
@@ -53,6 +54,7 @@ import OnboardPeople from "@/pages/admin/OnboardPeople";
 import OrgSetup from "@/pages/admin/OrgSetup";
 
 export const PAGES: Record<string, React.ComponentType> = {
+  "/control/readiness": OperationalReadiness,
   "/observe/recovery": RecoveryAssistant,
   "/observe/investigate": Investigate,
   "/control/jev": JevSetup,

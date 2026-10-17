@@ -25,13 +25,13 @@ public record RegistryProviderResponse(
         @JsonProperty("timeout_ms") Integer timeoutMs,
         boolean enabled,
         @JsonProperty("probe_status") String probeStatus,
-        @JsonProperty("probe_at") Instant probeAt) {
+        @JsonProperty("probe_at") Instant probeAt, String revision) {
 
     static RegistryProviderResponse of(RegistryProvider row) {
         return new RegistryProviderResponse(row.getId(), row.getName(), row.getAdapterType(),
                 row.getBaseUrl(), row.getCredentialRef(), credentialResolves(row.getCredentialRef()),
                 row.getQuirks(), row.getExtraHeaders(), row.getTimeoutMs(), row.isEnabled(),
-                row.getProbeStatus(), row.getProbeAt());
+                row.getProbeStatus(), row.getProbeAt(), row.getRevision());
     }
 
     /** Same rule the data plane applies: null/blank is fine (code adapters), env: must resolve. */

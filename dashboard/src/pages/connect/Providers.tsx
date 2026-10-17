@@ -36,11 +36,7 @@ export default function Providers() {
 
 
   const toggle = useMutation({
-    mutationFn: (p: Provider) => providers.update(p.id, {
-      name: p.name, adapter_type: p.adapter_type, base_url: p.base_url,
-      credential_ref: p.credential_ref, quirks: p.quirks ?? {}, timeout_ms: p.timeout_ms,
-      enabled: !p.enabled,
-    }),
+    mutationFn: (p: Provider) => providers.edit(p.id, p.revision, { enabled: !p.enabled }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["providers"] }),
   });
 
@@ -134,12 +130,12 @@ export default function Providers() {
                 </div>
               </div>
               <div className="provider-status flex flex-wrap gap-2">
-                <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} />
-                <ProbeChip status={p.probe_status} probedAt={p.probe_at} />
+                {p.adapter_type === "openai_compatible" ? <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} /> : <span className="text-xs text-ink-soft">Deployment-owned credential</span>}
+                {p.adapter_type === "openai_compatible" ? <ProbeChip status={p.probe_status} probedAt={p.probe_at} /> : <span className="text-xs text-ink-soft">Deployment health</span>}
               </div>
               <div className="provider-actions">
                 <Button variant="outline" size="sm"
-                  disabled={probe.isPending && probe.variables?.id === p.id} onClick={() => probe.mutate(p)}>
+                  disabled={p.adapter_type !== "openai_compatible" || (probe.isPending && probe.variables?.id === p.id)} onClick={() => probe.mutate(p)}>
                   {probe.isPending && probe.variables?.id === p.id ? "Testing..." : "Test"}
                 </Button>
                 <Button variant="ghost" size="sm" aria-label={`Configure ${p.name}`}
@@ -170,11 +166,11 @@ export default function Providers() {
               {p.base_url && <div className="font-data text-xs text-ink-faint">{p.base_url}</div>}
             </Td>
             <Td><span className="font-data text-xs text-ink-soft">{p.adapter_type}</span></Td>
-            <Td><CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} /></Td>
+            <Td>{p.adapter_type === "openai_compatible" ? <CredentialChip resolves={p.credential_resolves} credentialRef={p.credential_ref} /> : <span className="text-xs text-ink-soft">Deployment-owned credential</span>}</Td>
             <Td>
               <div className="flex items-center gap-2">
-                <ProbeChip status={p.probe_status} probedAt={p.probe_at} />
-                <Button variant="ghost" size="sm" disabled={probe.isPending && probe.variables?.id === p.id}
+                {p.adapter_type === "openai_compatible" ? <ProbeChip status={p.probe_status} probedAt={p.probe_at} /> : <span className="text-xs text-ink-soft">Deployment health</span>}
+                <Button variant="ghost" size="sm" disabled={p.adapter_type !== "openai_compatible" || (probe.isPending && probe.variables?.id === p.id)}
                   onClick={() => probe.mutate(p)}>
                   {probe.isPending && probe.variables?.id === p.id ? "Testing..." : "Test"}
                 </Button>

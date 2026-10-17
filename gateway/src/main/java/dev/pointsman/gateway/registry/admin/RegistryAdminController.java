@@ -78,6 +78,18 @@ public class RegistryAdminController {
         return service.update(id, request);
     }
 
+    @org.springframework.web.bind.annotation.PatchMapping("/{id}")
+    public RegistryModelResponse edit(@PathVariable UUID id, @RequestBody RegistryModelEdit request) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.edit(id, request);
+    }
+
+    @GetMapping("/{id}")
+    public RegistryModelResponse entry(@PathVariable UUID id) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        return service.entry(id);
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID id) {

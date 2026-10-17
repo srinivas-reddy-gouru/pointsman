@@ -47,9 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * above does not apply to these surfaces: the scope-tree endpoints are the first with no
  * old-world twin, so there is nothing for ShadowAuthz to compare against and never will be.
  * The recognition is deliberately narrow - only the two DECIDING methods qualify (a call
- * that merely reads {@code effectiveRole} for display authorizes nothing), and the helper
- * closure never leaves the handler's own class, so a guard cannot be smuggled in from a
- * utility nobody audits.
+ * that merely reads {@code effectiveRole} for display authorizes nothing), and the helper closure stays within its class except the explicitly audited ScopeAdminController.requireAtScope door, whose implementation is traversed to the native decider. A helper name alone never authorizes.
  *
  * <p>THE EXCLUSION LIST IS DELIBERATELY HEAVY: one entry per handler, each with its reason -
  * never a wildcard, never a package pattern. A wildcard would silently cover whatever gets
@@ -72,6 +70,8 @@ class AuthzSeamRuleTest {
             Map.entry("ModelsController.listModels",
                     "the /v1 data plane: the model catalog for API-key callers, same trust domain "
                             + "and same charter exclusion as chat completions"),
+            Map.entry("ModelsController.catalogPage", "bounded /v1 model catalog; API-key caller allow-set and same data-plane trust domain as listModels; caller/auth parity covered by ModelsControllerTest"),
+            Map.entry("ModelsController.catalogEntry", "exact /v1 catalog entry; API-key allow-set concealment and same charter scope as getModel; covered by ModelsControllerTest"),
             Map.entry("ModelsController.getModel",
                     "the /v1 data plane: single-model lookup, same reasoning as listModels"),
             Map.entry("FeedbackController.feedback",
@@ -123,39 +123,25 @@ class AuthzSeamRuleTest {
     private static final Set<String> CORE_DECIDERS = Set.of("allow", "mayGrant", "mayRevoke");
 
     private static boolean callsTheSeam(JavaMethod method) {
-        return method.getCallsFromSelf().stream().anyMatch(call ->
-                (SEAM.equals(call.getTargetOwner().getName())
-                        && call.getTarget().getName().startsWith("requireAtLeast"))
-                        || (WORKSPACE_SEAM.equals(call.getTargetOwner().getName())
-                        && call.getTarget().getName().startsWith("require"))
-                        || (USER_SEAM.equals(call.getTargetOwner().getName())
-                        && call.getTarget().getName().startsWith("require")))
-                || callsCoreAuthzNatively(method);
-    }
-
-    /** Fourth clause: the handler reaches Authz.allow or Authz.mayGrant - directly, or via
-     *  private helpers OF ITS OWN CLASS (closure below), never through another class. */
-    private static boolean callsCoreAuthzNatively(JavaMethod method) {
-        var owner = method.getOwner();
         var seen = new java.util.HashSet<String>();
         var work = new java.util.ArrayDeque<JavaMethod>();
         work.add(method);
         while (!work.isEmpty()) {
-            JavaMethod current = work.poll();
-            if (!seen.add(current.getFullName())) {
-                continue;
-            }
+            var current = work.poll();
+            if (!seen.add(current.getFullName())) continue;
             for (var call : current.getCallsFromSelf()) {
-                String targetOwner = call.getTargetOwner().getName();
-                String targetName = call.getTarget().getName();
-                if (CORE_AUTHZ.equals(targetOwner) && CORE_DECIDERS.contains(targetName)) {
-                    return true;
-                }
-                if (owner.getName().equals(targetOwner)) {
-                    owner.getMethods().stream()
-                            .filter(m -> m.getName().equals(targetName))
-                            .forEach(work::add);
-                }
+                String owner=call.getTargetOwner().getName(), name=call.getTarget().getName();
+                if ((SEAM.equals(owner) && name.startsWith("requireAtLeast"))
+                        || (WORKSPACE_SEAM.equals(owner) && name.startsWith("require"))
+                        || (USER_SEAM.equals(owner) && name.startsWith("require"))
+                        || (CORE_AUTHZ.equals(owner) && CORE_DECIDERS.contains(name))) return true;
+                // Same-class helper closure, as for the native core clause. A helper alone never qualifies.
+                if (current.getOwner().getName().equals(owner)) current.getOwner().getMethods().stream()
+                        .filter(m->m.getName().equals(name)).forEach(work::add);
+                // The one explicitly audited delegated scope door used by bounded scope reads.
+                // Follow its implementation to Authz.allow; its name alone is insufficient.
+                if (owner.equals("dev.pointsman.gateway.api.admin.ScopeAdminController") && name.equals("requireAtScope"))
+                    call.getTargetOwner().getMethods().stream().filter(m->m.getName().equals(name)).forEach(work::add);
             }
         }
         return false;

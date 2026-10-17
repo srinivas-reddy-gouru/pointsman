@@ -86,6 +86,8 @@ public class RequestAdmission {
      *  hook does not add a zero row on top of it. One row per request, as the accounting gate pins. */
     public static final String SETTLED_ATTRIBUTE = "pointsman.admission.settled";
 
+    public String configuredBudgetFailureMode() { return budgetFailureMode.name(); }
+
     private final EffectiveAllowSetCalculator allowSetCalculator;
     private final AllowSetShadow allowSetShadow;
     private final ModelResolver modelResolver;

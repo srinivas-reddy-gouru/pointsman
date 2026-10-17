@@ -111,6 +111,14 @@ public class RegistryAdminService {
     }
 
     @Transactional(readOnly = true)
+    public RegistryModelResponse entry(UUID id) {
+        var row = models.findById(id).orElseThrow(() -> AdminException.notFound("No model"));
+        var provider = providers.findById(row.getProviderId()).orElseThrow(() -> AdminException.notFound("No provider"));
+        var successors = row.getSuccessorModel() == null ? List.<RegistryModel>of() : models.findByModelIdIn(List.of(row.getSuccessorModel()));
+        return RegistryModelResponse.of(row, provider.getName(), narrowingFor(row, successors));
+    }
+
+    @Transactional(readOnly = true)
     public List<String> availableIds(List<String> ids) {
         if (ids == null || ids.size() > 1000 || ids.stream().anyMatch(id -> id == null || id.length() > 255)) {
             throw dev.pointsman.gateway.tenancy.AdminException.badRequest("Provide at most 1000 model IDs, each at most 255 characters");
@@ -186,6 +194,14 @@ public class RegistryAdminService {
     }
 
     @Transactional
+    public RegistryModelResponse edit(UUID id, RegistryModelEdit edit) {
+        var row = models.findById(id).orElseThrow(() -> AdminException.notFound("no registry row " + id));
+        edit.check(row.getRevision());
+        var provider = providers.findById(row.getProviderId()).orElseThrow(() -> AdminException.notFound("no provider"));
+        return update(id, edit.merge(row, provider));
+    }
+
+    @Transactional
     public void delete(UUID id) {
         RegistryModel row = models.findById(id)
                 .orElseThrow(() -> AdminException.notFound("no registry model " + id));
@@ -200,6 +216,7 @@ public class RegistryAdminService {
      *  data plane until restart (found by scripts/pipeline-smoke.sh — the registry twin of the
      *  identity-cache gap G-3). With Redis enabled the listener's later reload is a no-op swap. */
     private RegistryModelResponse mutated(RegistryModel row, RegistryProvider provider, String action) {
+        models.flush();
         versions.bump();
         long version = versions.currentVersion().orElse(0L);
         String providerName = provider != null ? provider.getName() : null;

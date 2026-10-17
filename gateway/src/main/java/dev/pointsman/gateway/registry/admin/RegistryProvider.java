@@ -25,6 +25,13 @@ import java.util.UUID;
 @Table(name = "providers")
 public class RegistryProvider {
 
+    /** All JPA writers, including legacy PUT, import and probes, participate. */
+    @jakarta.persistence.Version
+    @Column(name = "edit_version", nullable = false)
+    private long editVersion;
+
+    public String getRevision() { return Long.toUnsignedString(editVersion, 36); }
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     @Column(nullable = false, updatable = false)

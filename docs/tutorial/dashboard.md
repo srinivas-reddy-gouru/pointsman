@@ -211,3 +211,5 @@ A preferred model in a learned policy does not by itself prove its answers are c
 
 For scripted administration, use the [admin API](../reference/admin-api.md).
 For an application's model calls, use the separate [client API](../reference/client-api.md).
+
+See [Dashboard configuration ownership](../reference/dashboard-configuration.md) for conditional registry edits, Jev partial deployment drafts, operational observations and intentional API/deployment-only scope.
