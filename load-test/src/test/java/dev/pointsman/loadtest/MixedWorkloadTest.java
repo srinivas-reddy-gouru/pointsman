@@ -67,6 +67,66 @@ class MixedWorkloadTest {
         assertThat(longestRun).isLessThanOrEqualTo(2);
     }
 
+    /** The adaptive endurance packet's mix (17 Oct 2026): 20 points of sync and 10 of sse moved into the two groups. */
+    static final String ADAPTIVE_MIX = "sync=25,grp_bal=10,grp_cost=10,hit=15,sse=10,sse_grp_bal=5,sse_grp_cost=5,"
+            + "sse_slow=5,sse_cancel=5,sync_cancel=5,large=5";
+
+    @Test
+    @DisplayName("the adaptive mix keeps the reviewed total and delivery shape and only moves direct traffic into groups")
+    void theAdaptiveMixKeepsTheReviewedShape() {
+        MixedWorkload.Mix reviewed = MixedWorkload.parse(FULL_MIX);
+        MixedWorkload.Mix adaptive = MixedWorkload.parse(ADAPTIVE_MIX);
+        int streamingReviewed = 0;
+        int streamingAdaptive = 0;
+        for (MixedWorkload.Cohort c : MixedWorkload.Cohort.values()) {
+            if (c.streaming()) {
+                streamingReviewed += reviewed.share(c);
+                streamingAdaptive += adaptive.share(c);
+            }
+        }
+        assertThat(streamingAdaptive).as("streamed share unchanged").isEqualTo(streamingReviewed).isEqualTo(30);
+        for (MixedWorkload.Cohort c : new MixedWorkload.Cohort[] {HIT, SSE_SLOW, SSE_CANCEL, SYNC_CANCEL, LARGE}) {
+            assertThat(adaptive.share(c)).as("%s unchanged", c).isEqualTo(reviewed.share(c));
+        }
+        assertThat(adaptive.share(SYNC) + adaptive.share(MixedWorkload.Cohort.GRP_BAL)
+                + adaptive.share(MixedWorkload.Cohort.GRP_COST)).isEqualTo(reviewed.share(SYNC));
+        assertThat(adaptive.share(SSE) + adaptive.share(MixedWorkload.Cohort.SSE_GRP_BAL)
+                + adaptive.share(MixedWorkload.Cohort.SSE_GRP_COST)).isEqualTo(reviewed.share(SSE));
+        for (long offset : new long[] {0, 7, 1_234_567}) {
+            Map<MixedWorkload.Cohort, Integer> seen = new EnumMap<>(MixedWorkload.Cohort.class);
+            for (long n = offset; n < offset + 100; n++) seen.merge(MixedWorkload.pick(adaptive, n), 1, Integer::sum);
+            for (MixedWorkload.Cohort c : MixedWorkload.Cohort.values()) {
+                assertThat(seen.getOrDefault(c, 0)).as("%s in 100 from %d", c, offset).isEqualTo(adaptive.share(c));
+            }
+        }
+        // the group cohorts are APPENDED, so a reviewed mix never draws one and keeps its slot assignment
+        for (long n = 0; n < 1_000; n++) {
+            assertThat(MixedWorkload.pick(reviewed, n).code).isIn("syn", "hit", "sse", "ssl", "ssc", "syc", "big");
+        }
+    }
+
+    @Test
+    @DisplayName("group cohorts request their group, every other cohort the one stub model")
+    void groupCohortsRequestTheirGroups() throws Exception {
+        assertThat(SoakScenario.JSON.readTree(MixedWorkload.body(MixedWorkload.Cohort.GRP_BAL, 1)).path("model").asText())
+                .isEqualTo("load-bal");
+        assertThat(SoakScenario.JSON.readTree(MixedWorkload.body(MixedWorkload.Cohort.SSE_GRP_COST, 1)).path("model").asText())
+                .isEqualTo("load-cost");
+        assertThat(SoakScenario.JSON.readTree(MixedWorkload.body(SYNC, 1)).path("model").asText()).isEqualTo("gpt-load");
+        assertThat(MixedWorkload.Cohort.SSE_GRP_BAL.streaming()).isTrue();
+        assertThat(MixedWorkload.Cohort.GRP_COST.streaming()).isFalse();
+        assertThat(MixedWorkload.Cohort.GRP_BAL.balanced()).isTrue();
+        assertThat(MixedWorkload.Cohort.GRP_COST.balanced()).isFalse();
+        assertThat(MixedWorkload.exercised(MixedWorkload.Cohort.GRP_BAL, 200, "(absent)", MixedWorkload.StreamRead.NONE, false))
+                .isTrue();
+        assertThat(MixedWorkload.exercised(MixedWorkload.Cohort.GRP_COST, 503, "(absent)", MixedWorkload.StreamRead.NONE, false))
+                .isFalse();
+        assertThat(MixedWorkload.exercised(MixedWorkload.Cohort.SSE_GRP_COST, 200, "(absent)",
+                new MixedWorkload.StreamRead(8, true, false), false)).isTrue();
+        assertThat(MixedWorkload.exercised(MixedWorkload.Cohort.SSE_GRP_BAL, 200, "(absent)",
+                new MixedWorkload.StreamRead(1, false, true), false)).as("a stream that did not finish").isFalse();
+    }
+
     @Test
     @DisplayName("each cohort's minted id passes the correlation filter's character class")
     void cohortIdsSurviveTheFilter() {

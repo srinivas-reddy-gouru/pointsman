@@ -27,6 +27,10 @@ import java.util.Map;
  */
 final class MixedWorkload {
 
+    /** The group names the adaptive packet's gateway configuration declares (SPRING_APPLICATION_JSON in the driver). */
+    static final String BALANCED_GROUP = SoakScenario.env("SOAK_BALANCED_GROUP", "load-bal");
+    static final String COST_GROUP = SoakScenario.env("SOAK_COST_GROUP", "load-cost");
+
     /** The cohort code rides in the client request id, which only allows [A-Za-z0-9._-]. */
     enum Cohort {
         /** Non-streaming, unique prompt: the full upstream path. */
@@ -42,7 +46,17 @@ final class MixedWorkload {
         /** Non-streaming, aborted by the client before the provider could have answered. */
         SYNC_CANCEL("syc"),
         /** Non-streaming, a prompt of several thousand characters. */
-        LARGE("big");
+        LARGE("big"),
+        // The adaptive packet (accountable-bandit campaign, 17 Oct 2026). Appended AFTER every reviewed cohort so a
+        // reviewed mix, which gives these 0%, keeps its exact slot assignment (pick walks declaration order).
+        /** Non-streaming, unique prompt, through the BALANCED bandit group (learner rewards; may be rated). */
+        GRP_BAL("gbl"),
+        /** Non-streaming, unique prompt, through the COST group: one model behind two providers. */
+        GRP_COST("gco"),
+        /** Streaming GRP_BAL, read promptly to [DONE]. */
+        SSE_GRP_BAL("sgb"),
+        /** Streaming GRP_COST, read promptly to [DONE]. */
+        SSE_GRP_COST("sgc");
 
         final String code;
 
@@ -51,7 +65,20 @@ final class MixedWorkload {
         }
 
         boolean streaming() {
-            return this == SSE || this == SSE_SLOW || this == SSE_CANCEL;
+            return this == SSE || this == SSE_SLOW || this == SSE_CANCEL || this == SSE_GRP_BAL || this == SSE_GRP_COST;
+        }
+
+        /** The model the cohort requests: a group name for the group cohorts, the one stub model otherwise. */
+        String model() {
+            return switch (this) {
+                case GRP_BAL, SSE_GRP_BAL -> BALANCED_GROUP;
+                case GRP_COST, SSE_GRP_COST -> COST_GROUP;
+                default -> "gpt-load";
+            };
+        }
+
+        boolean balanced() {
+            return this == GRP_BAL || this == SSE_GRP_BAL;
         }
 
         static Cohort named(String name) {
@@ -59,7 +86,7 @@ final class MixedWorkload {
                 if (c.name().toLowerCase(Locale.ROOT).equals(name) || c.code.equals(name)) return c;
             }
             throw new IllegalArgumentException("unknown cohort '" + name + "'; known: sync, hit, sse, sse_slow, "
-                    + "sse_cancel, sync_cancel, large");
+                    + "sse_cancel, sync_cancel, large, grp_bal, grp_cost, sse_grp_bal, sse_grp_cost");
         }
 
         static Cohort ofCode(String code) {
@@ -142,7 +169,7 @@ final class MixedWorkload {
 
     static String body(Cohort cohort, long n) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", "gpt-load");
+        body.put("model", cohort.model());
         body.put("temperature", 0.0);
         body.put("messages", List.of(Map.of("role", "user", "content", prompt(cohort, n))));
         if (cohort.streaming()) body.put("stream", true);
@@ -205,7 +232,8 @@ final class MixedWorkload {
         return switch (cohort) {
             case SYNC, LARGE -> status == 200;
             case HIT -> status == 200 && xCache.startsWith("HIT");
-            case SSE, SSE_SLOW -> status == 200 && stream.done() && stream.chunks() >= 2;
+            case SSE, SSE_SLOW, SSE_GRP_BAL, SSE_GRP_COST -> status == 200 && stream.done() && stream.chunks() >= 2;
+            case GRP_BAL, GRP_COST -> status == 200;
             case SSE_CANCEL -> status == 200 && stream.cancelled() && !stream.done() && stream.chunks() >= 1;
             case SYNC_CANCEL -> aborted && status == -1;
         };

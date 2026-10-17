@@ -368,6 +368,9 @@ public final class SoakScenario {
         measuredTiming.tickerStopped(scheduled.get());
         loadScheduled.set(false);
         quiesceMeasuredClients();
+        if (MIX != null && MIX.share(MixedWorkload.Cohort.GRP_BAL) > 0) {
+            RatingSidecar.finish(Path.of(env("EVIDENCE", "out")));   // ratings.json: every rating's fate, counted
+        }
         measuredTiming.clientsDrained(started.get(), completed.get(), inFlight.get());
         watchdog.shutdownNow();
         poller.shutdownNow();
@@ -556,6 +559,10 @@ public final class SoakScenario {
                 gatewayId = gatewayRequestId(res.headers());
                 echoed = res.headers().firstValue("X-Request-ID").orElse("");
                 xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
+                if (record && status == 200 && cohort == MixedWorkload.Cohort.GRP_BAL) {
+                    // adaptive packet: sparse, late, revised and withdrawn ratings of measured balanced answers
+                    RatingSidecar.maybeSchedule(n, res.headers().firstValue("X-Decision-Receipt").orElse(null));
+                }
                 if (status < 200 || status >= 300) {
                     code = FaultScenario.errorCode(res.body());
                     String responseBody = res.body() == null ? "" : res.body().replaceAll("\\s+", " ");
@@ -678,6 +685,10 @@ public final class SoakScenario {
                 Map.entry("capabilities", env("SOAK_TOKEN_ENCODING", "").isBlank() ? Map.of()
                         : Map.of("token_encoding", env("SOAK_TOKEN_ENCODING", ""))),
                 Map.entry("enabled", true)), 201);
+        if (MIX != null && (MIX.share(MixedWorkload.Cohort.GRP_COST) > 0 || MIX.share(MixedWorkload.Cohort.SSE_GRP_COST) > 0
+                || MIX.share(MixedWorkload.Cohort.GRP_BAL) > 0 || MIX.share(MixedWorkload.Cohort.SSE_GRP_BAL) > 0)) {
+            registerSecondDeployment(auth);
+        }
         log("setup done: org=%s key=%s… registry model gpt-load registered".formatted(orgId, apiKey.substring(0, 12)));
         Thread.sleep(1_500);   // let the registry.changed publish reach both instances
     }
@@ -1487,6 +1498,33 @@ public final class SoakScenario {
             }
         }
         throw last;
+    }
+
+    /**
+     * The adaptive packet's second deployment of the one stub model: provider {@code openai-b}, a copy of the
+     * {@code openai} row (adapter, credential reference, quirks, headers, timeout) at {@code SOAK_PROVIDER_B_BASE_URL}
+     * (the same stub under the /b prefix). The groups name (openai, gpt-load) and (openai-b, gpt-load); the model row's
+     * price serves both, so every group call costs what the reconciler expects of one stub call.
+     */
+    static void registerSecondDeployment(String auth) throws Exception {
+        String base = env("SOAK_PROVIDER_B_BASE_URL", "");
+        if (base.isBlank()) throw new IllegalStateException("group cohorts need SOAK_PROVIDER_B_BASE_URL (the stub's /b base)");
+        HttpResponse<String> got = HTTP.send(HttpRequest.newBuilder(URI.create(GATEWAY_A
+                        + "/admin/registry/providers/entry?name=openai")).timeout(Duration.ofSeconds(15))
+                .header("Authorization", auth).GET().build(), HttpResponse.BodyHandlers.ofString());
+        if (got.statusCode() != 200) throw new IllegalStateException("GET provider openai -> " + got.statusCode());
+        JsonNode a = JSON.readTree(got.body());
+        Map<String, Object> b = new java.util.LinkedHashMap<>();
+        b.put("name", "openai-b");
+        b.put("adapter_type", a.path("adapter_type").asText());
+        b.put("base_url", base);
+        b.put("credential_ref", a.path("credential_ref").asText());
+        b.put("quirks", JSON.convertValue(a.path("quirks"), Map.class));
+        b.put("extra_headers", JSON.convertValue(a.path("extra_headers"), Map.class));
+        if (a.hasNonNull("timeout_ms")) b.put("timeout_ms", a.path("timeout_ms").asInt());
+        b.put("enabled", true);
+        postJsonTolerating409(GATEWAY_A + "/admin/registry/providers", auth, b, 201);
+        log("adaptive packet: provider openai-b registered at " + base + " (a copy of openai)");
     }
 
     static void postJsonTolerating409(String url, String auth, Map<String, ?> body, int expected) throws Exception {
