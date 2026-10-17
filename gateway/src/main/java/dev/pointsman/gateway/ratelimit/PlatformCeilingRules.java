@@ -15,10 +15,10 @@ import java.util.List;
  * ceiling to forget to delete.
  *
  * <h2>Two notes carried, deliberately filed together with their neighbours</h2>
- * <b>Disclosure:</b> when the admin surface presents this ceiling it must use the vocabulary the
- * control surface already established - {@code source = engine-config},
- * {@code mutability = config-only}. It is operator configuration; it travels with configuration,
- * never with tenant data or the export round-trip.
+ * <b>Disclosure:</b> the effective-configuration surface reads this captured snapshot with
+ * {@code source = runtime-holder}, {@code mutability = boot}. It is deployment-owned policy
+ * requiring restart, not a refreshed property target or proof of traffic enforcement. It travels
+ * with configuration, never with tenant data or the export round-trip.
  *
  * <p><b>Clustering:</b> the one counter these rules produce is the exception already flagged in
  * the atomic reservation work ({@code LimitCountingShadow}'s key-distribution note): it is the

@@ -60,14 +60,28 @@ supplies only a value, its explicit/default/inherited provenance remains unknown
 
 The four `pointsman.ratelimit.global-*` ceilings are gateway-wide, shared across
 organizations; organization/application/user/key limits are additional constraints.
-The display preserves wire values and per-setting null/zero handling. There is an
-activation discrepancy to verify operationally: the effective API reports these as
-`refreshable`, while `PlatformCeilingRules` captures RPM/TPM/spend rules at construction;
-concurrency reads the mutable properties at admission. A refreshed reported number
-alone does not prove those captured rules were rebuilt. No flag, default, sentinel or
-reservation mechanism was changed for this explanation. Platform rules ignore
-non-positive values; the UI still displays reported zero explicitly, never interpreting
-zero as a universal sentinel for unrelated controls.
+The three RPM/TPM/spend values come from the immutable `PlatformCeilingRules` snapshot
+that the engine appends, with `source: runtime-holder` and `mutability: boot`.
+They show **Loaded platform rules** and **Restart required**, not Operator refresh.
+Later property rebinding cannot change those readouts or rebuild those rules.
+Current configured targets are not separately projected for these three entries;
+inspect deployment configuration before a restart. This readout is loaded policy,
+not proof of observed enforcement, available counters or production health.
+
+The active rule amount is reported in the existing wire units: requests, tokens
+and exact micro-dollars (USD multiplied by 1,000,000). An absent rule is null,
+including when null, zero or a negative value at construction synthesized no rule;
+a later positive property target cannot create one. Loaded windows are described
+from the rules themselves: RPM/TPM roll over one minute, spending uses a calendar
+day anchored at 00:00 UTC. Separately labelled configured counter-window properties
+are not those loaded windows. No rule/default/counter/reservation mechanism changed.
+
+Concurrency is deliberately separate: its existing mutable property value and
+refreshable metadata remain, and admission reads that holder on each call. Only a
+positive concurrency value adds the global scope; null/non-positive adds none.
+The UI does not reinterpret zero for unrelated controls. A read-only regression
+mutates properties after constructing a real rule snapshot and exercises the
+actual effective-config API; it does not invoke refresh, Redis or live admission.
 
 The tree's `enforced_on_request_path` describes policy path mode, not every rule or
 grant. With it off, mirrored fixed-chain rules still apply, and deeper-only rules do

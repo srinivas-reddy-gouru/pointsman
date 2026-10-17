@@ -138,7 +138,12 @@ class ControlEffectiveApiTest {
             assertThat(entries).as(domain).isNotEmpty();
             for (Map<String, Object> e : entries) {
                 assertThat((String) e.get("key")).startsWith("pointsman.");
-                assertThat(e.get("source")).isIn("yaml", "default", "env-override");
+                if (java.util.Set.of("pointsman.ratelimit.global-rpm", "pointsman.ratelimit.global-tpm",
+                        "pointsman.ratelimit.global-budget-micros").contains(e.get("key"))) {
+                    assertThat(e).containsEntry("source", "runtime-holder").containsEntry("mutability", "boot");
+                } else {
+                    assertThat(e.get("source")).isIn("yaml", "default", "env-override");
+                }
                 assertThat(e.get("mutability")).isIn("boot", "refreshable", "live");
                 assertThat((String) e.get("description")).isNotBlank();
             }

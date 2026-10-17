@@ -87,9 +87,9 @@ export const CONTROL_EFFECTIVE = {
     entry("pointsman.guardrails.enabled", true, "boot", "the guardrail chain's master switch", "default"),
   ],
   budgets: [
-    entry("pointsman.ratelimit.global-rpm", 100, "refreshable", "Gateway-wide RPM ceiling shared across organizations - null means uncapped"),
-    entry("pointsman.ratelimit.global-tpm", 0, "refreshable", "Gateway-wide TPM ceiling shared across organizations - null means uncapped"),
-    entry("pointsman.ratelimit.global-budget-micros", 5000000, "refreshable", "Gateway-wide spend ceiling in micro-dollars shared across organizations - null means uncapped"),
+    entry("pointsman.ratelimit.global-rpm", 100, "boot", "Gateway-wide RPM ceiling shared across organizations - loaded rule window: rolling 1 minute; restart required; null means uncapped", "runtime-holder"),
+    entry("pointsman.ratelimit.global-tpm", null, "boot", "Gateway-wide TPM ceiling shared across organizations - no loaded rule; restart required; null means uncapped", "runtime-holder"),
+    entry("pointsman.ratelimit.global-budget-micros", 5000000, "boot", "Gateway-wide spend ceiling in micro-dollars shared across organizations - loaded rule window: calendar 1 day, reset 00:00 UTC; restart required; null means uncapped", "runtime-holder"),
     entry("pointsman.ratelimit.global-concurrency", null, "refreshable", "Gateway-wide in-flight ceiling shared across organizations - null means uncapped"),
     entry("pointsman.budget.enforcement-enabled", true, "boot", "refuse over-budget requests", "default"),
   ],

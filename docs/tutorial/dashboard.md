@@ -251,6 +251,13 @@ changes the entry budget to 12,000; it is not a recommended sizing value. The ca
 also has a weight budget, so increasing entries alone does not guarantee a larger
 resident cache. See [operational limits](../reference/operational-limits.md).
 
+Gateway-wide request, token and spending ceilings show the **Loaded platform rules**
+source and **Restart required**. Their values and windows come from the constructed
+rules; changing a configuration target does not update these until restart. An absent loaded
+rule shows Uncapped, including when a non-positive startup target created no rule.
+Concurrency reads its mutable holder separately. These policy observations still need
+appropriate request evidence before claiming behavior was verified.
+
 Only supported scalar settings are editable here; complex or deployment-owned
 values link to dedicated tools. Review the before/after values, units and activation
 badge before export. Fetch the baseline again if the gateway has changed since you

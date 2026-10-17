@@ -58,6 +58,15 @@ describe("operator-facing configuration language", () => {
     expect(screen.getByText(e.key)).toBeVisible();
     expect(e.value).toBe(100);
   });
+  it.each(["global-rpm", "global-tpm", "global-budget-micros"])("identifies the loaded %s rule and restart ownership without granting edits", suffix => {
+    const e: ConfigEntry = {...entry(`pointsman.ratelimit.${suffix}`, null), source: "runtime-holder", mutability:"boot"};
+    render(<ConfigRow entry={e}/>);
+    expect(screen.getByText("Loaded platform rules")).toBeVisible();
+    expect(screen.getByText("Restart required")).toBeVisible();
+    expect(screen.getByText("Uncapped")).toBeVisible();
+    expect(screen.queryByText("Operator refresh")).not.toBeInTheDocument();
+    expect(parseDraft(e,"100").error).toBeTruthy();
+  });
   it("preserves user-defined group identities and does not turn friendly labels into write permissions", () => {
     expect(settingTitle("pointsman.routing.groups.chat.quality")).toBe("Routing group: chat.quality");
     expect(settingTitle("pointsman.jev.allowed-tenant-count")).toBe("Organizations opted into Jev");

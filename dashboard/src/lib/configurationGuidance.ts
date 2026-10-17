@@ -14,7 +14,7 @@ const limits = {
   purpose: "Constrain requests, tokens, spending and concurrent work with separate units and windows.",
   scope: "Gateway-wide ceilings are shared across organizations. Organization/application/user/key constraints also apply. A deeper scope preview is not proof that a request used that path; grants govern administration separately.",
   source: "Reported settings, stored scope rules and server-provided inherited/binding references. Missing usage, reservations, reset times or applicability are unknown; different windows cannot be reduced to one numeric cap.",
-  activation: "Authorized scoped saves update configuration subject to server validation and cache propagation. Gateway ceilings remain deployment managed. Their reported refreshability is not evidence that boot-captured platform rules were rebuilt; verify with the operator procedure.",
+  activation: "Authorized scoped saves update configuration subject to server validation and cache propagation. Gateway ceilings remain deployment managed. RPM, token and spending readouts come from loaded platform rules and require a restart to change; reported windows are those of the loaded rules. Concurrency separately reads mutable configuration at admission. A policy readout is not traffic verification.",
   refusal: "A rejected write is not saved. Keep the draft, inspect the server's binding ancestor or validation refusal, and review before submitting again.",
   verify: "Read stored and inherited values back, retain scope/window evidence and inspect a recorded refusal. A readback is not a live traffic test. Never exhaust a real budget just to complete a guide.",
   reference: "explanation/the-fixed-chain.md",

@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
  */
 
 export type Mutability = "boot" | "refreshable" | "live";
-export type Source = "yaml" | "default" | "env-override";
+export type Source = "yaml" | "default" | "env-override" | "runtime-holder";
 
 export interface ConfigEntry {
   key: string;

@@ -25,6 +25,7 @@ const SOURCE: Record<Source, string> = {
   yaml: "deployment configuration",
   default: "built-in default",
   "env-override": "environment override",
+  "runtime-holder": "Loaded platform rules",
 };
 
 export function MutabilityBadge({ mutability }: { mutability: Mutability }) {
