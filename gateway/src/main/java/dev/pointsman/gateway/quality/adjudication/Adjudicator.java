@@ -61,7 +61,7 @@ public final class Adjudicator {
                     + EvaluationSpec.SCHEMA + " with a manifest or an audit_window");
             return errors;
         }
-        if (!EvaluationSpec.SCHEMA.equals(s.schema())) errors.add("schema must be " + EvaluationSpec.SCHEMA);
+        if (!s.isV2()) errors.add("schema must be " + EvaluationSpec.SCHEMA);
         if (!token(s.profileId())) errors.add("profile_id is a required token");
         if (s.rubric() == null || !token(s.rubric().id()) || !token(s.rubric().version())) {
             errors.add("rubric.id and rubric.version are required tokens");
@@ -186,6 +186,22 @@ public final class Adjudicator {
                     errors.add("manifest task " + t.taskId() + " lists models outside the spec (or none)");
                     return;
                 }
+                if (t.models() != null && !t.models().containsAll(modelNames)) {
+                    // A1 (audit of 17 Oct 2026): qualification compares the baseline and each candidate on the SAME
+                    // complete frozen task population in every group. A task some compared model never answers makes
+                    // the two cohorts different populations (a candidate on the easy half, a baseline on all of it),
+                    // and nothing here certifies independently randomised populations - so it is refused, never
+                    // intersected away or counted as an approximate comparison.
+                    errors.add("UNSUPPORTED design: manifest task " + t.taskId() + " is not answered by every compared "
+                            + "model (" + String.join(", ", modelNames.stream().sorted().toList()) + "); qualification "
+                            + "compares the baseline and each candidate on the same complete task population in every "
+                            + "group, and an unpaired, partial or disjoint cohort is refused");
+                    return;
+                }
+                if (t.contentSha256() != null && !SHA256.matcher(t.contentSha256()).matches()) {
+                    errors.add("manifest task " + t.taskId() + ": content_sha256 must be 64 lowercase hex digits");
+                    return;
+                }
                 covered.add(t.group());
             }
             if (s.groups() != null && !covered.containsAll(s.groups())) {
@@ -297,6 +313,9 @@ public final class Adjudicator {
                                 + (gate.ratioMax() != null && gate.maxMs() != null ? " and" : "")
                                 + (gate.maxMs() == null ? "" : " at most " + stripZeros(gate.maxMs()) + " ms")
                                 + ", by exact order-statistic bounds in the same family.")
+                        + (spec.manifest() != null && !spec.contentBound()
+                                ? " The corpus identity binds task ids only (no content hashes declared): equal ids do "
+                                + "not prove the models saw equal prompts." : "")
                         + (Boolean.TRUE.equals(spec.illustrative()) ? " ILLUSTRATIVE spec: not a production threshold." : ""),
                 latency == null ? null : java.util.Collections.unmodifiableMap(latency));
     }
@@ -373,6 +392,23 @@ public final class Adjudicator {
      * interval arithmetic is untouched. Qualification comes from a frozen manifest where every model answers the
      * same tasks.
      */
+    /**
+     * The manifest tasks of a STORED spec that some compared model does not answer (A1). A spec registered before the
+     * pairing rule could carry them and was adjudicated anyway; its verdict stays readable, and this lets promotion
+     * refuse it (the safe compatibility rule) rather than accept it as newly verified.
+     */
+    public static List<String> unpairedTasks(EvaluationSpec s) {
+        if (s == null || s.manifest() == null || s.manifest().tasks() == null) {
+            return List.of();
+        }
+        Set<String> modelNames = new HashSet<>();
+        if (ref(s.baseline())) modelNames.add(s.baseline().model());
+        if (s.candidates() != null) s.candidates().stream().filter(Adjudicator::ref).forEach(c -> modelNames.add(c.model()));
+        return s.manifest().tasks().stream()
+                .filter(t -> t != null && t.models() != null && !t.models().containsAll(modelNames))
+                .map(EvaluationSpec.ManifestTask::taskId).toList();
+    }
+
     public static Adjudication observational(Adjudication a) {
         if (a.status() != Adjudication.Status.ADJUDICATED) {
             return a;

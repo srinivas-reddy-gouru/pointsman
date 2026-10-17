@@ -225,7 +225,7 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
         List<RouteCandidate> eligible = candidates.stream().filter(x -> c.qualified().contains(x.model())).toList();
         if (!eligible.isEmpty()) {
             if (c.epsilon() > 0 && rng.get().nextDouble() < c.epsilon()) {
-                RouteCandidate explored = explore(c, eligible);
+                RouteCandidate explored = explore(c, eligible, registryOf(context));
                 if (explored != null) {
                     count("explore");
                     return decision(explored, c, "quality:explore");
@@ -346,12 +346,23 @@ public class QualityGuardedStrategy implements ConstrainingStrategy {
     }
 
     /** Thompson over TRUSTED counts, one Beta(1+s, 1+f) draw per qualified candidate; null if any count is unknown. */
-    private RouteCandidate explore(QualityRouteConstraint c, List<RouteCandidate> eligible) {
+    private RouteCandidate explore(QualityRouteConstraint c, List<RouteCandidate> eligible, RegistrySnapshot reg) {
         RandomGenerator r = rng.get();
         RouteCandidate best = null;
         double bestDraw = -1;
+        if (c.policyVersion() == null) {
+            count("explore_unavailable");
+            return null;
+        }
         for (RouteCandidate x : eligible) {
-            var k = counts.trusted(c.orgId(), c.profileId(), x.model());
+            // A7: the counts of THIS serving context - the key a label for serving x now would be recorded under (the
+            // same derivation as QualityServeDisclosure), so an old qualification's labels never steer exploration
+            String servingKey = dev.pointsman.gateway.quality.EvidenceKeys.servingKey(c.orgId(), c.profileId(),
+                    c.profileDigest(), x.model(), c.versionOf(x.model()),
+                    dev.pointsman.gateway.quality.policy.RegistryDigests.of(reg == null ? null : reg.entry(x.model())),
+                    c.pipelineDigest());
+            var k = counts.trusted(new QualityLabelCounts.Context(c.policyVersion(), c.orgId(), c.profileId(),
+                    x.model(), servingKey));
             if (k.isEmpty()) {
                 count("explore_unavailable");
                 return null;

@@ -369,6 +369,15 @@ public class QualityPolicyService {
                     + "never qualify (route-selected populations are not comparable)");
             return null;
         }
+        java.util.List<String> unpaired = dev.pointsman.gateway.quality.adjudication.Adjudicator.unpairedTasks(spec);
+        if (!unpaired.isEmpty()) {
+            // A1, the safe compatibility rule: a cohort registered before the pairing rule may have compared different
+            // task populations; its verdict stays readable, and it never promotes as though it had been verified
+            errors.add(m + ": epoch " + epochId + " compared unpaired cohorts (" + unpaired.size() + " task(s) not "
+                    + "answered by every compared model; legacy_unpaired_cohort): its verdict stays readable but cannot "
+                    + "promote");
+            return null;
+        }
         Adjudication result = epochService.result(epoch);
         if (result == null || result.status() != Adjudication.Status.ADJUDICATED) {
             errors.add(m + ": epoch " + epochId + " produced no verdicts (" + (result == null ? "no result" : result.status()) + ")");

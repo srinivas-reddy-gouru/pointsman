@@ -259,7 +259,7 @@ class QualityCostSelectionTest {
     final QualityPolicySnapshot snapshot = new QualityPolicySnapshot(Mockito.mock(QualityPolicyVersionRepository.class),
             QualityProperties.defaults(), null);
     final QualityGuardedStrategy strategy = new QualityGuardedStrategy(snapshot, registry,
-            (org, profile, model) -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
+            ctx -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
     long version;
 
     QualityPolicyDocument.Qualified q(String model) {
@@ -314,7 +314,7 @@ class QualityCostSelectionTest {
         QualityPolicySnapshot snap2 = new QualityPolicySnapshot(Mockito.mock(QualityPolicyVersionRepository.class),
                 QualityProperties.defaults(), null);
         QualityGuardedStrategy s2 = new QualityGuardedStrategy(snap2, reg2,
-                (org, profile, model) -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
+                ctx -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
         s2.setCostSelector(selector);
         QualityPolicyDocument.Profile p = new QualityPolicyDocument.Profile(P, "support", true,
                 new QualityPolicyDocument.Rubric("r", "1"), "mid-base", List.of(), List.of(),

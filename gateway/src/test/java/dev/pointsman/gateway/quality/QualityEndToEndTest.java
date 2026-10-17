@@ -155,7 +155,7 @@ class QualityEndToEndTest {
 
     static Map<String, Object> spec(double qMin) {
         Map<String, Object> s = new LinkedHashMap<>();
-        s.put("schema", "pointsman.quality-eval-spec/v2");
+        s.put("schema", dev.pointsman.gateway.quality.adjudication.EvaluationSpec.SCHEMA);
         s.put("profile_id", "qs");
         s.put("rubric", Map.of("id", "fields", "version", "3"));
         s.put("baseline", Map.of("model", "gpt-4o", "model_version", "2024-08-06"));

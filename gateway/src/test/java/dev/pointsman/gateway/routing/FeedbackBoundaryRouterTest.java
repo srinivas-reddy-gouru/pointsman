@@ -235,7 +235,7 @@ class FeedbackBoundaryRouterTest {
         policyVersion(snapshot, QualityPolicyDocument.MAX_EPSILON, "bad-model", "good-model");
         // the trusted counts (a different source from the feedback labels) favour bad-model, so every exploration that
         // was allowed to consider it would pick it
-        QualityLabelCounts trusted = (org, profile, model) -> Optional.of("bad-model".equals(model)
+        QualityLabelCounts trusted = ctx -> Optional.of("bad-model".equals(ctx.model())
                 ? new QualityLabelCounts.Counts(50, 0) : new QualityLabelCounts.Counts(0, 50));
         ModelRouter router = router(strategy(snapshot, trusted), false);
         answerWithTheRequestedModel();

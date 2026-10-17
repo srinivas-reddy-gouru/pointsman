@@ -60,7 +60,7 @@ class QualityBanditSelectionTest {
             new ExplorationProperties(0.0, null), 0.5);
     final RandomGenerator rng = RandomGenerator.of("L64X128MixRandom");
     final QualityGuardedStrategy strategy = new QualityGuardedStrategy(snapshot, registry,
-            (org, profile, model) -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
+            ctx -> Optional.<QualityLabelCounts.Counts>empty(), meters, () -> NOW, () -> rng);
 
     static PricingProperties.ModelRate rate(String in, String out) {
         return new PricingProperties.ModelRate(new BigDecimal(in), new BigDecimal(out));

@@ -27,14 +27,15 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class QualityLabelCountsJob implements QualityLabelCounts {
 
-    private record Key(UUID org, String profile, String model) {
+    /** One publication: the counts per recorded serving key, and the policy version they were derived under. */
+    private record Published(long policyVersion, Map<String, Counts> byServingKey) {
     }
 
     private final QualityEventRepository events;
     private final QualityPolicySnapshot snapshot;
     private final MeterRegistry meters;
     private final int maxEvents;
-    private final AtomicReference<Map<Key, Counts>> published = new AtomicReference<>();
+    private final AtomicReference<Published> published = new AtomicReference<>();
 
     public QualityLabelCountsJob(QualityEventRepository events, QualityPolicySnapshot snapshot, MeterRegistry meters,
                                  int maxEvents) {
@@ -45,12 +46,13 @@ public class QualityLabelCountsJob implements QualityLabelCounts {
     }
 
     @Override
-    public Optional<Counts> trusted(UUID orgId, String profileId, String model) {
-        Map<Key, Counts> map = published.get();
-        if (map == null || orgId == null) {
-            return Optional.empty();
+    public Optional<Counts> trusted(Context context) {
+        Published p = published.get();
+        if (p == null || context == null || context.orgId() == null || context.servingKey() == null
+                || p.policyVersion() != context.policyVersion()) {
+            return Optional.empty();   // unavailable: exploration stays off, never "zero failures"
         }
-        return Optional.of(map.getOrDefault(new Key(orgId, profileId, model), new Counts(0, 0)));
+        return Optional.of(p.byServingKey().getOrDefault(context.servingKey(), new Counts(0, 0)));
     }
 
     public void refresh() {
@@ -63,7 +65,7 @@ public class QualityLabelCountsJob implements QualityLabelCounts {
         loaded.byGroup().values().forEach(ps -> ps.forEach(p ->
                 rubricByProfile.put(p.id(), new String[] {p.rubricId(), p.rubricVersion()})));
         if (rubricByProfile.isEmpty()) {
-            published.set(Map.of());
+            published.set(new Published(loaded.version(), Map.of()));
             return;
         }
         List<QualityEvent> rows;
@@ -79,29 +81,31 @@ public class QualityLabelCountsJob implements QualityLabelCounts {
             published.set(null);   // partial history is not published: exploration stays off
             return;
         }
-        Map<Key, long[]> acc = new HashMap<>();
-        Map<String, UUID> orgOf = new HashMap<>();
-        Map<String, String> profileOf = new HashMap<>();
+        Map<String, long[]> acc = new HashMap<>();
+        // A7: each label counts under the serving key RECORDED when its decision was served - historical identity from
+        // its own provenance, never stamped with today's policy - so a label from another qualification epoch, rubric,
+        // model version, registry row or pipeline lands under a key no current request asks for.
+        Map<String, String> servingKeyOf = new HashMap<>();
         List<QualityEvent> current = rows.stream().filter(e -> {
             String[] r = rubricByProfile.get(e.getProfileId());
             return r != null && r[0].equals(e.getRubricId()) && r[1].equals(e.getRubricVersion());
         }).toList();
-        current.forEach(e -> {
-            orgOf.put(e.getDecisionId(), e.getOrgId());
-            profileOf.put(e.getDecisionId(), e.getProfileId());
-        });
+        current.forEach(e -> servingKeyOf.put(e.getDecisionId(), e.getServingKey()));
         Set<String> seen = new HashSet<>();
         for (QualityLabels.Label l : QualityLabels.derive(current)) {
             if (l.namespace() != QualitySource.Namespace.TRUSTED || l.verdict() == QualityLabels.Verdict.CONFLICT
                     || !seen.add(l.decisionId())) {
                 continue;
             }
-            long[] c = acc.computeIfAbsent(new Key(orgOf.get(l.decisionId()), profileOf.get(l.decisionId()),
-                    l.servedModel()), k -> new long[2]);
+            String key = servingKeyOf.get(l.decisionId());
+            if (key == null) {
+                continue;   // unknown lineage is never current evidence
+            }
+            long[] c = acc.computeIfAbsent(key, k -> new long[2]);
             if (l.verdict() == QualityLabels.Verdict.SUCCESS) c[0]++; else c[1]++;
         }
-        Map<Key, Counts> out = new HashMap<>();
+        Map<String, Counts> out = new HashMap<>();
         acc.forEach((k, c) -> out.put(k, new Counts(c[0], c[1])));
-        published.set(Map.copyOf(out));
+        published.set(new Published(loaded.version(), Map.copyOf(out)));
     }
 }

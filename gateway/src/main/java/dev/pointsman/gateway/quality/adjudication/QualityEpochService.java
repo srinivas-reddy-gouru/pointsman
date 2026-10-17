@@ -278,6 +278,13 @@ public class QualityEpochService {
             throw new QualityRefusal(400, "spec_too_large", "the spec is missing or larger than 4 MiB");
         }
         EvaluationSpec spec = parse(specJson, EvaluationSpec.class, "spec_malformed");
+        if (spec != null && EvaluationSpec.SCHEMA_V2.equals(spec.schema())) {
+            // A6: a v2 corpus identity is the ORDERED manifest hash, so a reordered manifest would read as a new corpus.
+            // Stored v2 epochs stay readable, adjudicable and promotable; new registrations use v3's canonical identity.
+            throw new QualityRefusal(400, "spec_schema_superseded", EvaluationSpec.SCHEMA_V2 + " is no longer "
+                    + "registrable: use " + EvaluationSpec.SCHEMA + " (corpus_sha256 is the order-independent identity of "
+                    + "the manifest's membership); stored v2 epochs keep their identities");
+        }
         List<String> errors = Adjudicator.validateSpec(spec);
         if (!errors.isEmpty()) {
             throw new QualityRefusal(errors.stream().anyMatch(e -> e.startsWith("UNSUPPORTED")) ? 422 : 400,
@@ -318,14 +325,43 @@ public class QualityEpochService {
             throw new QualityRefusal(422, "model_not_in_registry", "register these models before evaluating them, so their "
                     + "identity can be captured: " + absent);
         }
-        long looks = epochs.countByProfileIdAndCorpusSha256AndStatus(spec.profileId(), stored.corpusSha256(),
-                QualityEpoch.Status.ADJUDICATED);
+        long looks = adjudicatedLooks(spec);
         QualityEpoch epoch = epochs.save(new QualityEpoch(spec.profileId(), canonical, sha, stored.corpusSha256(),
                 Boolean.TRUE.equals(spec.illustrative()), looks > 0, (int) Math.min(Integer.MAX_VALUE, looks), actor,
                 canonical(identity)));
         auditor.record("quality.epoch.register", "QUALITY_EPOCH", epoch.getId(), Map.of(
                 "profile_id", spec.profileId(), "spec_sha256", sha, "respecified_after_look", looks > 0));
         return new Registered(epoch, true);
+    }
+
+    /**
+     * Repeated looks at the SAME corpus (A6): adjudicated epochs of this profile whose canonical, order-independent
+     * corpus identity equals this spec's - computed from every stored spec, whatever its schema, so neither reordering
+     * a manifest nor restating it under another schema version makes an already-seen corpus a fresh one.
+     */
+    private long adjudicatedLooks(EvaluationSpec spec) {
+        String identity = spec.corpusIdentity();
+        if (identity == null) {
+            return 0;
+        }
+        long looks = 0;
+        int page = 0;
+        while (true) {
+            List<QualityEpoch> batch = epochs.findByProfileIdOrderByRegisteredAtDesc(spec.profileId(),
+                    org.springframework.data.domain.PageRequest.of(page++, 200));
+            for (QualityEpoch e : batch) {
+                if (e.getStatus() != QualityEpoch.Status.ADJUDICATED) {
+                    continue;
+                }
+                EvaluationSpec prior = parse(e.getSpec(), EvaluationSpec.class, "spec_malformed");
+                if (identity.equals(prior.corpusIdentity())) {
+                    looks++;
+                }
+            }
+            if (batch.size() < 200) {
+                return looks;
+            }
+        }
     }
 
     public QualityEpoch adjudicate(UUID epochId, String batchJson, String actor) {

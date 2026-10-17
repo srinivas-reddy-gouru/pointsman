@@ -512,6 +512,20 @@ public class QualityAdminController {
         return m;
     }
 
+    private static void putIdentities(Map<String, Object> m, QualityEpoch e) {
+        try {
+            dev.pointsman.gateway.quality.adjudication.EvaluationSpec spec = QualityEpochService.parse(e.getSpec(),
+                    dev.pointsman.gateway.quality.adjudication.EvaluationSpec.class, "spec_malformed");
+            m.put("corpus_identity", spec.corpusIdentity());
+            m.put("execution_identity", spec.executionIdentity());
+            m.put("content_bound", spec.contentBound());
+        } catch (RuntimeException unreadable) {
+            m.put("corpus_identity", null);
+            m.put("execution_identity", null);
+            m.put("content_bound", false);
+        }
+    }
+
     private Map<String, Object> epochView(QualityEpoch e, boolean full) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", e.getId());
@@ -519,6 +533,9 @@ public class QualityAdminController {
         m.put("status", e.getStatus().name());
         m.put("spec_sha256", e.getSpecSha256());
         m.put("corpus_sha256", e.getCorpusSha256());
+        // A6: the canonical, order-independent identity of the membership (equal for equal corpora whatever the
+        // order or schema), the ordered execution identity, and whether task content is bound or only task ids are
+        putIdentities(m, e);
         m.put("illustrative", e.isIllustrative());
         m.put("respecified_after_look", e.isRespecifiedAfterLook());
         m.put("prior_looks", e.getPriorLooks());

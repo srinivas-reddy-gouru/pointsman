@@ -144,7 +144,7 @@ class QualityCascadeEndToEndTest {
 
     void qualifyTheCheapModel() {
         Map<String, Object> spec = new HashMap<>();
-        spec.put("schema", "pointsman.quality-eval-spec/v2");
+        spec.put("schema", dev.pointsman.gateway.quality.adjudication.EvaluationSpec.SCHEMA);
         spec.put("profile_id", "qc");
         spec.put("rubric", Map.of("id", "fields", "version", "1"));
         spec.put("baseline", Map.of("model", "gpt-4o", "model_version", "2024-08-06"));

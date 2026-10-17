@@ -76,7 +76,7 @@ class QualityEvidenceIntegrityTest {
     /** A v2 spec with an explicit manifest: tasks t0..t(n-1) in the given groups, every model answers every task. */
     static Map<String, Object> spec(List<String> groups, int n, String baselineModel) {
         Map<String, Object> s = new LinkedHashMap<>();
-        s.put("schema", "pointsman.quality-eval-spec/v2");
+        s.put("schema", dev.pointsman.gateway.quality.adjudication.EvaluationSpec.SCHEMA);
         s.put("profile_id", "qs");
         s.put("rubric", Map.of("id", "fields", "version", "3"));
         s.put("baseline", Map.of("model", baselineModel, "model_version", "b1"));

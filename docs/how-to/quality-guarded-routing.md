@@ -24,7 +24,11 @@ statistical qualification of any real model, enabled-mode endurance and release 
 4. Among the candidates that survived every existing filter (permissions, capability, health,
    budget) and are qualified now, it picks the **lowest declared price**; an undeclared price ranks
    last, never as free. Optional exploration (at most 20%, off by default) samples among qualified
-   models only, from trusted label counts; unknown counts switch it off.
+   models only, from trusted label counts; unknown counts switch it off. The counts are those of the
+   request's own qualification: each label counts under the serving key recorded when its decision was
+   served. That key binds organization, profile and its qualification epochs, rubric, model version,
+   registry row and pipeline. Labels from an earlier qualification never steer a new one, and counts
+   published under another policy version than the request's are unavailable, not zero.
    A profile may instead declare `"selection":"bandit"`: the qualified candidates (and only those)
    go to the reward-learning bandit, which prefers among them by observed outcomes - success,
    latency, cost, ratings - and adapts when a provider degrades or recovers. The quality boundary
@@ -108,7 +112,7 @@ evidence lifetime, scope and pipeline - BEFORE you look at results. There are no
 below are an illustration, not a recommendation.
 
 ```json
-{"schema":"pointsman.quality-eval-spec/v2","profile_id":"support-extract",
+{"schema":"pointsman.quality-eval-spec/v3","profile_id":"support-extract",
  "rubric":{"id":"fields","version":"3"},
  "baseline":{"model":"gpt-4o","model_version":"2024-08-06"},
  "candidates":[{"model":"gpt-4o-mini","model_version":"2024-07-18"}],
@@ -116,7 +120,8 @@ below are an illustration, not a recommendation.
  "method":"clopper-pearson-bonferroni-v1","design":"independent",
  "evidence_ttl_days":90,"scope":{"orgs":[]},
  "pipeline":{"task_source":"group_default","task_types":[],"baseline_fallbacks":[],"cascade":"none"},
- "manifest":{"tasks":[{"task_id":"inv-0001","group":"en"},{"task_id":"inv-0002","group":"de"}, ...]},
+ "manifest":{"tasks":[{"task_id":"inv-0001","group":"en","content_sha256":"<sha256 of the task as evaluated>"},
+                     {"task_id":"inv-0002","group":"de","content_sha256":"..."}, ...]},
  "illustrative":false}
 ```
 
@@ -129,10 +134,30 @@ model, `outcome` `success`, `failure` or `missing` - and records the verdict for
 (task, model) pair once - a failure, a timeout and an absent label are all rows (`missing` for the
 last two) - and nothing else. A row for a task the manifest does not list, a task in another group than
 the manifest says, or an expected pair left out refuses the batch: an export that drops its failures
-cannot qualify a model by omission. Each task answers by every spec model unless it lists its own
-`models` subset. `corpus_sha256` is derived by the server from the manifest; restate it only if you
-want it checked. v1 specs (a self-declared corpus hash) are no longer accepted; v1 epochs stay readable
-and never promote.
+cannot qualify a model by omission.
+
+**Every compared model answers every task (17 October 2026).** Qualification compares the baseline and
+each candidate on the SAME complete task population in every group. A task whose `models` subset
+leaves out the baseline or a candidate is refused as an unsupported design (`spec_unsupported`). That
+covers a candidate run on the easy half, disjoint populations and partial overlap. Such a cohort is
+never intersected away. Independently randomised populations are not certified by this checker. An
+epoch registered before this rule with such a cohort keeps its verdict readable and cannot promote
+(`legacy_unpaired_cohort`).
+
+**The corpus identity is the membership, not the order (spec v3).** `corpus_sha256` is derived by the
+server as the order-independent identity of the manifest's entries: task id, group, model subset and
+`content_sha256` when declared. The same tasks in another order are the same corpus, and so the same
+repeated look. The ordered list is reported separately as `execution_identity`. Every change to a task,
+group, model or content hash is a different corpus. Declare `content_sha256` per task when the task
+content lives outside the gateway: without it, the identity binds task ids only, and the verdict says
+so, because an id does not prove two evaluations saw the same prompt.
+
+v3 is the registrable schema. Stored v2 epochs keep their ordered `corpus_sha256` unchanged, adjudicate
+and promote under the same checks; new v2 registrations are refused (`spec_schema_superseded`).
+Repeated looks are counted by the canonical identity across every stored epoch, so restating a seen
+corpus in another order or under another schema version is a repeated look. v1 specs (a self-declared
+corpus hash) are no longer accepted; v1 epochs stay readable and never promote. The epoch view reports
+`corpus_identity`, `execution_identity` and `content_bound`.
 
 **The evaluated identity is captured, not assumed.** At registration the server records the registry
 digest of every model the spec evaluates (each must be in the registry). The batch is refused if any of

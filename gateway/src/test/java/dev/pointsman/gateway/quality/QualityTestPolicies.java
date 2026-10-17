@@ -43,7 +43,7 @@ public final class QualityTestPolicies {
     /** A v2 spec for one profile: 300 frozen tasks, gpt-4o-mini against baseline gpt-4o, through {@code cascade}. */
     public static java.util.Map<String, Object> spec(String profileId, String cascade) {
         java.util.Map<String, Object> spec = new java.util.LinkedHashMap<>();
-        spec.put("schema", "pointsman.quality-eval-spec/v2");
+        spec.put("schema", dev.pointsman.gateway.quality.adjudication.EvaluationSpec.SCHEMA);
         spec.put("profile_id", profileId);
         spec.put("rubric", java.util.Map.of("id", "fields", "version", "1"));
         spec.put("baseline", java.util.Map.of("model", "gpt-4o", "model_version", "2024-08-06"));

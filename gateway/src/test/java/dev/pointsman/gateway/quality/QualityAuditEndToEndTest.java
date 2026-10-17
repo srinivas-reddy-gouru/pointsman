@@ -286,7 +286,7 @@ class QualityAuditEndToEndTest {
 
     static Map<String, Object> windowSpec(Organization org, Instant from, Instant to) {
         Map<String, Object> spec = new LinkedHashMap<>();
-        spec.put("schema", "pointsman.quality-eval-spec/v2");
+        spec.put("schema", dev.pointsman.gateway.quality.adjudication.EvaluationSpec.SCHEMA);
         spec.put("profile_id", "qa");
         spec.put("rubric", Map.of("id", "refunds", "version", "1"));
         spec.put("baseline", Map.of("model", "gpt-4o", "model_version", "v1"));

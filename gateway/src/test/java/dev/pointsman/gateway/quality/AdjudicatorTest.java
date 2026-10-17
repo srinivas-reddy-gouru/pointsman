@@ -147,11 +147,15 @@ class AdjudicatorTest {
         rows(r, CHEAP, "en", 2000, 1990, 0, 0);
         rows(r, BASE, "en", 2000, 1900, 0, 0);
         rows(r, BASE, "de", 100, 95, 0, 0);
+        // since A1 (17 Oct 2026) a group the candidate never answers is not a comparison at all: refused as unsupported
         Adjudication a = run(spec(List.of("en", "de"), 0.85, 0.05, 0.05), r);
-        Adjudication.CandidateResult c = a.candidates().get(CHEAP.key());
-        assertThat(c.verdict()).isEqualTo(Adjudication.Verdict.INSUFFICIENT);
+        assertThat(a.status()).isEqualTo(Adjudication.Status.UNSUPPORTED);
+        assertThat(a.refusal()).contains("same complete task population");
+        // in the frozen cohort with its de labels never arriving, the group is incomplete - never a pass
+        rows(r, CHEAP, "de", 100, 0, 0, 100);
+        Adjudication.CandidateResult c = run(spec(List.of("en", "de"), 0.85, 0.05, 0.05), r).candidates().get(CHEAP.key());
+        assertThat(c.verdict()).isEqualTo(Adjudication.Verdict.INCOMPLETE);
         assertThat(c.groups().get("de").n()).isZero();
-        assertThat(c.reasons()).anyMatch(s -> s.contains("no labels"));
     }
 
     @Test
@@ -193,8 +197,9 @@ class AdjudicatorTest {
         List<EvaluationBatch.Row> foreign = new ArrayList<>(r);
         foreign.add(new EvaluationBatch.Row("x", "all", "other-model", "1", "success", false, null));
         assertThat(run(spec(List.of("all"), 0.8, 0.05, 0.05), foreign).status()).isEqualTo(Adjudication.Status.REFUSED);
+        // a success flagged severe is malformed (on a paired task, so the pairing rule is not what refuses it)
         List<EvaluationBatch.Row> badSevere = new ArrayList<>(r);
-        badSevere.add(new EvaluationBatch.Row("y", "all", CHEAP.model(), CHEAP.modelVersion(), "success", true, null));
+        badSevere.set(0, new EvaluationBatch.Row("all-0", "all", CHEAP.model(), CHEAP.modelVersion(), "success", true, null));
         assertThat(run(spec(List.of("all"), 0.8, 0.05, 0.05), badSevere).status()).isEqualTo(Adjudication.Status.REFUSED);
     }
 
@@ -213,8 +218,13 @@ class AdjudicatorTest {
     void aq18_zeroLabelsCannotPass() {
         List<EvaluationBatch.Row> r = new ArrayList<>();
         rows(r, BASE, "all", 10, 10, 0, 0);
+        // a candidate outside the cohort (A1): refused as unsupported, never compared and never a pass
+        Adjudication absent = run(spec(List.of("all"), 0.5, 0.5, 0.5), r);
+        assertThat(absent.status()).isEqualTo(Adjudication.Status.UNSUPPORTED);
+        // inside the cohort with every label missing: incomplete, never a pass
+        rows(r, CHEAP, "all", 10, 0, 0, 10);
         Adjudication.CandidateResult c = run(spec(List.of("all"), 0.5, 0.5, 0.5), r).candidates().get(CHEAP.key());
-        assertThat(c.verdict()).isEqualTo(Adjudication.Verdict.INSUFFICIENT);
+        assertThat(c.verdict()).isEqualTo(Adjudication.Verdict.INCOMPLETE);
     }
 
     @Test
