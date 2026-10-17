@@ -1,3 +1,4 @@
+import { clearTransientSelections } from "@/lib/usePersistedState";
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { auth, type Me, ApiError } from "@/lib/api";
@@ -29,6 +30,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    clearTransientSelections();
     auth
       .me()
       .then((me) => !cancelled && setState({ status: "authenticated", me }))
@@ -41,7 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (username: string, password: string) => {
     // Login failure (opaque 401) propagates as ApiError to the form.
     const me = await auth.login(username, password);
-    await qc.cancelQueries(); qc.clear();
+    await qc.cancelQueries(); qc.clear(); clearTransientSelections();
     setState({ status: "authenticated", me });
   }, [qc]);
 
@@ -52,7 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // A 401/expired session on logout still means "you're signed out".
       if (!(e instanceof ApiError)) throw e;
     }
-    await qc.cancelQueries(); qc.clear();
+    await qc.cancelQueries(); qc.clear(); clearTransientSelections();
     setState({ status: "anonymous", me: null });
   }, [qc]);
 

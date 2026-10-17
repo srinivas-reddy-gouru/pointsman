@@ -1,3 +1,5 @@
+import { RequestCorrelation, RecordedRequestCheck } from "@/components/workspace/RecordedRequestCheck";
+import { useSetupJourney } from "@/lib/setupJourney";
 import { OrganizationPicker } from "@/components/workspace/OrganizationPicker";
 import { Link } from "react-router-dom";
 import { PageTitle } from "@/components/workspace/PageTitle";
@@ -27,6 +29,7 @@ import { orgs } from "@/lib/orgs";
  */
 export default function Requests() {
   const { me } = useAuth();
+  const guide = useSetupJourney();
 
   // org resolution mirrors Keys.tsx: TENANT_ADMIN/VIEWER use their own; ADMIN picks.
   const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.first, enabled: me?.orgId == null });
@@ -78,6 +81,9 @@ export default function Requests() {
         )}
       </div>
 
+      <RequestCorrelation />
+      {guide?.receipt && me && <RecordedRequestCheck key={me.accountId} account={me.accountId} />}
+      <p className="mt-3 text-xs text-ink-soft">Recorded outcomes may lag responses. Numeric ledger IDs differ from log correlation and gateway UUIDs. A recorded status is not proof of stream completion, billing settlement or answer quality; missing usage and cost remain unknown.</p>
       <div className="mt-4">
         <RefreshControls updatedAt={list.dataUpdatedAt} fetching={list.isFetching} live={live && page === 0 && !detail}
           disabled={!orgId || page > 0 || !!detail} onLiveChange={setLive} onRefresh={() => void list.refetch()} />
@@ -115,7 +121,7 @@ export default function Requests() {
         {hasFilters && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>}
         <p className="flex items-center gap-1.5 pb-2 text-xs text-ink-faint">
           <Info className="size-3.5 shrink-0" aria-hidden />
-          Every request lands here, success or failure. Pre-auth failures (bad or missing keys) appear in metrics and logs.
+          Attributable recorded requests appear here; recording may lag. Pre-auth failures (bad or missing keys) appear in metrics and logs.
         </p>
       </div>
 
@@ -142,12 +148,12 @@ export default function Requests() {
               <Td>
                 {failed
                   ? <Badge variant="danger"><span className="font-data">{r.status} {r.error_type ?? ""}</span></Badge>
-                  : <Badge variant="ok"><span className="font-data">{r.status ?? 200}</span></Badge>}
+                  : r.status == null ? <Badge variant="neutral">Unrecorded status</Badge> : <Badge variant="ok"><span className="font-data">{r.status}</span></Badge>}
               </Td>
               <Td><span className="font-data text-ink">{r.model ?? "-"}</span></Td>
               <Td className="text-right font-data text-ink-soft">{ms(r.latency_ms)}</Td>
-              <Td className="text-right font-data text-ink-soft">{failed ? "-" : r.total_tokens}</Td>
-              <Td className="text-right font-data text-ink">{failed || r.cache_hit ? "-" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
+              <Td className="text-right font-data text-ink-soft">{failed ? "-" : r.total_tokens ?? "Unknown"}</Td>
+              <Td className="text-right font-data text-ink">{r.cost_usd == null ? "Unknown" : failed || r.cache_hit ? "-" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
               <Td>{failed ? <span className="text-ink-faint">-</span> : r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
               <Td className="font-data text-xs text-ink-faint">{r.trace_id ? r.trace_id.slice(0, 12) : "-"}</Td>
               <Td><Button variant="ghost" size="sm" aria-label={`View request ${r.id}`} onClick={(event) => { event.stopPropagation(); detailTrigger.current = event.currentTarget; setDetail(r); }}>View</Button></Td>
@@ -188,11 +194,8 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
   if (r.latency_ms != null) fields.push(["Latency", <span className="font-data">{ms(r.latency_ms)}</span>]);
   // tokens/cost: only on successes — a "0 tokens" line on an error is noise (P3 only-present rule)
   if (!failed) {
-    fields.push(["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>]);
-    fields.push([r.cache_hit ? "Cost" : "Cost (real spend)",
-      r.cache_hit
-        ? <span>none - <span className="text-ok">served from cache</span></span>
-        : <span className="font-data">${Number(r.cost_usd).toFixed(6)}</span>]);
+    fields.push(["Tokens", <span className="font-data">{r.total_tokens ?? "Unknown"} ({r.prompt_tokens ?? "unknown"} in / {r.completion_tokens ?? "unknown"} out)</span>]);
+    fields.push(["Recorded cost", <span className="font-data">{r.cost_usd == null ? "Unknown" : `$${Number(r.cost_usd).toFixed(6)}`}</span>]);
   }
   // only-present scope fields (null = the scope doesn't apply to the key)
   if (r.api_key_id) fields.push(["API key", <span className="font-data text-xs">{r.api_key_id}</span>]);

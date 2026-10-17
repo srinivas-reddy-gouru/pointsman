@@ -42,6 +42,53 @@ Per-row provider reads return stored non-secret headers; import/export/review re
 
 `GET /admin/control/operational-readiness` is root-ADMIN only. It reads actual holders and cached observations. No Environment reflection, store check/refresh, health probe, recovery or provider call occurs. Distinct configured Redis endpoints do not establish physical separation. Cached `-1` age means never observed. Missing holders remain unavailable; stale observations do not imply healthy. Volume durability and collector delivery remain unverified until their runbooks run. Readouts describe this instance, not cluster state or qualified-profile acceptance.
 
+## Guided configuration lifecycle
+
+Get started offers first-request, shared-budget and adaptive-decision recipes within
+the existing console. Its dismissible journey links existing actions and never sends
+traffic automatically. Only account/origin-scoped recipe and dismissal preferences
+persist. Correlation is memory-only; organization selection clears on account change
+or reload. No credentials, prompts, outputs or tenant selections are saved by the guide.
+
+Contextual help on Providers/Models/Keys, budgets/hierarchy, Studio, Canvas, Routing,
+Delivery, Jev, readiness and request inspection explains scope, known provenance,
+activation, failure and verification. **Local draft**, **Saved configuration**,
+**Deployment required**, **Observed effective value** and **Behavior verified** are
+separate facts. A row's enabled state, a successful save, a matching comparison or a
+recent timestamp cannot collapse those stages into a completion badge. If an API
+supplies only a value, its explicit/default/inherited provenance remains unknown.
+
+The four `pointsman.ratelimit.global-*` ceilings are gateway-wide, shared across
+organizations; organization/application/user/key limits are additional constraints.
+The display preserves wire values and per-setting null/zero handling. There is an
+activation discrepancy to verify operationally: the effective API reports these as
+`refreshable`, while `PlatformCeilingRules` captures RPM/TPM/spend rules at construction;
+concurrency reads the mutable properties at admission. A refreshed reported number
+alone does not prove those captured rules were rebuilt. No flag, default, sentinel or
+reservation mechanism was changed for this explanation. Platform rules ignore
+non-positive values; the UI still displays reported zero explicitly, never interpreting
+zero as a universal sentinel for unrelated controls.
+
+The tree's `enforced_on_request_path` describes policy path mode, not every rule or
+grant. With it off, mirrored fixed-chain rules still apply, and deeper-only rules do
+not automatically join that path. With it on, stored-path mode is reported, with
+runtime fallback where applicable. Missing/loading/stale/error mode evidence is
+unverified. Scope binding previews are not per-request enforcement certificates;
+management permissions remain separate.
+
+Requests use the numeric ledger ID for exact authorized detail. `X-Request-ID` is log
+correlation; `X-Pointsman-Request-ID` is the gateway UUID stored as `request_id`.
+There is no exact UUID lookup in this console API. The journey provides copyable
+correlation and manual ID verification, never a newest-row guess or automatic polling.
+Missing records can be delayed or hidden; recorded 2xx is status evidence only.
+Missing usage/cost stays unknown. Stream completion, settlement and quality have
+separate evidence requirements.
+
+See the [dashboard recipes](../tutorial/dashboard.md#choose-a-setup-recipe) and
+[fixed-chain boundary](../explanation/the-fixed-chain.md). Existing deployment-only
+secrets/infrastructure, API-only credential pools and absent MCP management remain
+intentional boundaries; this guidance adds no runtime controls.
+
 ## Bound source inventory
 
 <!-- bound-sources:begin -->

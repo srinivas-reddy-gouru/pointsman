@@ -161,3 +161,5 @@ The input example is for Bash. The script reads Compose settings from
 `docker/.env`. Keep its per-checkpoint output and final verdict: seeing traffic pass
 is not the same as seeing the arms separate. This demo is an operator-run traffic
 test; its successful completion on the release candidate is still a launch gate.
+
+The [dashboard setup recipes](dashboard.md#choose-a-setup-recipe) explain role boundaries, credential types, exact recorded-request verification, shared budgets and optional adaptive routing.

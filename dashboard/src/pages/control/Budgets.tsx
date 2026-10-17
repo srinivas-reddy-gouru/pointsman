@@ -1,3 +1,4 @@
+import { useSetupJourney } from "@/lib/setupJourney";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
@@ -22,6 +23,7 @@ import { ArrowRight } from "lucide-react";
  */
 export default function ControlBudgets() {
   const qc = useQueryClient();
+  const guide = useSetupJourney();
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
   const collection = useServerCollection(["budget-organizations"], async (page, size, search) => { const p = await hierarchy.orgs({ page, size, search }); return { ...p, total: p.total_items }; });
   const orgList = collection.query;
@@ -36,14 +38,15 @@ export default function ControlBudgets() {
         <Link to="/control/readiness" className="text-sm text-primary-deep">Operational readiness</Link>
         <PageTitle page="budgets" className="text-2xl font-semibold tracking-tight text-ink">Budgets &amp; limits</PageTitle>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
-          Three layers: engine-wide ceilings (gateway config), per-organization limits
+          Gateway-wide ceilings (shared deployment configuration), per-organization limits
           (editable here - they're database truth), and per-key limits
           (on <Link to="/connect/keys" className="font-medium text-primary-deep hover:underline">API keys</Link>).
-          A request must clear all three.
+          Application and user constraints may also apply. A request must pass every applicable constraint; different windows stay separate.
         </p>
         <Button asChild variant="outline" size="sm" className="mt-3"><Link to="/control/studio?area=budgets">Try a spending scenario<ArrowRight aria-hidden /></Link></Button>
       </header>
 
+      <p className="text-sm leading-6"><Link className="underline" to="/connect/start" onClick={() => guide?.choose("budget")}>Understand shared budgets</Link>: review separate scope ceilings, inherited rules, windows and existing refusal evidence. No request is sent by the recipe.</p>
       <ConfigCard title="Organization limits - the editable layer">
         <CollectionBrowser collection={collection} label="organization limits" />
         {orgList.isError ? <QueryProblem title="Could not load organization limits" onRetry={() => void orgList.refetch()} />

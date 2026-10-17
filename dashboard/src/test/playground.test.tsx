@@ -103,6 +103,16 @@ describe("the model list is what the key can reach", () => {
 });
 
 describe("sending", () => {
+  it("does not load an unrestricted catalog or send before the caller applies a key and explicitly sends", async () => {
+    renderPage();
+    expect(calls.some(c => c.url.startsWith("/v1"))).toBe(false);
+    await userEvent.type(screen.getByLabelText("API key"), "sk-sample-only");
+    expect(calls.some(c => c.url.startsWith("/v1"))).toBe(false);
+    await userEvent.click(screen.getByTestId("playground-use-key"));
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    expect(calls.filter(c => c.url === "/v1/chat/completions")).toHaveLength(0);
+    expect(calls.every(c => c.url.startsWith("/v1/catalog/"))).toBe(true);
+  });
   it("puts the key in a header and never in the URL", async () => {
     await withKey();
     await screen.findByRole("option", { name: /gpt-4o-mini/ });

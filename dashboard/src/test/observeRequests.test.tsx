@@ -99,6 +99,13 @@ describe("the Requests page", () => {
         .toBeInTheDocument();
   });
 
+  it("keeps missing status, usage and cost unknown instead of inventing successful zeroes", async () => {
+    fetchMock.mockResolvedValue(json(200, pageOf([{...ROW_TRACED,status:null,total_tokens:null,cost_usd:null}])));
+    renderPage();
+    expect(await screen.findByText("Unrecorded status")).toBeVisible();
+    expect(screen.getAllByText("Unknown")).toHaveLength(2);
+    expect(screen.queryByText("$0.000000")).not.toBeInTheDocument();
+  });
   it("the status filter sends outcome=failure to the API", async () => {
     fetchMock.mockResolvedValue(json(200, pageOf([ROW_FAILED])));
     await observe.requests("org1", { outcome: "failure" });
@@ -137,7 +144,7 @@ describe("the Requests page", () => {
     expect(handle).toHaveTextContent(/tracing was not enabled for this request/i);
     expect(handle).not.toHaveTextContent(/routing narrative/i);
     // cache hit → no invented cost
-    expect(screen.getByText(/served from cache/i)).toBeInTheDocument();
+    expect(screen.getByText("$0.000000")).toBeInTheDocument();
   });
 
   it("only-present scope fields: null app/user render nothing", async () => {

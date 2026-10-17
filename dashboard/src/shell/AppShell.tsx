@@ -1,3 +1,5 @@
+import { ConfigurationStateGuide } from "@/components/workspace/ConfigurationStateGuide";
+import { SetupJourneyProvider, SetupJourneyStrip } from "@/components/workspace/SetupJourney";
 import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary, PageFallback } from "@/components/ErrorBoundary";
@@ -81,7 +83,7 @@ export default function AppShell() {
   }
 
   return (
-    <div className="console-shell flex h-full">
+    <SetupJourneyProvider key={me.accountId} account={me.accountId}><div className="console-shell flex h-full">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ground focus:p-3">Skip to content</a>
       <aside className="console-sidebar hidden w-64 shrink-0 flex-col border-r border-hairline md:flex">
         <div className="console-brand px-5 pb-6 pt-7"><Wordmark name={tenant.name} pending={tenant.pending} /><p className="mt-2 pl-[34px] text-[10px] font-medium uppercase tracking-[0.16em] text-ink-faint">AI gateway console</p></div>
@@ -125,6 +127,8 @@ export default function AppShell() {
         </header>
 
         <main id="main-content" tabIndex={-1} className="console-main min-w-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+          <SetupJourneyStrip me={me} />
+          <ConfigurationStateGuide key={pathname} pathname={pathname} />
           {/* the motion system: a route change is a quick fade + 4px settle,
               not an instant swap — the key remounts the page wrapper so
               animate-page-in replays per navigation (reduced-motion: instant).
@@ -133,14 +137,14 @@ export default function AppShell() {
               stay alive, and navigating anywhere remounts a fresh boundary —
               the nav IS the retry. (Render-phase errors only — see
               components/ErrorBoundary for the scope-honesty note.) */}
-          <div key={pathname} className="workspace-page mx-auto max-w-[1480px] animate-page-in" data-workspace={currentSection?.key}>
+          <div key={`${me.accountId}:${pathname}`} className="workspace-page mx-auto max-w-[1480px] animate-page-in" data-workspace={currentSection?.key}>
             <ErrorBoundary fallback={(caught) => <PageFallback caught={caught} pathname={pathname} />}>
               <Outlet />
             </ErrorBoundary>
           </div>
         </main>
       </div>
-    </div>
+    </div></SetupJourneyProvider>
   );
 }
 

@@ -17,8 +17,8 @@ export function CatalogPicker({ rawKey, value, onChange, label, id, disabled, en
   const exact = useQuery({ queryKey: [...c.scopeKey, "selected", value],
     queryFn: () => catalogEntry(value, rawKey, context), enabled: enabled && !!value && !c.visible.some(e => e.id === value), retry: false });
   return <div className="space-y-2">
-    <CollectionBrowser collection={c} label={label} />
-    {c.query.isError && <QueryProblem title="Could not load available models" onRetry={() => void c.query.refetch()} />}
+    {enabled && <CollectionBrowser collection={c} label={label} />}
+    {enabled && c.query.isError && <QueryProblem title="Could not load available models" onRetry={() => void c.query.refetch()} />}
     <select id={id} aria-label={label} value={value} disabled={disabled || !enabled || c.pending}
       className="studio-select w-full" onChange={e => onChange(e.target.value)}>
       <option value="">{empty}</option>
@@ -26,6 +26,6 @@ export function CatalogPicker({ rawKey, value, onChange, label, id, disabled, en
       {c.visible.filter(e => !isAlias(e)).map(e => <option key={e.id} value={e.id}>{e.id}{e.object === "model-group" ? " (group)" : ""}</option>)}
     </select>
     {exact.isError&&!(exact.error instanceof ApiError&&exact.error.status===404)&&<QueryProblem title="Could not verify the selected model" onRetry={()=>void exact.refetch()}/>}
-    {!rawKey && <p className="text-xs text-ink-faint">{context ? "Configuration scope: authorized choices for this placement. A different key may have narrower access." : "Serviceable catalog. Each key's effective permissions still apply."}</p>}
+    {enabled && !rawKey && <p className="text-xs text-ink-faint">{context ? "Configuration scope: authorized choices for this placement. A different key may have narrower access." : "Serviceable catalog. Each key's effective permissions still apply."}</p>}
   </div>;
 }

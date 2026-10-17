@@ -308,8 +308,8 @@ export default function ScopeTree() {
               <section className="rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)">
                 <h2 className="text-[13px] font-semibold text-ink">Which models it may use</h2>
                 <p className="mt-0.5 max-w-[58ch] text-[11.5px] leading-relaxed text-ink-soft">
-                  Each level can shorten the list it inherits, never extend it. What survives all the
-                  way down is what this level can actually reach.
+                  Each level can shorten the list it inherits, never extend it. What survives is the
+                  composed scope preview; actual caller access and request applicability need separate verification.
                 </p>
 
                 {policyPreview && !policyPreview.unrestricted && (
@@ -317,11 +317,11 @@ export default function ScopeTree() {
                     {policyPreview.conflict_empty ? (
                       <p className="text-[12.5px] font-medium text-danger">
                         No model survives: two levels allow lists with nothing in common, so this
-                        level can use nothing at all.
+                        scope preview has no surviving model.
                       </p>
                     ) : (
                       <>
-                        <span className="text-[11.5px] text-ink-soft">This level can use</span>
+                        <span className="text-[11.5px] text-ink-soft">Models in this scope preview</span>
                         <div className="mt-0.5 font-data text-[12px] text-ink">
                           <PolicyValues values={policyPreview.value??[]} label="effective allowed models" />
                         </div>

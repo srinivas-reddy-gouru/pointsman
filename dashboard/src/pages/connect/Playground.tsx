@@ -1,3 +1,6 @@
+import { RequestCorrelation } from "@/components/workspace/RecordedRequestCheck";
+import { useSetupJourney } from "@/lib/setupJourney";
+import { useEffect, useRef } from "react";
 import { CatalogPicker } from "@/components/workspace/CatalogPicker";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
@@ -105,6 +108,9 @@ const HUE: Record<FlowStage["hue"], string> = {
 const EXAMPLE = "In one sentence, what does an LLM gateway do?";
 
 export default function Playground() {
+  const journey = useSetupJourney();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [rawKey, setRawKey] = useState("");
   const [appliedKey, setAppliedKey] = useState<string | null>(null);
   const [model, setModel] = useState("");
@@ -121,21 +127,28 @@ export default function Playground() {
 
   async function send() {
     if (!appliedKey) return;
+    if (busy) return;
+    journey?.remember(null);
     setBusy(true);
     setResult(null);
     setFailed(null);
     const started = performance.now();
     try {
       const r = await sendCompletion(appliedKey, chosen, prompt.trim(), levers);
+      if (!mounted.current) return;
+      journey?.remember({requestId: r.headers.requestId, gatewayRequestId: r.headers.gatewayRequestId ?? null, traceId: r.headers.traceId, status: r.status, receivedAt: new Date().toISOString()});
       setResult(r);
       setHistory((h) => [...h.slice(-4),
         { cache: r.headers.cache, ms: Math.round(performance.now() - started) }]);
     } catch (e) {
       // A network-level failure never reaches sendCompletion's own error handling.
+      if (!mounted.current) return;
       setFailed(e instanceof Error ? e.message : "the request could not be sent");
     } finally {
-      setElapsed(Math.round(performance.now() - started));
-      setBusy(false);
+      if (mounted.current) {
+        setElapsed(Math.round(performance.now() - started));
+        setBusy(false);
+      }
     }
   }
 
@@ -161,6 +174,7 @@ export default function Playground() {
         </span>
       </p>
 
+      <RequestCorrelation />
       <div className="grid gap-4 lg:grid-cols-[minmax(340px,1fr)_minmax(380px,1.1fr)]">
         {/* ── the request ── */}
         <section className="rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)">
@@ -175,8 +189,8 @@ export default function Playground() {
                 placeholder="sk-..." aria-label="API key"
                 className="min-w-0 flex-1 rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40" />
               <button type="button" data-testid="playground-use-key"
-                onClick={() => { setAppliedKey(rawKey.trim() || null); setModel(""); }}
-                disabled={!rawKey.trim()}
+                onClick={() => { setAppliedKey(rawKey.trim() || null); setModel(""); setResult(null); setHistory([]); setFailed(null); journey?.remember(null); }}
+                disabled={!rawKey.trim() || busy}
                 className="rounded-(--radius-control) bg-primary px-3 py-1.5 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40">
                 Use
               </button>
@@ -191,7 +205,7 @@ export default function Playground() {
             <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
               Ask for
             </span>
-            <CatalogPicker label="Available models" value={chosen} onChange={setModel} rawKey={appliedKey ?? undefined} autoSelectFirst />
+            <CatalogPicker label="Available models" value={chosen} onChange={setModel} rawKey={appliedKey ?? undefined} enabled={!!appliedKey} autoSelectFirst />
             <span className="mt-1 block text-[11px] text-ink-faint">
               {appliedKey
                 ? "This list is what your key can reach, read with the key itself. A group lets the gateway choose for you."

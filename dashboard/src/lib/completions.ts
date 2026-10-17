@@ -71,6 +71,8 @@ export interface CompletionHeaders {
   guardrails: string | null;
   traceId: string | null;
   requestId: string | null;
+  /** Gateway UUID used on ledger rows; distinct from X-Request-ID and numeric ledger ID. */
+  gatewayRequestId?: string | null;
 }
 
 function parseHeaders(h: Headers): CompletionHeaders {
@@ -99,6 +101,7 @@ function parseHeaders(h: Headers): CompletionHeaders {
     guardrails: h.get("X-Guardrails"),
     traceId: h.get("X-Trace-Id"),
     requestId: h.get("X-Request-ID"),
+    gatewayRequestId: h.get("X-Pointsman-Request-ID"),
   };
 }
 

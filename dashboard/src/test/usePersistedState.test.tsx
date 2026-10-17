@@ -1,22 +1,25 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
+import { usePersistedState, ORG_KEY, WINDOW_KEY, clearTransientSelections } from "@/lib/usePersistedState";
 
-// The org-selection contract: one localStorage key = one selection that survives a refresh
-// and is SHARED across every page that uses it. Before the hook, each page held its own
-// useState(null): the selection died on refresh and did not even carry between pages.
+// Account/tenant selections are transient; ordinary display preferences can persist.
 describe("usePersistedState", () => {
-  beforeEach(() => window.localStorage.clear());
+  beforeEach(() => {window.localStorage.clear(); clearTransientSelections();});
 
-  it("persists a selection and rehydrates it (the refresh survives)", () => {
-    const first = renderHook(() => usePersistedState<string | null>(ORG_KEY, null));
-    act(() => first.result.current[1]("org-123"));
-    expect(window.localStorage.getItem(ORG_KEY)).toBe(JSON.stringify("org-123"));
+  it("persists only display preferences across remounts", () => {
+    const first = renderHook(() => usePersistedState(WINDOW_KEY, "24h"));
+    act(() => first.result.current[1]("7d"));
     first.unmount();
-
-    // a fresh mount = a page refresh: the selection comes back
-    const second = renderHook(() => usePersistedState<string | null>(ORG_KEY, null));
-    expect(second.result.current[0]).toBe("org-123");
+    expect(renderHook(() => usePersistedState(WINDOW_KEY, "24h")).result.current[0]).toBe("7d");
+  });
+  it("does not restore legacy tenant details or carry a selection across account changes", () => {
+    localStorage.setItem(ORG_KEY, JSON.stringify("old-tenant"));
+    const first = renderHook(() => usePersistedState<string | null>(ORG_KEY, null));
+    expect(first.result.current[0]).toBeNull();
+    act(() => first.result.current[1]("sample-org"));
+    expect(localStorage.getItem(ORG_KEY)).toBeNull();
+    first.unmount(); clearTransientSelections();
+    expect(renderHook(() => usePersistedState<string | null>(ORG_KEY, null)).result.current[0]).toBeNull();
   });
 
   it("is shared across pages: two independent consumers of one key see one selection", () => {

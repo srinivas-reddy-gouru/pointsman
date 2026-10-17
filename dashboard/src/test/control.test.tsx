@@ -71,7 +71,7 @@ const EFFECTIVE = {
   budgets: [
     entry("pointsman.ratelimit.strategy", "token-bucket", "refreshable", "default"),
     entry("pointsman.ratelimit.global-rpm", null, "refreshable", "default",
-      "tenant-wide RPM ceiling - null means uncapped"),
+      "Gateway-wide RPM ceiling shared across organizations - null means uncapped"),
   ],
   cache: [
     entry("pointsman.cache.enabled", true, "boot"),
