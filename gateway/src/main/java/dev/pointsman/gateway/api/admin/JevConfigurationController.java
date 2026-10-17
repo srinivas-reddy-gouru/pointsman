@@ -7,7 +7,7 @@ import dev.pointsman.gateway.core.grant.Role;
 import dev.pointsman.gateway.core.shadow.ShadowAuthz.TargetKind;
 import dev.pointsman.gateway.tenancy.*;
 import dev.pointsman.gateway.routing.jev.JevProperties;
-import dev.pointsman.gateway.registry.admin.RegistryModelRepository;
+import dev.pointsman.gateway.registry.ModelRegistry;
 import dev.pointsman.gateway.identity.OrganizationRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -21,8 +21,11 @@ import java.net.URI;
 @RequestMapping("/admin/control/jev-configuration")
 public class JevConfigurationController {
  private final ObjectProvider<JevProperties> holders;private final Environment environment;private final ObjectMapper mapper;
- private final ControlPlaneAuthz authz;private final RegistryModelRepository models;private final OrganizationRepository orgs;
- public JevConfigurationController(ObjectProvider<JevProperties> holders,Environment environment,ObjectMapper mapper,ControlPlaneAuthz authz,RegistryModelRepository models,OrganizationRepository orgs){this.holders=holders;this.environment=environment;this.mapper=mapper;this.authz=authz;this.models=models;this.orgs=orgs;}
+ private final ControlPlaneAuthz authz;private final ModelRegistry models;private final OrganizationRepository orgs;
+ // The registry is read through its published snapshot (integration, 17 Oct 2026): a review is validated against the
+ // models routing can actually use - enabled rows of enabled providers - and the control-plane tables stay behind
+ // the registry package (PlaneBoundaryTest). Model ids are globally unique in the registry, so the check is exact.
+ public JevConfigurationController(ObjectProvider<JevProperties> holders,Environment environment,ObjectMapper mapper,ControlPlaneAuthz authz,ModelRegistry models,OrganizationRepository orgs){this.holders=holders;this.environment=environment;this.mapper=mapper;this.authz=authz;this.models=models;this.orgs=orgs;}
  @JsonNaming(PropertyNamingStrategies.KebabCaseStrategy.class)
  public record Settings(boolean enabled,URI endpoint,String model,int timeoutMs,int connectTimeoutMs,int maxConcurrent,int requestsPerMinute,long maxCallsPerProcess,int breakerFailures,int breakerOpenMs,int maxInputCharacters,int maxMessages,int maxRequestBytes,int maxResponseBytes,double minimumConfidence,double probabilityTolerance,Set<String> allowedTenants,Map<String,List<String>> taskModels){
   @JsonAnySetter public void unknown(String key,Object value){throw AdminException.badRequest("Unknown Jev setting: "+key);}
@@ -59,7 +62,7 @@ public class JevConfigurationController {
   if(orgs.findAllById(ids).size()!=ids.size())throw AdminException.badRequest("Unknown tenant reference");
   var selected=s.taskModels().values().stream().flatMap(List::stream).toList();
   if(selected.size()>6000||s.taskModels().values().stream().anyMatch(v->v.size()>1000||new HashSet<>(v).size()!=v.size()))throw AdminException.badRequest("At most 1000 unique ordered model IDs per task");
-  var unique=selected.stream().distinct().toList();var found=new HashSet<String>();for(int offset=0;offset<unique.size();offset+=1000)found.addAll(models.availableIds(unique.subList(offset,Math.min(offset+1000,unique.size()))));
+  var unique=selected.stream().distinct().toList();var snapshot=models.snapshot();var found=new HashSet<String>();for(String id:unique){var e=snapshot.models().get(id);var provider=e==null?null:snapshot.providers().get(e.provider());if(provider!=null&&provider.enabled())found.add(id);}
   if(!found.containsAll(unique))throw AdminException.badRequest("Unknown or unavailable model in complete rankings");
   Map<String,Object> before=mapper.convertValue(base.settings(),new com.fasterxml.jackson.core.type.TypeReference<>(){}),after=mapper.convertValue(s,new com.fasterxml.jackson.core.type.TypeReference<>(){});var changes=new LinkedHashMap<String,Object>();
   after.forEach((key,value)->{if(!Objects.equals(before.get(key),value))changes.put(key,value);});

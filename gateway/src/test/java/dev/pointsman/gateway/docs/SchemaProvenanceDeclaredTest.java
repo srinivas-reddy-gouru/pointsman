@@ -53,8 +53,10 @@ class SchemaProvenanceDeclaredTest {
                 if (p.getFileName().toString().equals("SchemaProvenanceDeclaredTest.java")) continue; // this file names every form
                 containers++;
                 String name = p.getFileName().toString().replace(".java", "");
-                boolean flywayOn = s.contains("\"spring.flyway.enabled\", () -> \"true\"")
-                        || s.contains("spring.flyway.enabled=true");
+                // whitespace-insensitive (integration, 17 Oct 2026): a compactly written ()->"true" enables Flyway too
+                String compact = s.replaceAll("\\s+", "");
+                boolean flywayOn = compact.contains("\"spring.flyway.enabled\",()->\"true\"")
+                        || compact.contains("spring.flyway.enabled=true");
                 boolean drivesFlyway = s.contains("Flyway.configure(");
                 boolean hasMarker = s.contains(MARKER);
                 if (hasMarker) marked.add(name);
