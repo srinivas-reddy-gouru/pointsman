@@ -37,7 +37,8 @@ class FreePriceCostSelectorTest {
 
     final ModelRegistry registry = TestRegistries.ofPricing(new PricingProperties(Map.of(
             "free", rate("0", "0"), "free-b", rate("0", "0"), "paid", rate("0.001", "0.002"),
-            "in-free", rate("0", "0.001"), "out-free", rate("0.001", "0"), "dear", rate("0.01", "0.03"))));
+            "in-free", rate("0", "0.001"), "out-free", rate("0.001", "0"), "dear", rate("0.01", "0.03"),
+            "paid-b", rate("0.001", "0.002"))));
     final RandomGenerator rng = RandomGeneratorFactory.<RandomGenerator>of("L64X128MixRandom").create(20261017L);
     final QualityCostSelector selector = new QualityCostSelector(new SimpleMeterRegistry(), () -> rng);
 
@@ -213,6 +214,42 @@ class FreePriceCostSelectorTest {
         assertThat(byModel.get("paid").price()).isEqualTo(QualityCostSelector.PRICE_DECLARED);
         assertThat(byModel.get("paid").costVsDeclared()).as("the prior: as declared").isEqualTo(1.0);
         assertThat(byModel.values()).allSatisfy(a -> assertThat(a.provider()).isEqualTo("vendor"));
+    }
+
+    // ── an arm with no observations of its own (finding N1, Phase E 17 Oct 2026) ─────────────────
+
+    /** The paid model's realised cost is a fifth of its estimate (short answers against the 256-token nominal). */
+    void serveCheaplyAsDeclared(List<String> group, String model, int times) {
+        for (int i = 0; i < times; i++) {
+            serve(group, model, new Usage(100, 0, 100));   // in-free charges output only: prompt-only usage is cheap
+        }
+    }
+
+    @Test
+    void n1_anEquallyPricedMemberWithNoObservationsIsStillTried() {
+        // two deployments of one price; only the first has been observed, at well under its estimate
+        List<String> group = List.of("paid", "paid-b");
+        for (int i = 0; i < 30; i++) {
+            serve(group, "paid", new Usage(10, 20, 30));
+        }
+        // judged at the declared price times the GROUP's observed multiplier, the unobserved twin is a fair candidate,
+        // not "as declared" against an observed member that costs a fifth of that
+        assertThat(wins("paid-b", 300, "paid", "paid-b")).as("tried, not starved (0 of 300 before)").isBetween(30, 270);
+    }
+
+    @Test
+    void n1_aCheaperMemberAddedLaterIsNotStarvedByTheObservedMembersLowMultiplier() {
+        List<String> group = List.of("dear", "paid");
+        for (int i = 0; i < 30; i++) {
+            serve(group, "dear", new Usage(10, 20, 30));
+        }
+        // paid is ten times cheaper than dear at declared prices; dear's bill came in far under its estimate
+        assertThat(wins("paid", 200, "dear", "paid")).isGreaterThanOrEqualTo(180);
+    }
+
+    @Test
+    void n1_withNoObservationsAnywhereTheDeclaredPricesStillDecide() {
+        assertThat(wins("paid", 200, "dear", "paid")).isGreaterThanOrEqualTo(190);
     }
 
     @Test

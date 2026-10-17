@@ -126,6 +126,21 @@ class DirectRequestLearningTest {
         verify(reporter).reportFailure(any(RoutingOutcome.class));
     }
 
+    /** A provider that reports no usage (a stream from a row without the streamUsage quirk) still completed the call. */
+    @Test
+    void f3_aDirectAnswerWithoutUsageStillTeachesReliability() {
+        DirectRequestLearning on = learning("observe");
+        on.observe(SCOPE, served("v:cheap"), null, false, true);   // one failure
+        ChatCompletionResponse noUsage = new ChatCompletionResponse("id", "chat.completion", 0L, "cheap",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", "ok"), "stop")), null);
+        for (int i = 0; i < 20; i++) {
+            on.observe(SCOPE, served("v:cheap"), noUsage, true, false);
+        }
+        double[] s = sampler.snapshotOf(CostObjectiveScope.scopeOf("tenant-1", "g-cost")).get("v:cheap");
+        assertThat(s[0]).as("no cost observation without usage").isZero();
+        assertThat(s[2]).as("twenty completions outweigh one failure, as they did").isGreaterThan(0.9);
+    }
+
     /** F2 (review 17 Oct 2026): a cost group with the same model behind two providers has two members. */
     @Test
     void f2_theSameModelBehindTwoProvidersIsTwoArmsAndAFailureOnOneLeavesTheOther() {

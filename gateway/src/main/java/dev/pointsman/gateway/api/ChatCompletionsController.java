@@ -1181,7 +1181,9 @@ public class ChatCompletionsController {
         }
         if (servedArmFailed) {
             cs.failedIn(scope, group, arm);
-        } else if (servedUpstream && response != null && response.usage() != null) {
+        } else if (servedUpstream && response != null) {
+            // usage may be absent (a stream from a row without the streamUsage quirk): the sampler then records the
+            // completion only, so a stream's failures are never counted without its successes
             int tokens = served.decisionContext() == null ? 1
                     : (int) Math.max(1, Math.round(Math.exp(served.decisionContext().logPromptLength())));
             var admitted = routing.pricingSnapshot();

@@ -42,8 +42,11 @@ import java.util.random.RandomGenerator;
  * registry price; quality LABELS stay per model, because a qualification and a rating are about the model's answers.
  * <ul>
  *   <li>a cost MULTIPLIER {@code m = realised cost / list-price estimate}, log-normal: discounted count and the sums of
- *       {@code ln m} and {@code (ln m)^2}, with a prior {@code ln m ~ N(0, PRIOR_SD)} worth {@link #N0} observations - on
- *       day one the sampler ranks exactly as the declared prices do;</li>
+ *       {@code ln m} and {@code (ln m)^2}, with a prior {@code ln m ~ N(mu0, PRIOR_SD)} worth {@link #N0} observations,
+ *       where {@code mu0} is the scope's pooled observed log-multiplier and 0 while nothing has been observed - on day one
+ *       the sampler ranks exactly as the declared prices do, and a member without evidence of its own is later judged at
+ *       its declared price times what the group's members actually cost (finding N1, 17 Oct 2026: with a fixed prior at
+ *       "as declared", a member observed to cost a fifth of its estimate locked out every unobserved sibling);</li>
  *   <li>operational success (the call returned) as Beta, prior Beta(9, 1); a failed attempt is paid for again on the
  *       fallback, so the score is {@code m x estimate / success}.</li>
  * </ul>
@@ -274,6 +277,7 @@ public class QualityCostSelector {
             eligible = kept;
         }
         Scope s = scope(scope);
+        double prior = pooledPrior(s);
         RandomGenerator r = rng.get();
         RouteCandidate best = null;
         double bestScore = Double.POSITIVE_INFINITY;
@@ -292,8 +296,9 @@ public class QualityCostSelector {
                     score = 0.0;
                 } else {
                     double nEff = a.n + N0;
-                    double mean = a.sumLog / nEff;
-                    double var = Math.max(1e-6, (a.sumLog2 + N0 * PRIOR_SD * PRIOR_SD) / nEff - mean * mean);
+                    double mean = (a.sumLog + N0 * prior) / nEff;
+                    double var = Math.max(1e-6,
+                            (a.sumLog2 + N0 * (PRIOR_SD * PRIOR_SD + prior * prior)) / nEff - mean * mean);
                     double mu = mean + r.nextGaussian() * Math.sqrt(var / nEff);
                     double m = Math.exp(mu + var / 2.0);
                     double p = beta(r, a.ok, a.bad);
@@ -307,6 +312,25 @@ public class QualityCostSelector {
             }
         }
         return best;
+    }
+
+    /**
+     * The prior centre for {@code ln m} in this scope (finding N1, 17 Oct 2026): the scope's pooled observed log-multiplier,
+     * or 0 ("as declared") while no member has a cost observation. An arm with little or no evidence of its own is thus
+     * judged at its declared price times what this group's members actually cost relative to theirs - not at its declared
+     * price against observed members whose bills came in far below theirs, which starved it (an unobserved deployment of
+     * the same model, or a cheaper member added later, was practically never tried). Day one is unchanged.
+     */
+    private static double pooledPrior(Scope s) {
+        double n = 0;
+        double sum = 0;
+        for (Arm a : s.arms.values()) {
+            synchronized (a) {
+                n += a.n;
+                sum += a.sumLog;
+            }
+        }
+        return n > 1e-9 ? sum / n : 0.0;
     }
 
     /**

@@ -139,7 +139,8 @@ public class DirectRequestLearning {
                 if (arm != null) {
                     if (servedArmFailed) {
                         sampler.failedObservedIn(scope, arm);
-                    } else if (servedUpstream && response != null && response.usage() != null) {
+                    } else if (servedUpstream && response != null) {
+                        // without reported usage the completion still counts (reliability only, no invented cost)
                         sampler.observedIn(scope, arm, response.usage(), prices, d.promptTokens());
                     }
                 }

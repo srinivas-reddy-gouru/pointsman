@@ -879,7 +879,7 @@ class SseAbortConcurrencyReleaseTest {
                              dev.pointsman.gateway.routing.strategy.RouteCandidate arm,
                              dev.pointsman.gateway.api.dto.Usage usage,
                              dev.pointsman.gateway.registry.RegistrySnapshot reg, int promptTokensAtDecision) {
-            served.add(new Object[] {scope, group, arm, reg});
+            served.add(new Object[] {scope, group, arm, reg, usage});
         }
     }
 
@@ -925,6 +925,40 @@ class SseAbortConcurrencyReleaseTest {
             assertThat(arm.model()).isEqualTo("gpt-4o-mini");
             assertThat((List<?>) o[1]).as("both deployments are members, not one merged model").hasSize(2);
             assertThat(o[3]).as("priced with the request's admitted snapshot").isSameAs(admitted);
+        } finally {
+            controller.setQualityCostSelector(costSampler);
+            org.mockito.Mockito.reset(routerSpy);
+            openAiMock.resetAll();
+        }
+    }
+
+    @Test
+    void f3_aCompletedStreamWithoutUsageStillTeachesTheCostSamplerThatItCompleted() throws Exception {
+        var openaiArm = dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini");
+        var scope = new dev.pointsman.gateway.routing.bandit.CostObjectiveScope("group|f3|no-usage", List.of(openaiArm));
+        RecordingSampler recorder = new RecordingSampler();
+        org.mockito.Mockito.doAnswer(inv -> {
+            Object r = inv.callRealMethod();
+            ((dev.pointsman.gateway.routing.RoutingOutcome.Capture) inv.getArgument(2)).routeConstraint(scope);
+            return r;
+        }).when(routerSpy).stream(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+        controller.setQualityCostSelector(recorder);
+        try {
+            openAiMock.resetAll();
+            openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse().withStatus(200)
+                    .withHeader("Content-Type", "text/event-stream").withBody(OPENAI_STREAM_RESPONSE)));   // no usage chunk
+            String response = exchange("{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                    + "\"content\":\"no usage\"}],\"stream\":true}");
+            assertThat(response).contains("[DONE]");
+            long end = System.currentTimeMillis() + 5_000;
+            while (recorder.served.isEmpty() && System.currentTimeMillis() < end) {
+                Thread.sleep(50);
+            }
+            assertThat(recorder.served).as("the completion is observed although the provider reported no usage")
+                    .hasSize(1);
+            assertThat(recorder.served.get(0)[4]).as("and no cost is invented for it").isNull();
         } finally {
             controller.setQualityCostSelector(costSampler);
             org.mockito.Mockito.reset(routerSpy);

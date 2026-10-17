@@ -112,6 +112,14 @@ down because "learns which model works" is easy to over-read. Turning it on:
   model with no declared price is never treated as free: it is chosen last. Neither has a cost multiplier to learn. A
   free model that fails is still subject to the health filter, the breaker, cooldown and the fallback ladder.
 
+  *Members without their own evidence.* A member the sampler has not observed yet - a second deployment, or a member
+  added later - is judged at its declared price times what the group's observed members actually cost against theirs,
+  so it is tried and not starved by siblings whose bills came in under their estimates. With nothing observed in the
+  group, the declared prices decide, as on day one.
+
+  *Streams.* A row reports usage on streams only when it declares the `streamUsage: stream_options` quirk. Without it a
+  completed stream still counts as completed, but it teaches no cost; use the quirk where the provider supports it.
+
   *What `objective: cost` does not do:* judge answers. It optimises cost per completed call, so it will happily buy
   cheap wrong answers if the group contains models that are not good enough for the work. Put only models you trust
   for that work in such a group, or use quality-guarded routing with `selection: cost`, which restricts the same
