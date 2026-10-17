@@ -944,9 +944,34 @@ DORMANT: these two govern only the retired /policy/decide path (LinUCB), which n
 - `LINUCB_ALPHA` - defaults to `0.5`.
 - `BANDIT_PENDING_TTL_SECS` - defaults to `30`.
 
-Stop new learning rather than evict retry/revision identities when its history budget is full. Existing retries remain idempotent. Plan archival/checkpoint and replay horizons before capacity.
+Stop new learning rather than evict retry/revision identities when its history budget is full. Existing retries remain idempotent. Since the history lifecycle (17 Oct 2026) this caps the LEGACY ts1 rows only: they carry no decision time, so they can never be fenced and are never compacted.
 
 - `BANDIT_REWARD_EVENT_LIMIT` - defaults to `1000000`.
+
+ts2 learning-history lifecycle (docs/operations/learning-history.md). The supported window, seconds: an event for a decision older than it is refused outside_history_window, and older ts2 history is compacted under a committed watermark (its contribution stays in the arm state). The service REFUSES to start below envelope TTL + retry horizon + skew (3000 s at the defaults below).
+
+- `BANDIT_HISTORY_WINDOW_S` - defaults to `7200`.
+
+Clock-skew allowance between gateway and learner, seconds (also the furthest a decision may be dated in the future).
+
+- `BANDIT_HISTORY_SKEW_S` - defaults to `300`.
+
+The gateway's decision-envelope validity this learner assumes: pointsman.bandit.decision-memory-ttl-min x 60. A gateway honouring longer envelopes warns and sets gateway.bandit.learner.history.window_short.
+
+- `BANDIT_HISTORY_ENVELOPE_TTL_S` - defaults to `900`.
+
+The longest a gateway may hold a reward before its last delivery attempt (bounded queue x retries).
+
+- `BANDIT_HISTORY_RETRY_HORIZON_S` - defaults to `1800`.
+
+Retained ts2 events; steady state is about arrival rate x window. When decisions still inside the window fill it, learning is refused history_full_within_window (507) until the window moves on.
+
+- `BANDIT_HISTORY_MAX_EVENTS` - defaults to `1000000`.
+
+Background maintenance interval, seconds, and the most event rows one compaction pass removes while holding the registry lock.
+
+- `BANDIT_HISTORY_MAINTENANCE_S` - defaults to `60`.
+- `BANDIT_HISTORY_BATCH` - defaults to `5000`.
 
 SQLite writer-lock wait per connection, seconds; >0 and <=300. Restart learner after changing.
 

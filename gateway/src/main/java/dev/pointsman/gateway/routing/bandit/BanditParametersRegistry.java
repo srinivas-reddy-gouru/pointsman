@@ -81,6 +81,9 @@ public class BanditParametersRegistry {
                 .description("Seconds since bandit parameters were last fetched successfully "
                         + "(-1 = never; climbing while the learner is down = learning stalled)")
                 .register(meters);
+        if (policyClient != null) {
+            registerHistoryGauges(meters);
+        }
     }
 
     /** The snapshot the hot path samples from; null until the first successful fetch. */
@@ -107,10 +110,55 @@ public class BanditParametersRegistry {
         return composition;
     }
 
+    /** The decision-envelope validity this gateway honours ratings for (see {@code DecisionEnvelopeSeal}). */
+    @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.decision-memory-ttl-min:15}")
+    private long decisionMemoryTtlMin = 15;
+    private volatile boolean historyWindowShort = false;
+    private volatile boolean historyNearlyFull = false;
+
+    /**
+     * Phase 4: the learner's history window must cover this gateway's envelope validity, or an authentic late rating
+     * arrives after its decision's identities were compacted and is refused ({@code outside_history_window}). The
+     * learner states the validity it assumes; a gateway honouring LONGER envelopes says so, once per transition, and
+     * the condition stays visible on {@code gateway.bandit.learner.history.window_short}.
+     */
+    private void checkHistory(PolicyClient.LearnerHistory h) {
+        long gatewayTtlMs = decisionMemoryTtlMin * 60_000L;
+        boolean shortWindow = gatewayTtlMs > h.envelopeTtlMs() || gatewayTtlMs > h.windowMs();
+        if (shortWindow && !historyWindowShort) {
+            log.warn("Learner history window ({} ms, assuming envelope validity {} ms) is SHORTER than this gateway's "
+                            + "decision-envelope validity ({} ms): late ratings may be refused outside_history_window. "
+                            + "Raise BANDIT_HISTORY_WINDOW_S / BANDIT_HISTORY_ENVELOPE_TTL_S on the learner, or lower "
+                            + "pointsman.bandit.decision-memory-ttl-min.", h.windowMs(), h.envelopeTtlMs(), gatewayTtlMs);
+        }
+        historyWindowShort = shortWindow;
+        boolean nearlyFull = h.utilization() >= 0.8;
+        if (nearlyFull && !historyNearlyFull) {
+            log.warn("Learner history is {}% full ({} of {} ts2 events inside its window): learning will be refused "
+                    + "history_full_within_window when it fills. See the learning-history runbook.",
+                    Math.round(h.utilization() * 100), h.ts2Events(), h.ts2Limit());
+        }
+        historyNearlyFull = nearlyFull;
+    }
+
+    private void registerHistoryGauges(MeterRegistry meters) {
+        Gauge.builder("gateway.bandit.learner.history.utilization",
+                        () -> policyClient.lastHistory().map(PolicyClient.LearnerHistory::utilization).orElse(-1.0))
+                .description("Share of the learner's ts2 history budget in use (-1 = not published)").register(meters);
+        Gauge.builder("gateway.bandit.learner.history.events",
+                        () -> policyClient.lastHistory().map(h -> (double) h.ts2Events()).orElse(-1.0))
+                .description("ts2 events the learner retains inside its history window (-1 = not published)")
+                .register(meters);
+        Gauge.builder("gateway.bandit.learner.history.window_short", () -> historyWindowShort ? 1 : 0)
+                .description("1 when the learner's history window is shorter than this gateway's envelope validity")
+                .register(meters);
+    }
+
     @Scheduled(fixedDelayString = "${pointsman.bandit.params-poll-ms:10000}")
     void poll() {
         Optional<BanditParameters> fetched = policyClient.fetchParameters();
         if (fetched.isPresent()) {
+            policyClient.lastHistory().ifPresent(this::checkHistory);
             BanditParameters held = current.getAndSet(fetched.get());
             // Q04.20 (v1 qualification gate 4): versions only ever rise on one learner store, so a LOWER one means the
             // learner came back without its state. It is still adopted - the learner is authoritative, and a replica

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import random
+import time
 
 import pytest
 
@@ -17,6 +18,11 @@ from policy_service.bandits.thompson_registry import EventConflict, ThompsonRegi
 from policy_service.settings import LearnerSettings
 
 KEY = "t:code" + ts2.TAG
+
+
+def now() -> int:
+    """A decision made just now, by the learner's own clock - inside the supported history window (Phase 4)."""
+    return int(time.time() * 1000)
 
 
 def registry(tmp_path, name: str = "ts2", **settings: object) -> ThompsonRegistry:
@@ -37,24 +43,24 @@ def context(composition: str = "additive", p: float = 0.5, latency: int = 100, c
 
 
 def complete(r: ThompsonRegistry, arm: str, decision: str, ctx: dict[str, object] | None = None,
-             at: int = 1_000) -> dict[str, object]:
+             at: int | None = None) -> dict[str, object]:
     ctx = ctx or context()
     base = ts2.compose(ctx, None)
     reward = 0.0 if base is None else base   # RATE with no quality component: the gateway sends its context anyway
     return r.update("t", "code", arm, reward, decision_id=decision, signal_kind="completion", revision=0,
-                    event_hash=f"c|{decision}|{arm}|{reward}", semantics="ts2", context=ctx, decision_at_ms=at)
+                    event_hash=f"c|{decision}|{arm}|{reward}", semantics="ts2", context=ctx, decision_at_ms=now() if at is None else at)
 
 
-def fail(r: ThompsonRegistry, arm: str, decision: str, at: int = 1_000) -> dict[str, object]:
+def fail(r: ThompsonRegistry, arm: str, decision: str, at: int | None = None) -> dict[str, object]:
     return r.update("t", "code", arm, 0.0, decision_id=decision, signal_kind="failure", revision=0,
-                    event_hash=f"f|{decision}|{arm}", semantics="ts2", decision_at_ms=at)
+                    event_hash=f"f|{decision}|{arm}", semantics="ts2", decision_at_ms=now() if at is None else at)
 
 
 def rate(r: ThompsonRegistry, arm: str, decision: str, quality: float | None, revision: int = 0,
-         retract: bool = False, at: int = 1_000) -> dict[str, object]:
+         retract: bool = False, at: int | None = None) -> dict[str, object]:
     return r.update("t", "code", arm, quality if quality is not None else 0.0, decision_id=decision,
                     signal_kind="feedback", revision=revision, event_hash=f"r|{decision}|{revision}|{quality}|{retract}",
-                    semantics="ts2", quality=quality, retract=retract, decision_at_ms=at)
+                    semantics="ts2", quality=quality, retract=retract, decision_at_ms=now() if at is None else at)
 
 
 def state(r: ThompsonRegistry, arm: str) -> tuple[float, float, int]:
@@ -196,7 +202,7 @@ def test_a_retry_repeats_the_acknowledgement_and_a_changed_payload_is_a_conflict
     assert rate(r, "a", "d", 0.4) == first and state(r, "a") == before
     with pytest.raises(EventConflict):
         r.update("t", "code", "a", 0.9, decision_id="d", signal_kind="feedback", revision=0, event_hash="other",
-                 semantics="ts2", quality=0.9, decision_at_ms=1_000)
+                 semantics="ts2", quality=0.9, decision_at_ms=now())
 
 
 def test_a_retraction_returns_the_decision_to_its_base_composition(tmp_path) -> None:
@@ -284,7 +290,7 @@ def test_a_composition_the_learner_cannot_reproduce_is_refused(tmp_path) -> None
     r = registry(tmp_path)
     with pytest.raises(ts2.CompositionMismatch):
         r.update("t", "code", "a", 0.123, decision_id="d", signal_kind="completion", revision=0, event_hash="h",
-                 semantics="ts2", context=context(), decision_at_ms=1)
+                 semantics="ts2", context=context(), decision_at_ms=now())
     assert KEY not in r._samplers
 
 

@@ -36,7 +36,9 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -70,6 +72,16 @@ class EventConflict(Exception):
     """The same event identity was posted with a different payload (R6): rejected, not applied."""
 
 
+class HistoryRefusal(Exception):
+    """A ts2 event outside the supported history (contract, section 9): ``outside_history_window`` when its decision is
+    older than the window or the committed watermark - its identities may be gone, so it is never applied (it could be
+    a second application) - or ``decision_time_in_future`` beyond the skew allowance. Refused, not recorded."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 def payload_hash(material: dict[str, object]) -> str:
     """A canonical hash of everything an update reads, so two posts can be told apart."""
     canonical = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
@@ -79,9 +91,20 @@ def payload_hash(material: dict[str, object]) -> str:
 class ThompsonRegistry:
     """Keyed Thompson posteriors + a monotonic version, thread-safe, store-backed."""
 
-    def __init__(self, store: BanditStore, settings: LearnerSettings | None = None) -> None:
+    def __init__(self, store: BanditStore, settings: LearnerSettings | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         s = settings if settings is not None else LearnerSettings()
         store.reward_event_limit = s.bandit_reward_event_limit
+        store.ts2_history_limit = s.bandit_history_max_events
+        #: Phase 4: the learner's own wall clock in seconds (injectable so the lifecycle tests cross windows quickly)
+        self._clock = clock if clock is not None else time.time
+        self._history_window_ms = s.bandit_history_window_s * 1000
+        self._history_skew_ms = s.bandit_history_skew_s * 1000
+        self._history_envelope_ttl_ms = s.bandit_history_envelope_ttl_s * 1000
+        self._history_batch = s.bandit_history_batch
+        self._maintenance: dict[str, object] = {"runs": 0, "passes": 0, "compacted_events": 0, "last_at_ms": None,
+                                                "last_compacted": 0, "last_error": None}
+        self._capacity_warned = False
         self._store = store
         self._lock = threading.Lock()
         self._samplers: dict[str, ThompsonSampler] = {}
@@ -502,6 +525,9 @@ class ThompsonRegistry:
         """
         key = self._key(tenant, task_type, composition) + ts2.TAG
         ident = f"failure@{arm}" if signal_kind == "failure" else signal_kind
+        #: the decision time every row of this event is filed under - the observation's own once a rating finds it, so a
+        #: decision's rows are compacted together
+        row_time = decision_at_ms
         with self._lock:
             with self._store.transaction() as conn:
                 existing = self._store.find_event(decision_id, ident, revision, conn)
@@ -525,7 +551,7 @@ class ThompsonRegistry:
                 def unapplied(reason: str) -> dict[str, object]:
                     self._store.insert_event(RewardEventRow(
                         decision_id, ident, revision, event_hash, key, arm, 0.0, 0.0, 0, 0, None, None,
-                        self._version, applied=False, ack_flag=False, ack_reason=reason), conn)
+                        self._version, applied=False, ack_flag=False, ack_reason=reason, decision_at_ms=row_time), conn)
                     self._count_receipt(signal_kind, reason)
                     return {"accepted": True, "applied": False, "version": self._version, "reason": reason}
 
@@ -629,6 +655,8 @@ class ThompsonRegistry:
                         self._store.save_ts2_pending(decision_id, revision, quality, retract, decision_at_ms, conn)
                         return unapplied("pending_awaiting_completion")
                     obs = dict(found)
+                    if obs["decision_at_ms"] is not None:
+                        row_time = int(obs["decision_at_ms"])
                     if obs["arm_key"] != key or obs["arm"] != arm:
                         raise EventConflict(f"rating {decision_id} names {key}/{arm}, its decision is "
                                             f"{obs['arm_key']}/{obs['arm']}")
@@ -692,7 +720,7 @@ class ThompsonRegistry:
                         a_m, b_v = np.eye(D, dtype=np.float64), np.zeros(D, dtype=np.float64)
                     lints_after = (a_m + lints_delta[0], b_v + lints_delta[1])
                     self._store.save_lints_arm(key, arm, lints_after[0], lints_after[1], conn=conn)
-                self._store.insert_event(dataclasses.replace(event, ack_reason=receipt), conn)
+                self._store.insert_event(dataclasses.replace(event, ack_reason=receipt, decision_at_ms=row_time), conn)
                 self._store.set_meta(VERSION_META_KEY, str(new_version), conn=conn)
 
             # COMMITTED. Only now does memory move, and it moves to exactly what is durable.
@@ -712,8 +740,84 @@ class ThompsonRegistry:
             self._count_receipt(signal_kind, receipt)
             return {"accepted": True, "applied": True, "version": new_version, "reason": receipt}
 
-    def _check_history_window(self, decision_at_ms: int, conn: object) -> None:
-        """The history-window fence (contract section 9; implemented with the lifecycle in Phase 4)."""
+    def _now_ms(self) -> int:
+        return int(self._clock() * 1000)
+
+    def _check_history_window(self, decision_at_ms: int, conn: sqlite3.Connection) -> None:
+        """The history fence (contract, section 9), inside the event's own transaction. A decision older than the
+        supported window, or than the committed watermark, may have lost its identities to compaction: applying an event
+        for it could apply it a second time, so it is refused - by the WINDOW first, so whether maintenance has run yet
+        never changes the answer. The decision time is the gateway's (minted at decision, signed in a rating's envelope),
+        never a caller's; the watermark is the learner's own committed fence."""
+        now = self._now_ms()
+        if decision_at_ms < now - self._history_window_ms - self._history_skew_ms:
+            raise HistoryRefusal("outside_history_window",
+                                 f"decision at {decision_at_ms} is older than the supported history window")
+        if decision_at_ms < self._store.history_watermark(conn):
+            raise HistoryRefusal("outside_history_window",
+                                 f"decision at {decision_at_ms} is below the compacted history watermark")
+        if decision_at_ms > now + self._history_skew_ms:
+            raise HistoryRefusal("decision_time_in_future",
+                                 f"decision at {decision_at_ms} is beyond the clock-skew allowance")
+
+    def maintain(self) -> dict[str, object]:
+        """Compact the ts2 history below ``now - W - skew`` (contract, section 9): bounded passes, each one transaction
+        under the registry lock that commits the advanced watermark together with the deletion. The arm states are the
+        checkpoint and are not touched, so publication is unchanged by maintenance. Safe to interrupt anywhere: a pass
+        either committed (fence and deletion) or did not happen."""
+        target = self._now_ms() - self._history_window_ms - self._history_skew_ms
+        compacted = 0
+        passes = 0
+        try:
+            while True:
+                with self._lock, self._store.transaction() as conn:
+                    watermark, deleted = self._store.compact_ts2(target, self._history_batch, conn)
+                compacted += deleted
+                passes += 1
+                if watermark >= target or deleted == 0:
+                    break
+        except Exception as e:  # counted and published, then raised for the caller's log
+            with self._lock:
+                self._maintenance["last_error"] = type(e).__name__
+            raise
+        with self._lock:
+            m = self._maintenance
+            m["runs"] = int(m["runs"]) + 1  # type: ignore[call-overload]
+            m["passes"] = int(m["passes"]) + passes  # type: ignore[call-overload]
+            m["compacted_events"] = int(m["compacted_events"]) + compacted  # type: ignore[call-overload]
+            m["last_at_ms"] = self._now_ms()
+            m["last_compacted"] = compacted
+            m["last_error"] = None
+        if compacted:
+            logger.info("history maintenance: compacted %d ts2 events in %d passes, watermark %d", compacted, passes,
+                        target)
+        return self.history_doc()
+
+    def history_doc(self) -> dict[str, object]:
+        """The history lifecycle as published: budget, retained rows, the window, the fence and maintenance - bounded,
+        so a dashboard and an alert can show approaching capacity before learning is refused."""
+        total, ts2_rows, watermark = self._store.read_history()
+        limit = self._store.ts2_history_limit
+        utilization = ts2_rows / limit if limit else 0.0
+        with self._lock:
+            maintenance = dict(self._maintenance)
+            refused = {kind: {r: n for r, n in counts.items()
+                              if r in ("outside_history_window", "decision_time_in_future", "history_full_within_window",
+                                       "history_full_ts1")}
+                       for kind, counts in self._receipt_counts.items()}
+            if utilization >= 0.8 and not self._capacity_warned:
+                self._capacity_warned = True
+                logger.warning("LEARNING HISTORY at %.0f%% of its ts2 budget (%d/%d) inside the supported window: "
+                               "learning will be refused when full - raise BANDIT_HISTORY_MAX_EVENTS or reduce the "
+                               "arrival rate (history runbook)", utilization * 100, ts2_rows, limit)
+            elif utilization < 0.7:
+                self._capacity_warned = False
+        return {"window_ms": self._history_window_ms, "skew_ms": self._history_skew_ms,
+                "envelope_ttl_ms": self._history_envelope_ttl_ms, "watermark_ms": watermark,
+                "ts2_events": ts2_rows, "ts2_limit": limit, "utilization": round(utilization, 6),
+                "ts1_events": total - ts2_rows, "ts1_limit": self._store.reward_event_limit,
+                "maintenance": maintenance, "refused": {k: v for k, v in refused.items() if v},
+                "storage_bytes": self._store.storage_bytes()}
         return None
 
     #: R7: the RULED shipped default for how many live observations an offline prior is WORTH.
@@ -824,6 +928,12 @@ class ThompsonRegistry:
         return {"strength": n, "source": source, "seeded": seeded, "refused": refused,
                 "version": self._version}
 
+    def record_refusal(self, signal_kind: str, reason: str) -> None:
+        """A typed refusal raised out of an event's transaction (history window, capacity), counted with the receipts so
+        the published history block and /policy/receipts show what was refused and why."""
+        with self._lock:
+            self._count_receipt(signal_kind, reason)
+
     def _count_receipt(self, signal_kind: str, outcome: str) -> None:
         kinds = self._receipt_counts.setdefault(signal_kind, {})
         kinds[outcome] = kinds.get(outcome, 0) + 1
@@ -867,6 +977,9 @@ class ThompsonRegistry:
                 }
                 for key, sampler in self._lints.items()
             }
-            return {"version": self._version, "sampler": "thompson", "keys": keys,
-                    "change_points": self._change_points,
-                    "lints_keys": lints_keys}
+            doc: dict[str, object] = {"version": self._version, "sampler": "thompson", "keys": keys,
+                                      "change_points": self._change_points, "lints_keys": lints_keys}
+        h = self.history_doc()
+        doc["history"] = {k: h[k] for k in ("window_ms", "skew_ms", "envelope_ttl_ms", "watermark_ms", "ts2_events",
+                                            "ts2_limit", "utilization")}
+        return doc

@@ -7,6 +7,7 @@ after a learner RESTART (durable, not the gateway's in-memory memo), and two rat
 from __future__ import annotations
 
 import threading
+import time
 
 from fastapi.testclient import TestClient
 
@@ -39,21 +40,21 @@ def completion(decision: str = "d1", **kw: object) -> dict[str, object]:
     base = {"decision_id": decision, "reward": 1.0, "latency_ms": ctx["latency_ms"], "cost_usd": ctx["cost_usd"],
             "tenant": "tenant", "task_type": "chat", "arm": ARM, "decision_provenance": "posterior",
             "signal_kind": "completion", "revision": 0, "learning_semantics": "ts2", "reward_context": ctx,
-            "decision_at_ms": 1_000}
+            "decision_at_ms": int(time.time() * 1000)}
     return base | kw
 
 
 def rating(decision: str = "d1", quality: float | None = 0.0, revision: int = 0, **kw: object) -> dict[str, object]:
     base = {"decision_id": decision, "reward": quality or 0.0, "quality_score": quality, "tenant": "tenant",
             "task_type": "chat", "arm": ARM, "decision_provenance": "posterior", "signal_kind": "feedback",
-            "revision": revision, "learning_semantics": "ts2", "decision_at_ms": 1_000}
+            "revision": revision, "learning_semantics": "ts2", "decision_at_ms": int(time.time() * 1000)}
     return base | kw
 
 
 def failure(decision: str = "d1", **kw: object) -> dict[str, object]:
     base = {"decision_id": decision, "reward": 0.0, "tenant": "tenant", "task_type": "chat", "arm": ARM,
             "decision_provenance": "posterior", "signal_kind": "failure", "revision": 0, "learning_semantics": "ts2",
-            "decision_at_ms": 1_000}
+            "decision_at_ms": int(time.time() * 1000)}
     return base | kw
 
 
@@ -142,7 +143,7 @@ def test_two_ratings_racing_for_one_decision_settle_on_the_higher_revision(tmp_p
     for order in ((1, 2), (2, 1)):
         r = fresh(tmp_path, f"race-{order[0]}.db")
         r.update("tenant", "chat", ARM, 1.0, decision_id="d", signal_kind="completion", revision=0,
-                 event_hash="c", semantics="ts2", context=context(), decision_at_ms=1_000)
+                 event_hash="c", semantics="ts2", context=context(), decision_at_ms=int(time.time() * 1000))
         quality = {1: 1.0, 2: 0.0}
         start = threading.Barrier(2)
 
@@ -150,7 +151,7 @@ def test_two_ratings_racing_for_one_decision_settle_on_the_higher_revision(tmp_p
                  q: dict[int, float] = quality) -> None:
             barrier.wait()
             reg.update("tenant", "chat", ARM, q[rev], decision_id="d", signal_kind="feedback", revision=rev,
-                       event_hash=f"r{rev}", semantics="ts2", quality=q[rev], decision_at_ms=1_000)
+                       event_hash=f"r{rev}", semantics="ts2", quality=q[rev], decision_at_ms=int(time.time() * 1000))
 
         threads = [threading.Thread(target=post, args=(rev,)) for rev in order]
         for t in threads:

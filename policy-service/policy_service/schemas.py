@@ -261,10 +261,28 @@ class ArmPosterior(BaseModel):
     # this number stays what it was on the day of the seed. It is provenance, not evidence.
     # Additive on the wire (an older gateway ignores it, exactly as it ignores change_points).
     original_seed_strength: float = 0.0
+    # ts2 (accountable-learning contract): three DIFFERENT quantities, published apart; null for a ts1 key. Declared here
+    # because this model filters the response - an undeclared field never reaches the gateway.
+    observed: int | None = None
+    rated: int | None = None
+    effective_mass: float | None = None
 
 
 class KeyPosteriors(BaseModel):
     arms: dict[str, ArmPosterior]
+    learning_semantics: Literal["ts1", "ts2"] | None = None
+
+
+class HistorySummary(BaseModel):
+    """The learning-history lifecycle as the gateway sees it (contract, section 9): the supported window and the
+    envelope validity it assumes, the retained ts2 events against their budget, and the committed watermark."""
+    window_ms: int
+    skew_ms: int
+    envelope_ttl_ms: int
+    watermark_ms: int
+    ts2_events: int
+    ts2_limit: int
+    utilization: float
 
 
 class LinTSArm(BaseModel):
@@ -286,6 +304,8 @@ class ParametersResponse(BaseModel):
     # R4: change-point detections since learner start (monitoring; additive — the gateway
     # tolerates unknown fields and ignores this one).
     change_points: int = 0
+    # Phase 4: the history lifecycle (additive; an older gateway ignores it)
+    history: HistorySummary | None = None
 
 
 class SeedRequest(BaseModel):

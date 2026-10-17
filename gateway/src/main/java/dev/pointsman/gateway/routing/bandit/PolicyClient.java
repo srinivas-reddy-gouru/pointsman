@@ -84,6 +84,8 @@ public class PolicyClient {
 
         // The full breaker window is operator-configurable; defaults preserve the shipped behavior.
         CircuitBreakerConfig config = CircuitBreakerConfig.custom()
+                // a typed refusal means the learner is UP and answered: never a failure toward opening the breaker
+                .ignoreExceptions(RewardRefused.class)
                 .failureRateThreshold(breakerFailureRatePercent)
                 .slidingWindowSize(breakerWindowSize)
                 .waitDurationInOpenState(Duration.ofSeconds(breakerOpenSeconds))
@@ -161,6 +163,9 @@ public class PolicyClient {
                     lints.put(key, Map.copyOf(byArm));
                 });
             }
+            ParametersDoc.HistoryDto h = doc.history();
+            lastHistory = h == null ? null : new LearnerHistory(h.windowMs(), h.skewMs(), h.envelopeTtlMs(),
+                    h.watermarkMs(), h.ts2Events(), h.ts2Limit(), h.utilization());
             return Optional.of(new BanditParameters(doc.version(), Map.copyOf(keys),
                     System.currentTimeMillis(), Map.copyOf(lints), Map.copyOf(originalSeedStrength),
                     Map.copyOf(coverage)));
@@ -174,7 +179,15 @@ public class PolicyClient {
     /** Wire shape of GET /policy/parameters. */
     record ParametersDoc(long version, String sampler, Map<String, KeyArms> keys,
                          @com.fasterxml.jackson.annotation.JsonProperty("lints_keys")
-                         Map<String, LinTSKeyDto> lintsKeys) {
+                         Map<String, LinTSKeyDto> lintsKeys,
+                         HistoryDto history) {
+        record HistoryDto(@com.fasterxml.jackson.annotation.JsonProperty("window_ms") long windowMs,
+                          @com.fasterxml.jackson.annotation.JsonProperty("skew_ms") long skewMs,
+                          @com.fasterxml.jackson.annotation.JsonProperty("envelope_ttl_ms") long envelopeTtlMs,
+                          @com.fasterxml.jackson.annotation.JsonProperty("watermark_ms") long watermarkMs,
+                          @com.fasterxml.jackson.annotation.JsonProperty("ts2_events") long ts2Events,
+                          @com.fasterxml.jackson.annotation.JsonProperty("ts2_limit") long ts2Limit,
+                          double utilization) { }
         record KeyArms(Map<String, BetaDto> arms) { }
         // `original_seed_strength` (the learner's name since R8; it was `seeded` until the
         // September 2026 review) is ADDITIVE and defaults to 0 when a learner does not publish
@@ -201,8 +214,66 @@ public class PolicyClient {
                         .uri("/policy/reward")
                         .bodyValue(request)
                         .retrieve()
+                        .onStatus(status -> REFUSALS.contains(status.value()),
+                                response -> response.bodyToMono(String.class).defaultIfEmpty("")
+                                        .map(body -> new RewardRefused(response.statusCode().value(),
+                                                refusalReason(response.statusCode().value(), body))))
                         .toBodilessEntity()
                         .timeout(rewardTimeout)
                         .block());
+    }
+
+    /** The learner's DEFINITIVE answers: a conflict, a decision outside its history, an event it will not apply, a
+     *  history full inside its window. Retrying any of them cannot succeed. */
+    private static final java.util.Set<Integer> REFUSALS = java.util.Set.of(409, 410, 422, 507);
+
+    /**
+     * A reward the learner refused definitively (accountable-learning contract, sections 9-10). Not retried, not a
+     * breaker failure, and dropped under its own reason - a closed vocabulary, never the learner's message text:
+     * {@code conflict}, {@code outside_history_window}, {@code history_full_within_window}, {@code composition_mismatch},
+     * {@code decision_time_in_future}, {@code invalid}.
+     */
+    public static final class RewardRefused extends RuntimeException {
+        private final int status;
+        private final String reason;
+
+        public RewardRefused(int status, String reason) {
+            super("learner refused the reward: " + status + " " + reason, null, false, false);
+            this.status = status;
+            this.reason = reason;
+        }
+
+        public int status() {
+            return status;
+        }
+
+        public String reason() {
+            return reason;
+        }
+    }
+
+    static String refusalReason(int status, String body) {
+        return switch (status) {
+            case 409 -> "conflict";
+            case 410 -> "outside_history_window";
+            case 507 -> "history_full_within_window";
+            default -> body != null && body.contains("composition_mismatch") ? "composition_mismatch"
+                    : body != null && body.contains("decision_time_in_future") ? "decision_time_in_future"
+                    : "invalid";
+        };
+    }
+
+    /**
+     * The learner's published learning-history lifecycle (Phase 4): its supported window and the envelope validity it
+     * assumes, retained ts2 events against their budget, the committed watermark. Absent from an older learner.
+     */
+    public record LearnerHistory(long windowMs, long skewMs, long envelopeTtlMs, long watermarkMs, long ts2Events,
+                                 long ts2Limit, double utilization) { }
+
+    private volatile LearnerHistory lastHistory;
+
+    /** The history block of the last successful parameter fetch, or empty (none yet, or an older learner). */
+    public Optional<LearnerHistory> lastHistory() {
+        return Optional.ofNullable(lastHistory);
     }
 }

@@ -38,7 +38,16 @@ VERSION_META_KEY = "registry_version"
 
 
 class EventCapacityError(RuntimeError):
-    """The durable learning-history budget is full; do not evict deduplication identities."""
+    """The durable learning-history budget is full; do not evict deduplication identities.
+
+    ``reason`` is ``history_full_ts1`` for the legacy ledger (ts1 rows carry no decision time, so they can never be
+    fenced and are never compacted) or ``history_full_within_window`` when the ts2 history is full of decisions still
+    inside the supported window - maintenance cannot free space without forgetting identities a retry may still
+    present, so learning is refused, never resolved by deleting them."""
+
+    def __init__(self, message: str, reason: str = "history_full_ts1") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class StoreUnreadableError(RuntimeError):
@@ -80,6 +89,8 @@ class RewardEventRow:
     #: The original acknowledgement's typed reason (ignored_zero_influence, stale_revision_not_applied, pending, ...), so
     #: a retry receives the original receipt verbatim, reason included. None for rows written before this column.
     ack_reason: str | None = None
+    #: ts2 only: the decision's time (gateway-minted), on which the history watermark fences; None for ts1 rows
+    decision_at_ms: int | None = None
 
     @property
     def ack_applied(self) -> bool:
@@ -108,6 +119,8 @@ class BanditStore:
         self._timeout_secs = timeout_secs
         self._db_path = db_path
         self.reward_event_limit = 1_000_000
+        #: ts2 (Phase 4): the retained-history budget for ts2 event rows, kept bounded by compaction under the watermark
+        self.ts2_history_limit = 1_000_000
         self._verify_readable()
         self._init_db()
 
@@ -252,6 +265,12 @@ class BanditStore:
                 conn.execute("ALTER TABLE reward_events ADD COLUMN ack_applied_flag INTEGER")
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE reward_events ADD COLUMN ack_reason TEXT")
+            # Phase 4 (history lifecycle): a ts2 row's decision time, the key compaction fences on. NULL for every ts1 row,
+            # which therefore is never compacted (its identity has no time to fence) and stays under the legacy cap.
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("ALTER TABLE reward_events ADD COLUMN decision_at_ms INTEGER")
+            conn.execute("CREATE INDEX IF NOT EXISTS reward_events_decision_at ON reward_events(decision_at_ms) "
+                         "WHERE decision_at_ms IS NOT NULL")
             # ts2 (accountable-learning contract, 17 Oct 2026): one row per OBSERVATION (decision, attempted arm), with
             # its immutable context, its fixed uniform draw and the mass it was applied with, so a late rating can
             # replace exactly its surviving contribution. Additive: an older learner never reads these tables.
@@ -385,7 +404,7 @@ class BanditStore:
     @staticmethod
     def _row(row: tuple[Any, ...]) -> RewardEventRow:
         (decision_id, signal_kind, revision, payload_hash, arm_key, model, d_alpha, d_beta,
-         d_pulls, d_uniform, lints_x, lints_reward, ack_version, applied, ack_flag, ack_reason) = row
+         d_pulls, d_uniform, lints_x, lints_reward, ack_version, applied, ack_flag, ack_reason, decision_at) = row
         return RewardEventRow(
             str(decision_id), str(signal_kind), int(revision), str(payload_hash),
             str(arm_key), str(model), float(d_alpha), float(d_beta),
@@ -393,11 +412,11 @@ class BanditStore:
             None if lints_x is None else [float(v) for v in json.loads(str(lints_x))],
             None if lints_reward is None else float(lints_reward),
             int(ack_version), bool(applied), None if ack_flag is None else bool(ack_flag),
-            None if ack_reason is None else str(ack_reason))
+            None if ack_reason is None else str(ack_reason), None if decision_at is None else int(decision_at))
 
     _EVENT_COLUMNS = ("decision_id, signal_kind, revision, payload_hash, arm_key, model, "
                       "delta_alpha, delta_beta, delta_pulls, delta_uniform, lints_x, "
-                      "lints_reward, ack_version, applied, ack_applied_flag, ack_reason")
+                      "lints_reward, ack_version, applied, ack_applied_flag, ack_reason, decision_at_ms")
 
     def find_event(self, decision_id: str, signal_kind: str, revision: int,
                    conn: sqlite3.Connection) -> RewardEventRow | None:
@@ -417,21 +436,106 @@ class BanditStore:
             (decision_id, signal_kind)).fetchone()
         return None if row is None else self._row(row)
 
+    def _count(self, key: str, conn: sqlite3.Connection, fallback_sql: str) -> int:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key=?", (key,)).fetchone()
+        return int(row[0]) if row is not None else int(conn.execute(fallback_sql).fetchone()[0])
+
+    def history_counts(self, conn: sqlite3.Connection) -> tuple[int, int]:
+        """(all retained event rows, ts2 event rows) - maintained in the same transaction as every insert and delete."""
+        total = self._count("reward_event_count", conn, "SELECT COUNT(*) FROM reward_events")
+        ts2 = self._count("ts2_event_count", conn,
+                          "SELECT COUNT(*) FROM reward_events WHERE decision_at_ms IS NOT NULL")
+        return total, ts2
+
     def insert_event(self, event: RewardEventRow, conn: sqlite3.Connection) -> None:
-        row = conn.execute("SELECT value FROM schema_meta WHERE key='reward_event_count'").fetchone()
-        count = int(row[0]) if row is not None else int(conn.execute("SELECT COUNT(*) FROM reward_events").fetchone()[0])
-        if count >= self.reward_event_limit:
+        total, ts2_rows = self.history_counts(conn)
+        if event.decision_at_ms is not None:
+            if ts2_rows >= self.ts2_history_limit:
+                raise EventCapacityError(
+                    f"history_full_within_window: {ts2_rows} ts2 events retained inside the supported window reach the "
+                    f"budget ({self.ts2_history_limit}); maintenance cannot free space without forgetting identities "
+                    "a retry may still present. Raise BANDIT_HISTORY_MAX_EVENTS or reduce the arrival rate; see the "
+                    "history runbook", reason="history_full_within_window")
+            self.set_meta("ts2_event_count", str(ts2_rows + 1), conn=conn)
+        elif total - ts2_rows >= self.reward_event_limit:
             raise EventCapacityError("Learning history is full; preserve the database and raise its event budget "
-                                     "or rotate it under an explicit replay/deduplication plan")
-        self.set_meta("reward_event_count", str(count + 1), conn=conn)
+                                     "or rotate it under an explicit replay/deduplication plan",
+                                     reason="history_full_ts1")
+        self.set_meta("reward_event_count", str(total + 1), conn=conn)
         conn.execute(
             f"INSERT INTO reward_events ({self._EVENT_COLUMNS}, applied_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
             (event.decision_id, event.signal_kind, event.revision, event.payload_hash,
              event.arm_key, event.model, event.delta_alpha, event.delta_beta, event.delta_pulls,
              event.delta_uniform, None if event.lints_x is None else json.dumps(event.lints_x),
              event.lints_reward, event.ack_version, 1 if event.applied else 0,
-             None if event.ack_flag is None else (1 if event.ack_flag else 0), event.ack_reason))
+             None if event.ack_flag is None else (1 if event.ack_flag else 0), event.ack_reason,
+             event.decision_at_ms))
+
+    # ── Phase 4: the ts2 history watermark and its compaction ────────────────────────────────────────
+
+    WATERMARK_META_KEY = "ts2_history_watermark_ms"
+
+    def history_watermark(self, conn: sqlite3.Connection) -> int:
+        """Every ts2 decision older than this has been compacted: its identities are gone, its contribution lives on in
+        the arm state (the checkpoint). Events for such a decision are refused, never re-applied."""
+        row = conn.execute("SELECT value FROM schema_meta WHERE key=?", (self.WATERMARK_META_KEY,)).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def compact_ts2(self, target: int, batch: int, conn: sqlite3.Connection) -> tuple[int, int]:
+        """Advance the watermark toward ``target`` and delete every ts2 row below it, IN THIS TRANSACTION: the fence is
+        committed with the deletion or not at all, so no identity is ever gone while its decision is still accepted.
+
+        Bounded: one pass moves the fence at most past ``batch`` event rows (rows sharing one decision millisecond go
+        together). Returns (watermark after, event rows deleted)."""
+        current = self.history_watermark(conn)
+        if target <= current:
+            return current, 0
+        first = conn.execute("SELECT MIN(decision_at_ms) FROM reward_events WHERE decision_at_ms IS NOT NULL "
+                             "AND decision_at_ms >= ? AND decision_at_ms < ?", (current, target)).fetchone()[0]
+        if first is None:
+            new = target   # nothing between the fence and the target: the fence moves all the way
+        else:
+            row = conn.execute("SELECT decision_at_ms FROM reward_events WHERE decision_at_ms IS NOT NULL "
+                               "AND decision_at_ms >= ? AND decision_at_ms < ? ORDER BY decision_at_ms "
+                               "LIMIT 1 OFFSET ?", (current, target, max(batch, 1))).fetchone()
+            new = target if row is None else int(row[0])
+            if new <= int(first):
+                # the whole batch shares one decision millisecond: take that millisecond's rows together - the fence
+                # must move, and splitting one millisecond would leave half a decision's identities behind it
+                new = int(first) + 1
+            new = min(new, target)
+        self.set_meta(self.WATERMARK_META_KEY, str(new), conn=conn)
+        deleted = conn.execute("DELETE FROM reward_events WHERE decision_at_ms IS NOT NULL AND decision_at_ms < ?",
+                               (new,)).rowcount
+        conn.execute("DELETE FROM ts2_observations WHERE decision_at_ms < ?", (new,))
+        conn.execute("DELETE FROM ts2_pending_feedback WHERE decision_at_ms IS NOT NULL AND decision_at_ms < ?", (new,))
+        if deleted:
+            total, ts2_rows = self.history_counts(conn)
+            self.set_meta("reward_event_count", str(total - deleted), conn=conn)
+            self.set_meta("ts2_event_count", str(ts2_rows - deleted), conn=conn)
+        return new, int(deleted)
+
+    def read_history(self) -> tuple[int, int, int]:
+        """(retained events, ts2 events, watermark) from ONE read snapshot - no write lock, so publishing never queues
+        behind a reward transaction or a compaction pass."""
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=self._timeout_secs, isolation_level=None)
+        try:
+            conn.execute("BEGIN")
+            total, ts2_rows = self.history_counts(conn)
+            watermark = self.history_watermark(conn)
+            conn.execute("COMMIT")
+            return total, ts2_rows, watermark
+        finally:
+            conn.close()
+
+    def storage_bytes(self) -> dict[str, int]:
+        """The store's files as they stand: database, WAL, shared memory (bounded by compaction: freed pages are reused)."""
+        out: dict[str, int] = {}
+        for suffix, name in (("", "db"), ("-wal", "wal"), ("-shm", "shm")):
+            path = self._db_path + suffix
+            out[name] = os.path.getsize(path) if self._db_path != ":memory:" and os.path.exists(path) else 0
+        return out
 
     def evidence_mass(self, key: str, arm: str, conn: sqlite3.Connection) -> tuple[float, int]:
         row = conn.execute("SELECT log_scale, epoch FROM arm_evidence_mass WHERE arm_key=? AND model=?",

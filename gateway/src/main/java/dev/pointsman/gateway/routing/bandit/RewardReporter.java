@@ -243,6 +243,7 @@ public class RewardReporter implements SmartLifecycle {
                 .expireAfterWrite(Duration.ofMinutes(memoryTtlMin))
                 .build();
         this.retry = Retry.of("policy-reward", RetryConfig.custom()
+                .ignoreExceptions(PolicyClient.RewardRefused.class)   // a definitive answer: retrying cannot succeed
                 .maxAttempts(retryAttempts)
                 .intervalFunction(IntervalFunction.ofExponentialBackoff(retryBackoffMs, 2.0))
                 .build());
@@ -563,6 +564,11 @@ public class RewardReporter implements SmartLifecycle {
                 retry.executeRunnable(() -> policyClient.rewardOrThrow(request));
             });
             delivered.increment();
+        } catch (PolicyClient.RewardRefused refused) {
+            // the learner answered and will not apply this event (window, capacity, conflict, mismatch): counted under
+            // its own closed-vocabulary reason, never mixed up with an unreachable learner
+            dropped("refused_" + refused.reason(), p.provenance()).increment();
+            log.debug("[bandit] reward refused by the learner: decisionId={} ({})", p.decisionId(), refused.reason());
         } catch (Exception e) {
             dropped("retries_exhausted", p.provenance()).increment();
             log.debug("[bandit] reward dropped after bounded retries: decisionId={} ({})",

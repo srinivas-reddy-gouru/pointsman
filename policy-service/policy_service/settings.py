@@ -69,8 +69,28 @@ class LearnerSettings(BaseSettings):
     bandit_db_path: str = DEFAULT_DB_PATH
     bandit_db_timeout_secs: float = Field(default=5.0, gt=0.0, le=300.0)
 
-    #: Durable reward identities are never silently evicted: once full, new learning returns 503.
+    #: Durable reward identities are never silently evicted: once full, new learning returns 503. Since the history
+    #: lifecycle (17 Oct 2026) this caps the LEGACY ts1 rows only: they carry no decision time, so they are never compacted.
     bandit_reward_event_limit: int = Field(default=1_000_000, ge=1, le=100_000_000)
+
+    #: ts2 learning-history lifecycle (accountable-learning contract, section 9). The supported window W: an event for a
+    #: decision older than W (+ skew) is refused ``outside_history_window`` and ts2 history older than that is compacted
+    #: under a committed watermark - its contribution stays in the arm state, its identities go. W must cover the
+    #: gateway's feedback-envelope validity + the reward retry and queue horizon + the clock-skew allowance; the service
+    #: REFUSES to start below that floor (``history_window_floor_s``) rather than silently shorten accepted feedback.
+    bandit_history_window_s: int = Field(default=7200, ge=60, le=30 * 86_400)
+    #: The clock-skew allowance between gateway and learner clocks (also how far in the future a decision may be dated).
+    bandit_history_skew_s: int = Field(default=300, ge=0, le=86_400)
+    #: The gateway's decision-envelope validity this learner assumes (pointsman.bandit.decision-memory-ttl-min x 60).
+    bandit_history_envelope_ttl_s: int = Field(default=900, ge=60, le=30 * 86_400)
+    #: The longest a gateway may hold a reward before its last delivery attempt (bounded queue x bounded retries).
+    bandit_history_retry_horizon_s: int = Field(default=1800, ge=0, le=86_400)
+    #: The retained ts2 event budget. Steady state is about arrival rate x W; when decisions still inside W fill it,
+    #: learning is refused ``history_full_within_window`` (never resolved by deleting identities).
+    bandit_history_max_events: int = Field(default=1_000_000, ge=1, le=100_000_000)
+    #: How often background maintenance compacts, and the most event rows one compaction pass removes under the lock.
+    bandit_history_maintenance_s: float = Field(default=60.0, gt=0.0, le=3600.0)
+    bandit_history_batch: int = Field(default=5000, ge=1, le=1_000_000)
 
     #: R4 non-stationarity: the per-observation discount on every arm's posterior.
     bandit_decay_gamma: float = Field(default=0.999, gt=0.0, le=1.0)
@@ -117,6 +137,11 @@ class LearnerSettings(BaseSettings):
         self._tenant_settings = _parse_tenant_config(self.bandit_tenant_config)
         return self
 
+    @property
+    def history_window_floor_s(self) -> int:
+        """The smallest W that keeps every supported event deduplicable: envelope validity + retry horizon + skew."""
+        return self.bandit_history_envelope_ttl_s + self.bandit_history_retry_horizon_s + self.bandit_history_skew_s
+
     def tenant_settings(self) -> dict[str, TenantBanditSettings]:
         """The typed per-tenant overrides, validated at construction."""
         return dict(self._tenant_settings)
@@ -132,7 +157,8 @@ class LearnerSettings(BaseSettings):
             f"changepoint={'on' if self.bandit_changepoint_enabled else 'off'} "
             f"delta={self.bandit_changepoint_delta} lambda={self.bandit_changepoint_lambda} "
             f"seed_strength={self.bandit_seed_strength} tenants={len(self._tenant_settings)} "
-            f"db={self.bandit_db_path} "
+            f"db={self.bandit_db_path} history_window={self.bandit_history_window_s}s "
+            f"(floor {self.history_window_floor_s}s) history_max_events={self.bandit_history_max_events} "
             f"(dormant: linucb_alpha={self.linucb_alpha} pending_ttl={self.bandit_pending_ttl_secs})"
         )
 

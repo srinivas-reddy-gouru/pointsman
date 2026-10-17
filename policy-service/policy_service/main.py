@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sqlite3
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -11,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 
 from .bandits.registry import BanditRegistry
 from .bandits.store import EventCapacityError
-from .bandits.thompson_registry import EventConflict, ThompsonRegistry, payload_hash
+from .bandits.thompson_registry import EventConflict, HistoryRefusal, ThompsonRegistry, payload_hash
 from .bandits.ts2 import CompositionMismatch
 from .context import ContextDepsMissing
 from .context import process as process_context
@@ -56,6 +57,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # in the shipped image (--workers 1) it warned about a concurrency it was not running.
     # (The old reason, _pending dropping rewards routed to the wrong worker, belongs to the
     # dormant legacy /policy/decide path.)
+    # The history window is a supported-feedback contract (accountable-learning contract, section 9): below the floor an
+    # authentic late rating or a retried reward could arrive after its decision's identities were compacted. Refused at
+    # startup, never silently shortened.
+    if settings.bandit_history_window_s < settings.history_window_floor_s:
+        raise RuntimeError(
+            f"LEARNING HISTORY: BANDIT_HISTORY_WINDOW_S={settings.bandit_history_window_s} is below its floor "
+            f"{settings.history_window_floor_s}s (envelope validity {settings.bandit_history_envelope_ttl_s}s + retry "
+            f"horizon {settings.bandit_history_retry_horizon_s}s + skew {settings.bandit_history_skew_s}s). Raise the "
+            "window, or lower those only if the gateway's own settings really are lower.")
+
     if settings.web_concurrency > 1:
         raise RuntimeError(
             f"THOMPSON REGISTRY: refusing to start with WEB_CONCURRENCY={settings.web_concurrency}. "
@@ -94,13 +105,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 bandit_registry.evict_stale_pending()
 
     evict_task = asyncio.create_task(_evict_loop())
+
+    # Phase 4: background history maintenance (one pass at startup catches up after downtime). Each compaction pass is
+    # one transaction under the registry lock; a failed pass is logged and counted, and the next tick retries it.
+    async def _maintenance_loop() -> None:
+        while True:
+            try:
+                if thompson_registry is not None:
+                    await asyncio.to_thread(thompson_registry.maintain)
+            except Exception:  # never fatal to the service: refusals stay typed while it fails
+                logger.exception("history maintenance failed; the next tick retries")
+            await asyncio.sleep(settings.bandit_history_maintenance_s)
+
+    maintenance_task = asyncio.create_task(_maintenance_loop())
     logger.info("Policy service started. Bandit registry initialized.")
 
     yield
 
     evict_task.cancel()
+    maintenance_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await evict_task
+    with contextlib.suppress(asyncio.CancelledError):
+        await maintenance_task
     logger.info("Policy service shutting down.")
 
 
@@ -154,7 +181,8 @@ async def decide(req: DecideRequest) -> DecideResponse:
 # As `async def` both ran on the event loop, and a 250 ms store stall held health, rewards and
 # parameter polling together (a 10 ms timer fired at 255 ms). /context/process had the comment
 # and the shape already; these two now match it.
-@app.get("/policy/parameters", response_model=ParametersResponse)
+# exclude_none: a ts1 key publishes exactly the shape it always did (the ts2 quantities are null for it, and omitted)
+@app.get("/policy/parameters", response_model=ParametersResponse, response_model_exclude_none=True)
 def parameters() -> ParametersResponse:
     """WP3 1b: the gateway polls this and samples IN-PROCESS — /policy/decide is no longer
     on the gateway's hot path. This service is the background learner publishing its state."""
@@ -183,6 +211,15 @@ def seed(req: SeedRequest) -> SeedResponse:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return SeedResponse.model_validate(result)
+
+
+@app.get("/policy/history")
+def history() -> dict[str, object]:
+    """The learning-history lifecycle (contract, section 9): budget and retained ts2 events, the window, the committed
+    watermark, maintenance results, typed refusals and the store's file sizes."""
+    if thompson_registry is None:
+        raise HTTPException(status_code=503, detail="Thompson registry not initialized")
+    return thompson_registry.history_doc()
 
 
 @app.get("/policy/receipts")
@@ -224,9 +261,22 @@ def reward(req: RewardRequest) -> dict[str, object]:
                 decision_at_ms=req.decision_at_ms,
             )
         except EventCapacityError as e:
-            raise HTTPException(status_code=503, detail=str(e)) from e
+            # ts1's cap keeps its 503; a ts2 history full of decisions still inside the window is 507 - storage, typed
+            thompson_registry.record_refusal(req.signal_kind, e.reason)
+            raise HTTPException(status_code=503 if e.reason == "history_full_ts1" else 507,
+                                detail=f"{e.reason}: {e}") from e
+        except HistoryRefusal as e:
+            # the decision's history is gone (410) or its time is not credible (422); refused, never re-applied
+            thompson_registry.record_refusal(req.signal_kind, e.reason)
+            raise HTTPException(status_code=410 if e.reason == "outside_history_window" else 422,
+                                detail=f"{e.reason}: {e}") from e
         except EventConflict as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
+        except sqlite3.OperationalError as e:
+            # the store is unavailable (locked past its timeout, disk full, gone): nothing committed, nothing moved; the
+            # gateway retries within its bound, then drops and counts (contract, section 10)
+            thompson_registry.record_refusal(req.signal_kind, "store_unavailable")
+            raise HTTPException(status_code=503, detail=f"store_unavailable: {e}") from e
         except CompositionMismatch as e:
             # ts2: the gateway's composed reward and this service's recomposition of the same context disagree - two
             # implementations drifted. Refused at the first event, never trained on.
