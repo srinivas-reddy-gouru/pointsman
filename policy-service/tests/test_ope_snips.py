@@ -3,6 +3,8 @@ dataset recovers the KNOWN value of a target policy within tolerance. Plus the T
 propensity reconstruction (acceptance (2): posteriors reconstruct a valid distribution)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from numpy.random import default_rng
 
@@ -67,3 +69,27 @@ def test_thompson_propensity_reconstructs_from_logged_posteriors() -> None:
     # And the reconstruction plugs straight into SNIPS: a Thompson-logged row becomes usable.
     rows = [{"action": "a", "candidates": ["a", "b"], "propensity": p_a, "reward": 1.0}]
     assert snips(rows, lambda row: 1.0) == 1.0
+
+
+# ── accountable-learning contract, section 8 (17 Oct 2026): one reward definition per estimate ──────────
+
+
+def _row(semantics: str | None, reward: float | None = 1.0) -> dict[str, object]:
+    context = None if semantics is None else json.dumps({"v": 3, "learning_semantics": semantics})
+    return {"action": "a", "candidates": ["a", "b"], "propensity": 0.5, "reward": reward, "context": context}
+
+
+def test_a_cohort_mixing_learning_semantics_is_refused_not_averaged() -> None:
+    from policy_service.ope import UnsupportedEstimate, ips, learning_semantics, snips
+    assert learning_semantics(_row(None)) == "ts1", "every record before v3 was learned under ts1"
+    assert learning_semantics(_row("ts2")) == "ts2"
+    for estimator in (ips, snips):
+        with pytest.raises(UnsupportedEstimate, match="mixes learning semantics"):
+            estimator([_row("ts2"), _row(None)], lambda r: 1.0)
+        assert estimator([_row("ts2"), _row("ts2", 0.0)], lambda r: 1.0) >= 0.0
+
+
+def test_a_row_without_an_observed_reward_is_refused_never_read_as_zero() -> None:
+    from policy_service.ope import UnsupportedEstimate, snips
+    with pytest.raises(UnsupportedEstimate, match="no observed reward"):
+        snips([_row("ts2"), _row("ts2", None)], lambda r: 1.0)
