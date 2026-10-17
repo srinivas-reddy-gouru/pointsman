@@ -260,6 +260,18 @@ class ThompsonRegistry:
                     self._count_receipt(signal_kind, "stale_revision_not_applied")
                     return {"accepted": True, "applied": False, "version": self._version}
 
+                if weight <= 0.0:
+                    # ZERO INFLUENCE (accountable-learning contract, section 5; audit A4): an event that can carry no
+                    # weight moves nothing - not the posterior, not pulls, not the aging clock, not the change detector,
+                    # not contextual precision. Until 17 Oct 2026 it still aged the arm, counted a pull and fed the
+                    # detector: twenty zero-weight ratings after two hundred good completions RESET the arm. It is
+                    # recorded as an ignored receipt so a retry is recognised and the ledger says what happened.
+                    self._store.insert_event(RewardEventRow(
+                        decision_id, signal_kind, revision, event_hash, key, arm,
+                        0.0, 0.0, 0, 0, None, None, self._version, applied=False), conn)
+                    self._count_receipt(signal_kind, "ignored_zero_influence")
+                    return {"accepted": True, "applied": False, "version": self._version}
+
                 old_lints_events = self._store.active_decision_events(decision_id, conn)
                 after_commit: list[Callable[[], None]] = []
                 # A key's first event configures its sampler; the sampler is installed after the
@@ -308,12 +320,16 @@ class ThompsonRegistry:
                         - prior.delta_uniform, 0)
                     self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
 
-                # R4 change-point (ON by default since 15 Oct 2026): Page-Hinkley on the RAW reward stream,
-                # one-sided downward. Detection resets the ARM to the prior for a fast re-learn.
-                # The detector is advanced on a COPY and installed after the commit.
+                # R4 change-point (ON by default since 15 Oct 2026): Page-Hinkley, one-sided downward. Detection resets
+                # the ARM to the prior for a fast re-learn. The detector is advanced on a COPY and installed after the
+                # commit. Its input is the stream of FRESH TERMINAL OPERATIONAL observations only (contract, section 7;
+                # audit A4): a completion or a failure, first revision, not replacing an earlier contribution. A rating
+                # is a late correction of an old decision, not a new observation of the provider now; a revision, a
+                # retraction and a zero-influence event are not observations at all.
                 alpha0, beta0, pulls0 = current(key, arm)
                 mass_scale, mass_epoch = self._store.evidence_mass(key, arm, conn)
-                if self._changepoint_for(key):
+                fresh_operational = signal_kind in ("completion", "failure") and prior is None and revision == 0
+                if self._changepoint_for(key) and fresh_operational:
                     detector = copy.deepcopy(self._detectors.get((key, arm))
                                              or PageHinkley(self._ph_delta, self._ph_lambda))
                     fired = detector.observe(reward)

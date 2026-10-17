@@ -216,7 +216,10 @@ def test_superseded_revision_keeps_its_original_ack_across_restart(tmp_path, mon
     client = TestClient(main.app)
     first = body(signal_kind="feedback", revision=1, weight=weight)
     ack = client.post("/policy/reward", json=first).json()
-    assert ack["applied"] is True
+    # a zero-weight event is an IGNORED receipt since 17 Oct 2026 (accountable-learning contract, section 5: zero
+    # influence moves nothing and is acknowledged as not applied); this test's subject - the original acknowledgement
+    # survives supersession and restart - holds for both
+    assert ack["applied"] is (weight > 0)
     assert client.post("/policy/reward", json=body(
         signal_kind="feedback", revision=2, reward=0, weight=weight)).status_code == 202
     state = registry.parameters_doc()
