@@ -27,7 +27,9 @@ class OpsDecisionBrowseTest {
         accounts.save(new AdminAccount("viewer",hash,Role.VIEWER,org));
         accounts.save(new AdminAccount("unscoped",hash,Role.VIEWER));
         jdbc.execute("drop table if exists decision_log");
-        jdbc.execute("create table decision_log(decision_id varchar(255) primary key,ts timestamp,tenant varchar(255),task_type varchar(255),strategy varchar(255),provenance varchar(255),action varchar(255),served_arm varchar(255),propensity double precision,params_version bigint,reward double precision,latency_ms bigint,cost_usd double precision,feedback_score double precision,reward_at timestamp,candidates text,posteriors text,reward_components text)");
+        // the migrated shape of the columns the feed reads, V67's feedback revision/state/operation included (closure batch,
+        // 18 Oct 2026: this hand-made table lacked them and the feed's select failed with 502)
+        jdbc.execute("create table decision_log(decision_id varchar(255) primary key,ts timestamp,tenant varchar(255),task_type varchar(255),strategy varchar(255),provenance varchar(255),action varchar(255),served_arm varchar(255),propensity double precision,params_version bigint,reward double precision,latency_ms bigint,cost_usd double precision,feedback_score double precision,feedback_revision bigint,feedback_state varchar(16),feedback_operation varchar(64),reward_at timestamp,candidates text,posteriors text,reward_components text)");
         for(int n=0;n<61;n++)jdbc.update("insert into decision_log(decision_id,ts,tenant,task_type,strategy,provenance,action,candidates,posteriors) values(?,timestamp '2026-10-17 00:00:00',?,'日本_%','bandit','cost','model','[\"one\",\"two\"]','{\"one\":{\"alpha\":9,\"beta\":1}}')","decision-"+String.format("%03d",n),org.toString());
         jdbc.update("insert into decision_log(decision_id,ts,tenant,task_type,action) values('foreign',timestamp '2026-10-17 00:00:00',?,'foreign','secret')",UUID.randomUUID().toString());
     }
