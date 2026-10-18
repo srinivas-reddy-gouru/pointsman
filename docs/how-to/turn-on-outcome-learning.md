@@ -115,6 +115,16 @@ To withdraw a rating, send `{"decision_id": ..., "retract": true, "revision": <h
 `rating`: the decision returns to the reward it had before it was rated. A rating of `-1` is a
 rating, not a withdrawal.
 
+**Revisions decide, not arrival order.** The learner applies a revision only above the one it
+holds, and the decision log does the same. A delayed retry of an older rating, or an older
+withdrawal that arrives late, changes nothing. A second operation with the same revision is a
+retry if it says the same thing, and is ignored as a conflict if it says something else. The
+decision log's `feedback_score`, `feedback_revision` and `feedback_state` (`rated` or `withdrawn`;
+`GET /admin/ops/decisions`) record what you submitted and the gateway accepted. They do not say
+the learner applied it: a learner that was down, or that kept a `rate` decision's only rating
+(`retraction_without_base`), keeps its own receipt. Rows rated before 18 October 2026 have no
+revision or state, and the first revisioned operation replaces them.
+
 A `503` from this endpoint means the bandit is not enabled - the endpoint tells you about the
 misconfiguration rather than silently swallowing ratings.
 

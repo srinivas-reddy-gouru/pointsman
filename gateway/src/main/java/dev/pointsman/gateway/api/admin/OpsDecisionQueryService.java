@@ -101,7 +101,7 @@ public class OpsDecisionQueryService {
 
     /** The active per-tenant weight for each component present in the breakdown (+ the cost weight rule). */
     private String columns(boolean metadata) {
-        return "select decision_id,ts,tenant,task_type,strategy,provenance,action,served_arm,propensity,params_version,reward,latency_ms,cost_usd,feedback_score,reward_at,"
+        return "select decision_id,ts,tenant,task_type,strategy,provenance,action,served_arm,propensity,params_version,reward,latency_ms,cost_usd,feedback_score,feedback_revision,feedback_state,reward_at,"
                 +(metadata?"null as candidates,null as posteriors,null as reward_components":"candidates,posteriors,reward_components");
     }
     private DecisionRow row(java.sql.ResultSet rs) throws java.sql.SQLException {
@@ -129,6 +129,8 @@ public class OpsDecisionQueryService {
                             (Long) rs.getObject("latency_ms"),
                             (Double) rs.getObject("cost_usd"),
                             (Double) rs.getObject("feedback_score"),
+                            (Long) rs.getObject("feedback_revision"),
+                            rs.getString("feedback_state"),
                             rewardAt,
                             components,
                             // Ruling F: active weights for THIS tenant, only where there is a settled
@@ -187,6 +189,10 @@ public class OpsDecisionQueryService {
             @JsonProperty("latency_ms") Long latencyMs,
             @JsonProperty("cost_usd") Double costUsd,
             @JsonProperty("feedback_score") Double feedbackScore,
+            // F4 (V67): the revision and state (rated / withdrawn) of the caller's feedback as the gateway projected
+            // it; both null for a row recorded before revisions were kept, or never rated. Not learner application.
+            @JsonProperty("feedback_revision") Long feedbackRevision,
+            @JsonProperty("feedback_state") String feedbackState,
             @JsonProperty("reward_at") Instant rewardAt,
             @JsonProperty("reward_components") JsonNode rewardComponents,
             Map<String, Double> weights) { }

@@ -110,7 +110,11 @@ export interface Decision {
   reward: number | null;                // null ⇒ PENDING (never a 0)
   latency_ms: number | null;
   cost_usd: number | null;
-  feedback_score: number | null;
+  feedback_score: number | null;        // the CALLER's rating as the gateway accepted it, not learner application
+  /** V67 (18 Oct 2026): the revision and state of that feedback; both null for a row recorded before revisions were
+   *  kept, or never rated. A withdrawal is "withdrawn" with a null score and its revision kept. */
+  feedback_revision?: number | null;
+  feedback_state?: "rated" | "withdrawn" | null;
   reward_at: string | null;             // null ⇒ pending discriminator
   reward_components: Record<string, number> | null;
   weights: Record<string, number> | null;   // active weights for this row's tenant (settled rows only)

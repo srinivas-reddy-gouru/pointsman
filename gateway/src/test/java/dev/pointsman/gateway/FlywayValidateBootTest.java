@@ -165,7 +165,8 @@ class FlywayValidateBootTest {
                 "63",   // V63 budget_trust.fence_reason: why a tag is fenced (Step 3, B2)
                 "64",   // V64 budget_held_inclusion: which held records an attestation included (Step 3, B3/B4)
                 "65",   // V65 organizations.default_model + api_keys.resolution_omitted_model (16 Oct 2026)
-                "66"    // V66 registry edit versions (dashboard branch cc6612f5; pinned at integration, 17 Oct 2026)
+                "66",   // V66 registry edit versions (dashboard branch cc6612f5; pinned at integration, 17 Oct 2026)
+                "67"    // V67 decision_log feedback revision/state/operation: the revision-ordered projection (F4)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

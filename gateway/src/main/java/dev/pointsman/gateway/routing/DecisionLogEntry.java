@@ -77,6 +77,20 @@ public class DecisionLogEntry {
     @Column(name = "feedback_score")
     private Double feedbackScore;
 
+    /** F4 (V67): the revision of the caller's feedback operation that set this row; null before revisions were kept,
+     *  or never rated. Only a higher revision replaces it (DecisionLogRepository#projectRating). */
+    @Column(name = "feedback_revision")
+    private Long feedbackRevision;
+
+    /** F4 (V67): {@code rated} or {@code withdrawn} (a tombstone: the score is null and the revision kept); null with
+     *  a null revision. */
+    @Column(name = "feedback_state")
+    private String feedbackState;
+
+    /** F4 (V67): the canonical identity of that operation (sha256), which tells a same-revision retry from a conflict. */
+    @Column(name = "feedback_operation")
+    private String feedbackOperation;
+
     @Column(name = "reward_at")
     private Instant rewardAt;
 
@@ -126,6 +140,9 @@ public class DecisionLogEntry {
     public Long latencyMs() { return latencyMs; }
     public Double costUsd() { return costUsd; }
     public Double feedbackScore() { return feedbackScore; }
+    public Long feedbackRevision() { return feedbackRevision; }
+    public String feedbackState() { return feedbackState; }
+    public String feedbackOperation() { return feedbackOperation; }
     public String rewardComponents() { return rewardComponents; }
     public String servedArm() { return servedArm; }
 }

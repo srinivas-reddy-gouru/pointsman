@@ -207,10 +207,12 @@ class Ts2RewardWireTest {
         assertThat(reporter.reportFeedback("d", 0.0, OWNER, 2L, true)).isTrue();
         reporter.awaitIdle(Duration.ofSeconds(5));
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(log);
-        order.verify(log).recordFeedback("d", 1.0);
-        order.verify(log).clearFeedback("d");
-        org.mockito.Mockito.verify(log, org.mockito.Mockito.times(1)).recordFeedback(org.mockito.ArgumentMatchers.eq("d"),
-                org.mockito.ArgumentMatchers.anyDouble());
+        // F4: each operation reaches the projection WITH its revision, so the database can order them
+        order.verify(log).projectFeedback("d", 1.0, 1L, false);
+        order.verify(log).projectFeedback("d", null, 2L, true);
+        org.mockito.Mockito.verify(log, org.mockito.Mockito.times(2)).projectFeedback(org.mockito.ArgumentMatchers.eq("d"),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test

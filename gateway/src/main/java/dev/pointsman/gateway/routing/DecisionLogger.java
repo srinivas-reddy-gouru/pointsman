@@ -72,8 +72,8 @@ public class DecisionLogger implements SmartLifecycle {
         record Insert(DecisionLogEntry entry) implements Op { }
         record RewardUpdate(String decisionId, double reward, Long latencyMs, Double costUsd,
                             String componentsJson, String servedArm) implements Op { }
-        record FeedbackUpdate(String decisionId, double score) implements Op { }
-        record FeedbackCleared(String decisionId) implements Op { }
+        record FeedbackProjection(String decisionId, Double score, long revision, boolean withdrawn,
+                                  String operation) implements Op { }
     }
 
     private final DecisionLogRepository repository;
@@ -306,15 +306,33 @@ public class DecisionLogger implements SmartLifecycle {
         offer(new Op.RewardUpdate(decisionId, reward, latencyMs, costUsd, json(components), servedArm));
     }
 
-    /** Fills the feedback column for a correlated late-feedback quality reward. */
-    public void recordFeedback(String decisionId, double score) {
-        offer(new Op.FeedbackUpdate(decisionId, score));
+    /**
+     * F4 (closure batch, 18 Oct 2026): projects one feedback operation of the caller onto the decision's row - a rating
+     * ({@code score} 0 or 1) or a withdrawal ({@code withdrawn}, score null) of revision {@code revision}. The database
+     * decides whether it applies (DecisionLogRepository#projectRating): only above the stored revision, so arrival
+     * order, retries and a second writer cannot regress the row, and a withdrawal stays a tombstone. This records what
+     * the CALLER submitted and the gateway accepted, independently of the learner's availability; it never says the
+     * learner applied it (the learner keeps its own receipt, which may be {@code retraction_without_base}).
+     */
+    public void projectFeedback(String decisionId, Double score, long revision, boolean withdrawn) {
+        if (revision < 0 || (!withdrawn && score == null)) {
+            throw new IllegalArgumentException("a feedback projection needs a non-negative revision and, for a rating, a score");
+        }
+        offer(new Op.FeedbackProjection(decisionId, withdrawn ? null : score, revision, withdrawn,
+                operationIdentity(decisionId, revision, withdrawn, withdrawn ? null : score)));
     }
 
-    /** A withdrawn rating (ts2 retraction): the feedback column returns to NULL, so off-policy evaluation never reads a
-     *  rating the learner has already taken back. */
-    public void clearFeedback(String decisionId) {
-        offer(new Op.FeedbackCleared(decisionId));
+    /** The canonical identity of one feedback operation: two arrivals with one revision and one identity are a retry,
+     *  one revision with two identities is a conflict. */
+    static String operationIdentity(String decisionId, long revision, boolean withdrawn, Double score) {
+        String canonical = "feedback/v1\n" + decisionId + "\n" + revision + "\n"
+                + (withdrawn ? "withdraw" : "rate " + score);
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private boolean sampledOut() {
@@ -351,6 +369,28 @@ public class DecisionLogger implements SmartLifecycle {
         enqueued.incrementAndGet();
     }
 
+    /** Why the database did not apply a projection - counted, never acted on (the UPDATE already decided). */
+    private String notApplied(Op.FeedbackProjection f) {
+        List<Object[]> rows = repository.feedbackProjection(f.decisionId());
+        if (rows.isEmpty()) {
+            return "no_row";   // sampled out, pruned, or not written yet
+        }
+        Long stored = (Long) rows.getFirst()[0];
+        if (stored != null && stored == f.revision()) {
+            return f.operation().equals(rows.getFirst()[1]) ? "duplicate" : "conflict";
+        }
+        return "stale";        // a newer revision is stored (or arrived while this one was being applied)
+    }
+
+    private Counter feedbackOutcome(String outcome) {
+        return Counter.builder("gateway.decision_log.feedback")
+                .tag("outcome", outcome)
+                .description("Caller feedback projected onto decision_log, by outcome: applied, duplicate (same "
+                        + "revision, same operation), conflict (same revision, another operation), stale (a newer "
+                        + "revision is stored) or no_row - only a revision above the stored one is ever applied")
+                .register(meters);
+    }
+
     private Counter dropped(String reason) {
         return Counter.builder("gateway.decision_log.dropped")
                 .tag("reason", reason)
@@ -376,9 +416,14 @@ public class DecisionLogger implements SmartLifecycle {
                         case Op.RewardUpdate r -> repository.updateReward(
                                 r.decisionId(), r.reward(), r.latencyMs(), r.costUsd(),
                                 r.componentsJson(), Instant.now(), r.servedArm());
-                        case Op.FeedbackUpdate f -> repository.updateFeedback(
-                                f.decisionId(), f.score(), Instant.now());
-                        case Op.FeedbackCleared c -> repository.clearFeedback(c.decisionId(), Instant.now());
+                        case Op.FeedbackProjection f -> {
+                            int applied = f.withdrawn()
+                                    ? repository.projectWithdrawal(f.decisionId(), f.revision(), f.operation(),
+                                            Instant.now())
+                                    : repository.projectRating(f.decisionId(), f.score(), f.revision(),
+                                            f.operation(), Instant.now());
+                            feedbackOutcome(applied == 1 ? "applied" : notApplied(f)).increment();
+                        }
                     }
                 } catch (Exception e) {
                     dropped("write_failed").increment();

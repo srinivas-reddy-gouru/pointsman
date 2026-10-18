@@ -620,10 +620,11 @@ public class RewardReporter implements SmartLifecycle {
         if (p.isFeedback()) {
             // R2: the observed feedback joins the decision log regardless of learner delivery —
             // OPE cares about the reward that HAPPENED, not whether the learner received it.
-            if (decisionLogger != null && p.retract()) {
-                decisionLogger.clearFeedback(p.decisionId());   // the withdrawn rating leaves the log with the learner
-            } else if (decisionLogger != null && p.feedbackScore() != null) {
-                decisionLogger.recordFeedback(p.decisionId(), p.feedbackScore());
+            // F4 (closure batch, 18 Oct 2026): with its revision, so the database applies it only above the stored one
+            // - a delayed retry or an older withdrawal can no longer regress the row, and a withdrawal is a tombstone.
+            if (decisionLogger != null && (p.retract() || p.feedbackScore() != null)) {
+                decisionLogger.projectFeedback(p.decisionId(), p.retract() ? null : p.feedbackScore(), p.revision(),
+                        p.retract());
             }
             watchQualitySignal(p.taskType(), true);
             if (p.ts2()) {
