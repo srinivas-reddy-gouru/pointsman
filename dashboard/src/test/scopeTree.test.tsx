@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
@@ -81,8 +81,7 @@ beforeEach(() => {
   });
 });
 
-function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(<QueryClientProvider client={qc}><ScopeTree /></QueryClientProvider>);
 }
 
@@ -114,12 +113,37 @@ describe("it says what a scope is before using the word", () => {
     expect(screen.getByText(/Everything flows downwards/i)).toBeInTheDocument();
   });
 
-  it("warns up front that none of this decides live traffic yet, without needing a selection", async () => {
-    // enforced_on_request_path is false until Arc D. It used to be a grey footnote at the bottom
-    // of the third card - below a fold, after every number it qualifies.
+  it("explains the fixed chain with the tree path off before a selection", async () => {
     renderPage();
-    expect(await screen.findByTestId("scope-not-enforced"))
-      .toHaveTextContent(/Nothing on this page is deciding live traffic yet/i);
+    const warning = await screen.findByTestId("scope-path-mode");
+    expect(warning).toHaveAttribute("role", "status");
+    await waitFor(() => expect(warning).toHaveTextContent(/mirrored scopes still apply/i));
+    expect(warning).toHaveTextContent(/additional deeper scope/i);
+    expect(warning).toHaveTextContent(/Management permissions.*different/i);
+    expect(warning).not.toHaveTextContent(/Nothing on this page is deciding/);
+    expect(within(warning).getByRole("link", {name: "Fixed-chain guide"})).toHaveAttribute("href", expect.stringContaining("the-fixed-chain.md"));
+    expect(within(warning).getByRole("link", {name: "Hierarchy guide"})).toBeVisible();
+  });
+  it("reports tree mode without claiming all displayed rows are enforced", async () => {
+    mockScopes.policyPreview.mockResolvedValue({enforced_on_request_path: true});
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("scope-path-mode")).toHaveTextContent(/stored path/i));
+    expect(screen.getByTestId("scope-path-mode")).toHaveTextContent(/not.*per-rule.*verdict/i);
+  });
+  it("marks invalidated retained mode evidence unverified", async () => {
+    const qc = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    renderPage(qc);
+    await waitFor(() => expect(screen.getByTestId("scope-path-mode")).toHaveTextContent(/tree path is off/));
+    await act(() => qc.invalidateQueries({queryKey: ["scope-policy-preview"], refetchType: "none"}));
+    await waitFor(() => expect(screen.getByTestId("scope-path-mode")).toHaveTextContent(/unverified/));
+  });
+  it.each(["missing", "loading", "error"])("keeps %s mode unknown", async state => {
+    if (state === "loading") mockScopes.policyPreview.mockReturnValue(new Promise(() => {}));
+    else if (state === "error") mockScopes.policyPreview.mockRejectedValue(new Error("offline"));
+    else mockScopes.policyPreview.mockResolvedValue({});
+    renderPage();
+    expect(await screen.findByTestId("scope-path-mode")).toHaveTextContent(/unverified/i);
+    expect(screen.getByTestId("scope-path-mode")).not.toHaveTextContent(/tree path is off/i);
   });
 });
 

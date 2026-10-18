@@ -32,13 +32,13 @@ export const SETTING_LABELS: Record<string, string> = {
   "pointsman.guardrails.allow-request-override": "Allow requests to skip guardrails",
   "pointsman.guardrails.audit-sample-rate": "Guardrail audit coverage",
   "pointsman.ratelimit.strategy": "Rate-limit method",
-  "pointsman.ratelimit.rpm-window-millis": "Request counting window",
-  "pointsman.ratelimit.tpm-window-millis": "Token counting window",
-  "pointsman.ratelimit.budget-window-millis": "Spending reset window",
-  "pointsman.ratelimit.global-rpm": "Organization-wide request ceiling",
-  "pointsman.ratelimit.global-tpm": "Organization-wide token ceiling",
-  "pointsman.ratelimit.global-budget-micros": "Organization-wide spending ceiling",
-  "pointsman.ratelimit.global-concurrency": "Organization-wide concurrency ceiling",
+  "pointsman.ratelimit.rpm-window-millis": "Configured request counting window",
+  "pointsman.ratelimit.tpm-window-millis": "Configured token counting window",
+  "pointsman.ratelimit.budget-window-millis": "Configured spending reset window",
+  "pointsman.ratelimit.global-rpm": "Gateway-wide request ceiling",
+  "pointsman.ratelimit.global-tpm": "Gateway-wide token ceiling",
+  "pointsman.ratelimit.global-budget-micros": "Gateway-wide spending ceiling",
+  "pointsman.ratelimit.global-concurrency": "Gateway-wide concurrency ceiling",
   "pointsman.ratelimit.tpm.default-output-estimate": "Reserved output when no limit is supplied",
   "pointsman.budget.image-estimate-multiplier": "Image cost reservation multiplier",
   "pointsman.budget.enforcement-enabled": "Enforce spending limits",
@@ -92,4 +92,13 @@ export function readableValue(entry: ConfigEntry): string {
   if (key.endsWith("global-rpm")) return `${number(value)} requests / window`;
   if (key.endsWith("global-tpm")) return `${number(value)} tokens / window`;
   return number(value);
+}
+
+/** Scope prose only; never changes a value, sentinel or export permission. */
+export function gatewayCeilingGuidance(key: string): string | null {
+  if (!UNLIMITED.has(key)) return null;
+  const shared = "Shared across organizations. Organization/application/user/key limits are additional applicable constraints; their windows and units remain separate.";
+  return key.endsWith("global-rpm")
+    ? `${shared} Example: a gateway-wide limit of 100 requests per minute is shared by organizations A and B, not 100 each.`
+    : shared;
 }

@@ -4,9 +4,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * Rate-limit knobs (bound from {@code pointsman.ratelimit.*}). Windows are per-metric; global caps are the
- * optional tenant-wide ceiling for each metric ({@code null} = no global scope). Defaults are sane for
- * dev; production overrides in {@code application.yml}.
+ * Rate-limit configuration targets (bound from {@code pointsman.ratelimit.*}). Global caps are
+ * gateway-wide and shared across organizations. Null or non-positive means no global ceiling.
+ * RPM/TPM/spend are synthesized once by {@link PlatformCeilingRules}: later property rebinding
+ * does not change those loaded rules. Their actual windows come from {@code PlatformCeiling};
+ * global concurrency is separate and reads this mutable holder at admission. Scoped constraints
+ * apply in addition. Defaults are for dev; production overrides in {@code application.yml}.
  */
 @Component
 @ConfigurationProperties(prefix = "pointsman.ratelimit")

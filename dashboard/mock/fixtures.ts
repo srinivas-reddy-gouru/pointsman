@@ -87,6 +87,10 @@ export const CONTROL_EFFECTIVE = {
     entry("pointsman.guardrails.enabled", true, "boot", "the guardrail chain's master switch", "default"),
   ],
   budgets: [
+    entry("pointsman.ratelimit.global-rpm", 100, "boot", "Gateway-wide RPM ceiling shared across organizations - loaded rule window: rolling 1 minute; restart required; null means uncapped", "runtime-holder"),
+    entry("pointsman.ratelimit.global-tpm", null, "boot", "Gateway-wide TPM ceiling shared across organizations - no loaded rule; restart required; null means uncapped", "runtime-holder"),
+    entry("pointsman.ratelimit.global-budget-micros", 5000000, "boot", "Gateway-wide spend ceiling in micro-dollars shared across organizations - loaded rule window: calendar 1 day, reset 00:00 UTC; restart required; null means uncapped", "runtime-holder"),
+    entry("pointsman.ratelimit.global-concurrency", null, "refreshable", "Gateway-wide in-flight ceiling shared across organizations - null means uncapped"),
     entry("pointsman.budget.enforcement-enabled", true, "boot", "refuse over-budget requests", "default"),
   ],
   cache: [
@@ -253,6 +257,7 @@ export const REQUESTS = {
     const failed = i % 7 === 5;
     const hit = !failed && i % 5 === 0;
     return {
+      request_id: `00000000-0000-4000-8000-${String(i+2).padStart(12,"0")}`,
       id: 900 - i, created_at: ago(i * 3 + 1), api_key_id: "k-1", org_id: "acme", app_id: null, user_id: null,
       model: i % 4 === 3 ? "gpt-4o-mini" : "gpt-4o", provider: failed ? null : "openai",
       status: failed ? 503 : 200, error_type: failed ? "all_allowed_models_unavailable" : null,

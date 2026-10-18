@@ -48,9 +48,9 @@ describe("configuration draft boundaries", () => {
   });
 });
 
-function mountStudio() {
+function mountStudio(initialEntry = "/control/studio?area=cache") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/control/studio?area=cache"]}><ConfigurationStudio /></MemoryRouter></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[initialEntry]}><ConfigurationStudio /></MemoryRouter></QueryClientProvider>);
   return client;
 }
 
@@ -71,6 +71,16 @@ describe("configuration studio interaction", () => {
     client.clear();
   });
 
+  it("shows the captured rule source and restart requirement in setting details without a draft editor", async () => {
+    const loaded: ConfigEntry = {...entry("pointsman.ratelimit.global-rpm",100),source:"runtime-holder",mutability:"boot",description:"Loaded rule window: rolling 1 minute; restart required."};
+    vi.spyOn(control,"effective").mockResolvedValue({...config, cache:[], budgets:[loaded]});
+    const client=mountStudio("/control/studio?area=budgets");
+    expect(await screen.findByText("Loaded platform rules")).toBeVisible();
+    expect(screen.queryByText("Built-in default")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Try a different value/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Restart required").length).toBeGreaterThan(0);
+    client.clear();
+  });
   it("reviews a local draft and retains it when refresh fails, while blocking export", async () => {
     const read = vi.spyOn(control, "effective").mockResolvedValue(config);
     const user = userEvent.setup();

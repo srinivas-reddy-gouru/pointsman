@@ -11,6 +11,9 @@ import dev.pointsman.gateway.guardrail.GuardrailAuditor;
 import dev.pointsman.gateway.guardrail.GuardrailService;
 import dev.pointsman.gateway.ratelimit.AffordabilityFilter;
 import dev.pointsman.gateway.ratelimit.RateLimitProperties;
+import dev.pointsman.gateway.ratelimit.PlatformCeilingRules;
+import dev.pointsman.gateway.core.limit.LimitAmount;
+import dev.pointsman.gateway.core.limit.LimitRule;
 import dev.pointsman.gateway.ratelimit.TokenEstimator;
 import dev.pointsman.gateway.routing.CooldownCache;
 import dev.pointsman.gateway.routing.FallbackLadder;
@@ -49,7 +52,11 @@ import java.util.Map;
  * gateway reserved 512. Reading the live holder makes the whole class impossible rather than
  * currently correct, and {@code ControlEffectiveDefaultsTest} pins the mechanism's absence.
  *
- * <p><b>Source detection is best-effort.</b> The property-source walk classifies: spring-cloud's
+ * <p>The three boot-captured platform ceilings read the immutable synthesized rules, with
+ * {@code runtime-holder} source rather than current property-source provenance. Their loaded
+ * windows and absent-rule semantics are reported; concurrent admission remains a separate mutable read.
+ *
+ * <p><b>Source detection for other entries is best-effort.</b> The property-source walk classifies: spring-cloud's
  * writable {@code manager} source (what {@code POST /actuator/env} writes) → {@code env-override};
  * {@code applicationConfig} resources → {@code yaml}; system env/properties and any other
  * explicit source → {@code env-override}; found nowhere → {@code default}. OS-env relaxed
@@ -80,6 +87,7 @@ public class ControlEffectiveService {
 
     private final RoutingProperties routing;
     private final RateLimitProperties rateLimit;
+    private final PlatformCeilingRules platformCeiling;
     private final CacheProperties cache;
     private final CacheThresholds thresholds;
     private final ExplorationProperties exploration;
@@ -113,6 +121,7 @@ public class ControlEffectiveService {
     // boot values now arrive through its own declared descriptors, so this service no longer
     // knows any guardrail's configuration shape.
     public ControlEffectiveService(RoutingProperties routing, RateLimitProperties rateLimit,
+                                   PlatformCeilingRules platformCeiling,
                                    CacheProperties cache, CacheThresholds thresholds,
                                    ExplorationProperties exploration,
                                    Environment env,
@@ -134,6 +143,7 @@ public class ControlEffectiveService {
         this.jev = jev;
         this.routing = routing;
         this.rateLimit = rateLimit;
+        this.platformCeiling = platformCeiling;
         this.cache = cache;
         this.thresholds = thresholds;
         this.exploration = exploration;
@@ -445,24 +455,23 @@ public class ControlEffectiveService {
 
     private List<Entry> budgetsBlock() {
         List<Entry> out = new ArrayList<>();
-        // bean getters, deliberately: RateLimitProperties is the one MUTABLE properties bean —
-        // spring-cloud REBINDS it on refresh, so bean state IS the effective value.
+        // Mutable configuration is not necessarily the policy consumed by admission.
+        // The three platform rules below are captured once; concurrency reads this bean per admit.
         out.add(entry("pointsman.ratelimit.strategy", rateLimit.getStrategy(), "refreshable",
                 "RPM/TPM window strategy (budget is always fixed-window)"));
         out.add(entry("pointsman.ratelimit.rpm-window-millis", rateLimit.getRpmWindowMillis(), "refreshable",
-                "the requests-per-minute window"));
+                "configured rate-counter window; loaded gateway-wide rules report their own window"));
         out.add(entry("pointsman.ratelimit.tpm-window-millis", rateLimit.getTpmWindowMillis(), "refreshable",
-                "the tokens-per-minute window"));
+                "configured token-counter window; loaded gateway-wide rules report their own window"));
         out.add(entry("pointsman.ratelimit.budget-window-millis", rateLimit.getBudgetWindowMillis(), "refreshable",
-                "the spend reset window"));
-        out.add(entry("pointsman.ratelimit.global-rpm", rateLimit.getGlobalRpm(), "refreshable",
-                "tenant-wide RPM ceiling - null means uncapped"));
-        out.add(entry("pointsman.ratelimit.global-tpm", rateLimit.getGlobalTpm(), "refreshable",
-                "tenant-wide TPM ceiling - null means uncapped"));
-        out.add(entry("pointsman.ratelimit.global-budget-micros", rateLimit.getGlobalBudgetMicros(), "refreshable",
-                "tenant-wide spend ceiling in micro-dollars - null means uncapped"));
+                "configured spend reset window; loaded gateway-wide rules report their own window"));
+        out.add(loadedCeiling("pointsman.ratelimit.global-rpm", LimitAmount.REQUESTS, "Gateway-wide RPM ceiling"));
+        out.add(loadedCeiling("pointsman.ratelimit.global-tpm", LimitAmount.TOKENS, "Gateway-wide TPM ceiling"));
+        out.add(loadedCeiling("pointsman.ratelimit.global-budget-micros", LimitAmount.COST,
+                "Gateway-wide spend ceiling in micro-dollars"));
         out.add(entry("pointsman.ratelimit.global-concurrency", rateLimit.getGlobalConcurrency(), "refreshable",
-                "tenant-wide in-flight ceiling - null means uncapped"));
+                "Gateway-wide in-flight ceiling shared across organizations - null means uncapped; "
+                        + "non-positive adds no global scope. Admission reads the mutable property, separately from captured platform rules."));
         // The number TPM admission actually reserves with. This entry displayed 500 for as long
         // as it existed while the estimator reserved 512, because the key is in no shipped yaml
         // and the display's own fallback was the only value it could find.
@@ -473,6 +482,29 @@ public class ControlEffectiveService {
                 affordability.imageMultiplier(), "boot",
                 "pre-admission cost multiplier for image inputs"));
         return out;
+    }
+
+    /** Project exactly the immutable rules appended by LimitRuleEngine; never resynthesize
+     *  from mutable properties here. Absence means no loaded ceiling, including boot zero/negative. */
+    private Entry loadedCeiling(String key, LimitAmount amount, String label) {
+        LimitRule loaded = platformCeiling.rules().stream()
+                .filter(rule -> rule.amount() == amount).findFirst().orElse(null);
+        Long value = loaded == null ? null : (amount == LimitAmount.COST
+                ? loaded.budget().movePointRight(6) : loaded.budget()).longValueExact();
+        String window = "no rule synthesized at startup";
+        if (loaded != null) {
+            var w = loaded.window();
+            window = "loaded rule window: " + w.kind().name().toLowerCase(java.util.Locale.ROOT)
+                    + " " + w.count() + " " + w.unit().name().toLowerCase(java.util.Locale.ROOT)
+                    + (w.count() == 1 ? "" : "s");
+            if (w.anchor() != null) {
+                window += ", reset " + w.anchor().resetTime() + " " + w.anchor().zone();
+                if (w.anchor().dayOfPeriod() != null) window += ", day " + w.anchor().dayOfPeriod();
+            }
+        }
+        return new Entry(key, value, "runtime-holder", "boot", label
+                + " shared across organizations - null means uncapped by this loaded rule; "
+                + window + "; restart required to change. Loaded policy is not traffic/enforcement verification.");
     }
 
     // ── cache ──────────────────────────────────────────────────────────────────

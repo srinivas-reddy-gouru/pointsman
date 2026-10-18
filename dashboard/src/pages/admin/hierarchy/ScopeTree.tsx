@@ -6,7 +6,7 @@ import { ScopeBrowser } from "@/components/workspace/ScopeBrowser";
 import { PageTitle } from "@/components/workspace/PageTitle";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, FolderTree, Info, Trash2 } from "lucide-react";
+import { FolderTree, Info, Trash2 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import {
@@ -17,33 +17,7 @@ import {
   isMoney, windowCopy,
 } from "@/pages/admin/hierarchy/scopeCopy";
 
-/**
- * Admin > Scope tree.
- *
- * <p><b>Two things were wrong, and the first one was not a design problem.</b>
- *
- * <p><b>The page did not render.</b> It used six colour classes with no matching token in
- * {@code index.css} - {@code bg-paper}, {@code bg-surface-sunken}, {@code bg-accent-soft},
- * {@code text-accent-strong}, {@code text-paper}, {@code border-line} - across some 28 uses. In
- * Tailwind v4 an unknown utility emits no CSS at all, so every card lost its border, every nested
- * panel its background, every badge its fill, and - worst - {@code bg-ink text-paper} put
- * near-black text on a near-black button, making the Create, Grant and Set labels invisible. The
- * tokens this design system actually has are ground / surface / hairline / ink / ink-soft /
- * ink-faint / primary / primary-deep / primary-wash / ok / warn / danger.
- *
- * <p><b>The page spoke only the wire's vocabulary.</b> REQUESTS, BLOCK, ROLLING 1 MINUTE, SCOPE,
- * "binds at", "composed by intersection", "principal id" - each precise, none self-explanatory, and
- * a reader who has not met the scope model could not get a foothold. The words now come from
- * {@code scopeCopy.ts}, translated from the Java enums rather than guessed, with the raw value
- * shown whenever the server sends something this page does not recognise.
- *
- * <p><b>The honesty item, promoted.</b> {@code enforced_on_request_path} is false until Arc D: the
- * tree is authorable here but the request path still decides by the older four-level allow-list.
- * That was a grey footnote at the bottom of the third card, below a fold, where a reader would
- * reasonably conclude these limits were live. It is now a banner at the top of the page, because
- * it changes what every number below it means.
- */
-
+// The policy preview reports a deployment path mode, not applicability of every row.
 const ROLES: GrantRole[] = ["OWNER", "ADMIN", "DEVELOPER", "VIEWER"];
 
 function errText(e: unknown): string {
@@ -76,13 +50,11 @@ export default function ScopeTree() {
     queryFn: () => scopes.policyPreview(selected!.id),
     enabled: !!selected,
   });
-  // The "not enforced yet" flag is a property of the DEPLOYMENT, not of whatever is selected, so
-  // it is read from the root as soon as there is a root. Gating the banner on a selection meant a
-  // reader could survey the whole tree before being told none of it decides anything.
   const enforcementQ = useQuery({
     queryKey: ["scope-policy-preview", rootQ.data?.id],
     queryFn: () => scopes.policyPreview(rootQ.data!.id),
     enabled: !!rootQ.data,
+    staleTime: 60_000,
   });
 
   const createM = useMutation({
@@ -131,20 +103,17 @@ export default function ScopeTree() {
         <p className="mt-1 max-w-[72ch] text-[13.5px] text-ink-soft">{WHAT_IS_A_SCOPE.lead}</p>
       </header>
 
-      {/* The caveat that changes what every number on this page means, said before the numbers. */}
-      {(policyPreview ?? enforcementQ.data)?.enforced_on_request_path === false && (
-        <div data-testid="scope-not-enforced"
-          className="mb-4 flex items-start gap-2.5 rounded-(--radius-card) border border-warn/45 bg-warn/[0.07] px-4 py-3">
-          <AlertTriangle aria-hidden className="mt-0.5 size-4 flex-none text-[#8a6417]" />
-          <p className="max-w-[74ch] text-[12.5px] leading-relaxed text-[#7a5a14]">
-            <b className="font-semibold">Nothing on this page is deciding live traffic yet.</b>{" "}
-            You can build the tree, hand out access and set limits here, and it is all really saved -
-            but requests are still checked against the older four-level allow-list. The server
-            reports this on the wire, and the page repeats it rather than letting these numbers look
-            like they are in force.
-          </p>
-        </div>
-      )}
+      <div data-testid="scope-path-mode" role="status"
+        className="mb-4 space-y-2 rounded-(--radius-card) border border-warn/45 bg-warn/[0.07] px-4 py-3 text-[12.5px] leading-relaxed text-ink-soft">
+        <p>{rootQ.isError || enforcementQ.isPending || enforcementQ.isError || enforcementQ.isStale || enforcementQ.isFetching || typeof enforcementQ.data?.enforced_on_request_path !== "boolean"
+          ? <><b>Request-path mode unverified.</b> Loading, missing, stale or unavailable mode evidence cannot establish which path this instance uses.</>
+          : enforcementQ.data.enforced_on_request_path
+            ? <><b>The server reports the tree request path is on.</b> Requests use the credential's stored path, with runtime fallback where applicable. This is not a per-rule enforcement verdict or production qualification.</>
+            : <><b>The server reports the tree path is off.</b> Requests use the established organization/application/user/key path. Limit rules on its mirrored scopes still apply. A rule only on an additional deeper scope does not join that default path just because it exists or appears in a preview.</>}</p>
+        <p>Management permissions and grants are different from request policy composition. The binding values below describe the selected scope's preview; applicability to a particular live request is unverified here.</p>
+        <p className="flex flex-wrap gap-4"><a className="underline" href="https://github.com/srinivas-reddy-gouru/pointsman/blob/main/docs/explanation/the-fixed-chain.md">Fixed-chain guide</a>
+          <a className="underline" href="https://github.com/srinivas-reddy-gouru/pointsman/blob/main/docs/how-to/build-a-team-hierarchy.md">Hierarchy guide</a></p>
+      </div>
 
       <section className="mb-4 flex items-start gap-3 rounded-(--radius-card) border border-hairline bg-surface/60 px-4 py-3.5">
         <FolderTree aria-hidden className="mt-0.5 size-4 flex-none text-primary-deep" />
@@ -279,7 +248,7 @@ export default function ScopeTree() {
                 <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-ink-faint">
                   <Info aria-hidden className="mt-0.5 size-3 flex-none" />
                   <span>
-                    You can only give away what you already hold: a role no stronger than your own,
+                    You can only give away what you already hold: a role strictly below your own (OWNER may grant any role),
                     and only at a level you have access to. That is why this can refuse even when
                     you are an admin somewhere else.
                   </span>
@@ -318,7 +287,7 @@ export default function ScopeTree() {
                 )}
                 {preview && preview.binding.length === 0 && (
                   <p className="mt-2.5 rounded-(--radius-control) bg-surface px-2.5 py-2 text-[12.5px] text-ink-soft">
-                    No limits are set anywhere on this chain, so nothing here is capped.
+                    No scope-wide binding limits are reported in this preview. Conditional rules, subject-specific limits and gateway ceilings require their own evidence.
                   </p>
                 )}
 
@@ -339,8 +308,8 @@ export default function ScopeTree() {
               <section className="rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)">
                 <h2 className="text-[13px] font-semibold text-ink">Which models it may use</h2>
                 <p className="mt-0.5 max-w-[58ch] text-[11.5px] leading-relaxed text-ink-soft">
-                  Each level can shorten the list it inherits, never extend it. What survives all the
-                  way down is what this level can actually reach.
+                  Each level can shorten the list it inherits, never extend it. What survives is the
+                  composed scope preview; actual caller access and request applicability need separate verification.
                 </p>
 
                 {policyPreview && !policyPreview.unrestricted && (
@@ -348,11 +317,11 @@ export default function ScopeTree() {
                     {policyPreview.conflict_empty ? (
                       <p className="text-[12.5px] font-medium text-danger">
                         No model survives: two levels allow lists with nothing in common, so this
-                        level can use nothing at all.
+                        scope preview has no surviving model.
                       </p>
                     ) : (
                       <>
-                        <span className="text-[11.5px] text-ink-soft">This level can use</span>
+                        <span className="text-[11.5px] text-ink-soft">Models in this scope preview</span>
                         <div className="mt-0.5 font-data text-[12px] text-ink">
                           <PolicyValues values={policyPreview.value??[]} label="effective allowed models" />
                         </div>
@@ -362,7 +331,7 @@ export default function ScopeTree() {
                 )}
                 {policyPreview?.unrestricted && (
                   <p className="mt-2.5 rounded-(--radius-control) bg-surface px-2.5 py-2 text-[12.5px] text-ink-soft">
-                    No level on this chain restricts models, so every registered model is available.
+                    This preview reports no model restriction on this scope path. Caller access, registration eligibility and the actual request path still need verification.
                   </p>
                 )}
 

@@ -25,6 +25,15 @@ describe("operator-facing configuration language", () => {
     ["pointsman.ratelimit.global-budget-micros", 1200000, "$1.2 USD"],
     ["pointsman.ratelimit.global-budget-micros", null, "Uncapped"],
     ["pointsman.ratelimit.global-budget-micros", 0, "$0 USD"],
+    ["pointsman.ratelimit.global-rpm", 100, "100 requests / window"],
+    ["pointsman.ratelimit.global-rpm", 0, "0 requests / window"],
+    ["pointsman.ratelimit.global-rpm", null, "Uncapped"],
+    ["pointsman.ratelimit.global-tpm", 100, "100 tokens / window"],
+    ["pointsman.ratelimit.global-tpm", 0, "0 tokens / window"],
+    ["pointsman.ratelimit.global-tpm", null, "Uncapped"],
+    ["pointsman.ratelimit.global-concurrency", 100, "100"],
+    ["pointsman.ratelimit.global-concurrency", 0, "0"],
+    ["pointsman.ratelimit.global-concurrency", null, "Uncapped"],
     ["pointsman.routing.capacity-threshold", 0.8, "80%"],
     ["pointsman.cache.modalities.text.threshold", 0.95, "0.95"],
     ["pointsman.cache.model-key", null, "Not set"],
@@ -32,6 +41,31 @@ describe("operator-facing configuration language", () => {
     const e = entry(key as string, value);
     expect(readableValue(e)).toBe(expected);
     expect(e.value).toBe(value);
+  });
+  it.each([
+    ["global-rpm", "request"], ["global-tpm", "token"],
+    ["global-budget-micros", "spending"], ["global-concurrency", "concurrency"],
+  ])("explains %s as shared gateway scope while keeping exact identity", async (suffix, label) => {
+    const e = entry(`pointsman.ratelimit.${suffix}`, 100);
+    render(<ConfigRow entry={e} />);
+    expect(screen.getByText(`Gateway-wide ${label} ceiling`)).toBeVisible();
+    expect(screen.getByText(/shared across organizations/i)).toBeVisible();
+    expect(screen.getByText(/organization\/application\/user\/key limits/i)).toBeVisible();
+    if (suffix === "global-rpm") {
+      expect(screen.getByText(/Example:.*100 requests per minute.*organizations A and B.*100 each/i)).toBeVisible();
+    }
+    await userEvent.click(screen.getByText("Technical details"));
+    expect(screen.getByText(e.key)).toBeVisible();
+    expect(e.value).toBe(100);
+  });
+  it.each(["global-rpm", "global-tpm", "global-budget-micros"])("identifies the loaded %s rule and restart ownership without granting edits", suffix => {
+    const e: ConfigEntry = {...entry(`pointsman.ratelimit.${suffix}`, null), source: "runtime-holder", mutability:"boot"};
+    render(<ConfigRow entry={e}/>);
+    expect(screen.getByText("Loaded platform rules")).toBeVisible();
+    expect(screen.getByText("Restart required")).toBeVisible();
+    expect(screen.getByText("Uncapped")).toBeVisible();
+    expect(screen.queryByText("Operator refresh")).not.toBeInTheDocument();
+    expect(parseDraft(e,"100").error).toBeTruthy();
   });
   it("preserves user-defined group identities and does not turn friendly labels into write permissions", () => {
     expect(settingTitle("pointsman.routing.groups.chat.quality")).toBe("Routing group: chat.quality");

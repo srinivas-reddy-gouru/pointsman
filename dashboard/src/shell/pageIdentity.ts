@@ -2,7 +2,7 @@ import { ContactRound, LifeBuoy, PackageCheck, Rocket, Search, Tags, UsersRound,
 
 type Identity = { icon: LucideIcon; eyebrow: string };
 export const PAGE_IDENTITY: Record<string, Identity> = {
-  start: { icon: Rocket, eyebrow: "First request" },
+  start: { icon: Rocket, eyebrow: "Setup recipes" },
   delivery: { icon: PackageCheck, eyebrow: "Configuration rollout" },
   jev: { icon: Tags, eyebrow: "Task classification" },
   investigate: { icon: Search, eyebrow: "Request investigation" },

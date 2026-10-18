@@ -28,7 +28,7 @@ export default function Investigate() {
         <PageTitle page="investigate">Request investigation</PageTitle>
         <p className="text-sm text-ink-soft">
           Start with one recorded request. Preserve observed facts and follow
-          its identifiers.
+          its identifiers. Numeric ledger IDs are separate from X-Request-ID log correlation and X-Pointsman-Request-ID gateway UUIDs. A recorded status does not establish streaming completion, final billing settlement or answer quality.
         </p>
       </header>
       <form
@@ -100,8 +100,8 @@ export default function Investigate() {
                 ],
                 ["Model", r.model ?? "Unrecorded"],
                 ["Provider", r.provider ?? "Unrecorded"],
-                ["Recorded cost", `$${Number(r.cost_usd).toFixed(6)}`],
-                ["Tokens", String(r.total_tokens)],
+                ["Recorded cost", r.cost_usd == null ? "Unknown" : `$${Number(r.cost_usd).toFixed(6)}`],
+                ["Tokens", r.total_tokens == null ? "Unknown" : String(r.total_tokens)],
                 [
                   "Latency",
                   r.latency_ms === null ? "Unrecorded" : `${r.latency_ms} ms`,

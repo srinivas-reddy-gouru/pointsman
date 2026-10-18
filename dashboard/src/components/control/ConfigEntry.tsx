@@ -1,6 +1,6 @@
 import type { ConfigEntry as Entry, Mutability, Source } from "@/lib/control";
 import { cn } from "@/lib/utils";
-import { readableValue } from "@/lib/settingPresentation";
+import { gatewayCeilingGuidance, readableValue } from "@/lib/settingPresentation";
 import { settingTitle } from "@/lib/configStudio";
 
 /**
@@ -25,6 +25,7 @@ const SOURCE: Record<Source, string> = {
   yaml: "deployment configuration",
   default: "built-in default",
   "env-override": "environment override",
+  "runtime-holder": "Loaded platform rules",
 };
 
 export function MutabilityBadge({ mutability }: { mutability: Mutability }) {
@@ -53,6 +54,7 @@ export function ConfigRow({ entry }: { entry: Entry }) {
         {readableValue(entry)}
       </div>
       <p className="mt-1 text-[12.5px] text-ink-soft">{entry.description}</p>
+      {gatewayCeilingGuidance(entry.key) && <p className="mt-2 text-xs leading-5 text-ink-soft">{gatewayCeilingGuidance(entry.key)}</p>}
       <SettingTechnicalDetails entry={entry} />
     </div>
   );

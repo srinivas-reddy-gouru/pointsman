@@ -1,3 +1,4 @@
+import { gatewayCeilingGuidance } from "@/lib/settingPresentation";
 import { releaseFromDrafts, downloadText } from "@/lib/delivery";
 import { ControlWorkspaces } from "@/components/control/ControlWorkspaces";
 import { useEffect, useMemo, useState } from "react";
@@ -144,7 +145,7 @@ function SettingDetail({ entry, draft, onChange, onRemove }: { entry: ConfigEntr
     <div className="flex flex-wrap items-center justify-between gap-2"><span className="studio-eyebrow">SETTING DETAILS</span><MutabilityBadge mutability={entry.mutability} /></div>
     <h3 className="mt-4 text-xl font-semibold capitalize tracking-tight">{settingTitle(entry.key)}</h3>
     <p className="mt-4 text-sm leading-6 text-ink-soft">{guide?.effect ?? entry.description}</p>
-    <div className="mt-5 rounded-xl border border-hairline bg-surface p-4"><span className="text-[11px] font-medium uppercase tracking-wider text-ink-faint">Current value</span><div className="mt-2 max-h-40 overflow-auto break-words font-data text-lg">{readableValue(entry)}</div><p className="mt-2 text-xs text-ink-faint">{entry.source === "env-override" ? "Environment override" : entry.source === "yaml" ? "Gateway configuration" : "Built-in default"}{guide?.unit ? ` | ${guide.unit}` : ""}</p></div>
+    <div className="mt-5 rounded-xl border border-hairline bg-surface p-4"><span className="text-[11px] font-medium uppercase tracking-wider text-ink-faint">Current value</span><div className="mt-2 max-h-40 overflow-auto break-words font-data text-lg">{readableValue(entry)}</div><p className="mt-2 text-xs text-ink-faint">{entry.source === "runtime-holder" ? "Loaded platform rules" : entry.source === "env-override" ? "Environment override" : entry.source === "yaml" ? "Gateway configuration" : "Built-in default"}{guide?.unit ? ` | ${guide.unit}` : ""}</p></div>
     {editable ? <div className="mt-5">
       <label htmlFor="studio-value" className="text-sm font-medium">Try a different value{guide?.unit ? ` (${guide.unit})` : ""} <span className="ml-1 text-xs font-normal text-primary-deep">Local draft</span></label>
       {typeof entry.value === "boolean" ? <select id="studio-value" value={draft?.raw ?? String(entry.value)} onChange={(e) => onChange(e.target.value)} className="studio-select mt-2 w-full"><option value="true">On</option><option value="false">Off</option></select>
@@ -154,6 +155,7 @@ function SettingDetail({ entry, draft, onChange, onRemove }: { entry: ConfigEntr
       {draft && <Button variant="ghost" size="sm" className="mt-2" onClick={onRemove}><RotateCcw aria-hidden />Reset to current value</Button>}
       <p className="mt-4 border-t border-hairline pt-3 text-xs leading-5 text-ink-faint">{entry.mutability === "boot" ? "Apply through operator configuration and restart the gateway." : entry.mutability === "refreshable" ? "Apply through operator configuration and the documented refresh procedure." : "This value supports an operator runtime update. This studio prepares a file; it does not call management endpoints."} Fetch current values after applying to verify the result.</p>
     </div> : <div className="mt-5"><p className="text-xs leading-5 text-ink-soft">This setting is inspect-only in the studio. Use its dedicated tools to understand or configure it.</p><Button asChild variant="link" className="mt-2 px-0"><Link to={path}>Open dedicated tools<ArrowRight aria-hidden /></Link></Button></div>}
+    {gatewayCeilingGuidance(entry.key) && <p className="mt-3 text-sm leading-6 text-ink-soft">{gatewayCeilingGuidance(entry.key)}</p>}
     <SettingTechnicalDetails entry={entry} includeDescription />
   </div>;
 }

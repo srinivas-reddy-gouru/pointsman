@@ -138,7 +138,12 @@ class ControlEffectiveApiTest {
             assertThat(entries).as(domain).isNotEmpty();
             for (Map<String, Object> e : entries) {
                 assertThat((String) e.get("key")).startsWith("pointsman.");
-                assertThat(e.get("source")).isIn("yaml", "default", "env-override");
+                if (java.util.Set.of("pointsman.ratelimit.global-rpm", "pointsman.ratelimit.global-tpm",
+                        "pointsman.ratelimit.global-budget-micros").contains(e.get("key"))) {
+                    assertThat(e).containsEntry("source", "runtime-holder").containsEntry("mutability", "boot");
+                } else {
+                    assertThat(e.get("source")).isIn("yaml", "default", "env-override");
+                }
                 assertThat(e.get("mutability")).isIn("boot", "refreshable", "live");
                 assertThat((String) e.get("description")).isNotBlank();
             }
@@ -158,6 +163,14 @@ class ControlEffectiveApiTest {
         // guardrails are all boot (constructor-compiled rules)
         List<Map<String, Object>> budgets = (List<Map<String, Object>>) body.get("budgets");
         assertThat(budgets.stream().anyMatch(e -> "refreshable".equals(e.get("mutability")))).isTrue();
+        for (String suffix : List.of("global-rpm", "global-tpm", "global-budget-micros", "global-concurrency")) {
+            Map<String, Object> ceiling = budgets.stream()
+                    .filter(e -> ("pointsman.ratelimit." + suffix).equals(e.get("key")))
+                    .findFirst().orElseThrow();
+            assertThat((String) ceiling.get("description"))
+                    .contains("Gateway-wide", "shared across organizations", "null means uncapped")
+                    .doesNotContain("tenant-wide", "organization-wide");
+        }
         List<Map<String, Object>> guardrails = (List<Map<String, Object>>) body.get("guardrails");
         assertThat(guardrails).hasSize(29);   // chain 3 + 8 v0.1 + 6 Pack-1 + 5 Pack-2 + 2 Pack-3 + 2 GR-4 + 3 GR-6
                                               // (was 9 v0.1: allowed-models retired into the identity allow-set, V29)

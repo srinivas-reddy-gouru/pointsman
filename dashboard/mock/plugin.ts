@@ -22,6 +22,10 @@ const mockSeen = new Set<string>();
 export function mockApi(): Plugin {
   const scale = process.env.VITE_SCALE_PREVIEW === "1";
   const failedSearches=new Set<string>();
+  // Owned synthetic review only. Login names select fixtures; no real authentication claim.
+  let previewMe = {...F.ME, orgId: null as string | null};
+  let previewScenario = "normal";
+
   const providerRows = scale ? Array.from({ length: 200 }, (_, i) => ({ ...F.PROVIDERS[2],
     id: `preview-provider-${i}`, name: `sample-provider-${String(i).padStart(3, "0")}`,
     base_url: `https://provider-${i}.example.invalid/v1`, credential_ref: null, enabled: true,
@@ -70,6 +74,8 @@ export function mockApi(): Plugin {
         const trust=Array.from({length:scale?250:3},(_,i)=>({tag:`sample-budget-${String(i).padStart(3,"0")}`,generation:3,state:i%5===0?"FENCED":"TRUSTED",activation:"PENDING"}));
         const arms=Array.from({length:scale?2000:2},(_,i)=>({arm:`sample-model-${String(i).padStart(4,"0")}`,alpha:20,beta:5,mean:.8,seeded_observations:0,live_observations:23}));
         const workloads=scale?Array.from({length:250},(_,i)=>({sampling_key:`org-acme:task-${String(i).padStart(3,"0")}`,tenant:"org-acme",task_type:`task-${String(i).padStart(3,"0")}`,reward_composition:"additive",arm_total:arms.length,arms:[]})):F.BANDIT_STATE.workloads.map(w=>({...w,arm_total:w.arms.length,arms:[]}));
+        if(url==="/admin/registry/summary" && previewScenario === "error") return send({error:{message:"Synthetic inventory unavailable"}},503);
+        if(url==="/admin/registry/summary" && previewScenario === "empty") return send({providers:0,enabledProviders:0,models:0,enabledModels:0,runtimeModels:0,runtimeTools:0,missingCredentials:0,registryVersion:41});
         if(url==="/admin/registry/summary")return send({providers:providers.length,enabledProviders:providers.length,models:models.length,enabledModels:models.filter(m=>m.enabled).length,runtimeModels:models.length,runtimeTools:0,missingCredentials:providers.length,registryVersion:41});
         if(url==="/admin/budget/trust/page")return send({...envelope(trust.filter(t=>t.tag.includes(search)&&(!query.get("state")||t.state===query.get("state")))),inventory_total:trust.length,fenced_total:trust.filter(t=>t.state==="FENCED").length,recovering_total:0});
         if(url==="/admin/budget/trust/entry")return send(trust.find(t=>t.tag===query.get("tag"))??{},trust.some(t=>t.tag===query.get("tag"))?200:404);
@@ -91,9 +97,17 @@ export function mockApi(): Plugin {
           if(type==="rules")return send(envelope((F.limitsPreviewFor(id) as {levels?:{name:string;rules:Record<string,unknown>[]}[]}).levels?.flatMap(l=>l.rules.map(r=>({...r,scope_name:l.name})))??[]));
           return send(envelope(F.policyFor(id) as Record<string,unknown>[]));
         }
-        // Auth: always an ADMIN, so every nav section is reachable for review.
-        if (url === "/admin/auth/me") return send(F.ME);
-        if (url === "/admin/auth/login") return send(F.ME);
+        // Synthetic role paths, selected explicitly with sample-* login names.
+        if (url === "/admin/auth/me") return send(previewMe);
+        if (url === "/admin/auth/login") {
+          readBody(body => {
+            const username = String(body.username ?? "sample-admin");
+            const role = username === "sample-tenant" ? "TENANT_ADMIN" : username === "sample-viewer" ? "VIEWER" : "ADMIN";
+            previewMe = {...F.ME, accountId:`preview-${role.toLowerCase()}`,username:`sample-${role.toLowerCase()}`,role,orgId:role === "ADMIN" ? null : "org-acme"};
+            previewScenario = username === "sample-empty" ? "empty" : username === "sample-error" ? "error" : username === "sample-tree-on" ? "tree-on" : username === "sample-mode-unknown" ? "mode-unknown" : "normal";
+            send(previewMe);
+          }); return;
+        }
         if (url === "/admin/auth/logout") { res.statusCode = 204; return res.end(); }
 
         if (url === "/admin/audit") {
@@ -154,6 +168,8 @@ export function mockApi(): Plugin {
           // A second identical prompt answers from cache, so the page's own cache demo works
           // without a Redis. Keyed on the body, which is what the real cache keys on too.
           const bypass = String(req.headers["x-cache-control"] ?? "");
+          res.setHeader("X-Request-ID", "req-synthetic-preview");
+          res.setHeader("X-Pointsman-Request-ID", "00000000-0000-4000-8000-000000000001");
           res.setHeader("X-Requested-Model", "chat-balanced");
           res.setHeader("X-Resolved-Model", "gpt-4o-mini");
           res.setHeader("X-Model-Resolution", "group chat-balanced");
@@ -394,7 +410,10 @@ export function mockApi(): Plugin {
           return send(F.policyFor(url.split("/")[3]));
         }
         if (/^\/admin\/scopes\/[^/]+\/policy\/preview$/.test(url)) {
-          return send(F.policyPreviewFor(url.split("/")[3]));
+          const preview: Record<string,unknown> = {...F.policyPreviewFor(url.split("/")[3])};
+          if(previewScenario === "tree-on") preview.enforced_on_request_path = true;
+          if(previewScenario === "mode-unknown") delete (preview as {enforced_on_request_path?:boolean}).enforced_on_request_path;
+          return send(preview);
         }
 
         // The import dry-run: enough of a plan to exercise all four row states.
