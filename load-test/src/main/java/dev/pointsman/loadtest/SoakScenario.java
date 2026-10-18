@@ -368,6 +368,9 @@ public final class SoakScenario {
         measuredTiming.tickerStopped(scheduled.get());
         loadScheduled.set(false);
         quiesceMeasuredClients();
+        if (MIX != null && MIX.share(MixedWorkload.Cohort.GRP_BAL) > 0) {
+            RatingSidecar.finish(Path.of(env("EVIDENCE", "out")));   // ratings.json: every rating's fate, counted
+        }
         measuredTiming.clientsDrained(started.get(), completed.get(), inFlight.get());
         watchdog.shutdownNow();
         poller.shutdownNow();
@@ -556,6 +559,10 @@ public final class SoakScenario {
                 gatewayId = gatewayRequestId(res.headers());
                 echoed = res.headers().firstValue("X-Request-ID").orElse("");
                 xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
+                if (record && status == 200 && cohort == MixedWorkload.Cohort.GRP_BAL) {
+                    // adaptive packet: sparse, late, revised and withdrawn ratings of measured balanced answers
+                    RatingSidecar.maybeSchedule(n, res.headers().firstValue("X-Decision-Receipt").orElse(null));
+                }
                 if (status < 200 || status >= 300) {
                     code = FaultScenario.errorCode(res.body());
                     String responseBody = res.body() == null ? "" : res.body().replaceAll("\\s+", " ");
@@ -678,6 +685,10 @@ public final class SoakScenario {
                 Map.entry("capabilities", env("SOAK_TOKEN_ENCODING", "").isBlank() ? Map.of()
                         : Map.of("token_encoding", env("SOAK_TOKEN_ENCODING", ""))),
                 Map.entry("enabled", true)), 201);
+        if (MIX != null && (MIX.share(MixedWorkload.Cohort.GRP_COST) > 0 || MIX.share(MixedWorkload.Cohort.SSE_GRP_COST) > 0
+                || MIX.share(MixedWorkload.Cohort.GRP_BAL) > 0 || MIX.share(MixedWorkload.Cohort.SSE_GRP_BAL) > 0)) {
+            registerSecondDeployment(auth);
+        }
         log("setup done: org=%s key=%s… registry model gpt-load registered".formatted(orgId, apiKey.substring(0, 12)));
         Thread.sleep(1_500);   // let the registry.changed publish reach both instances
     }
@@ -1487,6 +1498,45 @@ public final class SoakScenario {
             }
         }
         throw last;
+    }
+
+    /**
+     * The adaptive packet's second deployment of the one stub model: provider {@code openai-b}, an
+     * {@code openai_compatible} row at {@code SOAK_PROVIDER_B_BASE_URL} (the same stub's host under /b: the client
+     * appends /v1/chat/completions, so the base carries no /v1 - rehearsal ar3 sent /b/v1/v1) with the fixture's
+     * OpenAI credential, carrying the {@code openai} row's quirks, headers and timeout. The groups name (openai,
+     * gpt-load) and (openai-b, gpt-load); the model row's price serves both, so every group call costs what the
+     * reconciler expects of one stub call. (The {@code openai} row is code-backed: its client is configured from the
+     * environment, so a second {@code openai} row would not reach a second endpoint.)
+     */
+    static void registerSecondDeployment(String auth) throws Exception {
+        String base = env("SOAK_PROVIDER_B_BASE_URL", "");
+        if (base.isBlank()) throw new IllegalStateException("group cohorts need SOAK_PROVIDER_B_BASE_URL (the stub's /b base)");
+        HttpResponse<String> got = HTTP.send(HttpRequest.newBuilder(URI.create(GATEWAY_A
+                        + "/admin/registry/providers/entry?name=openai")).timeout(Duration.ofSeconds(15))
+                .header("Authorization", auth).GET().build(), HttpResponse.BodyHandlers.ofString());
+        if (got.statusCode() != 200) throw new IllegalStateException("GET provider openai -> " + got.statusCode());
+        postJsonTolerating409(GATEWAY_A + "/admin/registry/providers", auth,
+                secondDeploymentBody(JSON.readTree(got.body()), base), 201);
+        log("adaptive packet: provider openai-b registered at " + base + " (a copy of openai)");
+    }
+
+    /**
+     * The openai-b row. A JSON null is never copied as text - rehearsal ar2 copied {@code credential_ref: null} as the
+     * STRING "null" ({@code asText()} of a null node), so openai-b's credential never resolved, the gateway filtered it
+     * out, and both groups ran on one deployment.
+     */
+    static Map<String, Object> secondDeploymentBody(JsonNode a, String base) {
+        Map<String, Object> b = new java.util.LinkedHashMap<>();
+        b.put("name", "openai-b");
+        b.put("adapter_type", "openai_compatible");
+        b.put("base_url", base);
+        b.put("credential_ref", "env:OPENAI_API_KEY");
+        b.put("quirks", a.hasNonNull("quirks") ? JSON.convertValue(a.path("quirks"), Map.class) : null);
+        b.put("extra_headers", a.hasNonNull("extra_headers") ? JSON.convertValue(a.path("extra_headers"), Map.class) : null);
+        if (a.hasNonNull("timeout_ms")) b.put("timeout_ms", a.path("timeout_ms").asInt());
+        b.put("enabled", true);
+        return b;
     }
 
     static void postJsonTolerating409(String url, String auth, Map<String, ?> body, int expected) throws Exception {
