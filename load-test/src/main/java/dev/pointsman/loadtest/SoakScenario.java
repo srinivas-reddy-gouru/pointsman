@@ -348,6 +348,11 @@ public final class SoakScenario {
         measuredTiming = new WorkloadTiming(Path.of(env("EVIDENCE", "out"), "workload-timing.json"),
                 RUN_ID, Duration.ofMinutes(SOAK_MIN).toMillis(), env("SOAK_OBSERVATION_POLICY_SHA256", ""));
         Instant soakStart = Instant.ofEpochMilli(measuredTiming.startWallMs());
+        if (MIX != null && MIX.share(MixedWorkload.Cohort.GRP_BAL) > 0) {
+            // adaptive packet: ratings are selected inside this window, before its cutoff (record contract v2)
+            RatingSidecar.SOAK.start(Path.of(env("EVIDENCE", "out")), measuredTiming.startWallMs(),
+                    Duration.ofMinutes(SOAK_MIN).toMillis());
+        }
         log("soak %d min…".formatted(SOAK_MIN));
         ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor(daemon("soak-ticker"));
         executors.add(soakTicker);
@@ -369,7 +374,7 @@ public final class SoakScenario {
         loadScheduled.set(false);
         quiesceMeasuredClients();
         if (MIX != null && MIX.share(MixedWorkload.Cohort.GRP_BAL) > 0) {
-            RatingSidecar.finish(Path.of(env("EVIDENCE", "out")));   // ratings.json: every rating's fate, counted
+            RatingSidecar.SOAK.finish(Path.of(env("EVIDENCE", "out")));   // rating-ops.jsonl + ratings.json: every operation's fate
         }
         measuredTiming.clientsDrained(started.get(), completed.get(), inFlight.get());
         watchdog.shutdownNow();
@@ -561,7 +566,8 @@ public final class SoakScenario {
                 xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 if (record && status == 200 && cohort == MixedWorkload.Cohort.GRP_BAL) {
                     // adaptive packet: sparse, late, revised and withdrawn ratings of measured balanced answers
-                    RatingSidecar.maybeSchedule(n, res.headers().firstValue("X-Decision-Receipt").orElse(null));
+                    RatingSidecar.SOAK.maybeSchedule(n, res.headers().firstValue("X-Decision-Receipt").orElse(null),
+                            res.headers().firstValue("X-Decision-Id").orElse(null));
                 }
                 if (status < 200 || status >= 300) {
                     code = FaultScenario.errorCode(res.body());
