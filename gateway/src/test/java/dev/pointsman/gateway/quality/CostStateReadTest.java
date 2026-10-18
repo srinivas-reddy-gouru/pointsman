@@ -7,6 +7,7 @@ import dev.pointsman.gateway.registry.TestRegistries;
 import dev.pointsman.gateway.routing.strategy.RouteCandidate;
 import dev.pointsman.gateway.tenancy.PricingProperties;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -45,6 +46,24 @@ class CostStateReadTest {
         double pooled = Math.exp(Math.log((10 * 0.001 + 20 * 0.002) / (100 * 0.001 + 256 * 0.002)));
         assertThat(view("b").costVsDeclared()).as("b has no evidence of its own; selection centres it on the group")
                 .isCloseTo(pooled, within(0.02));
+    }
+
+    @Test
+    @DisplayName("F3: applied updates are counted per member, cumulatively, apart from the discounted observations")
+    void appliedUpdatesAreCountedApartFromTheDiscountedObservations() {
+        for (int i = 0; i < 400; i++) {
+            s.servedIn("g|t|cs", group, group.get(i % 2), new Usage(10, 20, 30), registry.snapshot(), 100);
+        }
+        s.servedIn("g|t|cs", group, group.get(1), null, registry.snapshot(), 100);   // no usage: reliability only
+        s.failedIn("g|t|cs", group, group.get(0));
+        assertThat(view("a").observations()).as("observations is discounted: it is not the number of updates applied")
+                .isLessThan(view("a").pricedUpdates());
+        assertThat(view("a").pricedUpdates()).isEqualTo(200L);
+        assertThat(view("b").pricedUpdates()).isEqualTo(200L);
+        assertThat(view("b").reliabilityUpdates()).isEqualTo(1L);
+        assertThat(view("a").failureUpdates()).isEqualTo(1L);
+        assertThat(s.instance()).as("the counts are bound to this sampler").hasSize(36)
+                .isNotEqualTo(new QualityCostSelector(null, () -> rng).instance());
     }
 
     @Test

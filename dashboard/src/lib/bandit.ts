@@ -76,6 +76,10 @@ export interface CostMember {
   completed: number;
   /** declared (a positive price), free (declared zero) or unknown (no price, never treated as free); null before priced */
   price: "declared" | "free" | "unknown" | null;
+  /** 18 Oct 2026: updates applied since the sampler started, cumulative and never discounted (observations ages) */
+  priced_updates?: number;
+  reliability_updates?: number;
+  failure_updates?: number;
 }
 
 /** One cost-sampler state: a lowest-cost bandit group of one tenant, or a quality profile with selection: cost. */
@@ -95,6 +99,8 @@ export interface CostState {
   size: number;
   total_items: number;
   scopes: CostScope[];
+  /** 18 Oct 2026: the in-process sampler's identity; a new value is a restart, its counts begin again at zero */
+  sampler_instance?: string | null;
 }
 
 export const bandit = {

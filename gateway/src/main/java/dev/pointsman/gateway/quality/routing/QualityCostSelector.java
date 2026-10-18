@@ -126,6 +126,15 @@ public class QualityCostSelector {
         this(meters, rng, DEFAULT_MAX_SCOPES, DEFAULT_MAX_ARMS_PER_SCOPE, DEFAULT_MAX_LABEL_SCOPES);
     }
 
+    /** F3: this sampler's identity, minted when it is built. Its state is in-process, so a restart begins again from
+     *  declared prices with counts at zero: a reader binds the counts to this id, never reading a reset as progress. */
+    private final String instance = java.util.UUID.randomUUID().toString();
+
+    /** F3: see {@link #instance}. */
+    public String instance() {
+        return instance;
+    }
+
     public QualityCostSelector(MeterRegistry meters, Supplier<RandomGenerator> rng, int maxScopes, int maxArmsPerScope,
                                int maxLabelScopes) {
         if (maxScopes < 1 || maxArmsPerScope < 1 || maxLabelScopes < 1) {
@@ -161,6 +170,13 @@ public class QualityCostSelector {
         double bad = 1.0;
         /** The price class last seen for this arm's model (null until it is estimated). */
         volatile String price;
+        /** F3 (closure batch, 18 Oct 2026): updates APPLIED to this arm, cumulative and never discounted - unlike
+         *  {@code n}, which ages and may settle at a constant under steady traffic. Priced: a served answer with a
+         *  realised-cost multiplier; reliability-only: a served answer with none (free, unpriced, no usage); failure:
+         *  a failed attempt. They restart only with the sampler (see {@link #instance}) or an evicted arm. */
+        long pricedUpdates;
+        long reliabilityUpdates;
+        long failureUpdates;
 
         Arm(String provider, String model) {
             this.provider = provider;
@@ -367,6 +383,9 @@ public class QualityCostSelector {
                 a.n += 1;
                 a.sumLog += lm;
                 a.sumLog2 += lm * lm;
+                a.pricedUpdates++;
+            } else {
+                a.reliabilityUpdates++;
             }
             a.ok += 1;
         }
@@ -397,6 +416,9 @@ public class QualityCostSelector {
                 a.n += 1;
                 a.sumLog += lm;
                 a.sumLog2 += lm * lm;
+                a.pricedUpdates++;
+            } else {
+                a.reliabilityUpdates++;
             }
             a.ok = 1.0 + GAMMA * (a.ok - 1.0) + 1;
             a.bad = 1.0 + GAMMA * (a.bad - 1.0);
@@ -416,6 +438,7 @@ public class QualityCostSelector {
         synchronized (a) {
             a.ok = 1.0 + GAMMA * (a.ok - 1.0);
             a.bad = 1.0 + GAMMA * (a.bad - 1.0) + 1;
+            a.failureUpdates++;
         }
         count("observed_direct_failure");
     }
@@ -433,6 +456,7 @@ public class QualityCostSelector {
         }
         synchronized (a) {
             a.bad += 1;
+            a.failureUpdates++;
         }
         count("failed");
     }
@@ -651,7 +675,7 @@ public class QualityCostSelector {
      *                       arm was first priced
      */
     public record ArmView(String provider, String model, double observations, Double costVsDeclared, double completed,
-                          String price) { }
+                          String price, long pricedUpdates, long reliabilityUpdates, long failureUpdates) { }
 
     /** The arms of one scope, ordered by provider then model. */
     public List<ArmView> arms(String scope) {
@@ -665,7 +689,8 @@ public class QualityCostSelector {
             synchronized (a) {
                 boolean multiplier = a.price == null || PRICE_DECLARED.equals(a.price);
                 out.add(new ArmView(a.provider, a.model, a.n,
-                        multiplier ? Math.exp(posterior(a, prior).meanLog()) : null, a.ok / (a.ok + a.bad), a.price));
+                        multiplier ? Math.exp(posterior(a, prior).meanLog()) : null, a.ok / (a.ok + a.bad), a.price,
+                        a.pricedUpdates, a.reliabilityUpdates, a.failureUpdates));
             }
         });
         out.sort(Comparator.comparing(ArmView::provider).thenComparing(ArmView::model));

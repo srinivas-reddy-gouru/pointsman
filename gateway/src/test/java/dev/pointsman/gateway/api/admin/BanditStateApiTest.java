@@ -140,6 +140,11 @@ class BanditStateApiTest {
         assertThat(member.get("provider")).as("an arm is a deployment: provider and model (F2)").isEqualTo("v");
         assertThat(member.get("model")).isEqualTo("m-a");
         assertThat(member).as("not priced yet: the read says so rather than guessing").containsEntry("price", null);
+        // F3 (closure batch, 18 Oct 2026): the applied updates, cumulative, bound to the sampler that counted them
+        assertThat(((Number) member.get("failure_updates")).longValue()).as("the failure was applied").isEqualTo(1L);
+        assertThat(((Number) member.get("priced_updates")).longValue()).isZero();
+        assertThat(((Number) member.get("reliability_updates")).longValue()).isZero();
+        assertThat(mine.get("sampler_instance")).as("the counts name their sampler").isEqualTo(costSampler.instance());
 
         Map<String, Object> all = get("admin", "/admin/bandit/cost-state?size=100").getBody();
         assertThat((List<Map<String, Object>>) all.get("scopes")).extracting(s -> String.valueOf(s.get("name")))

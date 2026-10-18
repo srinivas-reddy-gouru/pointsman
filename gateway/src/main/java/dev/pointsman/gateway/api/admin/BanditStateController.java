@@ -212,7 +212,7 @@ public class BanditStateController {
         int boundedPage = Math.max(0, page);
         int boundedSize = Math.min(Math.max(1, size), AdminPaging.MAX_PAGE_SIZE);
         if (sampler == null) {
-            return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, 0, List.of());
+            return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, 0, List.of(), null);
         }
         String tenant = scope == null ? null : scope.toString();
         List<String> keys = sampler.scopes().stream()
@@ -223,12 +223,13 @@ public class BanditStateController {
                     QualityCostSelector.ScopeName n = QualityCostSelector.describe(k);
                     List<CostMember> members = sampler.arms(k).stream()
                             .map(a -> new CostMember(a.provider(), a.model(), a.observations(), a.costVsDeclared(),
-                                    a.completed(), a.price()))
+                                    a.completed(), a.price(), a.pricedUpdates(), a.reliabilityUpdates(),
+                                    a.failureUpdates()))
                             .toList();
                     return new CostScope(n.kind(), n.tenant(), n.name(), sampler.priorCostVsDeclared(k), members);
                 })
                 .toList();
-        return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, keys.size(), rows);
+        return new CostStateResponse(learnFromDirect, boundedPage, boundedSize, keys.size(), rows, sampler.instance());
     }
 
     private ObjectProvider<QualityCostSelector> costSampler;
@@ -380,9 +381,18 @@ public class BanditStateController {
      * {@code cost_vs_declared} is null for a {@code free} or {@code unknown} price, which has no multiplier; {@code price}
      * is null only before the arm was first priced.
      */
+    /**
+     * F3 (closure batch, 18 Oct 2026): {@code priced_updates}, {@code reliability_updates} and {@code failure_updates}
+     * count the updates APPLIED to the member since the sampler started - cumulative and never discounted, unlike
+     * {@code observations}, which ages and can hold steady under steady traffic. Bound them to the response's
+     * {@code sampler_instance}: a different instance is a restart, counted from zero again.
+     */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record CostMember(String provider, String model, double observations,
-                             @JsonProperty("cost_vs_declared") Double costVsDeclared, double completed, String price) { }
+                             @JsonProperty("cost_vs_declared") Double costVsDeclared, double completed, String price,
+                             @JsonProperty("priced_updates") long pricedUpdates,
+                             @JsonProperty("reliability_updates") long reliabilityUpdates,
+                             @JsonProperty("failure_updates") long failureUpdates) { }
 
     /**
      * One cost-sampler state: a bandit group of one tenant ({@code group}) or a quality profile ({@code profile}).
@@ -399,7 +409,9 @@ public class BanditStateController {
             @JsonProperty("learn_from_direct") String learnFromDirect,
             int page, int size,
             @JsonProperty("total_items") int totalItems,
-            List<CostScope> scopes) { }
+            List<CostScope> scopes,
+            // F3: the in-process sampler's identity (null when there is none); a new value is a restart
+            @JsonProperty("sampler_instance") String samplerInstance) { }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record BeliefStateResponse(
