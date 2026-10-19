@@ -58,6 +58,13 @@ currently emitted as an assembled chunk when complete, not as progressive argume
 fragments. Once a stream has started, an error can arrive in-band on an HTTP 200;
 clients must handle SSE error events as well as initial HTTP failures.
 
+A Claude answer through the Anthropic adapter is the response's text blocks, in order,
+sync and streamed. Thinking, redacted-thinking and signature content is never part of
+`content`, and no reasoning field is exposed (`AnthropicAnswerBlocksTest`). One SDK
+boundary remains: the pinned Spring AI 1.1.8 stream decoder refuses a streamed
+`redacted_thinking` block, so that stream ends in an in-band error, never as a finished
+answer.
+
 Usage can come from the provider or an estimate when provider usage is absent. A
 provider-refused synchronous request records zero gateway cost, and a provider-refused or
 interrupted stream keeps its admitted prompt estimate charged. In both cases the provider's

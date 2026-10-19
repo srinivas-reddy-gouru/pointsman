@@ -19,7 +19,6 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -101,8 +100,8 @@ public class AnthropicProvider implements LlmProvider {
     void setMeters(io.micrometer.core.instrument.MeterRegistry meters) { this.meters = meters; }
 
     private void observeStop(ChatResponse response) {
-        if (meters == null || response.getResult() == null || response.getResult().getMetadata() == null) return;
-        String raw = response.getResult().getMetadata().getFinishReason();
+        if (meters == null) return;
+        String raw = rawStopReason(response);   // wherever the SDK put it, as the mapping reads it (PB1)
         if ("max_tokens".equals(raw) || "model_context_window_exceeded".equals(raw))
             meters.counter("gateway.provider.truncations", "provider", "anthropic", "reason", raw).increment();
     }
@@ -191,10 +190,8 @@ public class AnthropicProvider implements LlmProvider {
     }
 
     static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
-        Generation generation = aiResponse.getResult();
-
-        String content     = extractText(generation);
-        String finishReason = extractFinishReason(generation);
+        String content      = answerText(aiResponse);
+        String finishReason = mapStopReason(rawStopReason(aiResponse));
 
         var choice = new ChatChoice(0, new ChatMessage("assistant", content), finishReason);
 
@@ -269,9 +266,8 @@ public class AnthropicProvider implements LlmProvider {
      * buckets and the inclusive prompt_tokens normalization apply to streams exactly as to sync.
      */
     static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
-        Generation result = aiChunk.getResult();
-        String finishReason = extractFinishReason(result);
-        var delta  = new ChatMessage("assistant", extractText(result));
+        String finishReason = mapStopReason(rawStopReason(aiChunk));
+        var delta  = new ChatMessage("assistant", answerText(aiChunk));
         var choice = new ChatChoiceDelta(0, delta, finishReason);
         Usage usage = null;
         if (finishReason != null
@@ -283,11 +279,76 @@ public class AnthropicProvider implements LlmProvider {
         return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
     }
 
-    private static String extractText(Generation g) {
-        return Optional.ofNullable(g)
-                .map(Generation::getOutput)
-                .map(AssistantMessage::getText)
-                .orElse("");
+    /** The key under which Spring AI 1.1.8 keeps the typed native Messages response (sync) or stream event. */
+    static final String NATIVE_RESPONSE = "anthropic-response";
+    /** Per-block properties Spring AI 1.1.8 puts on a reasoning block's generation: thinking, redacted. */
+    private static final String THINKING_SIGNATURE = "signature";
+    private static final String REDACTED_DATA = "data";
+    /** StreamHelper's event-type name for {@code message_delta}, which carries no content of its own. */
+    private static final String MESSAGE_DELTA_EVENT = AnthropicApi.EventType.MESSAGE_DELTA.name();
+
+    /**
+     * THE ANSWER IS EVERY TEXT BLOCK IN ORDER, AND ONLY TEXT BLOCKS (PB1, 19 October 2026).
+     *
+     * <p><b>What was wrong.</b> Spring AI 1.1.8's {@code AnthropicChatModel.toChatResponse} turns EACH
+     * native content block into its own {@code Generation}, in the provider's order: a text block, a
+     * thinking block (its text is the reasoning, with a {@code signature} property) or a redacted
+     * thinking block (no text, a {@code data} property). This adapter read {@code getResult()}, the
+     * FIRST generation, so a thinking-first answer returned the reasoning as the answer, a
+     * redacted-first answer returned nothing, a second text block was dropped, and every thinking
+     * delta of a stream was written into {@code content}. Found through the actual gateway on native
+     * fixtures (the actual-gateway wire check, PB-1: 8 cells over both Claude models).
+     *
+     * <p><b>The discriminator is the block's TYPE, never its words.</b> The SDK keeps the typed native
+     * response, or for a stream the typed event, under {@link #NATIVE_RESPONSE}. Its blocks are named
+     * TEXT / TEXT_DELTA (answer), THINKING / THINKING_DELTA / SIGNATURE_DELTA / REDACTED_THINKING
+     * (reasoning) or TOOL_USE, and only the two text types are answer. A response that does not carry
+     * it (one built by hand, not by the SDK) falls back to the SDK's per-block properties: a generation
+     * carrying a {@code signature} or {@code data} key came from a reasoning block. Both rules were
+     * read from the pinned 1.1.8 source and are pinned through a real {@code AnthropicChatModel} on
+     * native bytes ({@code AnthropicAnswerBlocksTest}).
+     *
+     * <p>A stream's {@code message_delta} contributes no text: the SDK's {@code StreamHelper} re-sends
+     * the previous event's blocks on it, so an upstream that skipped {@code content_block_stop} would
+     * otherwise repeat its last delta. Its finish reason and usage are still read (they are not
+     * content), so filtering never makes the terminal event disappear.
+     */
+    static String answerText(ChatResponse response) {
+        if (response == null) return "";
+        Object nativeResponse = response.getMetadata() == null ? null : response.getMetadata().get(NATIVE_RESPONSE);
+        StringBuilder answer = new StringBuilder();
+        if (nativeResponse instanceof AnthropicApi.ChatCompletionResponse typed) {
+            if (MESSAGE_DELTA_EVENT.equals(typed.type()) || typed.content() == null) return "";
+            for (AnthropicApi.ContentBlock block : typed.content()) {
+                if ((block.type() == AnthropicApi.ContentBlock.Type.TEXT
+                        || block.type() == AnthropicApi.ContentBlock.Type.TEXT_DELTA) && block.text() != null) {
+                    answer.append(block.text());
+                }
+            }
+            return answer.toString();
+        }
+        for (Generation g : response.getResults()) {
+            AssistantMessage out = g == null ? null : g.getOutput();
+            if (out == null || out.getText() == null) continue;
+            if (out.getMetadata().containsKey(THINKING_SIGNATURE) || out.getMetadata().containsKey(REDACTED_DATA)) continue;
+            answer.append(out.getText());
+        }
+        return answer.toString();
+    }
+
+    /**
+     * The provider's raw stop reason for this response or stream event, from whichever generation
+     * carries it - never from the first ANSWER block, which a reasoning-only or truncated response
+     * does not have. The SDK stamps the response's stop reason on every generation it builds and adds
+     * an empty one when the response has none, so a finished response always yields it here.
+     */
+    private static String rawStopReason(ChatResponse response) {
+        if (response == null) return null;
+        for (Generation g : response.getResults()) {
+            String raw = g == null || g.getMetadata() == null ? null : g.getMetadata().getFinishReason();
+            if (raw != null && !raw.isBlank()) return raw;
+        }
+        return null;
     }
 
     /**
@@ -322,10 +383,8 @@ public class AnthropicProvider implements LlmProvider {
      * hang one on; filed rather than half-done. An unmapped reason is still passed through
      * verbatim rather than guessed at.
      */
-    private static String extractFinishReason(Generation g) {
-        String raw = Optional.ofNullable(g)
-                .map(Generation::getMetadata)
-                .map(ChatGenerationMetadata::getFinishReason)
+    private static String mapStopReason(String stopReason) {
+        String raw = Optional.ofNullable(stopReason)
                 .map(String::toLowerCase)
                 .filter(s -> !s.isBlank())
                 .orElse(null);
