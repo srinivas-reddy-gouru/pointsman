@@ -49,9 +49,13 @@ class AcceptedResponseIdentityTest {
         var declared = holder(accept("gpt-x", "gpt-x-2026-10-01"), NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
         NativeUsageCapture.inspectBody(body("gpt-x-2026-10-01"), declared);
         assertThat(declared.unverifiedReason()).isNull();
-        var undeclared = holder(accept("gpt-x"), NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
+        var e = accept("gpt-x");
+        var undeclared = holder(e, NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
         NativeUsageCapture.inspectBody(body("gpt-x-2026-10-01"), undeclared);
-        assertThat(undeclared.unverifiedReason()).as("never a prefix match").isEqualTo("native_model_mismatch: reported=gpt-x-2026-10-01");
+        // F-3: the reason is the code alone - it reaches the client's usage object, where the provider's concrete model must
+        // never appear; the reported id is kept on the expectation (the dispatch row) and disclosed on X-Provider-Model
+        assertThat(undeclared.unverifiedReason()).as("never a prefix match").isEqualTo("native_model_mismatch");
+        assertThat(e.reported()).isEqualTo("gpt-x-2026-10-01");
     }
 
     @Test
@@ -142,6 +146,7 @@ class AcceptedResponseIdentityTest {
         var h = holder(accept("gpt-x", "gpt-y"), NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
         scan(h, chunk("gpt-x", "") + chunk("gpt-y", "," + VALID_USAGE) + "data: [DONE]\n\n");
         assertThat(h.reasonCode()).as("both accepted, but not the same serving identity").isEqualTo("native_model_conflict");
+        assertThat(h.unverifiedReason()).as("F-3: no model id in a reason the client receives").isEqualTo("native_model_conflict");
     }
 
     @Test

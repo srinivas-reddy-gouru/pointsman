@@ -331,6 +331,9 @@ class TrustCompletionAccountingTest {
         ResponseEntity<String> r = chat(GPT, t.marker(), false);
         assertThat(r.getStatusCode().value()).as("the answer is delivered").isEqualTo(200);
         assertThat(JSON.readTree(r.getBody()).at("/choices/0/message/content").asText()).isEqualTo("Answer: 7");
+        // F-3: the reported name is disclosed on the header only - never in the body, not even in the usage marker
+        assertThat(r.getHeaders().getFirst("X-Provider-Model")).isEqualTo("gpt-unknown-2099");
+        assertThat(r.getBody()).doesNotContain("gpt-unknown-2099");
         Booking b = booking(t);
         assertThat(b.row().getUsageProvenance()).isEqualTo("ESTIMATED");
         assertThat(b.row().getModel()).as("the dispatched deployment").isEqualTo(GPT);
@@ -370,7 +373,8 @@ class TrustCompletionAccountingTest {
     void mismatchedStream() throws Exception {
         Tenant t = tenant("p1-sse");
         stubChatStream(t.marker(), "gpt-unknown-2099", VALID);
-        assertThat(chat(GPT, t.marker(), true).getBody()).contains("Answer: 7");
+        assertThat(chat(GPT, t.marker(), true).getBody()).contains("Answer: 7")
+                .as("F-3: no reported name in the client's stream").doesNotContain("gpt-unknown-2099");
         assertThat(booking(t).row().getUsageProvenance()).isEqualTo("ESTIMATED");
     }
 
@@ -381,7 +385,8 @@ class TrustCompletionAccountingTest {
         stubRawStream(t.marker(), contentChunk(GPT) + finishChunk(GPT)
                 + "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-other\","
                 + "\"choices\":[],\"usage\":" + VALID + "}\n\n" + "data: [DONE]\n\n", 0);
-        assertThat(chat(GPT, t.marker(), true).getBody()).contains("Answer: 7");
+        assertThat(chat(GPT, t.marker(), true).getBody()).contains("Answer: 7")
+                .as("F-3: no reported name in the client's stream").doesNotContain("gpt-other");
         assertThat(booking(t).row().getUsageProvenance()).isEqualTo("ESTIMATED");
     }
 

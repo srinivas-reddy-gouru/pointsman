@@ -116,7 +116,8 @@ model (`native_model_mismatch`), names none (`native_model_absent`), or changes 
 mid-stream (`native_model_conflict`) is still delivered, but its usage is unverified: booked as
 above at the DISPATCHED deployment's tariff (a response can never select a tariff), excluded
 from cost learning, and not published to the response cache. The reported id is kept,
-sanitized, on the provider dispatch (`reported_model`) and in `X-Provider-Model`. Providers
+sanitized, on the provider dispatch (`reported_model`) and in `X-Provider-Model`; the usage
+object's unverified marker carries the reason code alone, so the body never names it. Providers
 such as OpenAI answer with dated snapshot ids; declare them, or their usage is booked as
 unverified estimates. Ollama's native responses are checked for identity and count validity.
 

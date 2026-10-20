@@ -207,14 +207,17 @@ public final class NativeUsageCapture {
             if (expectation == null || model == null || model.isBlank()) {
                 return;
             }
+            // F-3: an identity reason is the code alone. The reason reaches the client's usage object, and the provider's
+            // concrete model is disclosed on X-Provider-Model only, never in the body (TransparencyContractTest); the
+            // reported id is kept on the expectation, for the dispatch row's reported_model
             if (firstModel == null) {
                 firstModel = model;
                 expectation.reported = sanitizeModelId(model);
                 if (!expectation.accepted.contains(model)) {
-                    untrusted("native_model_mismatch", "reported=" + sanitizeModelId(model));
+                    untrusted("native_model_mismatch", null);
                 }
             } else if (!firstModel.equals(model)) {
-                untrusted("native_model_conflict", "first=" + sanitizeModelId(firstModel) + " later=" + sanitizeModelId(model));
+                untrusted("native_model_conflict", null);
             }
         }
 

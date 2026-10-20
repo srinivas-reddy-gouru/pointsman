@@ -84,7 +84,7 @@ class UntrustedBookingFloorTest {
                 List.of(new ChatChoice(0, new ChatMessage("assistant", "ok"), "stop")), reviewExample());
         assertThat(dev.pointsman.gateway.cache.CacheServiceAccess.cacheable(usageOnly)).isTrue();
         ChatCompletionResponse identity = usageOnly.withUsage(new Usage(40, 8, 48)
-                .unverifiedBecause("native_model_mismatch: reported=other"));
+                .unverifiedBecause("native_model_mismatch"));
         assertThat(dev.pointsman.gateway.cache.CacheServiceAccess.cacheable(identity)).isFalse();
     }
 }
