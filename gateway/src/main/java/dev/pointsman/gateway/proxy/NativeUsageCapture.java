@@ -202,7 +202,9 @@ public final class NativeUsageCapture {
         /** PF-AO-1: one reported identity. The first establishes it and must be accepted; a later different one is a
          *  conflict. Inert without an expectation. */
         synchronized void reportedModel(String model) {
-            if (expectation == null || model == null) {
+            // F-2: a blank name names nothing (an Azure-style first chunk carries "model": ""): it neither establishes the
+            // identity nor conflicts with it
+            if (expectation == null || model == null || model.isBlank()) {
                 return;
             }
             if (firstModel == null) {
@@ -360,7 +362,7 @@ public final class NativeUsageCapture {
         }
         // PF-AO-1: the serving identity the body names (a sync response names it once, at the top level)
         JsonNode named = obj.get("model");
-        if (named != null && named.isTextual()) {
+        if (named != null && named.isTextual() && !named.asText().isBlank()) {
             holder.reportedModel(named.asText());
         } else {
             holder.usageWithoutIdentity();

@@ -126,6 +126,18 @@ class AcceptedResponseIdentityTest {
     }
 
     @Test
+    void aBlankModelNamesNothingInAStreamAndInABody() {
+        var e = accept("gpt-x");
+        var h = holder(e, NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
+        scan(h, chunk("", "") + chunk("gpt-x", "") + chunk("gpt-x", "," + VALID_USAGE) + "data: [DONE]\n\n");
+        assertThat(h.unverifiedReason()).as("an empty first-chunk model is neither the identity nor a conflict").isNull();
+        assertThat(e.reported()).isEqualTo("gpt-x");
+        var b = holder(accept("gpt-x"), NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
+        NativeUsageCapture.inspectBody(body(""), b);
+        assertThat(b.reasonCode()).as("a body naming only a blank model names none").isEqualTo("native_model_absent");
+    }
+
+    @Test
     void aLaterDifferentIdentityInTheSameStreamIsAConflict() {
         var h = holder(accept("gpt-x", "gpt-y"), NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
         scan(h, chunk("gpt-x", "") + chunk("gpt-y", "," + VALID_USAGE) + "data: [DONE]\n\n");
