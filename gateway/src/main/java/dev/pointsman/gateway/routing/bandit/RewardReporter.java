@@ -820,6 +820,13 @@ public class RewardReporter implements SmartLifecycle {
         if (u == null) {
             return "no_usage";
         }
+        if (u.untrusted()) {
+            // Native usage trust (20 Oct 2026): the provider reported usage that does not add up; its counts are the
+            // gateway's conservative booking. A charge, never a measured cost: no cost and no token counts reach the
+            // learner, whichever path (cache replay, coalesced delivery, late completion) carries it here. The learner's
+            // closed vocabulary (policy-service schemas.py, unchanged) already has the reason: invalid_usage.
+            return "invalid_usage";
+        }
         if (Boolean.TRUE.equals(u.estimated())) {
             return "estimated_usage";
         }

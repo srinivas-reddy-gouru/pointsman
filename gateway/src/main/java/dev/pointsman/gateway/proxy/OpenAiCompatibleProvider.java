@@ -133,14 +133,18 @@ public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gate
         Serialization bound = serialization(req.model(), binding);
         DynamicChatModelCache.Entry entry = bound.entry();
         QuirkSet quirks = entry.quirks();
+        // Native usage trust (20 Oct 2026): the raw usage is validated against the row's declared dialect before the
+        // SDK drops what could contradict it; an untrusted one is marked here and floored at settlement.
+        NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(
+                NativeUsageCapture.chatDialect(quirks.reasoningTokens()));
         try {
-            ChatResponse aiResponse = entry.chatModel()
-                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, bound.effort()));
+            ChatResponse aiResponse = NativeUsageCapture.withSync(usageCapture, () -> entry.chatModel()
+                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, bound.effort())));
             // Sync reasoning is wire-captured (Spring AI 1.1.0 only maps it for streams); attach
             // only when the quirk AND the opt-in agree — otherwise the capture is discarded.
             String reasoning = attachReasoning(quirks) ? ReasoningWireCapture.take() : null;
-            return OpenAiDtoMapper.mapResponse(aiResponse, req.model(), reasoning,
-                    quirks.reasoningTokens());
+            return NativeUsageCapture.mark(OpenAiDtoMapper.mapResponse(aiResponse, req.model(), reasoning,
+                    quirks.reasoningTokens()), usageCapture, providerName);
         } catch (GatewayException ge) {
             throw ge;
         } catch (Exception ex) {
@@ -166,9 +170,12 @@ public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gate
         // Resolved HERE, on the request thread, where MDC is populated — the mapping lambdas
         // below run on netty threads and must capture the decision, not re-read MDC.
         boolean attachReasoning = attachReasoning(quirks);
-        return entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true, bound.effort()))
-                .map(aiChunk -> OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created,
-                        attachReasoning, quirks.reasoningTokens()))
+        NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(
+                NativeUsageCapture.chatDialect(quirks.reasoningTokens()));
+        return NativeUsageCapture.withStream(usageCapture,
+                        entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true, bound.effort())))
+                .map(aiChunk -> NativeUsageCapture.mark(OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created,
+                        attachReasoning, quirks.reasoningTokens()), usageCapture, providerName))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> mapError(quirks, req.model(), ex))
                 .doOnError(ex -> log.error("dynamic streaming error provider={} model={}: {}",

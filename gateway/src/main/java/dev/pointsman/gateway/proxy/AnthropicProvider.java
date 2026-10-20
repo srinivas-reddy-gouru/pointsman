@@ -111,10 +111,14 @@ public class AnthropicProvider implements LlmProvider {
     @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
         log.debug("sync call model={} messages={}", req.model(), req.messages().size());
+        // Native usage trust (20 Oct 2026): the raw Messages usage (with the cache-creation split the SDK drops) is
+        // validated before the SDK maps it; an untrusted one is marked here and floored at settlement.
+        NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(NativeUsageCapture.Dialect.MESSAGES);
         try {
-            ChatResponse aiResponse = chatModel.call(buildPrompt(req));
+            Prompt prompt = buildPrompt(req);
+            ChatResponse aiResponse = NativeUsageCapture.withSync(usageCapture, () -> chatModel.call(prompt));
             observeStop(aiResponse);
-            return mapResponse(aiResponse, req.model());
+            return NativeUsageCapture.mark(mapResponse(aiResponse, req.model()), usageCapture, name());
         } catch (GatewayException ge) {
             throw ge;  // already typed — pass through
         } catch (Exception ex) {
@@ -129,9 +133,11 @@ public class AnthropicProvider implements LlmProvider {
         log.debug("stream call model={} messages={}", req.model(), req.messages().size());
         String chunkId = generateId();
         long   created = Instant.now().getEpochSecond();
-        return chatModel.stream(buildPrompt(req))
+        NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(NativeUsageCapture.Dialect.MESSAGES);
+        return NativeUsageCapture.withStream(usageCapture, chatModel.stream(buildPrompt(req)))
                 .doOnNext(this::observeStop)
-                .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
+                .map(aiChunk -> NativeUsageCapture.mark(mapChunk(aiChunk, req.model(), chunkId, created),
+                        usageCapture, name()))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))
                 .doOnError(ex -> log.error("streaming error model={}: {}", req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5

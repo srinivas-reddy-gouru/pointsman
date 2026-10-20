@@ -565,6 +565,13 @@ public class ModelRouter {
                             new java.util.concurrent.atomic.AtomicReference<>();
                     ChatCompletionResponse response = resilientComplete(provider, effective, pipeline, candidate,
                             outcome, ladder.attempts(), servingDispatch, refusedUnsent);
+                    // Native usage trust (20 Oct 2026): an untrusted provider usage is booked at no less than admission
+                    // reserved, BEFORE the dispatch row, the per-attempt budget reconcile and the outbound tally read it,
+                    // so all of them (and the ledger row built from this response) agree on one conservative number.
+                    if (response.usage() != null && response.usage().untrusted()) {
+                        response = response.withUsage(dev.pointsman.gateway.proxy.NativeUsageCapture.floorToAdmitted(
+                                response.usage(), outcome.admittedPromptTokens(), outcome.admittedOutputTokens()));
+                    }
                     boolean usageReported = response.usage() != null && !Boolean.TRUE.equals(response.usage().estimated());
                     if (response.usage() == null) {
                         response = response.withUsage(dev.pointsman.gateway.ratelimit.TokenEstimator.estimateUsage(

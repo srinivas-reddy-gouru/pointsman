@@ -283,6 +283,10 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         private volatile Long admittedPromptTokens;
         public void admittedPromptTokens(long tokens) { this.admittedPromptTokens = tokens; }
         public Long admittedPromptTokens() { return admittedPromptTokens; }
+        /** Native usage trust (20 Oct 2026): the output reservation admission made - the floor of an untrusted usage's booking. */
+        private volatile Long admittedOutputTokens;
+        public void admittedOutputTokens(long tokens) { this.admittedOutputTokens = tokens; }
+        public Long admittedOutputTokens() { return admittedOutputTokens; }
 
         private volatile boolean providerStreamStarted;
         private volatile String startedStreamModel;

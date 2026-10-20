@@ -56,9 +56,14 @@ public class OpenAiProvider implements LlmProvider {
     @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
         log.debug("sync call model={} messages={}", req.model(), req.messages().size());
+        // Native usage trust (20 Oct 2026): the protocol's own dialect (reasoning inside completion), as the row-backed
+        // adapter; the hooks reach this bean's clients through the Boot builders' customizers.
+        NativeUsageCapture.Holder usageCapture =
+                new NativeUsageCapture.Holder(NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
         try {
-            ChatResponse aiResponse = chatModel.call(buildPrompt(req));
-            return mapResponse(aiResponse, req.model());
+            Prompt prompt = buildPrompt(req);
+            ChatResponse aiResponse = NativeUsageCapture.withSync(usageCapture, () -> chatModel.call(prompt));
+            return NativeUsageCapture.mark(mapResponse(aiResponse, req.model()), usageCapture, name());
         } catch (GatewayException ge) {
             throw ge;  // already typed — pass through
         } catch (Exception ex) {
@@ -92,8 +97,12 @@ public class OpenAiProvider implements LlmProvider {
         log.debug("stream call model={} messages={}", req.model(), req.messages().size());
         String chunkId = generateId();
         long created = Instant.now().getEpochSecond();
-        return chatModel.stream(OpenAiDtoMapper.buildPrompt(req, STREAMING_QUIRKS, true))
-                .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
+        NativeUsageCapture.Holder usageCapture =
+                new NativeUsageCapture.Holder(NativeUsageCapture.Dialect.CHAT_REASONING_INCLUDED);
+        return NativeUsageCapture.withStream(usageCapture,
+                        chatModel.stream(OpenAiDtoMapper.buildPrompt(req, STREAMING_QUIRKS, true)))
+                .map(aiChunk -> NativeUsageCapture.mark(mapChunk(aiChunk, req.model(), chunkId, created),
+                        usageCapture, name()))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))
                 .doOnError(ex -> log.error("streaming error model={}: {}", req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5

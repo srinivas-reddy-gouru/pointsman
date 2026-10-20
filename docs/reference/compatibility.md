@@ -65,6 +65,38 @@ boundary remains: the pinned Spring AI 1.1.8 stream decoder refuses a streamed
 `redacted_thinking` block, so that stream ends in an in-band error, never as a finished
 answer.
 
+That boundary is pinned through the controller for both Claude profiles
+(`ClaudeStreamedRedactionTest`). A redacted block that arrives first ends the request with
+an explicit error. A redacted block that arrives after a text prefix also ends with an
+in-band error event. Some of the prefix may or may not reach the client before that error
+arrives, and nothing after the block is delivered.
+
+In both cases:
+- there is no `[DONE]` and no successful finish;
+- the redacted data never reaches the client;
+- the request settles once, as an estimate, never as observed provider usage;
+- the failure is not cached.
+
+Native usage is checked before it is mapped (`NativeUsageCapture`). Pointsman checks only
+the relationships the provider's declared usage dialect documents, and it checks that every
+count is a valid integer.
+
+A provider usage that contradicts itself never becomes observed usage. For example:
+- reasoning tokens larger than the completion tokens that should contain them;
+- a cache hit/miss split larger than the prompt;
+- a cache-creation split that does not sum.
+
+What happens instead:
+- **The answer is still delivered.**
+- **The usage object is flagged.** It carries `x_pointsman_estimated: true` and
+  `x_pointsman_usage_unverified` (a reason code plus the conflicting native counts).
+- **The ledger records an estimate.** The usage is booked as `ESTIMATED`, at no less than the
+  admitted prompt estimate and output reservation, so it is never a refund or a zero.
+- **The router does not learn a cost from it.**
+
+Valid usage is unchanged, including an explicit zero and a valid overrun above the
+reservation.
+
 Usage can come from the provider or an estimate when provider usage is absent. A
 provider-refused synchronous request records zero gateway cost, and a provider-refused or
 interrupted stream keeps its admitted prompt estimate charged. In both cases the provider's

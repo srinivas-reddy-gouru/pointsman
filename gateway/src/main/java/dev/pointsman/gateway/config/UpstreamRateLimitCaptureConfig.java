@@ -43,4 +43,16 @@ public class UpstreamRateLimitCaptureConfig {
     WebClientCustomizer dispatchHeaderWebCarrier() {
         return builder -> builder.filter(dev.pointsman.gateway.proxy.DispatchHeader.webFilter());
     }
+
+    /** Native usage trust (20 October 2026): the raw-usage capture on the code-backed vendors' clients. Inert unless an
+     *  adapter bound a capture for its own send (AnthropicProvider), so the other users of these builders are untouched. */
+    @Bean
+    RestClientCustomizer nativeUsageRestCapture() {
+        return builder -> builder.requestInterceptor(dev.pointsman.gateway.proxy.NativeUsageCapture.restInterceptor());
+    }
+
+    @Bean
+    WebClientCustomizer nativeUsageWebCapture() {
+        return builder -> builder.filter(dev.pointsman.gateway.proxy.NativeUsageCapture.webFilter());
+    }
 }

@@ -484,6 +484,7 @@ public class ChatCompletionsController {
             // The count admission reserved with (the intake count in estimate mode): every later reader uses this one.
             final Requirements requirements = admission.requirements();
             billedRouting.admittedPromptTokens(requirements.contextFloor());
+            billedRouting.admittedOutputTokens(estOutput);   // native usage trust: the floor of an untrusted usage
             RegistrySnapshot snapshot = admission.snapshot();
             EffectiveAllowSet allowSet = admission.allowSet();
             ResolutionOutcome outcome = admission.outcome();
@@ -1282,8 +1283,9 @@ public class ChatCompletionsController {
         int promptTokens;
         int completionTokens;
         if (assembled != null && assembled.usage() != null) {
-            promptTokens = assembled.usage().promptTokens();
-            completionTokens = assembled.usage().completionTokens();
+            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(assembled.usage(), routing);   // the same booking as the ledger
+            promptTokens = booked.promptTokens();
+            completionTokens = booked.completionTokens();
         } else if (accumulator.hasContent()) {
             // The abort case, charged the way the budget charges it: chars/4 rather than free.
             promptTokens = (int) admittedPrompt(request, routing);
@@ -1407,15 +1409,28 @@ public class ChatCompletionsController {
     private ExecutionResult streamResult(ChatCompletionResponse assembled, ChatCompletionRequest request,
                                          StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
         if (assembled.usage() != null) {
+            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(assembled.usage(), routing);
             return ExecutionResult.upstream(assembled.model(), routing.servedProvider(),
                     routing.servedProviderCredential(),
-                    routing.physicalAttemptId(), assembled.usage(), requestAdmission.costOf(routing.pricingSnapshot(), assembled.model(), assembled.usage()));
+                    routing.physicalAttemptId(), booked, requestAdmission.costOf(routing.pricingSnapshot(), assembled.model(), booked));
         }
         long prompt = admittedPrompt(request, routing);
         long completion = accumulator.estimatedCompletionTokens();
         return ExecutionResult.estimated(assembled.model(), routing.servedProvider(),
                 routing.servedProviderCredential(),
                 routing.physicalAttemptId(), prompt, completion, costOf(assembled.model(), prompt, completion, routing));
+    }
+
+    /**
+     * Native usage trust (20 October 2026): the usage a stream settles with. A provider usage the native capture could
+     * not trust is booked at no less than admission reserved (its prompt estimate and output reservation) - never a
+     * refund, never a small bill read off numbers that do not add up; a trusted one is returned unchanged.
+     */
+    private static dev.pointsman.gateway.api.dto.Usage bookedUsage(dev.pointsman.gateway.api.dto.Usage usage,
+                                                                    RoutingOutcome.Capture routing) {
+        return dev.pointsman.gateway.proxy.NativeUsageCapture.floorToAdmitted(usage,
+                routing == null ? null : routing.admittedPromptTokens(),
+                routing == null ? null : routing.admittedOutputTokens());
     }
 
     /** Per-model cost for the streaming settlement: DELEGATED, never a second implementation.

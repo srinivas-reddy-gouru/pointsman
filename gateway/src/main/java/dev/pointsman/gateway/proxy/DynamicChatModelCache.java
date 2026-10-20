@@ -400,7 +400,10 @@ public class DynamicChatModelCache {
                 .requestInterceptor(UpstreamRateLimitCapture.restInterceptor())
                 // Phase B: the dispatch id, installed BY NAME for the same reason. It replaces any value a row's
                 // extra_headers set as a default header.
-                .requestInterceptor(DispatchHeader.restInterceptor());
+                .requestInterceptor(DispatchHeader.restInterceptor())
+                // Native usage trust (20 Oct 2026): reads the raw usage before the SDK drops what can contradict it.
+                // Inert unless the adapter bound a capture for this send (OpenAiCompatibleProvider).
+                .requestInterceptor(NativeUsageCapture.restInterceptor());
         WebClient.Builder webBuilder = WebClient.builder()
                 .clientConnector(new ReactorClientHttpConnector(nettyClient))
                 .filter((request, next) -> next.exchange(request).flatMap(response -> response.statusCode().is3xxRedirection()
@@ -408,7 +411,8 @@ public class DynamicChatModelCache {
                                 response.statusCode().value(), response.headers().asHttpHeaders())))
                         : reactor.core.publisher.Mono.just(response)))
                 .filter(UpstreamRateLimitCapture.webFilter())
-                .filter(DispatchHeader.webFilter());
+                .filter(DispatchHeader.webFilter())
+                .filter(NativeUsageCapture.webFilter());
         if (quirks.reasoningField() == QuirkSet.ReasoningField.REASONING_CONTENT) {
             // Sync-path reasoning lives only on the wire (Spring AI 1.1.0 attaches it to metadata
             // for streaming only) — buffer + lift it; the adapter decides drop vs pass-through.

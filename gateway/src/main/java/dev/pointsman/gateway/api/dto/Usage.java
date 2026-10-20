@@ -54,12 +54,38 @@ public record Usage(
     @JsonProperty("cache_write_tokens") Integer cacheWriteTokens,
 
     /** Gateway estimate, never a claim that the provider reported these numbers. */
-    @JsonProperty("x_pointsman_estimated") Boolean estimated
+    @JsonProperty("x_pointsman_estimated") Boolean estimated,
+
+    /**
+     * Why the provider's own usage was NOT trusted (null when it was): a closed reason code and the native integers
+     * that conflict, never provider text (native usage trust, 20 October 2026). Set only together with
+     * {@code estimated}: the counts above are then the gateway's conservative booking, not a provider report, so the
+     * ledger records ESTIMATED and the learner receives no cost from them. See {@code NativeUsageCapture}.
+     */
+    @JsonProperty("x_pointsman_usage_unverified") String unverified
 ) {
+    /** The pre-trust shape: every existing builder (and the gateway estimate) carries no unverified reason. */
+    public Usage(int promptTokens, int completionTokens, int totalTokens, Integer uncachedPromptTokens,
+                 Integer cacheReadTokens, Integer cacheWriteTokens, Boolean estimated) {
+        this(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens, cacheWriteTokens,
+                estimated, null);
+    }
+
     public Usage(int promptTokens, int completionTokens, int totalTokens,
                  Integer uncachedPromptTokens, Integer cacheReadTokens, Integer cacheWriteTokens) {
         this(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens,
-                cacheWriteTokens, null);
+                cacheWriteTokens, null, null);
+    }
+
+    /** These counts, marked as the gateway's booking of a provider usage it could not trust: estimated + the reason. */
+    public Usage unverifiedBecause(String reason) {
+        return new Usage(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens,
+                cacheWriteTokens, Boolean.TRUE, reason);
+    }
+
+    /** Whether the provider reported this usage but the gateway could not trust it. */
+    public boolean untrusted() {
+        return unverified != null;
     }
 
     /** The pre-cache-awareness shape: no breakdown reported. Every internal builder still uses it. */
