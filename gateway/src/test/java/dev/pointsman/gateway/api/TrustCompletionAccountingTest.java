@@ -519,6 +519,39 @@ class TrustCompletionAccountingTest {
         assertThat(row.getUsageProvenance()).isNotEqualTo("OBSERVED");
         assertThat(row.getErrorType()).as("the cancellation (or the unknown-usage settlement) is recorded")
                 .isIn("client_cancelled", "settlement_unavailable");
+        assertThat(dispatchErrorClass(t.key())).as("F-4: the physical attempt records the cancellation").isEqualTo("CANCEL");
+        assertNextRequestAdmitted(t);
+    }
+
+    @Test
+    @DisplayName("PF-AO-2 / F-4: a client gone before headers, a paced stream whose first chunk is role-only: the dispatch records CANCEL")
+    void clientCancelBeforeHeadersAfterARoleOnlyChunk() throws Exception {
+        // the wire shape that exposed F-4 (gc-m1-luna-po-early): the provider holds its headers, then sends a role-only
+        // chunk and paces the answer; the gateway relays the role chunk, learns the caller left, and has assembled no
+        // content and no usage - the serving dispatch must still record how the stream ended
+        Tenant t = tenant("p2-cancel-role");
+        StringBuilder sse = new StringBuilder("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\""
+                + GPT + "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n");
+        for (String piece : List.of("Work", "ing ", "thro", "ugh ", "it. ", "Answ", "er: ", "7")) {
+            sse.append("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"").append(GPT)
+                    .append("\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"").append(piece).append("\"},\"finish_reason\":null}]}\n\n");
+        }
+        sse.append(finishChunk(GPT)).append("data: [DONE]\n\n");
+        provider.stubFor(post(urlEqualTo("/v1/chat/completions")).withRequestBody(containing(t.marker()))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "text/event-stream")
+                        .withFixedDelay(3000).withBody(sse.toString()).withChunkedDribbleDelay(44, 11_000)));
+        HttpClient client = HttpClient.newHttpClient();
+        var future = client.sendAsync(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/chat/completions"))
+                .header("Content-Type", "application/json").header("Authorization", "Bearer " + token())
+                .POST(HttpRequest.BodyPublishers.ofString(body(GPT, t.marker(), true))).build(), HttpResponse.BodyHandlers.ofInputStream());
+        Thread.sleep(1_000);   // the send has left; the provider holds its headers
+        future.cancel(true);
+        client.shutdownNow();
+        UsageEvent row = onlyRow(awaitRows(t.key(), 1));
+        assertThat(row.getUsageProvenance()).isNotEqualTo("OBSERVED");
+        assertThat(row.getErrorType()).isIn("client_cancelled", "settlement_unavailable");
+        assertThat(dispatchErrorClass(t.key())).as("the serving dispatch records the cancellation, never an UNKNOWN without a class")
+                .isEqualTo("CANCEL");
         assertNextRequestAdmitted(t);
     }
 

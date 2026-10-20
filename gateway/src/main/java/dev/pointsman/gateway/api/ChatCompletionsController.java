@@ -1843,10 +1843,14 @@ public class ChatCompletionsController {
                                     result.provenance().name(), result.servedModel(),
                                     routing.servingIdentity() == null ? null : routing.servingIdentity().reported()));
                         } else {
+                            // F-4 (PF-AO-2): a stream whose first chunk carried no content and no usage (a role-only
+                            // chunk, then the caller left) still records HOW it ended - the cancellation, timeout or
+                            // error - and the identity it reported; its usage stays UNKNOWN (null, never zero)
                             usageRecorder.settleDispatch(serving.settled(
                                     dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN, null,
-                                    streamError.get() == null ? null : streamError.get().getClass().getSimpleName(),
-                                    null, null, null, "UNKNOWN", null));
+                                    terminalErrorClass(signalType, streamError.get(), cancelCause.get(), truncated.get()),
+                                    null, null, null, "UNKNOWN",
+                                    routing.servingIdentity() == null ? null : routing.servingIdentity().reported()));
                         }
                     }
                     } catch (RuntimeException settlementFailure) {

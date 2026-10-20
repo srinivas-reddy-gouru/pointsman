@@ -125,7 +125,8 @@ unverified estimates. Ollama's native responses are checked for identity and cou
 sent the status stays 200; the usage row's `error_type` then records how the stream ended: the
 typed provider error, `upstream_stream_truncated`, `client_cancelled` or `stream_timeout` (null
 only for a completed stream), and the serving dispatch's `error_class` records the same (an
-error class, `TRUNCATED`, `CANCEL` or `TIMEOUT`) with its accounting provenance unchanged. A
+error class, `TRUNCATED`, `CANCEL` or `TIMEOUT`) with its accounting provenance unchanged - also
+when nothing but a role chunk arrived before the stream ended, whose usage stays unknown. A
 truncated stream counts as a failure for learning.
 
 Usage can come from the provider or an estimate when provider usage is absent. A
