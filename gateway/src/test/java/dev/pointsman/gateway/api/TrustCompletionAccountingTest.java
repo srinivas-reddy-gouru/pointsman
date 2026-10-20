@@ -142,6 +142,7 @@ class TrustCompletionAccountingTest {
     @Autowired dev.pointsman.gateway.identity.IdentityAdminService identityAdmin;
     @MockitoBean IdentityResolver identityResolver;
     @MockitoSpyBean ModelRouter routerSpy;
+    @MockitoSpyBean dev.pointsman.gateway.cache.CacheService cacheSpy;
 
     private static volatile boolean rowsSeeded;
 
@@ -391,6 +392,58 @@ class TrustCompletionAccountingTest {
     }
 
     @Test
+    void lateUsageFreeIdentityConflictTaintsPreviouslyEmittedUsage() throws Exception {
+        lateStreamVerdict("gpt-late-conflict", false);
+    }
+
+    @Test
+    void lateUnauditedEventTaintsPreviouslyEmittedUsage() throws Exception {
+        lateStreamVerdict(GPT, true);
+    }
+
+    @Test
+    void pacedStreamWithConsistentIdentityKeepsObservedUsage() throws Exception {
+        lateStreamVerdict(GPT, false);
+    }
+
+    private void lateStreamVerdict(String lateModel, boolean unaudited) throws Exception {
+        QualityCostSelector sampler = withSampler();
+        try {
+            String scope = costScope(true, "late-trust");
+            Tenant t = tenant("late-trust");
+            String first = contentChunk(GPT).replace("\"choices\":", "\"usage\":" + VALID + ",\"choices\":");
+            StringBuilder sse = new StringBuilder(first);
+            // More than the SDK's overlapping two-frame buffer, paced over several socket reads.
+            for (int i = 0; i < 8; i++) sse.append(contentChunk(GPT));
+            if (unaudited) sse.append("data: not-json\n\n");
+            sse.append(contentChunk(lateModel)).append(finishChunk(lateModel)).append("data: [DONE]\n\n");
+            provider.stubFor(post(urlEqualTo("/v1/chat/completions")).withRequestBody(containing(t.marker()))
+                    .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "text/event-stream")
+                            .withBody(sse.toString()).withChunkedDribbleDelay(40, 4000)));
+            String answer = chat(GPT, t.marker(), true).getBody();
+            boolean bad = unaudited || !GPT.equals(lateModel);
+            assertThat(answer).contains("Answer: 7");
+            if (bad) {
+                assertMoneyFloor(t);
+                assertThat(only(sampler, scope).pricedUpdates()).isZero();
+                if (!unaudited) {
+                    var cached = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.api.dto.ChatCompletionResponse.class);
+                    org.mockito.Mockito.verify(cacheSpy).store(any(), cached.capture(), anyString(), any(), any(), any(), any());
+                    assertThat(cached.getValue().usage().unverified()).startsWith("native_model_conflict");
+                    assertThat(cached.getValue().usage().promptTokens()).as("cache/learning sees reported counts, not booking floor").isEqualTo(40);
+                    assertThat(dev.pointsman.gateway.tenancy.UsageCosts.costEvidenceProblem(cached.getValue().usage())).isNotNull();
+                }
+            } else {
+                assertThat(booking(t).row().getUsageProvenance()).isEqualTo("OBSERVED");
+                assertThat(only(sampler, scope).pricedUpdates()).isEqualTo(1);
+            }
+            assertNextRequestAdmitted(t);
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
     @DisplayName("PF-AO-1 SSE: identity established by the first chunk need not be repeated by the last")
     void identityFromTheFirstChunk() throws Exception {
         Tenant t = tenant("p1-first");
@@ -526,17 +579,39 @@ class TrustCompletionAccountingTest {
     @Test
     @DisplayName("PF-AO-2 / F-4: a client gone before headers, a paced stream whose first chunk is role-only: the dispatch records CANCEL")
     void clientCancelBeforeHeadersAfterARoleOnlyChunk() throws Exception {
+        cancelRoleOnly(GPT);
+    }
+
+    @Test
+    void roleOnlyCancellationPreservesCanonicalAndAcceptedSnapshotIds() throws Exception {
+        String alias = GPT + "-2026-10-01";
+        jdbc.update("update models set accepted_response_models = ?::text[] where model_id = ?", "{" + alias + "}", GPT);
+        modelRegistry.reload();
+        try {
+            cancelRoleOnly(alias);
+        } finally {
+            jdbc.update("update models set accepted_response_models = '{}' where model_id = ?", GPT);
+            modelRegistry.reload();
+        }
+    }
+
+    @Test
+    void roleOnlyCancellationPreservesCanonicalAndMismatchedIds() throws Exception {
+        cancelRoleOnly("unexpected-deployment");
+    }
+
+    private void cancelRoleOnly(String reported) throws Exception {
         // the wire shape that exposed F-4 (gc-m1-luna-po-early): the provider holds its headers, then sends a role-only
         // chunk and paces the answer; the gateway relays the role chunk, learns the caller left, and has assembled no
         // content and no usage - the serving dispatch must still record how the stream ended
         Tenant t = tenant("p2-cancel-role");
         StringBuilder sse = new StringBuilder("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\""
-                + GPT + "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n");
+                + reported + "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n");
         for (String piece : List.of("Work", "ing ", "thro", "ugh ", "it. ", "Answ", "er: ", "7")) {
-            sse.append("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"").append(GPT)
+            sse.append("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"").append(reported)
                     .append("\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"").append(piece).append("\"},\"finish_reason\":null}]}\n\n");
         }
-        sse.append(finishChunk(GPT)).append("data: [DONE]\n\n");
+        sse.append(finishChunk(reported)).append("data: [DONE]\n\n");
         provider.stubFor(post(urlEqualTo("/v1/chat/completions")).withRequestBody(containing(t.marker()))
                 .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "text/event-stream")
                         .withFixedDelay(3000).withBody(sse.toString()).withChunkedDribbleDelay(44, 11_000)));
@@ -552,6 +627,16 @@ class TrustCompletionAccountingTest {
         assertThat(row.getErrorType()).isIn("client_cancelled", "settlement_unavailable");
         assertThat(dispatchErrorClass(t.key())).as("the serving dispatch records the cancellation, never an UNKNOWN without a class")
                 .isEqualTo("CANCEL");
+        Map<String, Object> dispatch = jdbc.queryForMap("select model, reported_model, request_id, outcome, usage_provenance, "
+                + "prompt_tokens, completion_tokens, cost_usd from provider_dispatches where api_key_id = ?", t.key());
+        assertThat(dispatch.get("model")).as("canonical deployment is preserved").isEqualTo(GPT);
+        assertThat(dispatch.get("reported_model")).as("the native name has its own column").isEqualTo(reported);
+        assertThat(dispatch.get("request_id").toString()).isEqualTo(row.getRequestId().toString());
+        assertThat(dispatch.get("outcome")).isEqualTo("UNKNOWN");
+        assertThat(dispatch.get("usage_provenance")).isEqualTo("UNKNOWN");
+        assertThat(dispatch.get("prompt_tokens")).isNull();
+        assertThat(dispatch.get("completion_tokens")).isNull();
+        assertThat(dispatch.get("cost_usd")).isNull();
         assertNextRequestAdmitted(t);
     }
 

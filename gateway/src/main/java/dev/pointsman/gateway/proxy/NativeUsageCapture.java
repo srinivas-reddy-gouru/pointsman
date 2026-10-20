@@ -302,6 +302,26 @@ public final class NativeUsageCapture {
                 "reason", String.valueOf(holder.reasonCode())).increment();
     }
 
+    /**
+     * Finalize an assembled attempt after the last native event (also on abort/error). A late identity/usage failure
+     * can occur on a usage-free frame, so per-chunk marking alone cannot taint the usage retained by an accumulator.
+     * This preserves the reported counts and their cache split; admission's separate booking floor is applied later.
+     * When the SDK retained no usage, the supplied estimates carry the verdict without inventing an observed bill.
+     */
+    public static ChatCompletionResponse finalizeResponse(ChatCompletionResponse assembled, Expectation expectation,
+                                                          long estimatedPrompt, long estimatedCompletion) {
+        if (assembled == null || expectation == null || expectation.unverified() == null) {
+            return assembled;
+        }
+        Usage usage = assembled.usage();
+        if (usage == null) {
+            int prompt = (int) Math.min(Integer.MAX_VALUE, Math.max(0, estimatedPrompt));
+            int completion = (int) Math.min(Integer.MAX_VALUE, Math.max(0, estimatedCompletion));
+            usage = new Usage(prompt, completion, (int) Math.min(Integer.MAX_VALUE, (long) prompt + completion));
+        }
+        return assembled.withUsage(usage.unverifiedBecause(expectation.unverified()));
+    }
+
     /** {@link #floorToAdmitted(Usage, Long, Long, BigDecimal)} without a money floor (tokens only). */
     public static Usage floorToAdmitted(Usage usage, Long admittedPrompt, Long admittedOutput) {
         return floorToAdmitted(usage, admittedPrompt, admittedOutput, null);

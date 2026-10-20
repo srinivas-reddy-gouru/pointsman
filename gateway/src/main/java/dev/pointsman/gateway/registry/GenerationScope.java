@@ -9,10 +9,11 @@ import java.util.TreeSet;
  * campaign 75, Review 74 F1 residual). Computed ONCE per request from the snapshot the request was ADMITTED under, and
  * passed unchanged to the exact lookup, the semantic lookup, the single-flight key, the store and the sharing check.
  *
- * <p>{@link #identity()} is {@code gen/v2:} + {@link RegistryGenerationDigest} of that snapshot: REGISTRY-WIDE, so a
- * change to any model's setting - including a fallback the route can only reach through the ladder - changes every
- * route's identity. The {@code v2} namespace is always present, so entries written before this repair (no suffix, or
- * campaign 73's member-only {@code #gen:} suffix) are unreachable from both tiers.
+ * <p>{@link #identity()} combines {@code gen/v3:}, {@link RegistryGenerationDigest} and the separate
+ * {@link RegistryTrustDigest} of that snapshot. Both are REGISTRY-WIDE, so a
+ * change to any model's generation setting or accepted-response-id policy - including a fallback the route can only reach through the ladder - changes every
+ * route's identity. The {@code v3} namespace is always present, so entries written before this repair (no suffix, or
+ * campaign 73's member-only {@code #gen:} suffix, or {@code gen/v2:} before trust-policy partitioning) are unreachable from both tiers.
  *
  * <p>{@link #members()} and {@link #publishable(String)} keep campaign 73's second guard: an answer is published, or a
  * shared result accepted, only when the model that served it is one of the route's members, or when no member and not
@@ -20,7 +21,7 @@ import java.util.TreeSet;
  */
 public record GenerationScope(String identity, Set<String> members, RegistrySnapshot pinned, boolean membersDeclare) {
 
-    public static final String NAMESPACE = "gen/v2:";
+    public static final String NAMESPACE = "gen/v3:";
 
     /** No registry: nothing can declare a setting; every answer publishes, in its own namespace. */
     public static final GenerationScope NONE = new GenerationScope(NAMESPACE + "no-registry", Set.of(), null, false);
@@ -46,7 +47,7 @@ public record GenerationScope(String identity, Set<String> members, RegistrySnap
             names.add(entry == null ? name : entry.modelId());
             declared |= GenerationControls.reasoningEffort(entry) != null;
         }
-        return new GenerationScope(NAMESPACE + RegistryGenerationDigest.of(pinned), names, pinned, declared);
+        return new GenerationScope(NAMESPACE + RegistryGenerationDigest.of(pinned) + ":trust:" + RegistryTrustDigest.of(pinned), names, pinned, declared);
     }
 
     /** Whether an answer served by {@code servedModel} may be published under, or shared into, this scope. */

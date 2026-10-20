@@ -394,6 +394,154 @@ class CacheServiceTest {
         return dev.pointsman.gateway.registry.GenerationScope.of(snap, List.of("gpt-4o-mini"));
     }
 
+    private static dev.pointsman.gateway.registry.GenerationScope trustScope(String changedModel, String... ids) {
+        var models = new java.util.LinkedHashMap<String, dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry>();
+        for (String model : List.of("gpt-4o-mini", "other-model")) {
+            models.put(model, new dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry("p", model,
+                    null, null, null, null, Map.of(), null, null, List.of(), null, null, null, null,
+                    null, null, null, null, null, model.equals(changedModel) ? List.of(ids) : List.of()));
+        }
+        return dev.pointsman.gateway.registry.GenerationScope.of(
+                new dev.pointsman.gateway.registry.RegistrySnapshot(1L, models, Map.of(), Map.of(), Map.of()),
+                List.of("gpt-4o-mini"));
+    }
+
+    @Test
+    void removingAnAcceptedIdPartitionsExactSemanticAndPromotedResponses() {
+        var index = new InMemoryVectorIndex();
+        var store = new CaffeineResponseStore(10_000, Duration.ofHours(24));
+        CacheService svc = serviceWithEmbedder(new HashingTextEmbedder(), index, store);
+        CacheService reader = serviceWithEmbedder(new HashingTextEmbedder(), index, store);
+        var before = trustScope("gpt-4o-mini", "snapshot-1");
+        var after = trustScope("gpt-4o-mini");
+        svc.store(req(LONG_PROMPT), resp("Paris."), "trust", DEFAULT, null, null, before);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, before).source()).isEqualTo("HIT-L1");
+        CacheResult semantic = svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, before);
+        assertThat(semantic.source()).isEqualTo("HIT-L2");
+        CacheResult replay = reader.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, before);
+        assertThat(replay.source()).isEqualTo("HIT-L2");
+        reader.promoteReplay(req(LONG_PROMPT), "trust", DEFAULT, replay, replay.response(), before);
+        assertThat(reader.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, before).source()).isEqualTo("HIT-L1");
+        assertThat(reader.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, after).hit()).isFalse();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, after).hit()).isFalse();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, after).hit()).isFalse();
+    }
+
+    @Test
+    void aFallbackTrustPolicyChangeAlsoPartitionsBothTiers() {
+        CacheService svc = newService();
+        var before = trustScope("other-model", "fallback-snapshot");
+        var after = trustScope("other-model");
+        var fallback = new ChatCompletionResponse("fallback", "chat.completion", 1, "other-model",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", "Paris."), "stop")), new Usage(10, 8, 18));
+        svc.store(req(LONG_PROMPT), fallback, "trust", DEFAULT, null, null, before);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, before).hit()).isTrue();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, before).hit()).isTrue();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, after).hit()).isFalse();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, after).hit()).isFalse();
+    }
+
+    @Test
+    void aRealRegistryReloadChangesTheReusePolicyWithoutChangingTheAdmittedSnapshot() {
+        var models = org.mockito.Mockito.mock(dev.pointsman.gateway.registry.admin.RegistryModelRepository.class);
+        var providers = org.mockito.Mockito.mock(dev.pointsman.gateway.registry.admin.RegistryProviderRepository.class);
+        var versions = org.mockito.Mockito.mock(dev.pointsman.gateway.registry.admin.RegistryVersionRepository.class);
+        var providerId = java.util.UUID.randomUUID();
+        org.mockito.Mockito.when(providers.findAll()).thenReturn(List.of(
+                dev.pointsman.gateway.registry.admin.TestIds.provider(providerId, "openai", "openai")));
+        var model = new dev.pointsman.gateway.registry.admin.RegistryModel(providerId, "gpt-4o-mini");
+        model.setEnabled(true);
+        model.setInputPer1k(java.math.BigDecimal.ONE);
+        model.setOutputPer1k(java.math.BigDecimal.ONE);
+        model.setAcceptedResponseModels(List.of("snapshot-1"));
+        org.mockito.Mockito.when(models.findAllByEnabledTrue()).thenReturn(List.of(model));
+        org.mockito.Mockito.when(versions.currentVersion()).thenReturn(java.util.Optional.of(1L));
+        var seed = new dev.pointsman.gateway.registry.RegistrySeed(
+                new dev.pointsman.gateway.config.CatalogProperties(Map.of()),
+                new dev.pointsman.gateway.tenancy.PricingProperties(Map.of()),
+                new dev.pointsman.gateway.config.ModelAliasProperties(Map.of()),
+                new dev.pointsman.gateway.config.RoutingProperties(List.of(), "openai", Map.of(), null, null, null, false, Map.of()),
+                new dev.pointsman.gateway.config.ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2"));
+        var registry = new dev.pointsman.gateway.registry.ModelRegistry(models, providers, versions, seed, new SimpleMeterRegistry());
+        registry.initialLoad();
+        var admitted = dev.pointsman.gateway.registry.GenerationScope.of(registry.snapshot(), List.of("gpt-4o-mini"));
+        CacheService svc = newService();
+        svc.store(req(LONG_PROMPT), resp("Old accepted identity."), "trust", DEFAULT, null, null, admitted);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, admitted).hit()).isTrue();
+        model.setAcceptedResponseModels(List.of());
+        org.mockito.Mockito.when(versions.currentVersion()).thenReturn(java.util.Optional.of(2L));
+        registry.reload();
+        var current = dev.pointsman.gateway.registry.GenerationScope.of(registry.snapshot(), List.of("gpt-4o-mini"));
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, current).hit()).isFalse();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, current).hit()).isFalse();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, admitted).hit()).isTrue();
+        assertThat(admitted.pinned().entry("gpt-4o-mini").acceptedResponseIds()).contains("snapshot-1");
+    }
+
+    @Test
+    void reorderingTheSameAcceptedSetRetainsCacheIdentity() {
+        CacheService svc = newService();
+        var before = trustScope("gpt-4o-mini", "a", "b");
+        var reordered = trustScope("gpt-4o-mini", "b", "gpt-4o-mini", "a", "a");
+        assertThat(reordered.identity()).isEqualTo(before.identity());
+        svc.store(req(LONG_PROMPT), resp("Paris."), "trust", DEFAULT, null, null, before);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, reordered).hit()).isTrue();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, reordered).hit()).isTrue();
+        assertThat(dev.pointsman.gateway.registry.RegistryGenerationDigest.of(before.pinned()))
+                .isEqualTo(dev.pointsman.gateway.registry.RegistryGenerationDigest.of(trustScope("gpt-4o-mini").pinned()));
+    }
+
+    @Test
+    void preTrustEnforcementNamespaceIsUnreachable() {
+        CacheService svc = newService();
+        var current = trustScope("gpt-4o-mini");
+        var legacy = new dev.pointsman.gateway.registry.GenerationScope("gen/v2:"
+                + dev.pointsman.gateway.registry.RegistryGenerationDigest.of(current.pinned()), current.members(), current.pinned(), false);
+        svc.store(req(LONG_PROMPT), resp("Legacy."), "trust", DEFAULT, null, null, legacy);
+        svc.awaitStores();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, legacy).hit()).isTrue();
+        assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, current).hit()).isFalse();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "trust", DEFAULT, null, null, current).hit()).isFalse();
+    }
+
+    @Test
+    void followerAfterTrustPolicyEditDoesNotJoinOldLeaderOrReuseItsLaterPublication() throws Exception {
+        CacheService svc = newService();
+        var before = trustScope("other-model", "snapshot-1");
+        var after = trustScope("other-model");
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var leader = executor.submit(() -> svc.computeWithSingleFlight(req(LONG_PROMPT), "trust", DEFAULT,
+                    null, null, () -> {
+                        entered.countDown();
+                        try {
+                            if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("leader timed out");
+                        } catch (InterruptedException e) { throw new RuntimeException(e); }
+                        return resp("Old policy.");
+                    }, java.util.function.Function.identity(), before));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var follower = executor.submit(() -> svc.computeWithSingleFlight(req(LONG_PROMPT), "trust", DEFAULT,
+                    null, null, () -> resp("New policy."), java.util.function.Function.identity(), after));
+            var got = follower.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(got.coalesced()).isFalse();
+            assertThat(got.value().choices().get(0).message().content()).isEqualTo("New policy.");
+            release.countDown();
+            leader.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            svc.awaitStores();
+            assertThat(svc.lookup(req(LONG_PROMPT), "trust", DEFAULT, null, null, after).response()
+                    .choices().get(0).message().content()).isEqualTo("New policy.");
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     @Test
     void completeAnswerIsReusedForALargerMaxTokensButNotForATinierCap() {
         CacheService svc = newService();

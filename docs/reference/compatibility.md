@@ -163,3 +163,9 @@ certification for every SDK, model or streaming workload.
 Implementation: [request DTO](../../gateway/src/main/java/dev/pointsman/gateway/api/dto/ChatCompletionRequest.java),
 [control validation](../../gateway/src/main/java/dev/pointsman/gateway/api/RequestControls.java),
 and [token accounting](../../gateway/src/main/java/dev/pointsman/gateway/ratelimit/TokenEstimator.java).
+
+### Final stream trust and reuse after a policy edit
+
+A provider can report valid usage early in a stream and then send a conflicting model ID or an unauditable event. The final native trust verdict governs settlement, cache publication and both learning paths, including cancellation and error paths. The internal assembled response keeps the reported counts with an unverified marker; conservative booking separately applies the admitted monetary floor. This does not rewrite bytes already sent to the caller and is not proof of the provider's invoice. An identity failure prevents cache publication and priced learning.
+
+Changing a deployment's `accepted_response_models` partitions response reuse across the registry, including fallback destinations. New requests cannot hit old exact or semantic entries or join work admitted under the old policy. Existing requests finish under their pinned policy. Reordering an unchanged accepted-id set has no effect. The `gen/v3` cache namespace also makes entries created before this enforcement unreachable. It leaves quality qualifications unchanged; on rollback, flush response caches if trust or generation policies changed in the meantime.

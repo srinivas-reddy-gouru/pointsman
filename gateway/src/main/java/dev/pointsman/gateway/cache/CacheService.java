@@ -740,8 +740,9 @@ public class CacheService {
         // check (see servableForMaxTokens). An ABSENT temperature is its own key value (ruling R4,
         // September 2026 review): the provider samples at its own default for it, so it is not
         // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
-        // Campaign 75: the registry-wide generation identity (always present, namespace gen/v2) is part of every exact
-        // key - entries from before the repair are unreachable, and any model's generation change re-keys every route.
+        // Campaign 75: the registry-wide generation identity (always present, namespace gen/v3) is part of every exact
+        // key. Its separate trust digest also partitions every route on accepted-id policy changes, including fallback.
+        // Entries predating trust enforcement are unreachable; old in-flight work stays in its pinned namespace.
         // The JSON request identity ends in ']', so the suffix cannot be forged by request content.
         String identity = CacheIdentity.request(request) + "#gen:" + scope.identity();
         return CacheKeys.composite(tenantId, props.version(), identity, prints);

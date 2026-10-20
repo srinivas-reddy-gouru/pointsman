@@ -205,7 +205,8 @@ public record RegistrySnapshot(
             /** PF-AO-1 (V68): the EXTRA exact native response ids this deployment accepts as its serving identity
              *  (a documented alias or dated snapshot), besides {@code modelId}, which is always accepted. Empty = only
              *  {@code modelId}. Never a prefix or a pattern; not part of the generation identity or the quality digest
-             *  (it changes neither what is sent nor what is generated). */
+             *  (it changes neither what is sent nor what is generated). The separate RegistryTrustDigest partitions
+             *  response cache and shared work when this policy changes. */
             List<String> acceptedResponseModels) {
 
         public ModelEntry {

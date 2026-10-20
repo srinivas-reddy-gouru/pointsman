@@ -1440,6 +1440,15 @@ public class ChatCompletionsController {
                 : tokenEstimator.promptEstimate(request); // direct unit callers without admission
     }
 
+    /** Final attempt trust governs every internal consumer, including an earlier usage-bearing chunk. The raw
+     *  counts stay available for auditing; only bookedUsage applies admission's monetary/token floor. Bytes already
+     *  delivered to the client cannot be rewritten. Abort/error settlement uses this same finalization boundary. */
+    private ChatCompletionResponse finalStreamResponse(ChatCompletionResponse assembled, ChatCompletionRequest request,
+                                                        StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
+        return dev.pointsman.gateway.proxy.NativeUsageCapture.finalizeResponse(assembled, routing.servingIdentity(),
+                admittedPrompt(request, routing), accumulator.estimatedCompletionTokens());
+    }
+
     private ExecutionResult streamResult(ChatCompletionResponse assembled, ChatCompletionRequest request,
                                          StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
         if (assembled.usage() != null) {
@@ -1699,7 +1708,7 @@ public class ChatCompletionsController {
                     ChatCompletionResponse assembled = assembledOnComplete.get() != null
                             ? assembledOnComplete.get()
                             : (accumulator.hasContent() || accumulator.hasUsage()
-                                    ? accumulator.toResponse() : null);
+                                    ? finalStreamResponse(accumulator.toResponse(), request, accumulator, routing) : null);
                     // ONE settlement value for every consumer below (September 2026 review, slice
                     // 2). On the clean path the onComplete callback built it and enriched the span
                     // with it; on abort/error it is built here from the PARTIAL stream. A stream
@@ -1849,7 +1858,7 @@ public class ChatCompletionsController {
                             usageRecorder.settleDispatch(serving.settled(
                                     dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN, null,
                                     terminalErrorClass(signalType, streamError.get(), cancelCause.get(), truncated.get()),
-                                    null, null, null, "UNKNOWN",
+                                    null, null, null, "UNKNOWN", null,
                                     routing.servingIdentity() == null ? null : routing.servingIdentity().reported()));
                         }
                     }
@@ -1948,7 +1957,8 @@ public class ChatCompletionsController {
                                 // stream billed real tokens with nothing visible - see
                                 // StreamAccumulator.hasUsage). The CACHE gate below stays stricter.
                                 if (accumulator.hasContent() || accumulator.hasUsage()) {
-                                    ChatCompletionResponse assembled = accumulator.toResponse();
+                                    ChatCompletionResponse assembled = finalStreamResponse(accumulator.toResponse(),
+                                            request, accumulator, routing);
                                     assembledOnComplete.set(assembled);
                                     ExecutionResult result = streamResult(assembled, request, accumulator, routing);
                                     resultOnComplete.set(result);

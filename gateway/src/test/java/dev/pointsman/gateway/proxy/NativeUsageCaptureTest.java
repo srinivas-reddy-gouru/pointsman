@@ -41,6 +41,58 @@ class NativeUsageCaptureTest {
         return NativeUsageCapture.validate(CHAT_REASONING_INCLUDED, json(usage), null);
     }
 
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true"})
+    void finalAttemptVerdictTaintsTheAccumulatedUsageInEitherOrder(boolean conflictFirst, boolean unaudited) {
+        var expectation = new NativeUsageCapture.Expectation(java.util.Set.of("canonical"));
+        var holder = NativeUsageCapture.expecting(expectation, () -> new NativeUsageCapture.Holder(CHAT_REASONING_INCLUDED));
+        holder.reportedModel("canonical");
+        var accumulator = new dev.pointsman.gateway.streaming.StreamAccumulator();
+        if (conflictFirst) holder.reportedModel("unexpected");
+        var chunk = new dev.pointsman.gateway.api.dto.ChatChunk("id", "chat.completion.chunk", 1, "canonical",
+                List.of(new dev.pointsman.gateway.api.dto.ChatChoiceDelta(0,
+                        new dev.pointsman.gateway.api.dto.ChatMessage("assistant", "Answer"), "stop")), new Usage(40, 8, 48));
+        accumulator.add(NativeUsageCapture.mark(chunk, holder, "test"));
+        if (unaudited) holder.untrusted("native_usage_unaudited", "late event");
+        else holder.reportedModel("unexpected");
+        var assembled = accumulator.toResponse();
+        var finalized = NativeUsageCapture.finalizeResponse(assembled, expectation, 100, 100);
+        assertThat(finalized.usage().untrusted()).isTrue();
+        assertThat(finalized.usage().unverified()).startsWith(unaudited ? "native_usage_unaudited" : "native_model_conflict");
+        assertThat(finalized.usage().promptTokens()).isEqualTo(40);
+        assertThat(finalized.usage().completionTokens()).isEqualTo(8);
+        assertThat(finalized.usage().bookingFloorUsd()).isNull();
+        assertThat(dev.pointsman.gateway.tenancy.UsageCosts.costEvidenceProblem(finalized.usage())).isNotNull();
+        holder.reportedModel("canonical");
+        assertThat(NativeUsageCapture.finalizeResponse(finalized, expectation, 100, 100).usage().untrusted()).isTrue();
+    }
+
+    @Test
+    void finalizationLeavesTrustedCountsAndMissingUsageUntouched() {
+        var expectation = new NativeUsageCapture.Expectation(java.util.Set.of("canonical"));
+        var holder = NativeUsageCapture.expecting(expectation, () -> new NativeUsageCapture.Holder(CHAT_REASONING_INCLUDED));
+        holder.reportedModel("canonical");
+        var response = new dev.pointsman.gateway.api.dto.ChatCompletionResponse("id", "chat.completion", 1,
+                "canonical", List.of(), new Usage(40, 8, 48));
+        assertThat(NativeUsageCapture.finalizeResponse(response, expectation, 100, 100)).isSameAs(response);
+        var noUsage = response.withUsage(null);
+        assertThat(NativeUsageCapture.finalizeResponse(noUsage, expectation, 100, 100)).isSameAs(noUsage);
+    }
+
+    @Test
+    void finalizationCarriesAnUnauditedVerdictWhenTheSdkDroppedUsage() {
+        var expectation = new NativeUsageCapture.Expectation(java.util.Set.of("canonical"));
+        var holder = NativeUsageCapture.expecting(expectation, () -> new NativeUsageCapture.Holder(CHAT_REASONING_INCLUDED));
+        holder.untrusted("native_usage_unaudited", "late event");
+        var response = new dev.pointsman.gateway.api.dto.ChatCompletionResponse("id", "chat.completion", 1,
+                "canonical", List.of(), null);
+        var finalized = NativeUsageCapture.finalizeResponse(response, expectation, 12, 3);
+        assertThat(finalized.usage().untrusted()).isTrue();
+        assertThat(finalized.usage().promptTokens()).isEqualTo(12);
+        assertThat(finalized.usage().completionTokens()).isEqualTo(3);
+        assertThat(finalized.usage().bookingFloorUsd()).isNull();
+    }
+
     // ── the three required reproductions (U01, U02, U03) ─────────────────────────────────────────────────
 
     @Test
