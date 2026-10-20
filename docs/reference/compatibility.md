@@ -90,12 +90,42 @@ What happens instead:
 - **The answer is still delivered.**
 - **The usage object is flagged.** It carries `x_pointsman_estimated: true` and
   `x_pointsman_usage_unverified` (a reason code plus the conflicting native counts).
-- **The ledger records an estimate.** The usage is booked as `ESTIMATED`, at no less than the
-  admitted prompt estimate and output reservation, so it is never a refund or a zero.
-- **The router does not learn a cost from it.**
+- **The ledger records an estimate.** The usage is booked as `ESTIMATED`: its counts at no less
+  than the admitted prompt estimate and output reservation, and its **money** at no less than
+  what the serving attempt reserved (trust completion, 20 October 2026; until then only the
+  counts were floored, and a reported cache-read discount could settle below the reservation).
+  A reported cache-write premium is kept and can take the booking above the reservation. The
+  reservation is a conservative liability, not a proven upper bound on the provider's invoice.
+- **No cost is learned from it** - neither by the policy-service reward nor by the in-process
+  cost sampler of `objective: cost` groups and `selection: cost` quality profiles, which also
+  takes no cost from a gateway estimate. The completion still counts for reliability.
 
-Valid usage is unchanged, including an explicit zero and a valid overrun above the
-reservation.
+Valid usage is unchanged, including an explicit zero, a legitimate cache discount below the
+reservation and a valid overrun above it.
+
+**Streamed usage is audited per event, as the SDK reads it.** A server-sent event's `data:`
+lines are joined (one event can span several lines) before its usage is checked, so a usage
+split across lines is checked like a single-line one. An event over 1 MiB, or a data payload
+that is not JSON, makes the usage unverified (`native_usage_unaudited`); it is never read as
+observed.
+
+**The serving identity is checked against the deployment.** A model row accepts its own
+`model_id` and the extra exact ids it declares in `accepted_response_models` (a documented
+alias or a dated snapshot, at most 16; no prefixes or patterns). A response that names another
+model (`native_model_mismatch`), names none (`native_model_absent`), or changes its name
+mid-stream (`native_model_conflict`) is still delivered, but its usage is unverified: booked as
+above at the DISPATCHED deployment's tariff (a response can never select a tariff), excluded
+from cost learning, and not published to the response cache. The reported id is kept,
+sanitized, on the provider dispatch (`reported_model`) and in `X-Provider-Model`. Providers
+such as OpenAI answer with dated snapshot ids; declare them, or their usage is booked as
+unverified estimates. Ollama's native responses are checked for identity and count validity.
+
+**A stream's terminal outcome is recorded apart from its HTTP status.** Once the first chunk is
+sent the status stays 200; the usage row's `error_type` then records how the stream ended: the
+typed provider error, `upstream_stream_truncated`, `client_cancelled` or `stream_timeout` (null
+only for a completed stream), and the serving dispatch's `error_class` records the same (an
+error class, `TRUNCATED`, `CANCEL` or `TIMEOUT`) with its accounting provenance unchanged. A
+truncated stream counts as a failure for learning.
 
 Usage can come from the provider or an estimate when provider usage is absent. A
 provider-refused synchronous request records zero gateway cost, and a provider-refused or

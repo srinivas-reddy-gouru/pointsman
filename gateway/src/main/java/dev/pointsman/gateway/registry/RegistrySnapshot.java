@@ -200,16 +200,44 @@ public record RegistrySnapshot(
              *  (V49). Declared on the row rather than inferred from the adapter, because the same
              *  adapter serves models of both kinds. NULL reads as {@link ContextOverflow#REFUSE},
              *  the assumption that cannot admit something the provider will reject. */
-            ContextOverflow contextOverflow) {
+            ContextOverflow contextOverflow,
+
+            /** PF-AO-1 (V68): the EXTRA exact native response ids this deployment accepts as its serving identity
+             *  (a documented alias or dated snapshot), besides {@code modelId}, which is always accepted. Empty = only
+             *  {@code modelId}. Never a prefix or a pattern; not part of the generation identity or the quality digest
+             *  (it changes neither what is sent nor what is generated). */
+            List<String> acceptedResponseModels) {
 
         public ModelEntry {
             capabilities = capabilities == null ? Map.of() : Map.copyOf(capabilities);
+            acceptedResponseModels = acceptedResponseModels == null ? List.of() : List.copyOf(acceptedResponseModels);
             tags = tags == null ? List.of() : List.copyOf(tags);
             lifecycle = lifecycle == null ? Lifecycle.ACTIVE : lifecycle;
             capabilityVector = capabilityVector == null
                     ? CapabilityVector.parse(capabilities, contextWindow, maxOutput)
                     : capabilityVector;
             contextOverflow = contextOverflow == null ? ContextOverflow.REFUSE : contextOverflow;
+        }
+
+        /** The pre-V68 shape: no extra accepted response ids (the canonical id alone is accepted). */
+        public ModelEntry(String provider, String modelId, BigDecimal inputPer1k,
+                          BigDecimal outputPer1k, Integer contextWindow, Integer maxOutput,
+                          Map<String, Object> capabilities, String fallbackModel,
+                          Instant deprecatedAt, List<String> tags, Lifecycle lifecycle,
+                          Instant retirementDate, String successorModel, String family,
+                          CapabilityVector capabilityVector, BigDecimal cacheReadPer1k,
+                          BigDecimal cacheWritePer1k, Integer maxInput, ContextOverflow contextOverflow) {
+            this(provider, modelId, inputPer1k, outputPer1k, contextWindow, maxOutput, capabilities,
+                    fallbackModel, deprecatedAt, tags, lifecycle, retirementDate, successorModel,
+                    family, capabilityVector, cacheReadPer1k, cacheWritePer1k, maxInput, contextOverflow, List.of());
+        }
+
+        /** PF-AO-1: every native response id this deployment accepts - its canonical id and the declared extras. */
+        public java.util.Set<String> acceptedResponseIds() {
+            java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+            ids.add(modelId);
+            ids.addAll(acceptedResponseModels);
+            return java.util.Collections.unmodifiableSet(ids);
         }
 
         /** The largest input this model will accept: its own ceiling when it declares one, else

@@ -380,6 +380,7 @@ public class RegistryAdminService {
             }
         });
         validateLifecycle(req, others);
+        validateAcceptedResponseModels(req, others);
         if (req.aliases() != null) {
             Set<String> mine = req.aliases().stream().collect(Collectors.toSet());
             if (mine.size() != req.aliases().size()) {
@@ -425,7 +426,50 @@ public class RegistryAdminService {
         row.setFamily(req.family());
         row.setCacheReadPer1k(req.cacheReadPer1k());
         row.setCacheWritePer1k(req.cacheWritePer1k());
+        row.setAcceptedResponseModels(req.acceptedResponseModels());
         return row;
+    }
+
+    /** PF-AO-1: the accepted response ids are exact, bounded and never another model's identity. */
+    static final java.util.regex.Pattern RESPONSE_ID = java.util.regex.Pattern.compile("[A-Za-z0-9._:/@+-]{1,96}");
+    static final int MAX_ACCEPTED_RESPONSE_IDS = 16;
+
+    private static void validateAcceptedResponseModels(RegistryModelRequest req, List<RegistryModel> others) {
+        List<String> ids = req.acceptedResponseModels();
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        if (ids.size() > MAX_ACCEPTED_RESPONSE_IDS) {
+            throw AdminException.badRequest("accepted_response_models lists " + ids.size() + " ids; at most "
+                    + MAX_ACCEPTED_RESPONSE_IDS + " are accepted");
+        }
+        Set<String> seen = new java.util.HashSet<>();
+        for (String id : ids) {
+            if (id == null || !RESPONSE_ID.matcher(id).matches()) {
+                throw AdminException.badRequest("accepted_response_models: each id is 1..96 characters of [A-Za-z0-9._:/@+-]"
+                        + " and matched exactly (no prefixes or patterns)");
+            }
+            if (!seen.add(id)) {
+                throw AdminException.badRequest("accepted_response_models: duplicate id '" + id + "'");
+            }
+            if (id.equals(req.modelId())) {
+                throw AdminException.badRequest("accepted_response_models: model_id is always accepted; list only extra ids");
+            }
+        }
+        for (RegistryModel other : others) {
+            if (other.getModelId() != null && seen.contains(other.getModelId())) {
+                throw AdminException.badRequest("accepted_response_models: '" + other.getModelId()
+                        + "' is another model's model_id; a response naming it is never billed as this model");
+            }
+            if (other.getAliases() != null) {
+                for (String alias : other.getAliases()) {
+                    if (seen.contains(alias)) {
+                        throw AdminException.badRequest("accepted_response_models: '" + alias + "' is an alias of '"
+                                + other.getModelId() + "'");
+                    }
+                }
+            }
+        }
     }
 
     // ── V11 validation: the closed capability schema + the lifecycle contract ──

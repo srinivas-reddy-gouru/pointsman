@@ -32,7 +32,8 @@ public record RegistryModelEdit(String expectedRevision,
         PatchField<BigDecimal> cacheReadPer1k,
         PatchField<BigDecimal> cacheWritePer1k,
         PatchField<Integer> maxInput,
-        PatchField<String> contextOverflow) {
+        PatchField<String> contextOverflow,
+        PatchField<List<String>> acceptedResponseModels) {
     @com.fasterxml.jackson.annotation.JsonAnySetter
     public void unknown(String key, Object value) { throw AdminException.badRequest("Unknown edit field: " + key); }
 
@@ -68,6 +69,7 @@ public record RegistryModelEdit(String expectedRevision,
                 pick(cacheReadPer1k, row.getCacheReadPer1k()),
                 pick(cacheWritePer1k, row.getCacheWritePer1k()),
                 pick(maxInput, row.getMaxInput()),
-                pick(contextOverflow, row.getContextOverflow()));
+                pick(contextOverflow, row.getContextOverflow()),
+                pick(acceptedResponseModels, row.getAcceptedResponseModels()));
     }
 }

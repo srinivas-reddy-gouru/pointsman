@@ -113,6 +113,11 @@ public class ProviderDispatch {
     @Column(name = "usage_provenance", nullable = false, updatable = false)
     private String usageProvenance;
 
+    /** V68 (PF-AO-1): the serving identity the provider reported for this send, sanitized and bounded; null when it
+     *  named none, when the send never answered, or when the row predates V68. {@code model} stays the dispatched id. */
+    @Column(name = "reported_model", updatable = false)
+    private String reportedModel;
+
     protected ProviderDispatch() { }
 
     public ProviderDispatch(UUID dispatchId, UUID requestId, int sequenceNo, int rungNo, int tryNo,
@@ -157,13 +162,24 @@ public class ProviderDispatch {
     public ProviderDispatch settled(Outcome observed, Integer status, String errorClassName,
                                     Integer prompt, Integer completion, BigDecimal cost,
                                     String provenance, String servedModel) {
-        return new ProviderDispatch(dispatchId, requestId, sequenceNo, rungNo, tryNo, orgId, appId, userId, apiKeyId,
-                provider, servedModel != null ? servedModel : model, providerCredentialId, streaming, dispatchedAt,
+        return settled(observed, status, errorClassName, prompt, completion, cost, provenance, servedModel, null);
+    }
+
+    /** As {@link #settled(Outcome, Integer, String, Integer, Integer, BigDecimal, String, String)}, with the identity
+     *  the provider reported (already sanitized by the native check; bounded again here). */
+    public ProviderDispatch settled(Outcome observed, Integer status, String errorClassName,
+                                    Integer prompt, Integer completion, BigDecimal cost,
+                                    String provenance, String servedModel, String reportedModel) {
+        ProviderDispatch settled = new ProviderDispatch(dispatchId, requestId, sequenceNo, rungNo, tryNo, orgId, appId, userId,
+                apiKeyId, provider, servedModel != null ? servedModel : model, providerCredentialId, streaming, dispatchedAt,
                 Instant.now(), observed, status, errorClassName, prompt, completion, cost, provenance);
+        settled.reportedModel = dev.pointsman.gateway.proxy.NativeUsageCapture.sanitizeModelId(reportedModel);
+        return settled;
     }
 
     public Long getId() { return id; }
     public UUID getDispatchId() { return dispatchId; }
+    public String getReportedModel() { return reportedModel; }
     public UUID getRequestId() { return requestId; }
     public Integer getSequenceNo() { return sequenceNo; }
     public Integer getRungNo() { return rungNo; }

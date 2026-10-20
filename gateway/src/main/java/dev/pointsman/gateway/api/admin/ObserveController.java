@@ -161,11 +161,14 @@ public class ObserveController {
                                 @JsonProperty("cost_usd") BigDecimal costUsd,
                                 @JsonProperty("usage_provenance") String usageProvenance,
                                 @JsonProperty("dispatched_at") Instant dispatchedAt,
-                                @JsonProperty("finished_at") Instant finishedAt) {
+                                @JsonProperty("finished_at") Instant finishedAt,
+                                /** V68 (PF-AO-1): the identity the provider reported for this send, sanitized; null when
+                                 *  it named none. {@code model} is the dispatched deployment's id, the tariff's identity. */
+                                @JsonProperty("reported_model") String reportedModel) {
         static DispatchEntry from(dev.pointsman.gateway.tenancy.ProviderDispatch d) {
             return new DispatchEntry(d.getDispatchId(), d.getSequenceNo(), d.getRungNo(), d.getTryNo(),
                     d.getProvider(), d.getModel(), d.getOutcome().name(), d.getHttpStatus(), d.getErrorClass(),
-                    d.getCostUsd(), d.getUsageProvenance(), d.getDispatchedAt(), d.getFinishedAt());
+                    d.getCostUsd(), d.getUsageProvenance(), d.getDispatchedAt(), d.getFinishedAt(), d.getReportedModel());
         }
     }
 

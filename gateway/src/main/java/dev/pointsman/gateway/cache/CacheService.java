@@ -704,8 +704,19 @@ public class CacheService {
     }
 
     /** Only successful, non-empty completions are cached (never errors/timeouts/empties). */
-    private static boolean isCacheable(ChatCompletionResponse response) {
+    /** PF-AO-1: the reason prefix of an answer whose serving identity the deployment did not accept. */
+    static final String UNVERIFIED_IDENTITY = "native_model_";
+
+    static boolean isCacheable(ChatCompletionResponse response) {
         if (response == null || response.choices() == null || response.choices().isEmpty()) {
+            return false;
+        }
+        // PF-AO-1 (trust completion, 20 Oct 2026): an answer whose serving identity was unknown, mismatched or conflicting
+        // is delivered to its own caller but never published under this route's key - a later hit would attribute it to
+        // the deployment it may not have come from. (An answer whose usage alone was untrusted stays cacheable: its
+        // identity is the route's, and a hit books ESTIMATED at zero cost as every hit does.)
+        if (response.usage() != null && response.usage().unverified() != null
+                && response.usage().unverified().startsWith(UNVERIFIED_IDENTITY)) {
             return false;
         }
         var first = response.choices().get(0);

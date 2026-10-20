@@ -829,9 +829,12 @@ public class ChatCompletionsController {
                             directives, budgetGate);
                     // THE VALUE IS BUILT HERE, before the output stage sees the answer: the provider
                     // has billed, and whatever applyOutput decides, that bill is what settles.
+                    // AO-R2 / N1: the ledger books the floored usage; the client (and the output guardrails) keep the
+                    // provider's reinterpreted usage with its markers - the same split as the stream path.
+                    dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(raw.usage(), routing, raw.model());
                     ExecutionResult upstream = ExecutionResult.upstream(raw.model(), routing.servedProvider(),
-                            routing.servedProviderCredential(), routing.physicalAttemptId(), raw.usage(),
-                            requestAdmission.costOf(pipeline.snapshot(), raw.model(), raw.usage()));
+                            routing.servedProviderCredential(), routing.physicalAttemptId(), booked,
+                            requestAdmission.costOf(pipeline.snapshot(), raw.model(), booked));
                     billed.set(upstream);
                     ChatCompletionResponse guarded = guardrailService.applyOutput(
                             raw, req, tenantId, scopePath, gOverride, gOutcome);
@@ -1006,7 +1009,8 @@ public class ChatCompletionsController {
         // chunk mapping rewrites it request-side, and there is no honest header value before
         // the provider has spoken.
         if (response != null && response.providerModel() != null) {
-            resp.setHeader("X-Provider-Model", response.providerModel());
+            // PF-AO-1: provider text, so sanitized and bounded like every other surface that shows it
+            resp.setHeader("X-Provider-Model", dev.pointsman.gateway.proxy.NativeUsageCapture.sanitizeModelId(response.providerModel()));
         }
         // Campaign 73: the generation setting the serving attempt was bound to (the admitted snapshot's row - an attempt
         // whose live row differed was refused before sending), present only when the serving row declares one.
@@ -1283,7 +1287,7 @@ public class ChatCompletionsController {
         int promptTokens;
         int completionTokens;
         if (assembled != null && assembled.usage() != null) {
-            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(assembled.usage(), routing);   // the same booking as the ledger
+            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(assembled.usage(), routing, assembled.model());   // the same booking as the ledger
             promptTokens = booked.promptTokens();
             completionTokens = booked.completionTokens();
         } else if (accumulator.hasContent()) {
@@ -1401,6 +1405,36 @@ public class ChatCompletionsController {
      * did not. Built once per stream, on completion or on the partial-stream exit, and read by
      * every consumer. The attempt id is minted here because a stream's attempt completes here.
      */
+    /**
+     * PF-AO-2: the terminal outcome of a stream for its usage row, or null for a stream that completed: a provider (or
+     * gateway) error's typed code, an upstream body that ended without a finish, the client leaving, or the stream's
+     * own timeout. Never derived from the HTTP status, which a committed stream cannot change.
+     */
+    private String terminalErrorType(reactor.core.publisher.SignalType signal, Throwable error, String cancel, boolean truncatedStream,
+                                     ChatCompletionRequest request) {
+        if (error != null) {
+            return streamErrorType(error, request);
+        }
+        if (signal == reactor.core.publisher.SignalType.CANCEL) {
+            return cancel != null ? cancel : dev.pointsman.gateway.tenancy.UsageRecorder.STREAM_CANCELLED;
+        }
+        if (truncatedStream) {
+            return dev.pointsman.gateway.tenancy.UsageRecorder.UPSTREAM_TRUNCATED;
+        }
+        return null;
+    }
+
+    /** PF-AO-2: the same outcome for the serving dispatch's error_class (the existing names: a class, or a signal). */
+    private static String terminalErrorClass(reactor.core.publisher.SignalType signal, Throwable error, String cancel, boolean truncatedStream) {
+        if (error != null) {
+            return error.getClass().getSimpleName();
+        }
+        if (signal == reactor.core.publisher.SignalType.CANCEL) {
+            return dev.pointsman.gateway.tenancy.UsageRecorder.STREAM_TIMEOUT.equals(cancel) ? "TIMEOUT" : "CANCEL";
+        }
+        return truncatedStream ? "TRUNCATED" : null;
+    }
+
     private long admittedPrompt(ChatCompletionRequest request, RoutingOutcome.Capture routing) {
         return routing.admittedPromptTokens() != null ? routing.admittedPromptTokens()
                 : tokenEstimator.promptEstimate(request); // direct unit callers without admission
@@ -1409,28 +1443,54 @@ public class ChatCompletionsController {
     private ExecutionResult streamResult(ChatCompletionResponse assembled, ChatCompletionRequest request,
                                          StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
         if (assembled.usage() != null) {
-            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(assembled.usage(), routing);
+            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(assembled.usage(), routing, assembled.model());
             return ExecutionResult.upstream(assembled.model(), routing.servedProvider(),
                     routing.servedProviderCredential(),
                     routing.physicalAttemptId(), booked, requestAdmission.costOf(routing.pricingSnapshot(), assembled.model(), booked));
         }
         long prompt = admittedPrompt(request, routing);
         long completion = accumulator.estimatedCompletionTokens();
+        String nativeVerdict = routing.servingIdentity() == null ? null : routing.servingIdentity().unverified();
+        if (nativeVerdict != null) {
+            // AO-R2: the provider DID report usage and the native check did not trust it, but the SDK mapped none (a
+            // reinterpreted 0/0 Messages usage is dropped as empty). The stream is booked as the untrusted booking -
+            // floored at the attempt's reservation - never as a small estimate read off nothing.
+            dev.pointsman.gateway.api.dto.Usage untrusted = new dev.pointsman.gateway.api.dto.Usage(
+                    (int) Math.min(Integer.MAX_VALUE, prompt), (int) Math.min(Integer.MAX_VALUE, completion),
+                    (int) Math.min(Integer.MAX_VALUE, prompt + completion)).unverifiedBecause(nativeVerdict);
+            dev.pointsman.gateway.api.dto.Usage booked = bookedUsage(untrusted, routing, assembled.model());
+            return ExecutionResult.upstream(assembled.model(), routing.servedProvider(),
+                    routing.servedProviderCredential(), routing.physicalAttemptId(), booked,
+                    requestAdmission.costOf(routing.pricingSnapshot(), assembled.model(), booked));
+        }
         return ExecutionResult.estimated(assembled.model(), routing.servedProvider(),
                 routing.servedProviderCredential(),
                 routing.physicalAttemptId(), prompt, completion, costOf(assembled.model(), prompt, completion, routing));
     }
 
     /**
-     * Native usage trust (20 October 2026): the usage a stream settles with. A provider usage the native capture could
-     * not trust is booked at no less than admission reserved (its prompt estimate and output reservation) - never a
-     * refund, never a small bill read off numbers that do not add up; a trusted one is returned unchanged.
+     * Native usage trust (20 October 2026), corrected by AO-R2: the usage a request settles with, sync or stream. A
+     * provider usage the native capture could not trust is booked at no less than admission reserved - its counts at the
+     * prompt estimate and output reservation, its MONEY at the serving attempt's own reservation (or, when that attempt's
+     * gate reserved nothing, the pinned full-rate price of the admitted amounts for {@code model}). No refund below the
+     * reservation, never a small bill read off numbers that do not add up; a trusted usage is returned unchanged.
      */
-    private static dev.pointsman.gateway.api.dto.Usage bookedUsage(dev.pointsman.gateway.api.dto.Usage usage,
-                                                                    RoutingOutcome.Capture routing) {
-        return dev.pointsman.gateway.proxy.NativeUsageCapture.floorToAdmitted(usage,
-                routing == null ? null : routing.admittedPromptTokens(),
-                routing == null ? null : routing.admittedOutputTokens());
+    private dev.pointsman.gateway.api.dto.Usage bookedUsage(dev.pointsman.gateway.api.dto.Usage usage,
+                                                             RoutingOutcome.Capture routing, String model) {
+        if (usage == null || !usage.untrusted()) {
+            return usage;
+        }
+        Long prompt = routing == null ? null : routing.admittedPromptTokens();
+        Long output = routing == null ? null : routing.admittedOutputTokens();
+        BigDecimal money = routing == null ? null : routing.servingReservedCost();
+        if (money == null && (prompt != null || output != null)) {
+            long p = prompt == null ? 0L : prompt;
+            long o = output == null ? 0L : output;
+            money = requestAdmission.costOf(routing.pricingSnapshot(), model,
+                    new dev.pointsman.gateway.api.dto.Usage((int) Math.min(Integer.MAX_VALUE, p),
+                            (int) Math.min(Integer.MAX_VALUE, o), (int) Math.min(Integer.MAX_VALUE, p + o)));
+        }
+        return dev.pointsman.gateway.proxy.NativeUsageCapture.floorToAdmitted(usage, prompt, output, money);
     }
 
     /** Per-model cost for the streaming settlement: DELEGATED, never a second implementation.
@@ -1598,12 +1658,23 @@ public class ChatCompletionsController {
         // row, no settled dispatch and their budget reservation still held). Pinned by StreamSettlementResponseGuardTest.
         final java.util.concurrent.atomic.AtomicInteger clientStatusSet =
                 new java.util.concurrent.atomic.AtomicInteger(servletResponse.getStatus());
+        // PF-AO-2 (trust completion, 20 Oct 2026): WHY a committed stream ended, recorded apart from the HTTP status (which
+        // is 200 once the first chunk went out): who disposed the subscription, and whether the provider's body ended
+        // without a finish. Read by doFinally for the usage row's error_type and the serving dispatch's error_class.
+        final java.util.concurrent.atomic.AtomicReference<String> cancelCause = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicBoolean truncated = new java.util.concurrent.atomic.AtomicBoolean();
         Disposable.Swap subscription = reactor.core.Disposables.swap();
         // Install lifecycle disposal before subscribing: a synchronous producer can finish
         // or lose the client before subscribe returns its Disposable.
         emitter.onCompletion(subscription::dispose);
-        emitter.onTimeout(subscription::dispose);
-        emitter.onError(ex -> subscription.dispose());
+        emitter.onTimeout(() -> {
+            cancelCause.compareAndSet(null, dev.pointsman.gateway.tenancy.UsageRecorder.STREAM_TIMEOUT);
+            subscription.dispose();
+        });
+        emitter.onError(ex -> {
+            cancelCause.compareAndSet(null, dev.pointsman.gateway.tenancy.UsageRecorder.CLIENT_CANCELLED);
+            subscription.dispose();
+        });
         // Beneath the settling doFinally: an upstream cancel that throws (cqb2-g4drv, 7 Oct 2026 - the provider chain's
         // overlapping buffer raced the client's cancel) would otherwise skip the settlement. See CancelContainment.
         subscription.update(dev.pointsman.gateway.streaming.CancelContainment.contain(streamFlux, cancelFailure -> {
@@ -1697,8 +1768,11 @@ public class ChatCompletionsController {
                         budgetGate.reconcileServing(admittedPrompt(request, routing),
                                 accumulator.estimatedCompletionTokens());
                     }
+                    // PF-AO-2: the terminal outcome, apart from the status the client received (200 once committed)
+                    String terminalError = terminalErrorType(signalType, streamError.get(), cancelCause.get(),
+                            truncated.get(), request);
                     if (result != null) {
-                        usageRecorder.record(bundle, routing.requestIdentity(), result, 200, null, streamTraceId,
+                        usageRecorder.record(bundle, routing.requestIdentity(), result, clientStatus, terminalError, streamTraceId,
                                 System.currentTimeMillis() - receiptMs, ruleCount.settlementReservation());   // durable ledger write
                     } else if (routing.didStartProviderStream() && !routing.possiblyDelivered()) {
                         // Every send was proven not to have left: no exposure and refunded above, but still one
@@ -1762,9 +1836,12 @@ public class ChatCompletionsController {
                             var observed = result.provenance() == ExecutionResult.Provenance.OBSERVED
                                     ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED
                                     : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ESTIMATED;
-                            usageRecorder.settleDispatch(serving.settled(observed, 200, null, result.promptTokens(),
-                                    result.completionTokens(), result.cost(), result.provenance().name(),
-                                    result.servedModel()));
+                            // PF-AO-2: HTTP 200 and the accounting provenance stay; the physical outcome is recorded too
+                            usageRecorder.settleDispatch(serving.settled(observed, 200,
+                                    terminalErrorClass(signalType, streamError.get(), cancelCause.get(), truncated.get()),
+                                    result.promptTokens(), result.completionTokens(), result.cost(),
+                                    result.provenance().name(), result.servedModel(),
+                                    routing.servingIdentity() == null ? null : routing.servingIdentity().reported()));
                         } else {
                             usageRecorder.settleDispatch(serving.settled(
                                     dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN, null,
@@ -1819,8 +1896,10 @@ public class ChatCompletionsController {
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
                                 log.error("JSON serialisation error during SSE stream", e);
+                                streamError.compareAndSet(null, e);   // PF-AO-2: a terminal failure, never a cancel
                                 sendInBandErrorAndComplete(emitter, request, e);
                             } catch (IOException e) {
+                                cancelCause.compareAndSet(null, dev.pointsman.gateway.tenancy.UsageRecorder.CLIENT_CANCELLED);
                                 subscription.dispose();
                                 log.debug("SSE write failed (client likely disconnected): {}",
                                         e.getMessage());
@@ -1883,6 +1962,7 @@ public class ChatCompletionsController {
                                     // the bandit accounting below are exactly as before (an empty or partial stream
                                     // keeps its ruled UNKNOWN/estimate treatment, and is never cached).
                                     meters.counter("gateway.stream.truncated").increment();
+                                    truncated.set(true);   // PF-AO-2: recorded as the stream's terminal outcome
                                     SseEmitterWrites.send(emitter, SseEmitter.event().data(objectMapper.writeValueAsString(
                                             ErrorEnvelope.of("the upstream provider ended the stream without finishing it;"
                                                             + " the answer is incomplete", "provider_error", null,
@@ -1917,11 +1997,19 @@ public class ChatCompletionsController {
                                     long banditLatency = System.currentTimeMillis()
                                             - (served != null && served.decisionId() != null
                                                     ? served.callStartMs() : startMs.get());
-                                    reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle,
-                                            routing.pricingSnapshot());
-                                    observeCost(routing, assembledOnComplete.get(), true, false);
+                                    if (accumulator.isComplete()) {
+                                        reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle,
+                                                routing.pricingSnapshot());
+                                        observeCost(routing, assembledOnComplete.get(), true, false);
+                                    } else {
+                                        // N3 (PF-AO-2): a truncated answer reached the client as an error; the serving
+                                        // arm is taught a failure, never a success it did not produce
+                                        reportFailureReward(served);
+                                        observeCost(routing, null, false, true);
+                                    }
                                 }
                             } catch (IOException e) {
+                                cancelCause.compareAndSet(null, dev.pointsman.gateway.tenancy.UsageRecorder.CLIENT_CANCELLED);
                                 subscription.dispose();
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());
                                 completeAfterClientLeft(emitter, e);

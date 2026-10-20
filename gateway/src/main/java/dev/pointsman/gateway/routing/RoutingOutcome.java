@@ -288,6 +288,19 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         public void admittedOutputTokens(long tokens) { this.admittedOutputTokens = tokens; }
         public Long admittedOutputTokens() { return admittedOutputTokens; }
 
+        /** AO-R2: the money the SERVING physical attempt reserved (null when its gate reserved nothing). Written by the
+         *  router when an attempt serves (sync) or claims the stream (first chunk); read by every booking of it. */
+        private volatile java.math.BigDecimal servingReservedCost;
+        public void servingReservedCost(java.math.BigDecimal cost) { this.servingReservedCost = cost; }
+        public java.math.BigDecimal servingReservedCost() { return servingReservedCost; }
+
+        /** PF-AO-1: the serving physical attempt's identity expectation (what it accepted, what the provider reported);
+         *  null when the attempt ran without one (no pinned snapshot). Written when an attempt serves or claims the
+         *  stream; read by the stream's dispatch settlement for the reported identity. */
+        private volatile dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation servingIdentity;
+        public void servingIdentity(dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation e) { this.servingIdentity = e; }
+        public dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation servingIdentity() { return servingIdentity; }
+
         private volatile boolean providerStreamStarted;
         private volatile String startedStreamModel;
 

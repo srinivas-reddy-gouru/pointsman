@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
@@ -62,25 +63,41 @@ public record Usage(
      * {@code estimated}: the counts above are then the gateway's conservative booking, not a provider report, so the
      * ledger records ESTIMATED and the learner receives no cost from them. See {@code NativeUsageCapture}.
      */
-    @JsonProperty("x_pointsman_usage_unverified") String unverified
+    @JsonProperty("x_pointsman_usage_unverified") String unverified,
+
+    /**
+     * AO-R2 (trust completion, 20 Oct 2026): the MONEY an untrusted booking may never settle below - the physical
+     * attempt's admitted reservation - carried with the booked counts so the one pricing function
+     * ({@code UsageCosts.cost}) applies it for every consumer (dispatch row, per-attempt reconcile, ledger row, rule
+     * counters). Set only by {@code NativeUsageCapture.floorToAdmitted}, only on an untrusted usage; never serialized
+     * (it is the gateway's booking rule, not part of the usage a client or a cache sees). Null everywhere else.
+     */
+    @JsonIgnore java.math.BigDecimal bookingFloorUsd
 ) {
+    /** The trust-era shape without a booking floor: every builder outside the floor itself. */
+    public Usage(int promptTokens, int completionTokens, int totalTokens, Integer uncachedPromptTokens,
+                 Integer cacheReadTokens, Integer cacheWriteTokens, Boolean estimated, String unverified) {
+        this(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens, cacheWriteTokens,
+                estimated, unverified, null);
+    }
+
     /** The pre-trust shape: every existing builder (and the gateway estimate) carries no unverified reason. */
     public Usage(int promptTokens, int completionTokens, int totalTokens, Integer uncachedPromptTokens,
                  Integer cacheReadTokens, Integer cacheWriteTokens, Boolean estimated) {
         this(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens, cacheWriteTokens,
-                estimated, null);
+                estimated, null, null);
     }
 
     public Usage(int promptTokens, int completionTokens, int totalTokens,
                  Integer uncachedPromptTokens, Integer cacheReadTokens, Integer cacheWriteTokens) {
         this(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens,
-                cacheWriteTokens, null, null);
+                cacheWriteTokens, null, null, null);
     }
 
     /** These counts, marked as the gateway's booking of a provider usage it could not trust: estimated + the reason. */
     public Usage unverifiedBecause(String reason) {
         return new Usage(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens,
-                cacheWriteTokens, Boolean.TRUE, reason);
+                cacheWriteTokens, Boolean.TRUE, reason, null);
     }
 
     /** Whether the provider reported this usage but the gateway could not trust it. */

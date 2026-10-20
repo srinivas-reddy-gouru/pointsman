@@ -251,6 +251,12 @@ public class UsageRecorder {
      * traces rather than in this table.
      */
     /** The error type an unsettled row carries, and the string an operator filters on. */
+    /** PF-AO-2: terminal outcomes of a committed stream (usage_events.error_type, never an HTTP status). */
+    public static final String CLIENT_CANCELLED = "client_cancelled";
+    public static final String STREAM_TIMEOUT = "stream_timeout";
+    public static final String STREAM_CANCELLED = "stream_cancelled";
+    public static final String UPSTREAM_TRUNCATED = "upstream_stream_truncated";
+
     public static final String SETTLEMENT_UNAVAILABLE = "settlement_unavailable";
 
     /**

@@ -86,6 +86,16 @@ public interface BudgetGate {
 
         /** Refund the estimate — an attempt reserved but never dispatched (unknown provider, gate breach). */
         void release();
+
+        /**
+         * AO-R2 (trust completion, 20 Oct 2026): the money THIS attempt reserved (its model's estimate at the pinned
+         * prices, with the conservative image/tool multiplier when it applied) - the floor an untrusted booking of this
+         * attempt may never settle below. Null when nothing was reserved (the no-op gate, a denied or model-limited
+         * attempt); the booking then floors at the pinned full-rate price of the admitted amounts.
+         */
+        default java.math.BigDecimal reservedCost() {
+            return null;
+        }
     }
 
     // ── The no-op gate: reserves nothing, always allows (Redis-off / unit fixtures) ──

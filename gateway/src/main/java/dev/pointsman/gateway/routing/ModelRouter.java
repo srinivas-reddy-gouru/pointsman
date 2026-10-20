@@ -107,7 +107,7 @@ public class ModelRouter {
 
     /** V52: the serving send, settled with the same usage and cost the budget reconcile charges. */
     private void settleServingDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, ChatCompletionResponse response,
-                                       PipelineContext pipeline, boolean usageReported) {
+                                       PipelineContext pipeline, boolean usageReported, String reportedModel) {
         if (intent == null) return;
         dev.pointsman.gateway.api.dto.Usage usage = response.usage();
         java.math.BigDecimal cost = usage == null ? null : dev.pointsman.gateway.tenancy.UsageCosts.cost(
@@ -116,7 +116,26 @@ public class ModelRouter {
                 : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ESTIMATED;
         usageJournal.settleDispatch(intent.settled(outcome, 200, null,
                 usage == null ? null : usage.promptTokens(), usage == null ? null : usage.completionTokens(),
-                cost, outcome.name(), response.model()));
+                cost, outcome.name(), response.model(), reportedModel));
+    }
+
+    /**
+     * PF-AO-1: the serving identities one physical attempt accepts, from the request's PINNED snapshot: the attempt
+     * model's canonical id (the exact upstream request id) and the extras its row declares. Null without a pinned
+     * snapshot (a caller outside admission), when no identity is checked.
+     */
+    static dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation expectationFor(PipelineContext pipeline,
+                                                                                     RouteCandidate candidate) {
+        if (pipeline == null || pipeline.snapshot() == null || candidate == null) {
+            return null;
+        }
+        var entry = pipeline.snapshot().models().get(candidate.model());
+        java.util.Set<String> accepted = new java.util.LinkedHashSet<>();
+        accepted.add(candidate.model());
+        if (entry != null) {
+            accepted.addAll(entry.acceptedResponseIds());
+        }
+        return new dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation(accepted);
     }
 
     /** Per provider: the configured Retry's attempts, wait and backoff, repeating ONLY connect-phase failures. */
@@ -565,20 +584,29 @@ public class ModelRouter {
                             new java.util.concurrent.atomic.AtomicReference<>();
                     ChatCompletionResponse response = resilientComplete(provider, effective, pipeline, candidate,
                             outcome, ladder.attempts(), servingDispatch, refusedUnsent);
-                    // Native usage trust (20 Oct 2026): an untrusted provider usage is booked at no less than admission
-                    // reserved, BEFORE the dispatch row, the per-attempt budget reconcile and the outbound tally read it,
-                    // so all of them (and the ledger row built from this response) agree on one conservative number.
-                    if (response.usage() != null && response.usage().untrusted()) {
-                        response = response.withUsage(dev.pointsman.gateway.proxy.NativeUsageCapture.floorToAdmitted(
-                                response.usage(), outcome.admittedPromptTokens(), outcome.admittedOutputTokens()));
-                    }
                     boolean usageReported = response.usage() != null && !Boolean.TRUE.equals(response.usage().estimated());
                     if (response.usage() == null) {
                         response = response.withUsage(dev.pointsman.gateway.ratelimit.TokenEstimator.estimateUsage(
                                 pipeline != null ? pipeline.requirements().contextFloor()
                                         : new dev.pointsman.gateway.ratelimit.TokenEstimator(4096).promptEstimate(effective), response));
+                        // AO-R2: the native check distrusted this send but the SDK mapped no usage: still unverified
+                        String nativeVerdict = outcome.servingIdentity() == null ? null : outcome.servingIdentity().unverified();
+                        if (nativeVerdict != null) {
+                            response = response.withUsage(response.usage().unverifiedBecause(nativeVerdict));
+                        }
                     }
-                    settleServingDispatch(servingDispatch.get(), response, pipeline, usageReported);
+                    // Native usage trust, corrected by AO-R2 and N1 (trust completion, 20 Oct 2026): an untrusted provider
+                    // usage is BOOKED at no less than admission reserved - counts AND this attempt's reserved money - for
+                    // the dispatch row, the per-attempt budget reconcile and the outbound tally, which read `booked`. The
+                    // response itself keeps the reinterpreted usage with its markers (what the client and the output
+                    // guardrails see, as on the stream path); the controller books the same floor for the ledger row.
+                    outcome.servingReservedCost(budgetAttempt.reservedCost());
+                    ChatCompletionResponse booked = response.usage() != null && response.usage().untrusted()
+                            ? response.withUsage(bookedUsage(response.usage(), outcome, pipeline, candidate.model(),
+                                    budgetAttempt.reservedCost()))
+                            : response;
+                    settleServingDispatch(servingDispatch.get(), booked, pipeline, usageReported,
+                            outcome.servingIdentity() == null ? null : outcome.servingIdentity().reported());
                     success = true;
                     if (response.usage() != null) {
                         // Arc G phase 4: tallied under the provider AND under the key that served.
@@ -594,7 +622,7 @@ public class ModelRouter {
                         // If either site moves, move the other.
                         healthRegistry.recordOutbound(candidate.providerName(),
                                 ProviderCredentialPool.tallyKey(selectedCredential(candidate)),
-                                response.usage().promptTokens(), response.usage().completionTokens());
+                                booked.usage().promptTokens(), booked.usage().completionTokens());
                     }
                     // Session affinity: remember the provider that ACTUALLY served, never the one
                     // decided. If the ladder fell over, the warm prefix is on the sibling - pinning
@@ -615,9 +643,9 @@ public class ModelRouter {
                                 ladder.servingRungCandidateIds(candidate.id())));
                     }
                     // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
-                    budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response),
+                    budgetAttempt.reconcile(promptTokensOf(booked), completionTokensOf(booked),
                             dev.pointsman.gateway.tenancy.UsageCosts.cost(pipeline == null ? null : pipeline.snapshot(),
-                                    response.model(), response.usage(), fallbackTokenPrice));
+                                    booked.model(), booked.usage(), fallbackTokenPrice));
                     attempt.tag("pointsman.served", "true");
                     // O-5 golden signal: the serving rung as a distribution (depth 1 = no fallback, 2+ =
                     // recovered by fallback). count-at-depth≥2 ÷ total = the fallback rate; the histogram
@@ -700,6 +728,28 @@ public class ModelRouter {
     private static boolean isDeprecated(dev.pointsman.gateway.registry.RegistrySnapshot snapshot, String model) {
         dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry e = snapshot.entry(model);
         return e != null && e.lifecycle() == dev.pointsman.gateway.registry.Lifecycle.DEPRECATED;
+    }
+
+    /**
+     * AO-R2: the booking of an untrusted usage on this attempt - counts floored at the admitted amounts and money at
+     * {@code reserved} (this attempt's reservation), or, when its gate reserved nothing, at the pinned full-rate price
+     * of the admitted amounts for the attempt's model.
+     */
+    private dev.pointsman.gateway.api.dto.Usage bookedUsage(dev.pointsman.gateway.api.dto.Usage usage,
+                                                            RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                                            String model, java.math.BigDecimal reserved) {
+        Long prompt = outcome.admittedPromptTokens();
+        Long output = outcome.admittedOutputTokens();
+        java.math.BigDecimal money = reserved;
+        if (money == null && (prompt != null || output != null)) {
+            long p = prompt == null ? 0L : prompt;
+            long o = output == null ? 0L : output;
+            money = dev.pointsman.gateway.tenancy.UsageCosts.cost(pipeline == null ? null : pipeline.snapshot(), model,
+                    new dev.pointsman.gateway.api.dto.Usage((int) Math.min(Integer.MAX_VALUE, p),
+                            (int) Math.min(Integer.MAX_VALUE, o), (int) Math.min(Integer.MAX_VALUE, p + o)),
+                    fallbackTokenPrice);
+        }
+        return dev.pointsman.gateway.proxy.NativeUsageCapture.floorToAdmitted(usage, prompt, output, money);
     }
 
     private static long promptTokensOf(ChatCompletionResponse response) {
@@ -946,6 +996,7 @@ public class ModelRouter {
         // doFinally, a cancellation or a completion that never produced a chunk. Before this, the last two left
         // the dispatch as an intent until the next restart and the model reservation neither reconciled nor released.
         var attemptTerminal = new java.util.concurrent.atomic.AtomicBoolean();
+        var attemptIdentity = new java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation>();
         return Flux.defer(() -> {
                     // V52: the breaker operator below acquires permission BEFORE it subscribes here, so an open
                     // breaker never mints a dispatch. Streams have no Retry: one send per subscription.
@@ -958,8 +1009,13 @@ public class ModelRouter {
                                 provider.name(), attempt.model(), new SingleAttemptDispatch.NotDispatchedException(refusedUnsent)));
                     }
                     // Phase B: written on the provider's own Flux, so only this send's exchange carries it.
+                    // PF-AO-1: the adapter's holder is created inside boundStream, on this thread, and reads this send's
+                    // accepted identities (pinned); the stream's identity is checked on its native events.
+                    dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation expectation = expectationFor(pipeline, attempt);
+                    attemptIdentity.set(expectation);
                     return dev.pointsman.gateway.proxy.DispatchHeader.withStream(wireDispatchId(outcome),
-                            boundStream(provider, effectiveRequest(request, attempt, pipeline), pipeline));
+                            dev.pointsman.gateway.proxy.NativeUsageCapture.expecting(expectation,
+                                    () -> boundStream(provider, effectiveRequest(request, attempt, pipeline), pipeline)));
                 })
                 .transform(CircuitBreakerOperator.of(cb))
                 // First-chunk stall (REQ-S9-05): a deadline on the FIRST element only — later
@@ -1001,6 +1057,8 @@ public class ModelRouter {
                         outcome.markPossiblyDelivered();   // a chunk arrived: the send certainly left
                         if (attemptTerminal.compareAndSet(false, true)) {
                             budgetAttempt.markServingDeferred();
+                            outcome.servingReservedCost(budgetAttempt.reservedCost());   // AO-R2: the stream's booking floor
+                            outcome.servingIdentity(attemptIdentity.get());               // PF-AO-1: its reported identity
                             outcome.servingDispatch(attemptDispatch.get());   // V52: the controller settles it at completion
                         }
                     }
@@ -1675,6 +1733,8 @@ public class ModelRouter {
         Supplier<ChatCompletionResponse> send = () -> {
             dev.pointsman.gateway.tenancy.ProviderDispatch dispatch =
                     beginDispatch(pipeline, candidate, capture, rung, tries.incrementAndGet(), false);
+            // PF-AO-1: this try's accepted serving identities, from the PINNED snapshot (every retry and hop pins it)
+            dev.pointsman.gateway.proxy.NativeUsageCapture.Expectation expectation = expectationFor(pipeline, candidate);
             try {
                 if (refusedUnsent != null) {
                     // review 54 F3: a pool with no usable key - refused here, recorded NOT_SENT, never sent with a default
@@ -1684,8 +1744,10 @@ public class ModelRouter {
                 // Phase B: this try's own dispatch id rides the wire (beginDispatch just minted it on the capture).
                 ChatCompletionResponse response =
                         dev.pointsman.gateway.proxy.DispatchHeader.withSync(wireDispatchId(capture),
-                                () -> boundComplete(provider, req, pipeline));
+                                () -> dev.pointsman.gateway.proxy.NativeUsageCapture.expecting(expectation,
+                                        () -> boundComplete(provider, req, pipeline)));
                 serving.set(dispatch);
+                capture.servingIdentity(expectation);
                 return response;
             } catch (RuntimeException | Error failure) {
                 // An Error (a StackOverflowError deep in a client, say) is a terminal path too: without this the

@@ -66,7 +66,27 @@ public record RegistryModelRequest(
          *  (V49): {@code REFUSE} or {@code TRUNCATE}. Null reads as REFUSE, the assumption that
          *  cannot admit something the provider will reject. Declared per row because the same
          *  adapter serves models of both kinds. */
-        String contextOverflow) {
+        String contextOverflow,
+        /** PF-AO-1 (V68): EXTRA exact native response ids this deployment accepts as its serving identity (a documented
+         *  alias or dated snapshot), besides {@code model_id}, which is always accepted. Null or empty = only
+         *  {@code model_id}. At most 16, each 1..96 characters of {@code [A-Za-z0-9._:/@+-]}, no duplicates, never
+         *  {@code model_id} itself and never another row's model id or alias. */
+        List<String> acceptedResponseModels) {
+
+    /** Pre-V68 shape: no extra accepted response ids. */
+    public RegistryModelRequest(String providerName, String modelId, List<String> aliases,
+                                BigDecimal inputPer1k, BigDecimal outputPer1k, Integer contextWindow,
+                                Integer maxOutput, Map<String, Object> capabilities, String fallbackModel,
+                                List<String> routingPatterns, boolean enabled, Instant deprecatedAt,
+                                List<String> tags, Lifecycle lifecycle, Instant retirementDate,
+                                String successorModel, String family, boolean noSuccessorAck,
+                                BigDecimal cacheReadPer1k, BigDecimal cacheWritePer1k,
+                                Integer maxInput, String contextOverflow) {
+        this(providerName, modelId, aliases, inputPer1k, outputPer1k, contextWindow, maxOutput,
+                capabilities, fallbackModel, routingPatterns, enabled, deprecatedAt, tags,
+                lifecycle, retirementDate, successorModel, family, noSuccessorAck,
+                cacheReadPer1k, cacheWritePer1k, maxInput, contextOverflow, null);
+    }
 
     /** Pre-V49 shape: no separate input ceiling, and the provider is assumed to REFUSE an
      *  over-ask rather than truncate. Every caller that predates the context-semantics change. */

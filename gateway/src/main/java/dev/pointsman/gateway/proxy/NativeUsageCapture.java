@@ -66,13 +66,22 @@ import java.util.function.Supplier;
  */
 public final class NativeUsageCapture {
 
-    /** The usage dialect the adapter declares: chat completions with reasoning inside or outside completion, or Messages. */
-    public enum Dialect { CHAT_REASONING_INCLUDED, CHAT_REASONING_EXCLUDED, MESSAGES }
+    /**
+     * The usage dialect the adapter declares: chat completions with reasoning inside or outside completion, Messages, or
+     * Ollama's native chat (newline-delimited JSON streams; its counts are checked for validity only, no relationship is
+     * documented between them).
+     */
+    public enum Dialect { CHAT_REASONING_INCLUDED, CHAT_REASONING_EXCLUDED, MESSAGES, OLLAMA }
 
     /** The Reactor context key a provider stream carries its holder under. */
     public static final String CONTEXT_KEY = "pointsman.native-usage";
     static final int MAX_BODY = 16 * 1024 * 1024;
-    static final int MAX_LINE = 1024 * 1024;
+    /** AO-R3: the bound on one stream EVENT (all its lines) and on the pending buffer, not on one line. */
+    static final int MAX_EVENT = 1024 * 1024;
+    /** The previous name of {@link #MAX_EVENT}; kept for the existing controls. */
+    static final int MAX_LINE = MAX_EVENT;
+    /** PF-AO-1: a reported model identifier is kept to this many characters of a closed alphabet. */
+    static final int MAX_MODEL_ID = 96;
     static final int MAX_REASON = 160;
     private static final long MAX_COUNT = Integer.MAX_VALUE;
 
@@ -84,6 +93,82 @@ public final class NativeUsageCapture {
             .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS);
 
     private static final ThreadLocal<Holder> CURRENT = new ThreadLocal<>();
+
+    /**
+     * PF-AO-1 (trust completion, 20 Oct 2026): what ONE physical attempt accepts as the serving identity - the exact
+     * native response ids its deployment declares (its pinned registry row: {@code accepted_response_models}, or exactly
+     * its {@code model_id} when none is declared) - and what the provider reported, sanitized. Bound by the router around
+     * each send ({@link #expecting}) and read by the holder an adapter creates for that send, so the accepted set is the
+     * one pinned when the attempt began: a registry change in flight cannot authorize a response retroactively.
+     */
+    public static final class Expectation {
+        private final java.util.Set<String> accepted;
+        private volatile String reported;
+        private volatile String unverified;
+
+        public Expectation(java.util.Set<String> accepted) {
+            this.accepted = java.util.Set.copyOf(accepted);
+        }
+
+        public java.util.Set<String> accepted() {
+            return accepted;
+        }
+
+        /** The first model id the provider reported for this attempt, sanitized; null when it named none. */
+        public String reported() {
+            return reported;
+        }
+
+        /**
+         * The native check's verdict for this attempt - the reason its usage or identity was not trusted, null when it
+         * was - kept here as well as on the mapped usage, because the SDK can drop a reinterpreted usage altogether (a
+         * Messages stream whose counts became 0/0 maps to no usage): the booking of such an attempt must still be the
+         * floored untrusted booking, never a small estimate read off nothing (AO-R2).
+         */
+        public String unverified() {
+            return unverified;
+        }
+    }
+
+    private static final ThreadLocal<Expectation> EXPECTED = new ThreadLocal<>();
+
+    /** Runs one send with {@code expectation} visible to the holder its adapter creates; the previous one is restored. */
+    public static <T> T expecting(Expectation expectation, Supplier<T> send) {
+        Expectation previous = EXPECTED.get();
+        if (expectation == null) {
+            EXPECTED.remove();
+        } else {
+            EXPECTED.set(expectation);
+        }
+        try {
+            return send.get();
+        } finally {
+            if (previous == null) {
+                EXPECTED.remove();
+            } else {
+                EXPECTED.set(previous);
+            }
+        }
+    }
+
+    /** The reported identifier as it may appear in a reason, a header, a log line or the dispatch row: a closed
+     *  alphabet, bounded; anything outside it is replaced, never passed through. */
+    public static String sanitizeModelId(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        StringBuilder b = new StringBuilder(Math.min(raw.length(), MAX_MODEL_ID + 1));
+        for (int i = 0; i < raw.length() && b.length() < MAX_MODEL_ID; i++) {
+            char c = raw.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-';
+            b.append(ok ? c : '_');
+        }
+        if (raw.length() > MAX_MODEL_ID) {
+            b.append('~');
+        }
+        return b.toString();
+    }
 
     private NativeUsageCapture() {
     }
@@ -97,11 +182,45 @@ public final class NativeUsageCapture {
     /** One send's capture: the first untrusted reason, if any (a stream may carry several usage objects). */
     public static final class Holder {
         final Dialect dialect;
+        /** PF-AO-1: the attempt's expectation, read when the adapter creates this holder (null = no identity check:
+         *  a caller outside the router, e.g. a unit fixture). */
+        final Expectation expectation;
         private volatile String reason;
         private volatile String code;
+        private volatile String firstModel;
 
         public Holder(Dialect dialect) {
             this.dialect = dialect;
+            this.expectation = EXPECTED.get();
+        }
+
+        /** The model the provider named first (raw), for the identity checks; null before any was named. */
+        String firstModel() {
+            return firstModel;
+        }
+
+        /** PF-AO-1: one reported identity. The first establishes it and must be accepted; a later different one is a
+         *  conflict. Inert without an expectation. */
+        synchronized void reportedModel(String model) {
+            if (expectation == null || model == null) {
+                return;
+            }
+            if (firstModel == null) {
+                firstModel = model;
+                expectation.reported = sanitizeModelId(model);
+                if (!expectation.accepted.contains(model)) {
+                    untrusted("native_model_mismatch", "reported=" + sanitizeModelId(model));
+                }
+            } else if (!firstModel.equals(model)) {
+                untrusted("native_model_conflict", "first=" + sanitizeModelId(firstModel) + " later=" + sanitizeModelId(model));
+            }
+        }
+
+        /** PF-AO-1: a usage arrived and no identity has been named by this send: the serving model is unverified. */
+        synchronized void usageWithoutIdentity() {
+            if (expectation != null && firstModel == null) {
+                untrusted("native_model_absent", null);
+            }
         }
 
         /** Null when every usage this send carried was trusted (or none was carried). */
@@ -115,10 +234,17 @@ public final class NativeUsageCapture {
         }
 
         synchronized void untrusted(String code, String detail) {
-            if (reason == null) {
+            // The first reason stands, except that an unverified SERVING IDENTITY outranks a usage reason: it is what
+            // keeps the answer out of the response cache (PF-AO-1), so it must not hide behind an earlier usage code.
+            boolean identityOverUsage = this.code != null && code.startsWith("native_model_")
+                    && !this.code.startsWith("native_model_");
+            if (reason == null || identityOverUsage) {
                 this.code = code;
                 String r = detail == null || detail.isEmpty() ? code : code + ": " + detail;
                 this.reason = r.length() > MAX_REASON ? r.substring(0, MAX_REASON) : r;
+                if (expectation != null) {
+                    expectation.unverified = this.reason;
+                }
             }
         }
     }
@@ -171,12 +297,22 @@ public final class NativeUsageCapture {
                 "reason", String.valueOf(holder.reasonCode())).increment();
     }
 
-    /**
-     * The booking of an UNTRUSTED usage: never below what admission reserved for the request (its prompt estimate and
-     * its output reservation), so a provider's unusable numbers can neither refund the reservation nor read as a small
-     * bill. A trusted usage is returned unchanged - a valid overrun above the reservation is never clamped.
-     */
+    /** {@link #floorToAdmitted(Usage, Long, Long, BigDecimal)} without a money floor (tokens only). */
     public static Usage floorToAdmitted(Usage usage, Long admittedPrompt, Long admittedOutput) {
+        return floorToAdmitted(usage, admittedPrompt, admittedOutput, null);
+    }
+
+    /**
+     * The booking of an UNTRUSTED usage (native usage trust, corrected by AO-R2, 20 Oct 2026): its COUNTS never below
+     * what admission reserved for the request (its prompt estimate and its output reservation), and its MONEY never
+     * below {@code admittedMoney}, the physical attempt's own admitted reservation, which rides the booked usage as
+     * {@link Usage#bookingFloorUsd} and is applied by {@code UsageCosts.cost}. Tokens alone did not guarantee the money:
+     * an untrusted cache-read split kept its discount and could settle below the reservation. The reinterpreted cache
+     * split is kept as evidence and priced (a reported cache-write PREMIUM can take the booking above the floor; a
+     * discount can never take it below). No token is invented to make the money match. A trusted usage is returned
+     * unchanged - a valid discount below, or a valid overrun above, the reservation is the bill.
+     */
+    public static Usage floorToAdmitted(Usage usage, Long admittedPrompt, Long admittedOutput, BigDecimal admittedMoney) {
         if (usage == null || !usage.untrusted()) {
             return usage;
         }
@@ -187,7 +323,7 @@ public final class NativeUsageCapture {
         Integer uncached = usage.uncachedPromptTokens() == null ? null
                 : usage.uncachedPromptTokens() + (p - usage.promptTokens());   // the extra prompt is booked as uncached input
         return new Usage(p, c, (int) Math.min(MAX_COUNT, (long) p + c), uncached, usage.cacheReadTokens(),
-                usage.cacheWriteTokens(), Boolean.TRUE, usage.unverified());
+                usage.cacheWriteTokens(), Boolean.TRUE, usage.unverified(), admittedMoney);
     }
 
     // ── the sync hook ──────────────────────────────────────────────────────────
@@ -219,7 +355,20 @@ public final class NativeUsageCapture {
         } catch (IOException notJson) {
             return body;   // not a JSON body - nothing to audit, forwarded unchanged (the SDK decides what it is)
         }
-        if (!(root instanceof ObjectNode obj) || !(obj.get("usage") instanceof ObjectNode usage)) {
+        if (!(root instanceof ObjectNode obj)) {
+            return body;
+        }
+        // PF-AO-1: the serving identity the body names (a sync response names it once, at the top level)
+        JsonNode named = obj.get("model");
+        if (named != null && named.isTextual()) {
+            holder.reportedModel(named.asText());
+        } else {
+            holder.usageWithoutIdentity();
+        }
+        if (holder.dialect == Dialect.OLLAMA) {
+            return inspectOllama(obj, holder, body);
+        }
+        if (!(obj.get("usage") instanceof ObjectNode usage)) {
             return body;   // no usage object: the ABSENT path, unchanged
         }
         Verdict v = validate(holder.dialect, usage, null);
@@ -276,10 +425,17 @@ public final class NativeUsageCapture {
         });
     }
 
-    /** Re-chunks the SSE body into whole lines (the bytes of every line unchanged unless its usage was invalid). */
+    /**
+     * AO-R3 (trust completion, 20 Oct 2026): re-chunks the body into whole EVENTS and audits each one as the SDK will
+     * parse it. Spring Web 6.2's SSE reader ends a line at LF (a CR before it is dropped), ends an event at an empty line,
+     * joins an event's {@code data:} lines with LF (one space after the colon removed) and delivers the unterminated last
+     * event at the end of the body; that is what is assembled here before any JSON is read. An Ollama stream is
+     * newline-delimited JSON: each line is one event. Bytes are unchanged unless an event's usage was invalid; then only
+     * that event's data lines are replaced, by one data line carrying the rewritten JSON, every other line kept in order.
+     */
     static Flux<DataBuffer> scanEvents(Flux<DataBuffer> body, Holder holder) {
         return Flux.defer(() -> {
-            LineScanner scanner = new LineScanner(holder);
+            EventScanner scanner = new EventScanner(holder);
             return body.map(scanner::accept)
                     .concatWith(Mono.fromSupplier(scanner::flush))
                     .filter(buffer -> {
@@ -292,13 +448,14 @@ public final class NativeUsageCapture {
         });
     }
 
-    /** One stream's line state. Not thread-safe: a body's buffers arrive serially. */
-    static final class LineScanner {
+    /** One stream's event state. Not thread-safe: a body's buffers arrive serially. */
+    static final class EventScanner {
         private final Holder holder;
+        /** The bytes of the current, unfinished event (its complete lines and a partial last line). */
         private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
         private boolean passThrough;
 
-        LineScanner(Holder holder) {
+        EventScanner(Holder holder) {
             this.holder = holder;
         }
 
@@ -311,69 +468,125 @@ public final class NativeUsageCapture {
             }
             pending.writeBytes(bytes);
             byte[] all = pending.toByteArray();
-            int lastNewline = -1;
-            for (int i = all.length - 1; i >= 0; i--) {
-                if (all[i] == '\n') {
-                    lastNewline = i;
-                    break;
+            ByteArrayOutputStream out = new ByteArrayOutputStream(all.length + 64);
+            int eventStart = 0;
+            int lineStart = 0;
+            boolean lines = holder.dialect == Dialect.OLLAMA;
+            for (int i = 0; i < all.length; i++) {
+                if (all[i] != '\n') {
+                    continue;
                 }
-            }
-            if (lastNewline < 0) {
-                if (all.length > MAX_LINE) {
-                    // A line this long is not an SSE event the gateway can audit: the rest of the stream passes
-                    // through untouched and its usage is not trusted.
-                    holder.untrusted("native_usage_unaudited", "line_over_" + MAX_LINE);
-                    passThrough = true;
-                    pending.reset();
-                    return wrap(all);
+                int lineEnd = i + 1;
+                boolean empty = i == lineStart || (i == lineStart + 1 && all[lineStart] == '\r');
+                if (lines || empty) {
+                    out.writeBytes(processEvent(all, eventStart, lineEnd));
+                    eventStart = lineEnd;
                 }
-                return wrap(new byte[0]);
+                lineStart = lineEnd;
             }
             pending.reset();
-            pending.write(all, lastNewline + 1, all.length - lastNewline - 1);
-            return wrap(processLines(all, lastNewline + 1));
+            int rest = all.length - eventStart;
+            if (rest > MAX_EVENT) {
+                // An event this long is not one the gateway audits: the rest of the stream passes through untouched and
+                // its usage is not trusted (the bound is the whole event and the pending buffer, not one line).
+                holder.untrusted("native_usage_unaudited", "event_over_" + MAX_EVENT);
+                passThrough = true;
+                out.write(all, eventStart, rest);
+                return wrap(out.toByteArray());
+            }
+            pending.write(all, eventStart, rest);
+            return wrap(out.toByteArray());
         }
 
         DataBuffer flush() {
             byte[] rest = pending.toByteArray();
             pending.reset();
-            return wrap(passThrough || rest.length == 0 ? rest : processLines(rest, rest.length));
+            if (passThrough || rest.length == 0) {
+                return wrap(rest);
+            }
+            return wrap(processEvent(rest, 0, rest.length));   // the unterminated last event, as Spring delivers it
         }
 
-        private byte[] processLines(byte[] all, int end) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(end + 64);
-            int start = 0;
-            while (start < end) {
-                int nl = start;
-                while (nl < end && all[nl] != '\n') nl++;
-                int lineEnd = nl < end ? nl + 1 : end;   // include the newline when there is one
-                out.writeBytes(processLine(all, start, lineEnd));
-                start = lineEnd;
+        /** One event's bytes {@code [from, to)}: as received, or with only its invalid usage rewritten. */
+        private byte[] processEvent(byte[] all, int from, int to) {
+            if (to - from > MAX_EVENT) {
+                // a whole event that arrived at once can exceed the bound too: forwarded untouched, never trusted
+                holder.untrusted("native_usage_unaudited", "event_over_" + MAX_EVENT);
+                return copy(all, from, to);
+            }
+            List<int[]> lines = new ArrayList<>();
+            for (int a = from, i = from; i < to; i++) {
+                if (all[i] == '\n' || i == to - 1) {
+                    lines.add(new int[] {a, i + 1});
+                    a = i + 1;
+                }
+            }
+            StringBuilder data = null;
+            int firstData = -1;
+            if (holder.dialect == Dialect.OLLAMA) {
+                String line = text(all, from, to).strip();
+                if (line.isEmpty()) {
+                    return copy(all, from, to);
+                }
+                data = new StringBuilder(line);
+            } else {
+                for (int k = 0; k < lines.size(); k++) {
+                    String line = text(all, lines.get(k)[0], lines.get(k)[1]);
+                    if (line.startsWith("data:")) {
+                        int index = line.length() > 5 && line.charAt(5) == ' ' ? 6 : 5;
+                        data = data == null ? new StringBuilder() : data.append('\n');
+                        data.append(line, Math.min(index, line.length()), line.length());
+                        if (firstData < 0) {
+                            firstData = k;
+                        }
+                    }
+                }
+            }
+            if (data == null) {
+                return copy(all, from, to);   // a comment, an event with no data, a blank line
+            }
+            String payload = data.toString();
+            if (payload.isBlank() || "[DONE]".equals(payload.strip())) {
+                return copy(all, from, to);
+            }
+            String rewritten;
+            try {
+                rewritten = inspectEvent(payload, holder);
+            } catch (IOException notJson) {
+                // The SDK would parse this payload; the gateway cannot. Whatever usage it carries is never trusted.
+                holder.untrusted("native_usage_unaudited", "unparseable_event");
+                return copy(all, from, to);
+            }
+            if (rewritten == null) {
+                return copy(all, from, to);
+            }
+            if (holder.dialect == Dialect.OLLAMA) {
+                return (rewritten + "\n").getBytes(StandardCharsets.UTF_8);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(to - from + 64);
+            for (int k = 0; k < lines.size(); k++) {
+                int[] l = lines.get(k);
+                String line = text(all, l[0], l[1]);
+                if (!line.startsWith("data:")) {
+                    out.write(all, l[0], l[1] - l[0]);
+                } else if (k == firstData) {
+                    out.writeBytes(("data: " + rewritten + eol(all, l[0], l[1])).getBytes(StandardCharsets.UTF_8));
+                }
             }
             return out.toByteArray();
         }
 
-        private byte[] processLine(byte[] all, int from, int to) {
-            if (to - from > MAX_LINE) {
-                // an event this long is not one the gateway audits: forwarded untouched, and its usage is not trusted
-                holder.untrusted("native_usage_unaudited", "line_over_" + MAX_LINE);
-                return copy(all, from, to);
-            }
-            String line = new String(all, from, to - from, StandardCharsets.UTF_8);
-            String trimmed = line.stripTrailing();
-            if (!trimmed.startsWith("data:")) {
-                return copy(all, from, to);
-            }
-            String payload = trimmed.substring(5).strip();
-            if (payload.isEmpty() || "[DONE]".equals(payload)) {
-                return copy(all, from, to);
-            }
-            String rewritten = inspectEvent(payload, holder);
-            if (rewritten == null) {
-                return copy(all, from, to);
-            }
-            String eol = line.substring(trimmed.length());   // "\n" or "\r\n", kept as received
-            return ("data: " + rewritten + eol).getBytes(StandardCharsets.UTF_8);
+        /** A line's text without its terminator (LF, or CR LF). */
+        private static String text(byte[] all, int from, int to) {
+            int end = to;
+            if (end > from && all[end - 1] == '\n') end--;
+            if (end > from && all[end - 1] == '\r') end--;
+            return new String(all, from, end - from, StandardCharsets.UTF_8);
+        }
+
+        private static String eol(byte[] all, int from, int to) {
+            if (to - from >= 2 && all[to - 2] == '\r' && all[to - 1] == '\n') return "\r\n";
+            return to > from && all[to - 1] == '\n' ? "\n" : "";
         }
 
         private static byte[] copy(byte[] all, int from, int to) {
@@ -387,22 +600,38 @@ public final class NativeUsageCapture {
         }
     }
 
-    /** One SSE event's JSON: null when it stays as received, else the event with only its invalid usage rewritten. */
-    static String inspectEvent(String json, Holder holder) {
-        JsonNode root;
-        try {
-            root = MAPPER.readTree(json);
-        } catch (IOException notJson) {
-            return null;
-        }
+    /**
+     * One event's JSON (the joined data of an SSE event, or one Ollama line): null when it stays as received, else the
+     * event with only its invalid usage rewritten. Throws when the payload is not JSON (the caller marks the usage
+     * unaudited). Also reports the serving identity the event names (PF-AO-1).
+     */
+    static String inspectEvent(String json, Holder holder) throws IOException {
+        JsonNode root = MAPPER.readTree(json);
         if (!(root instanceof ObjectNode event)) {
             return null;
+        }
+        if (holder.dialect == Dialect.OLLAMA) {
+            JsonNode named = event.get("model");
+            if (named != null && named.isTextual()) {
+                holder.reportedModel(named.asText());
+            }
+            boolean done = event.path("done").asBoolean(false);
+            if (done && holder.firstModel() == null) {
+                holder.usageWithoutIdentity();
+            }
+            byte[] original = json.getBytes(StandardCharsets.UTF_8);
+            byte[] out = inspectOllama(event, holder, original);
+            return out == original ? null : new String(out, StandardCharsets.UTF_8);
         }
         ObjectNode owner;
         String eventType = null;
         if (holder.dialect == Dialect.MESSAGES) {
             String type = event.path("type").asText("");
             if ("message_start".equals(type) && event.get("message") instanceof ObjectNode message) {
+                JsonNode named = message.get("model");
+                if (named != null && named.isTextual()) {
+                    holder.reportedModel(named.asText());
+                }
                 owner = message;
                 eventType = type;
             } else if ("message_delta".equals(type)) {
@@ -412,22 +641,40 @@ public final class NativeUsageCapture {
                 return null;
             }
         } else {
+            JsonNode named = event.get("model");
+            if (named != null && named.isTextual()) {
+                holder.reportedModel(named.asText());
+            }
             owner = event;
         }
         if (!(owner.get("usage") instanceof ObjectNode usage)) {
             return null;
         }
+        holder.usageWithoutIdentity();
         Verdict v = validate(holder.dialect, usage, eventType);
         if (v.valid()) {
             return null;
         }
         holder.untrusted(v.code(), v.detail());
         owner.set("usage", v.sanitized());
-        try {
-            return MAPPER.writeValueAsString(event);
-        } catch (IOException e) {
-            return null;
+        return MAPPER.writeValueAsString(event);
+    }
+
+    /** Ollama's native chat: counts must be valid integers where present; nothing else is documented. */
+    static byte[] inspectOllama(ObjectNode obj, Holder holder, byte[] original) {
+        for (String field : List.of("prompt_eval_count", "eval_count")) {
+            Count c = count(obj, field);
+            if (c.present() && !c.valid()) {
+                holder.untrusted(c.problem(), describe(c));
+                obj.put(field, (int) Math.min(MAX_COUNT, c.conservative()));
+                try {
+                    return MAPPER.writeValueAsBytes(obj);
+                } catch (IOException e) {
+                    return original;
+                }
+            }
         }
+        return original;
     }
 
     // ── validation (pure) ──────────────────────────────────────────────────────

@@ -280,7 +280,7 @@ public final class RequestBudgetGate implements BudgetGate {
         tracing.eventCurrent("budget.reserved",
                 "pointsman.budget.reserved_usd", estCost.toPlainString(),
                 "pointsman.budget.model", model);
-        return new LiveAttempt(model, modelCount);
+        return new LiveAttempt(model, modelCount, estCost);
     }
 
     /** A model-keyed rule refused this arm: pre-dispatch, nothing reserved, nothing to settle. */
@@ -406,11 +406,19 @@ public final class RequestBudgetGate implements BudgetGate {
          *  tokens/cost reconcile to the truth with the attempt, through the SAME per-counter
          *  reconcile every reservation uses; the request burn on an attempted arm stands. */
         private final LimitRuleEngine.Count modelCount;
+        /** What this attempt reserved (AO-R2): an untrusted booking of it never settles below this. */
+        private final BigDecimal reservedCost;
         private volatile boolean settled;
 
-        private LiveAttempt(String model, LimitRuleEngine.Count modelCount) {
+        private LiveAttempt(String model, LimitRuleEngine.Count modelCount, BigDecimal reservedCost) {
             this.model = model;
             this.modelCount = modelCount;
+            this.reservedCost = reservedCost;
+        }
+
+        @Override
+        public BigDecimal reservedCost() {
+            return reservedCost;
         }
 
         @Override

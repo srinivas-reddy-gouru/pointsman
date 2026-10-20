@@ -817,31 +817,7 @@ public class RewardReporter implements SmartLifecycle {
      * reward from a number the provider did not stand behind.
      */
     static String usageProblem(Usage u) {
-        if (u == null) {
-            return "no_usage";
-        }
-        if (u.untrusted()) {
-            // Native usage trust (20 Oct 2026): the provider reported usage that does not add up; its counts are the
-            // gateway's conservative booking. A charge, never a measured cost: no cost and no token counts reach the
-            // learner, whichever path (cache replay, coalesced delivery, late completion) carries it here. The learner's
-            // closed vocabulary (policy-service schemas.py, unchanged) already has the reason: invalid_usage.
-            return "invalid_usage";
-        }
-        if (Boolean.TRUE.equals(u.estimated())) {
-            return "estimated_usage";
-        }
-        Integer uncached = u.uncachedPromptTokens();
-        Integer read = u.cacheReadTokens();
-        Integer write = u.cacheWriteTokens();
-        if (u.promptTokens() < 0 || u.completionTokens() < 0 || (uncached != null && uncached < 0)
-                || (read != null && read < 0) || (write != null && write < 0)) {
-            return "invalid_usage";
-        }
-        if (uncached != null && (long) uncached + (read == null ? 0 : read) + (write == null ? 0 : write)
-                != u.promptTokens()) {
-            return "invalid_usage";
-        }
-        return null;
+        return dev.pointsman.gateway.tenancy.UsageCosts.costEvidenceProblem(u);
     }
 
     /** The provider half of an arm id ({@code provider:model}) - the deployment that actually served. */

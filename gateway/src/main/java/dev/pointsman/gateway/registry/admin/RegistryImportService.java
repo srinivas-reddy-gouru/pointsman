@@ -371,7 +371,9 @@ public class RegistryImportService {
                                 && m.getSuccessorModel() == null,
                         m.getCacheReadPer1k(), m.getCacheWritePer1k(),
                         // V49: the export is the import's round trip, so the context facts ride it
-                        m.getMaxInput(), m.getContextOverflow()))
+                        m.getMaxInput(), m.getContextOverflow(),
+                        // V68: and so do the accepted response ids
+                        m.getAcceptedResponseModels()))
                 .toList();
         return new ImportDocument(providerOut, modelOut);
     }
@@ -416,6 +418,9 @@ public class RegistryImportService {
         put(diff, "context_overflow", row.getContextOverflow(), req.contextOverflow());
         putDecimal(diff, "cache_read_per1k", row.getCacheReadPer1k(), req.cacheReadPer1k());
         putDecimal(diff, "cache_write_per1k", row.getCacheWritePer1k(), req.cacheWritePer1k());
+        // V68: an absent list is the empty list (the column default), so a round trip of an export never shows a change
+        put(diff, "accepted_response_models", row.getAcceptedResponseModels(),
+                req.acceptedResponseModels() == null ? List.of() : req.acceptedResponseModels());
         return diff;
     }
 

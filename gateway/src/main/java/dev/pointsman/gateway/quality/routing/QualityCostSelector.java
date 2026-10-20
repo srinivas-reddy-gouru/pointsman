@@ -462,11 +462,15 @@ public class QualityCostSelector {
     }
 
     /**
-     * {@code ln(realised / estimate)}, or NaN when there is no ratio to learn: no usage, an unknown or zero estimate, or
-     * a realised cost that is not positive. Never the logarithm of 0 and never a fabricated floor.
+     * {@code ln(realised / estimate)}, or NaN when there is no ratio to learn: no usage, a usage that is not a trusted
+     * provider report (AO-R1: an untrusted booking or a gateway estimate is a charge, never a measured cost - the same
+     * rule the policy-service reward applies, {@link dev.pointsman.gateway.tenancy.UsageCosts#costEvidenceProblem}), an
+     * unknown or zero estimate, or a realised cost that is not positive. Never the logarithm of 0 and never a fabricated
+     * floor. A NaN observation still counts the completion (reliability), and aging applies to it as to any other.
      */
     private static double multiplier(RegistrySnapshot reg, String model, Usage usage, Double est) {
-        if (usage == null || est == null || est <= 0.0) {
+        if (usage == null || est == null || est <= 0.0
+                || dev.pointsman.gateway.tenancy.UsageCosts.costEvidenceProblem(usage) != null) {
             return Double.NaN;
         }
         BigDecimal realised = realisedCost(reg, model, usage);

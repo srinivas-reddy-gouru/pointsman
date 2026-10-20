@@ -61,6 +61,11 @@ public class RegistryModel {
     @Column(name = "aliases")
     private List<String> aliases;
 
+    /** V68 (PF-AO-1): extra exact native response ids accepted as this row's serving identity; model_id always is. */
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "accepted_response_models", nullable = false)
+    private List<String> acceptedResponseModels = new java.util.ArrayList<>();
+
     @Column(name = "input_per_1k", precision = 12, scale = 6)
     private BigDecimal inputPer1k;
 
@@ -148,6 +153,7 @@ public class RegistryModel {
     public UUID getProviderId()                { return providerId; }
     public String getModelId()                 { return modelId; }
     public List<String> getAliases()           { return aliases; }
+    public List<String> getAcceptedResponseModels() { return acceptedResponseModels == null ? List.of() : acceptedResponseModels; }
     public BigDecimal getInputPer1k()          { return inputPer1k; }
     public BigDecimal getCacheReadPer1k()      { return cacheReadPer1k; }
     public BigDecimal getCacheWritePer1k()     { return cacheWritePer1k; }
@@ -172,6 +178,7 @@ public class RegistryModel {
     public void setProviderId(UUID providerId)         { this.providerId = providerId; }
     public void setModelId(String modelId)             { this.modelId = modelId; }
     public void setAliases(List<String> aliases)       { this.aliases = aliases; }
+    public void setAcceptedResponseModels(List<String> ids) { this.acceptedResponseModels = ids == null ? new java.util.ArrayList<>() : new java.util.ArrayList<>(ids); }
     public void setInputPer1k(BigDecimal inputPer1k)   { this.inputPer1k = inputPer1k; }
     public void setCacheReadPer1k(BigDecimal v)        { this.cacheReadPer1k = v; }
     public void setCacheWritePer1k(BigDecimal v)       { this.cacheWritePer1k = v; }

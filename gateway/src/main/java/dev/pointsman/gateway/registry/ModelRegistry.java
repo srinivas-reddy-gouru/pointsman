@@ -272,7 +272,7 @@ public class ModelRegistry {
                     row.getFallbackModel(), row.getDeprecatedAt(), row.getTags(),
                     row.getLifecycle(), row.getRetirementDate(), row.getSuccessorModel(),
                     row.getFamily(), vector, row.getCacheReadPer1k(), row.getCacheWritePer1k(),
-                    row.getMaxInput(), overflow);
+                    row.getMaxInput(), overflow, row.getAcceptedResponseModels());
             if (byId.put(row.getModelId(), entry) != null) {
                 throw new IllegalStateException("duplicate model_id across providers: '"
                         + row.getModelId() + "' — the registry requires globally unique model ids");

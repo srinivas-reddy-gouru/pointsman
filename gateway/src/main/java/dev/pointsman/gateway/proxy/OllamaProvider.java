@@ -84,9 +84,13 @@ public class OllamaProvider implements LlmProvider {
     @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
         log.debug("sync call model={} messages={}", req.model(), req.messages().size());
+        // N4 / PF-AO-1 (trust completion, 20 Oct 2026): Ollama's raw body is checked like every other adapter's - its
+        // serving identity against the attempt's accepted ids, its counts for validity - before the SDK maps it.
+        NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(NativeUsageCapture.Dialect.OLLAMA);
         try {
-            ChatResponse aiResponse = chatModel.call(buildPrompt(req));
-            return mapResponse(aiResponse, req.model());
+            Prompt prompt = buildPrompt(req);
+            ChatResponse aiResponse = NativeUsageCapture.withSync(usageCapture, () -> chatModel.call(prompt));
+            return NativeUsageCapture.mark(mapResponse(aiResponse, req.model()), usageCapture, name());
         } catch (GatewayException ge) {
             throw ge;  // already typed — pass through
         } catch (Exception ex) {
@@ -101,8 +105,10 @@ public class OllamaProvider implements LlmProvider {
         log.debug("stream call model={} messages={}", req.model(), req.messages().size());
         String chunkId = generateId();
         long   created = Instant.now().getEpochSecond();
-        return chatModel.stream(buildPrompt(req))
-                .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
+        NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(NativeUsageCapture.Dialect.OLLAMA);
+        return NativeUsageCapture.withStream(usageCapture, chatModel.stream(buildPrompt(req)))
+                .map(aiChunk -> NativeUsageCapture.mark(mapChunk(aiChunk, req.model(), chunkId, created),
+                        usageCapture, name()))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))
                 .doOnError(ex -> log.error("streaming error model={}: {}", req.model(), dev.pointsman.gateway.exception.ProviderErrorSummary.of(ex)));   // inv. 5

@@ -127,9 +127,12 @@ receipt issued before the upgrade keeps working until it expires.
   against a real provider, campaign 76). The code also sets it on a synchronous cache hit, naming
   the setting of the cached answer's model in the admitted snapshot - the setting the cache
   identity was keyed on; that case is not covered by a test.
-- `X-Provider-Model` - the name the provider itself reported. Present on a synchronous
-  provider-served response; never set on a live stream (the concrete model arrives in the first
-  chunk, after the headers), and absent on a cache hit.
+- `X-Provider-Model` - the name the provider itself reported, sanitized (characters outside
+  `[A-Za-z0-9._:/@+-]` replaced, at most 96 kept). Present on a synchronous provider-served
+  response; never set on a live stream (the concrete model arrives in the first chunk, after the
+  headers), and absent on a cache hit. It is evidence, not the billed identity: a name the
+  deployment does not accept leaves the usage unverified (see
+  [compatibility](compatibility.md)).
 - `X-Quality-Route` - only on a `quality-guarded` group (experimental, off by default): whether the
   SERVED model was `qualified` or the declared `baseline` (with its closed `reason`), the profile and
   the policy version. `outside` would mean a routing bug and is counted as an invariant breach.
