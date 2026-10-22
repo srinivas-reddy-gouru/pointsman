@@ -206,6 +206,36 @@ class RegistryAdminServiceTest {
     }
 
     @Test
+    void thinkingModeIsClosedCarriedAndCannotConflictWithReasoningEffort() {
+        java.util.UUID rowId = java.util.UUID.randomUUID();
+        when(providerRepo.findByName("openai-row")).thenReturn(Optional.of(
+                TestIds.provider(rowId, "openai-row", "openai_compatible")));
+        when(providerRepo.findByName("anthropic")).thenReturn(Optional.of(
+                TestIds.provider(java.util.UUID.randomUUID(), "anthropic", "anthropic")));
+        for (Object bad : List.of("DISABLED", "auto", 1, List.of("disabled"))) {
+            assertThatThrownBy(() -> service.create(req(b -> {
+                b.provider = "openai-row"; b.modelId = "kimi-k2.6";
+                b.capabilities = java.util.Map.of("thinking_mode", bad);
+            }))).isInstanceOf(AdminException.class).hasMessageContaining("thinking_mode");
+        }
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.provider = "anthropic"; b.modelId = "kimi-k2.6";
+            b.capabilities = java.util.Map.of("thinking_mode", "disabled");
+        }))).isInstanceOf(AdminException.class).hasMessageContaining("thinking_mode");
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.provider = "openai-row"; b.modelId = "kimi-k2.6";
+            b.capabilities = java.util.Map.of("thinking_mode", "disabled", "reasoning_effort", "none");
+        }))).isInstanceOf(AdminException.class).hasMessageContaining("cannot coexist");
+        verify(models, never()).save(any());
+
+        service.create(req(b -> {
+            b.provider = "openai-row"; b.modelId = "kimi-k2.6";
+            b.capabilities = java.util.Map.of("thinking_mode", "disabled");
+        }));
+        verify(models).save(any());
+    }
+
+    @Test
     void rejectsEnabledTrueWithNullPricingWhileBudgetEnforcementIsOn() {
         // The LiteLLM staleness failure, made structurally impossible: null means "nobody set it".
         assertThatThrownBy(() -> service.create(req(b -> { b.input = null; b.output = null; })))

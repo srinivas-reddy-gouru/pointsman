@@ -34,6 +34,8 @@ class RequestControlsTest {
     void aRecognisedReasoningControlCannotDisappearDuringParsing() {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> parse("{" + BASE + ",\"reasoning_effort\":\"high\"}"))
                 .hasMessageContaining("reasoning_effort");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> parse("{" + BASE + ",\"thinking\":{\"type\":\"enabled\"}}"))
+                .hasMessageContaining("thinking");
     }
 
     @Test

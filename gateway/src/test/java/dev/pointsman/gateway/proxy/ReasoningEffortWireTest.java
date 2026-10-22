@@ -113,6 +113,23 @@ class ReasoningEffortWireTest {
     }
 
     @Test
+    void operatorSelectedKimiNonThinkingReachesBothNativeWires() throws Exception {
+        provider("kimi-sync", Map.of("thinking_mode", "disabled")).complete(request());
+        JsonNode sync = body("kimi-sync");
+        assertThat(sync.at("/thinking/type").asText()).isEqualTo("disabled");
+        assertThat(sync.get("max_completion_tokens").asInt()).isEqualTo(64);
+        assertThat(sync.has("reasoning_effort")).isFalse();
+
+        provider("kimi-stream", Map.of("thinking_mode", "disabled")).stream(request())
+                .collectList().block(Duration.ofSeconds(10));
+        JsonNode stream = body("kimi-stream");
+        assertThat(stream.at("/thinking/type").asText()).isEqualTo("disabled");
+        assertThat(stream.get("max_completion_tokens").asInt()).isEqualTo(64);
+        assertThat(stream.at("/stream_options/include_usage").asBoolean()).isTrue();
+        assertThat(stream.has("reasoning_effort")).isFalse();
+    }
+
+    @Test
     void aValueOutsideTheClosedSetThatReachedTheSnapshotIsNeverSent() throws Exception {
         // The reader strips such a value before the snapshot exists (ModelRegistryTest); this is the second line.
         provider("re-bad-value", Map.of("reasoning_effort", "LOW ")).complete(request());

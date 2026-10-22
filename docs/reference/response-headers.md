@@ -121,7 +121,7 @@ receipt issued before the upgrade keeps working until it expires.
 - `X-Served-Provider` - who answered. Present whenever a provider answered, including at the first
   chunk of a live stream; absent on a cache hit, because nobody did.
 - `X-Served-Generation` - only when the serving model's registry row fixes a generation setting
-  (`reasoning_effort=<value>`): the setting that attempt was serialized with, from the snapshot the
+  (`reasoning_effort=<value>` or `thinking_mode=<value>`): the setting that attempt was serialized with, from the snapshot the
   request was admitted under. Set on synchronous and buffered responses and at the first chunk of a
   live stream, from the same serve decoration as `X-Served-Provider` (observed on a live stream
   against a real provider, campaign 76). The code also sets it on a synchronous cache hit, naming

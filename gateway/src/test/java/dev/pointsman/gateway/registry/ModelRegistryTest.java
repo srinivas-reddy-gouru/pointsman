@@ -223,6 +223,32 @@ class ModelRegistryTest {
                 .isNotEqualTo(dev.pointsman.gateway.quality.policy.RegistryDigests.of(e));
     }
 
+    @Test
+    void aThinkingModeSurvivesTheRowAndInvalidReloadKeepsTheLastGoodSnapshot() {
+        java.util.UUID kimiId = java.util.UUID.randomUUID();
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(kimiId, "kimi", "openai_compatible")));
+        RegistryModel kimi = new RegistryModel(kimiId, "kimi-k2.6");
+        kimi.setEnabled(true);
+        kimi.setCapabilities(Map.of("thinking_mode", "disabled"));
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(kimi));
+        when(versions.currentVersion()).thenReturn(Optional.of(10L));
+
+        registry.initialLoad();
+        RegistrySnapshot good = registry.snapshot();
+        assertThat(GenerationControls.thinkingMode(good.entry("kimi-k2.6"))).isEqualTo("disabled");
+        assertThat(GenerationControls.cacheIdentity(good.entry("kimi-k2.6")))
+                .isEqualTo("thinking_mode=disabled");
+
+        kimi.setCapabilities(Map.of("thinking_mode", "DISABLED"));
+        registry.reload();
+        assertThat(registry.snapshot()).as("invalid setting cannot silently become provider default").isSameAs(good);
+
+        kimi.setCapabilities(Map.of("thinking_mode", "disabled", "reasoning_effort", "none"));
+        registry.reload();
+        assertThat(registry.snapshot()).as("contradictory controls cannot replace the serving snapshot").isSameAs(good);
+    }
+
     private static RegistryModel row(java.util.UUID providerId, String modelId, String effort) {
         RegistryModel m = new RegistryModel(providerId, modelId);
         m.setEnabled(true);

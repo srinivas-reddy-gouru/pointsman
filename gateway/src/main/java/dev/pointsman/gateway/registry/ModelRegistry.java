@@ -254,7 +254,9 @@ public class ModelRegistry {
                 vector = CapabilityVector.NONE;
             }
             vector = honouredByAdapter(provider, row.getModelId(), vector);
-            java.util.Map<String, Object> capabilities = effortHonouredByAdapter(provider, row.getModelId(), row.getCapabilities());
+            java.util.Map<String, Object> capabilities = thinkingHonouredByAdapter(
+                    provider, row.getModelId(), row.getCapabilities());
+            capabilities = effortHonouredByAdapter(provider, row.getModelId(), capabilities);
             ContextOverflow overflow = null;
             if (row.getContextOverflow() != null && !row.getContextOverflow().isBlank()) {
                 // the CHECK constraint on V49 already refused anything else at the door; a value
@@ -392,6 +394,21 @@ public class ModelRegistry {
                 carried ? "the value is not one of the accepted efforts" : "the '" + provider.getAdapterType() + "' adapter does not carry it",
                 GenerationControls.REASONING_EFFORTS);
         return GenerationControls.withoutEffort(capabilities);
+    }
+
+    /** A declared thinking mode must never become the provider default on a reload. */
+    private java.util.Map<String, Object> thinkingHonouredByAdapter(RegistryProvider provider, String modelId,
+                                                                    java.util.Map<String, Object> capabilities) {
+        if (capabilities == null || !capabilities.containsKey(GenerationControls.THINKING_MODE)) {
+            return capabilities;
+        }
+        if (!GenerationControls.carriedBy(provider.getAdapterType())
+                || !GenerationControls.validThinkingMode(capabilities.get(GenerationControls.THINKING_MODE))
+                || capabilities.containsKey(GenerationControls.REASONING_EFFORT)) {
+            throw new IllegalStateException("model '" + modelId
+                    + "' declares invalid or unsupported thinking_mode; registry reload refused");
+        }
+        return capabilities;
     }
 
     /** Every sibling key, grouped by provider. Empty when the repository is absent (a fixture

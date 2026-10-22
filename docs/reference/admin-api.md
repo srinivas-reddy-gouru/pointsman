@@ -171,6 +171,25 @@ Ordering is provider name/UUID for providers and provider name/model ID/UUID for
 
 *Validated locally with focused repository, service and HTTP authorization tests; not part of the running endurance candidate.*
 
+### Operator-fixed thinking mode
+
+An openai_compatible model row may declare capabilities.thinking_mode as
+enabled or disabled. Pointsman sends the corresponding native
+thinking: {"type":"enabled"} or thinking: {"type":"disabled"} on both sync
+and stream requests. An absent setting preserves the provider default.
+Kimi K2.6 defaults to thinking enabled, so use disabled to select its
+non-thinking profile. This is an operator model-row control, not a
+caller-controlled chat field or a generic body-injection map.
+
+The admin API refuses other values, a non-openai_compatible adapter, and
+a row that declares both thinking_mode and reasoning_effort. A hand-edited
+invalid row fails registry reload and leaves the prior good snapshot in
+service. A supported setting participates in the quality registry digest,
+the registry-wide cache and in-flight generation identity (including
+fallback routes), and the served-generation response header. A change
+does not alter requests already admitted under their pinned snapshot.
+See the [Kimi setup example](../how-to/add-a-provider-and-a-model.md#kimi-k26-non-thinking-mode).
+
 ## Guardrails and control
 
 | | |

@@ -348,6 +348,16 @@ public class RegistryAdminService {
         }
         validateCapabilities(req.capabilities());
         if (req.capabilities() != null
+                && req.capabilities().containsKey(dev.pointsman.gateway.registry.GenerationControls.THINKING_MODE)) {
+            if (req.capabilities().containsKey(dev.pointsman.gateway.registry.GenerationControls.REASONING_EFFORT)) {
+                throw AdminException.badRequest("thinking_mode and reasoning_effort cannot coexist on one model row");
+            }
+            if (!dev.pointsman.gateway.registry.GenerationControls.carriedBy(provider.getAdapterType())) {
+                throw AdminException.badRequest("model '" + req.modelId() + "' declares thinking_mode but the '"
+                        + provider.getAdapterType() + "' adapter cannot carry it");
+            }
+        }
+        if (req.capabilities() != null
                 && req.capabilities().containsKey(dev.pointsman.gateway.registry.GenerationControls.REASONING_EFFORT)
                 && !dev.pointsman.gateway.registry.GenerationControls.carriedBy(provider.getAdapterType())) {
             throw AdminException.badRequest("model '" + req.modelId() + "' declares reasoning_effort but the '"
@@ -522,10 +532,17 @@ public class RegistryAdminService {
                 }
                 continue;
             }
+            if (dev.pointsman.gateway.registry.GenerationControls.THINKING_MODE.equals(key)) {
+                if (!dev.pointsman.gateway.registry.GenerationControls.validThinkingMode(entry.getValue())) {
+                    throw AdminException.badRequest("capability 'thinking_mode' must be enabled or disabled"
+                            + " (a model-row generation setting; see GenerationControls)");
+                }
+                continue;
+            }
             if (!dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS.contains(key)) {
                 throw AdminException.badRequest("unknown capability key '" + key
                         + "' - schema v1 accepts only " + dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS
-                        + " (+ the scalar 'tier')");
+                        + " (+ the scalars 'tier', 'reasoning_effort', 'thinking_mode')");
             }
             if (!(entry.getValue() instanceof List<?> values)) {
                 throw AdminException.badRequest("capability '" + key + "' must be an array");

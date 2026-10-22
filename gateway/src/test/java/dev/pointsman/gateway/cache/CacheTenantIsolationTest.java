@@ -440,6 +440,46 @@ class CacheTenantIsolationTest {
             assertThat(deployments.inFlight("row-p2:gen-p2")).isZero();
         }
 
+        @Test
+        void aFallbackThinkingChangeInvalidatesItsPreviouslyCachedAnswer() {
+            String prompt = "name three colors for a mural " + System.nanoTime();
+            failing.add("gen-p");
+            ResponseEntity<Map> old = post("gen-p", prompt);
+            assertThat(content(old)).isEqualTo("effort=none model=gen-q");
+            failing.clear();
+            breakerRegistry.getAllCircuitBreakers().forEach(io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+            assertThat(post("gen-p", prompt).getHeaders().getFirst("X-Cache")).startsWith("HIT");
+
+            setThinking("gen-q", "disabled"); // only the fallback's generation configuration changes
+            ResponseEntity<Map> fresh = post("gen-p", prompt);
+            assertThat(fresh.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+            assertThat(content(fresh)).isEqualTo("effort=none model=gen-p");
+        }
+
+        @Test
+        void aFallbackThinkingChangeSeparatesNewRequestsFromAnOldInFlightAnswer() throws Exception {
+            String prompt = "name the days in a leap year " + System.nanoTime();
+            failing.add("gen-p2");
+            hold("gen-q2");
+            java.util.concurrent.Future<ResponseEntity<Map>> leader =
+                    pool.submit(() -> post("gen-p2", prompt, "kimi-lead-" + prompt.hashCode()));
+            assertThat(arrived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            setThinking("gen-q2", "disabled");
+            int before = arrivalsFor("gen-q2");
+            java.util.concurrent.Future<ResponseEntity<Map>> follower =
+                    pool.submit(() -> post("gen-p2", prompt, "kimi-follow-" + prompt.hashCode()));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10))
+                    .until(() -> arrivalsFor("gen-q2") == before + 1);
+            release.countDown();
+            assertThat(content(leader.get(15, java.util.concurrent.TimeUnit.SECONDS)))
+                    .isEqualTo("effort=low model=gen-q2");
+            ResponseEntity<Map> result = follower.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(content(result)).isEqualTo("effort=none model=gen-q2");
+            assertThat(result.getHeaders().getFirst("X-Served-Generation"))
+                    .isEqualTo("thinking_mode=disabled");
+            assertThat(row("kimi-follow-" + prompt.hashCode()).getOrigin()).isEqualTo("UPSTREAM");
+        }
+
         /** The sharing guard (same configuration): the leader served a fallback OUTSIDE the follower's route whose
          *  setting is declared; the follower rejects the shared result BEFORE delivery and executes itself. */
         @Test
@@ -560,6 +600,18 @@ class CacheTenantIsolationTest {
                     .filter(r -> id.equals(r.getModelId())).findFirst().orElseThrow();
             java.util.Map<String, Object> caps = new java.util.HashMap<>(m.getCapabilities() == null ? Map.of() : m.getCapabilities());
             caps.put("reasoning_effort", effort);
+            m.setCapabilities(caps);
+            modelRepo.save(m);
+            modelRegistry.reload();
+        }
+
+        private void setThinking(String id, String mode) {
+            dev.pointsman.gateway.registry.admin.RegistryModel m = modelRepo.findAll().stream()
+                    .filter(r -> id.equals(r.getModelId())).findFirst().orElseThrow();
+            java.util.Map<String, Object> caps =
+                    new java.util.HashMap<>(m.getCapabilities() == null ? Map.of() : m.getCapabilities());
+            caps.remove("reasoning_effort");
+            caps.put("thinking_mode", mode);
             m.setCapabilities(caps);
             modelRepo.save(m);
             modelRegistry.reload();

@@ -94,14 +94,14 @@ public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gate
         return stream(req, null);
     }
 
-    /** What one serialization uses: the client entry and the effort, both from ONE live read checked against the pin. */
-    private record Serialization(DynamicChatModelCache.Entry entry, String effort) {
+    /** One live read checked against the pin supplies both generation controls. */
+    private record Serialization(DynamicChatModelCache.Entry entry, String effort, String thinkingMode) {
     }
 
     /**
      * Campaign 73 (Review 72 F2). ONE live registry read per serialization. Bound: the model row and the provider row
      * must equal the pinned snapshot's (the configuration the routing and quality decision judged); then the pinned
-     * effort - equal to the live one - is serialized. Any difference refuses the attempt BEFORE anything is sent
+     * generation controls - equal to the live ones - are serialized. Any difference refuses the attempt BEFORE anything is sent
      * ({@link dev.pointsman.gateway.routing.AttemptBinding#CONFIGURATION_CHANGED}: NOT_SENT, never retried, not a
      * provider fault), so a decision made on one configuration never dispatches another. Unbound (no pinned
      * snapshot: probes, fixtures): the live rows, as before.
@@ -124,7 +124,9 @@ public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gate
         RegistrySnapshot source = binding != null ? binding.pinned() : live;
         String effort = source == null ? null
                 : dev.pointsman.gateway.registry.GenerationControls.reasoningEffort(source.entry(model));
-        return new Serialization(resolveEntry(live), effort);
+        String thinkingMode = source == null ? null
+                : dev.pointsman.gateway.registry.GenerationControls.thinkingMode(source.entry(model));
+        return new Serialization(resolveEntry(live), effort, thinkingMode);
     }
 
     @Override
@@ -139,7 +141,7 @@ public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gate
                 NativeUsageCapture.chatDialect(quirks.reasoningTokens()));
         try {
             ChatResponse aiResponse = NativeUsageCapture.withSync(usageCapture, () -> entry.chatModel()
-                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, bound.effort())));
+                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false, bound.effort(), bound.thinkingMode())));
             // Sync reasoning is wire-captured (Spring AI 1.1.0 only maps it for streams); attach
             // only when the quirk AND the opt-in agree — otherwise the capture is discarded.
             String reasoning = attachReasoning(quirks) ? ReasoningWireCapture.take() : null;
@@ -173,7 +175,8 @@ public class OpenAiCompatibleProvider implements LlmProvider, dev.pointsman.gate
         NativeUsageCapture.Holder usageCapture = new NativeUsageCapture.Holder(
                 NativeUsageCapture.chatDialect(quirks.reasoningTokens()));
         return NativeUsageCapture.withStream(usageCapture,
-                        entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true, bound.effort())))
+                        entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true,
+                                bound.effort(), bound.thinkingMode())))
                 .map(aiChunk -> NativeUsageCapture.mark(OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created,
                         attachReasoning, quirks.reasoningTokens()), usageCapture, providerName))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),

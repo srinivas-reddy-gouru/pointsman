@@ -104,6 +104,30 @@ Prices are dollars per thousand tokens. The model row is also where a context wi
 capabilities (tool calling, vision) and a fallback model live - all optional at creation, all
 editable later.
 
+### Kimi K2.6 non-thinking mode
+
+For a Kimi K2.6 model on an openai_compatible provider row, include this
+capability in the full model row you create or replace, alongside the
+account's current input and output prices:
+
+    {
+      "provider_name": "kimi",
+      "model_id": "kimi-k2.6",
+      "capabilities": {"thinking_mode": "disabled"},
+      "enabled": true
+    }
+
+The fragment shows the generation setting; supply the other required model
+fields and verified prices in the full admin request. It sends native
+thinking: {"type":"disabled"} on sync and stream requests. The only accepted
+values are enabled and disabled. Omitting the setting preserves the provider
+default, which is thinking enabled for Kimi K2.6. It can be set only on an
+openai_compatible model row and cannot coexist with reasoning_effort.
+Invalid writes receive 400; a hand-edited invalid row cannot replace the
+last good registry snapshot. Callers cannot override this setting in a chat
+request. Kimi documents its K2.6 parameters at
+[Kimi model parameters](https://platform.kimi.ai/docs/api/models-overview).
+
 ## Probe before you enable
 
 ```bash

@@ -23,9 +23,10 @@ import java.util.List;
  * do not invalidate.
  *
  * <p>Encoding (deterministic and unambiguous): every model entry whose effective capabilities DECLARE a setting
- * contributes {@code [provider, modelId, "reasoning_effort=<value>"]}; the triples are sorted and serialised as a JSON
+ * contributes {@code [provider, modelId, "setting=<value>"]}; the triples are sorted and serialised as a JSON
  * array (JSON escaping makes a separator inside a name impossible to forge), then SHA-256. An omitted setting
- * contributes nothing, an explicit {@code none} contributes {@code reasoning_effort=none}, so omitted and none differ;
+ * contributes nothing, an explicit {@code none} contributes {@code reasoning_effort=none} and an explicit
+ * {@code disabled} contributes {@code thinking_mode=disabled}, so absence and these values differ;
  * returning every setting to absent returns to the same digest, under which the old entries are valid again because
  * they were produced under exactly that configuration.
  *
@@ -60,6 +61,11 @@ public final class RegistryGenerationDigest {
     static String compute(RegistrySnapshot snapshot) {
         List<List<String>> declared = new ArrayList<>();
         for (RegistrySnapshot.ModelEntry e : snapshot.models().values()) {
+            String thinking = GenerationControls.thinkingMode(e);
+            if (thinking != null) {
+                declared.add(List.of(String.valueOf(e.provider()), String.valueOf(e.modelId()),
+                        GenerationControls.THINKING_MODE + "=" + thinking));
+            }
             String effort = GenerationControls.reasoningEffort(e);
             if (effort != null) {
                 declared.add(List.of(String.valueOf(e.provider()), String.valueOf(e.modelId()),

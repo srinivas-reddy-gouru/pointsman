@@ -145,4 +145,31 @@ class RegistryModelWireFormatTest {
         String listing = admin().getForEntity(url("/admin/registry/models"), String.class).getBody();
         assertThat(listing).contains("\"model_id\":\"pin-model\"").doesNotContain("\"modelId\"");
     }
+
+    @Test
+    void kimiThinkingModeBindsPersistsAndSerializesWithoutARequestOverride() {
+        ResponseEntity<String> provider = admin().postForEntity(url("/admin/registry/providers"),
+                json("""
+                        {"name":"kimi","adapter_type":"openai_compatible",
+                         "base_url":"http://localhost:9","credential_ref":"env:KIMI_TEST_KEY"}"""),
+                String.class);
+        assertThat(provider.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String model = """
+                {"provider_name":"kimi","model_id":"kimi-k2.6","input_per1k":0.001,
+                 "output_per1k":0.002,"enabled":true,
+                 "capabilities":{"thinking_mode":"disabled"}}""";
+        ResponseEntity<String> created = admin().postForEntity(url("/admin/registry/models"),
+                json(model), String.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(created.getBody()).contains("\"thinking_mode\":\"disabled\"");
+        assertThat(models.findAll()).singleElement().satisfies(row ->
+                assertThat(row.getCapabilities()).containsEntry("thinking_mode", "disabled"));
+        assertThat(admin().getForEntity(url("/admin/registry/models"), String.class).getBody())
+                .contains("\"thinking_mode\":\"disabled\"");
+
+        ResponseEntity<String> invalid = admin().postForEntity(url("/admin/registry/models"),
+                json(model.replace("disabled", "auto")), String.class);
+        assertThat(invalid.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(invalid.getBody()).contains("thinking_mode");
+    }
 }

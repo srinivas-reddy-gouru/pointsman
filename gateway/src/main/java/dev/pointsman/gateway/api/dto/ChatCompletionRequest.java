@@ -162,8 +162,9 @@ public record ChatCompletionRequest(
     /** Recognise newer answer controls even while this adapter contract cannot honour them. */
     @com.fasterxml.jackson.annotation.JsonAnySetter
     public void unknownControl(String field, JsonNode value) {
-        if ("reasoning_effort".equals(field) && value != null && !value.isNull()) {
-            throw new IllegalArgumentException("Unsupported request control: reasoning_effort");
+        if (("reasoning_effort".equals(field) || "thinking".equals(field))
+                && value != null && !value.isNull()) {
+            throw new IllegalArgumentException("Unsupported request control: " + field);
         }
     }
 

@@ -21,6 +21,11 @@ class RegistryGenerationDigestTest {
                 caps, null, null, List.of());
     }
 
+    private static RegistrySnapshot.ModelEntry thinkingEntry(String provider, String id, String mode) {
+        return new RegistrySnapshot.ModelEntry(provider, id, new BigDecimal("1"), new BigDecimal("1"), 128_000,
+                null, Map.of("thinking_mode", mode), null, null, List.of());
+    }
+
     private static RegistrySnapshot snap(RegistrySnapshot.ModelEntry... entries) {
         Map<String, RegistrySnapshot.ModelEntry> models = new LinkedHashMap<>();
         for (RegistrySnapshot.ModelEntry e : entries) {
@@ -34,6 +39,19 @@ class RegistryGenerationDigestTest {
         String omitted = RegistryGenerationDigest.of(snap(entry("p", "a", null, "1"), entry("p", "f", null, "1")));
         String none = RegistryGenerationDigest.of(snap(entry("p", "a", null, "1"), entry("p", "f", "none", "1")));
         assertThat(none).isNotEqualTo(omitted);
+    }
+
+    @Test
+    void aFallbackThinkingModeChangesTheRegistryWideGenerationIdentity() {
+        String absent = RegistryGenerationDigest.of(snap(entry("p", "primary", null, "1"),
+                entry("q", "fallback", null, "1")));
+        String disabled = RegistryGenerationDigest.of(snap(entry("p", "primary", null, "1"),
+                thinkingEntry("q", "fallback", "disabled")));
+        String enabled = RegistryGenerationDigest.of(snap(entry("p", "primary", null, "1"),
+                thinkingEntry("q", "fallback", "enabled")));
+        assertThat(List.of(absent, disabled, enabled)).doesNotHaveDuplicates();
+        assertThat(RegistryGenerationDigest.of(snap(entry("p", "primary", null, "1"),
+                entry("q", "fallback", null, "1")))).isEqualTo(absent);
     }
 
     @Test

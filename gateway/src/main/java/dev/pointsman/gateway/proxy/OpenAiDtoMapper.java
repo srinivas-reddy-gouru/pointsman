@@ -73,6 +73,15 @@ final class OpenAiDtoMapper {
      * sends nothing: the provider default, exactly the previous behaviour. Only registry rows pass a value.
      */
     static Prompt buildPrompt(ChatCompletionRequest req, QuirkSet quirks, boolean streaming, String reasoningEffort) {
+        return buildPrompt(req, quirks, streaming, reasoningEffort, null);
+    }
+
+    /** A validated model-row thinking mode is flattened into the provider's native JSON body. */
+    static Prompt buildPrompt(ChatCompletionRequest req, QuirkSet quirks, boolean streaming,
+                              String reasoningEffort, String thinkingMode) {
+        if (thinkingMode != null && reasoningEffort != null) {
+            throw new IllegalArgumentException("thinking_mode and reasoning_effort cannot coexist");
+        }
         List<ChatMessage> source = quirks.systemRole() == QuirkSet.SystemRole.PREPEND_USER
                 ? QuirkTransforms.foldSystemIntoFirstUser(req.messages())
                 : req.messages();
@@ -99,6 +108,12 @@ final class OpenAiDtoMapper {
                 .internalToolExecutionEnabled(false);
         if (reasoningEffort != null) {
             optBuilder.reasoningEffort(reasoningEffort);
+        }
+        if (thinkingMode != null) {
+            if (!dev.pointsman.gateway.registry.GenerationControls.validThinkingMode(thinkingMode)) {
+                throw new IllegalArgumentException("invalid thinking_mode");
+            }
+            optBuilder.extraBody(Map.of("thinking", Map.of("type", thinkingMode)));
         }
         Double temperature = QuirkTransforms.clampTemperature(req.temperature(), quirks.temperatureClamp());
         if (temperature != null) {
