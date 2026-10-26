@@ -34,8 +34,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.time.Duration;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
@@ -43,6 +47,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.awaitility.Awaitility.await;
 
 /**
  * The convergence regression the demo fixture exists to be (the permanent-fixture ruling): with
@@ -53,13 +59,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * path rather than drifting against a stale copy.
  *
  * <p><b>The honest boundary:</b> the Python learner's own math is tested by the policy-service
- * suite and the chi-squared sampler-parity gate. THIS test replaces it with a faithful in-test
- * Beta learner (alpha += r, beta += 1-r, republished with a bumped version), because what it
- * pins is the GATEWAY'S half of the loop - the half nothing else exercises end to end.
+ * suite and the chi-squared sampler-parity gate. THIS test uses a fractional Beta observer of
+ * the ts2 wire contract: one unit per decision, whose target a rating revises using the captured
+ * composition. It deliberately does not reproduce Python's binarisation, aging or caps. It pins
+ * the GATEWAY'S half of the loop; Python learning behavior remains a separate qualification.
  *
  * <p><b>Determinism posture</b> (the pre-ruled fallback): the full-context sampler is unseeded
  * (the RNG seam is a unit-level constructor), so the assertions are ORDERING with margins at
- * N=300, not values - measured 3-of-3 retry-free before the assertion was committed.
+ * N=300, not values. Historical repetition evidence predates the ts2 fixture repair.
  *
  * <p><b>M-DEMO-FEEDBACK-INVERTED</b>: inverting ARM-A's rating (the ruled mutation - inverting
  * arm-c's would make it tie with arm-a and turn ordering into a coin flip) drops the best arm
@@ -87,8 +94,9 @@ class BanditConvergenceTest {
         }
     }
 
-    // ── the in-test Beta learner (the Python learner's faithful stand-in) ────────────
-    static final Map<String, double[]> BELIEFS = new ConcurrentHashMap<>();   // arm -> [alpha, beta]
+    // Fractional observer, not a substitute for the real learner's mathematical tests.
+    static final FractionalObserver OBSERVER = new FractionalObserver();
+    static final List<String> WIRE_ERRORS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final AtomicLong VERSION = new AtomicLong(1);
     static HttpServer learner;
 
@@ -97,7 +105,7 @@ class BanditConvergenceTest {
             learner = HttpServer.create(new InetSocketAddress(0), 0);
             learner.createContext("/policy/parameters", ex -> {
                 StringBuilder arms = new StringBuilder();
-                BELIEFS.forEach((arm, ab) -> arms.append(arms.isEmpty() ? "" : ",")
+                OBSERVER.beliefs().forEach((arm, ab) -> arms.append(arms.isEmpty() ? "" : ",")
                         .append("\"").append(arm).append("\":{\"alpha\":").append(ab[0])
                         .append(",\"beta\":").append(ab[1]).append("}"));
                 String body = "{\"version\":" + VERSION.get() + ",\"sampler\":\"thompson\","
@@ -105,17 +113,17 @@ class BanditConvergenceTest {
                 respond(ex, 200, body);
             });
             learner.createContext("/policy/reward", ex -> {
-                JsonNode r = new ObjectMapper().readTree(ex.getRequestBody());
-                String arm = r.path("arm").asText();
-                double reward = r.path("reward").asDouble();
-                if (!arm.isBlank()) {
-                    BELIEFS.compute(arm, (k, ab) -> {
-                        double[] cur = ab == null ? new double[]{1.0, 1.0} : ab;
-                        return new double[]{cur[0] + reward, cur[1] + (1.0 - reward)};
-                    });
+                try {
+                    JsonNode r = new ObjectMapper().readTree(ex.getRequestBody());
+                    assertThat(r.path("tenant").asText()).isEqualTo(orgId);
+                    assertThat(r.path("task_type").asText()).isEqualTo("chat");
+                    OBSERVER.accept(r);
                     VERSION.incrementAndGet();
+                    respond(ex, 200, "{\"accepted\":true}");
+                } catch (AssertionError | RuntimeException error) {
+                    WIRE_ERRORS.add(error.toString());
+                    respond(ex, 400, "{\"accepted\":false}");
                 }
-                respond(ex, 200, "{\"accepted\":true}");
             });
             learner.createContext("/health", ex -> respond(ex, 200, "{\"status\":\"ok\"}"));
             learner.start();
@@ -127,7 +135,127 @@ class BanditConvergenceTest {
     private static String orgId;   // set once the org exists; the learner publishes under it
 
     private static String samplingKey() {
-        return (orgId == null ? "_anon" : orgId) + ":chat";
+        return SamplingKey.compose(orgId == null ? "_anon" : orgId, "chat", RewardComposition.ADDITIVE);
+    }
+
+    /** Only the additive completion/feedback subset used by this fixture is accepted. */
+    private static final class FractionalObserver {
+        private final Map<String, JsonNode> completions = new HashMap<>();
+        private final Map<String, JsonNode> ratings = new HashMap<>();
+
+        synchronized void clear() { completions.clear(); ratings.clear(); }
+        synchronized int completionCount() { return completions.size(); }
+        synchronized int feedbackCount() { return ratings.size(); }
+
+        synchronized void accept(JsonNode event) {
+            assertThat(event.path("learning_semantics").asText()).isEqualTo("ts2");
+            assertThat(event.path("weight").asDouble()).isEqualTo(1.0);
+            String id = event.path("decision_id").asText();
+            assertThat(id).isNotBlank();
+            assertThat(event.path("arm").asText()).isNotBlank();
+            switch (event.path("signal_kind").asText()) {
+                case "completion" -> {
+                    assertThat(compose(event.path("reward_context"), null))
+                            .isCloseTo(event.path("reward").asDouble(), within(1e-9));
+                    JsonNode prior = completions.putIfAbsent(id, event.deepCopy());
+                    if (prior != null) { assertThat(event).isEqualTo(prior); }
+                }
+                case "feedback" -> {
+                    assertThat(event.path("latency_ms").isNull()).isTrue();
+                    assertThat(event.path("cost_usd").isNull()).isTrue();
+                    assertThat(event.path("quality_score").isNumber()).isTrue();
+                    JsonNode prior = ratings.get(id);
+                    long revision = event.path("revision").asLong();
+                    if (prior == null || revision > prior.path("revision").asLong()) {
+                        ratings.put(id, event.deepCopy());
+                    } else if (revision == prior.path("revision").asLong()) {
+                        assertThat(event).isEqualTo(prior);
+                    }
+                }
+                default -> throw new AssertionError("unexpected signal kind: " + event);
+            }
+        }
+
+        synchronized Map<String, double[]> beliefs() {
+            Map<String, double[]> result = new HashMap<>();
+            completions.forEach((id, completion) -> {
+                JsonNode rating = ratings.get(id);
+                if (rating != null) {
+                    assertThat(rating.path("arm")).isEqualTo(completion.path("arm"));
+                }
+                Double explicit = rating == null || rating.path("retract").asBoolean()
+                        ? null : rating.path("quality_score").asDouble();
+                double target = compose(completion.path("reward_context"), explicit);
+                double[] ab = result.computeIfAbsent(completion.path("arm").asText(), k -> new double[]{1, 1});
+                ab[0] += target;
+                ab[1] += 1.0 - target;
+            });
+            return result;
+        }
+    }
+
+    private static double compose(JsonNode context, Double explicit) {
+        assertThat(context.path("composition").asText()).isEqualTo("additive");
+        Map<String, Double> components = new HashMap<>();
+        context.path("components").fields().forEachRemaining(e -> components.put(e.getKey(), e.getValue().asDouble()));
+        if (explicit != null) { components.put("explicit", explicit); }
+        double quality = 0, qualityWeight = 0, consumption = 0, consumptionWeight = 0;
+        for (var e : components.entrySet()) {
+            double weight = context.path("weights").path(e.getKey()).asDouble();
+            if (Set.of("latency", "cost", "length").contains(e.getKey())) {
+                consumption += weight * e.getValue();
+                consumptionWeight += weight;
+            } else {
+                quality += weight * e.getValue();
+                qualityWeight += weight;
+            }
+        }
+        if (qualityWeight > 0 && consumptionWeight > 0) {
+            double preference = context.path("quality_preference").asDouble();
+            return preference * quality / qualityWeight + (1.0 - preference) * consumption / consumptionWeight;
+        }
+        return qualityWeight > 0 ? quality / qualityWeight
+                : consumptionWeight > 0 ? consumption / consumptionWeight : 0.5;
+    }
+
+    private static void verifyObserverContract() throws IOException {
+        JsonNode fixture = new ObjectMapper().readTree(Files.readString(
+                Path.of("src/test/resources/bandit/ts2_context_parity.json")));
+        int checked = 0;
+        for (JsonNode c : fixture.path("cases")) {
+            JsonNode context = c.path("context");
+            if (!context.path("composition").asText().equals("additive")) { continue; }
+            assertThat(compose(context, null)).isCloseTo(c.path("reward").asDouble(), within(1e-9));
+            for (double score : new double[]{0, 0.5, 1}) {
+                assertThat(compose(context, score)).isCloseTo(c.path("rated").path(String.valueOf(score)).asDouble(), within(1e-9));
+            }
+            checked++;
+        }
+        assertThat(checked).isGreaterThan(300);
+        JsonNode completion = fixture.path("requests").get(0).deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) completion.path("reward_context"))
+                .put("quality_preference", 0.6);
+        var feedback = completion.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) feedback).put("signal_kind", "feedback")
+                .put("revision", 1).put("quality_score", 0.0).putNull("latency_ms").putNull("cost_usd");
+        FractionalObserver observer = new FractionalObserver();
+        observer.accept(feedback); // late-arriving completion must still acquire its earlier rating
+        assertThat(observer.beliefs()).isEmpty();
+        observer.accept(completion);
+        observer.accept(completion); // delivery retries are not independent observations
+        observer.accept(feedback);
+        String arm = completion.path("arm").asText();
+        assertThat(observations(observer.beliefs().get(arm))).isCloseTo(1.0, within(1e-9));
+        assertThat(observer.beliefs().get(arm)[0]).isCloseTo(1 + compose(completion.path("reward_context"), 0.0), within(1e-9));
+        var revision = feedback.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) revision).put("revision", 2).put("quality_score", 1.0);
+        observer.accept(revision);
+        observer.accept(feedback); // older delivery cannot undo the correction
+        assertThat(observations(observer.beliefs().get(arm))).isCloseTo(1.0, within(1e-9));
+        assertThat(observer.beliefs().get(arm)[0]).isCloseTo(1 + compose(completion.path("reward_context"), 1.0), within(1e-9));
+        assertThat(compose(completion.path("reward_context"), 1.0) - compose(completion.path("reward_context"), 0.0))
+                .isCloseTo(0.6, within(1e-9));
+        System.out.printf("[convergence] observer controls: %d additive contexts, revision/order/retry mass checks passed%n", checked);
     }
 
     private static void respond(com.sun.net.httpserver.HttpExchange ex, int status, String body)
@@ -188,7 +316,8 @@ class BanditConvergenceTest {
     @BeforeEach
     void seed() {
         // Static state cleared per method: fine with one test, a trap the moment a second arrives.
-        BELIEFS.clear();
+        OBSERVER.clear();
+        WIRE_ERRORS.clear();
         VERSION.set(1);
         orgId = null;
         for (JsonNode arm : ARMS.path("arms")) {
@@ -249,6 +378,7 @@ class BanditConvergenceTest {
     @Test
     @DisplayName("the loop converges: known-good and known-bad arms separate in the profiles' own order")
     void armsSeparateInTheFixturesOrder() throws Exception {
+        verifyObserverContract();
         String question = ARMS.path("question").asText();
         String expected = ARMS.path("expected_answer").asText();
         int n = 300;
@@ -271,18 +401,20 @@ class BanditConvergenceTest {
             // of the async decision feed, which is a silent race (the log only ever offers to a
             // bounded queue; a lost race lands this rating on the PREVIOUS request's arm).
             String decisionId = resp.getHeaders().getFirst("X-Decision-Id");
-            if (decisionId != null && !decisionId.isBlank()) {
-                // The status is deliberately unchecked, and that is LOAD-BEARING TWICE: if
-                // feedback were silently failing, arm-a and arm-c would both score 1.0 on
-                // latency and the meanB > meanC assertion below could not pass - the ordering
-                // assertions are self-checking on the feedback path working. Do not "fix" this
-                // by asserting the status (that would mask nothing) and do not weaken b-vs-c
-                // (that would un-check the feedback path).
-                rest.exchange(url("/v1/feedback"), org.springframework.http.HttpMethod.POST,
+            assertThat(decisionId).isNotBlank();
+            ResponseEntity<String> feedback = rest.exchange(url("/v1/feedback"), org.springframework.http.HttpMethod.POST,
                         new HttpEntity<>("{\"decision_id\":\"" + decisionId + "\",\"rating\":" + rating + "}",
                                 keyed), String.class);
-            }
+            assertThat(feedback.getStatusCode().is2xxSuccessful()).isTrue();
         }
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            assertThat(WIRE_ERRORS).isEmpty();
+            assertThat(OBSERVER.completionCount()).isEqualTo(n);
+            assertThat(OBSERVER.feedbackCount()).isEqualTo(n);
+        });
+        assertThat(OBSERVER.beliefs().values().stream().mapToDouble(BanditConvergenceTest::observations).sum())
+                .as("one unit per decision; feedback revises the target rather than adding evidence")
+                .isCloseTo(n, within(1e-6));
 
         // The demo's headline is that provenance SHIFTS to posterior - so the regression
         // asserts it. This also gives the sampling-key coupling a legible failure: if the
@@ -305,7 +437,20 @@ class BanditConvergenceTest {
                         posterior, total, samplingKey())
                 .isGreaterThan(0.7);
 
-        // Read the verdict from the product's own belief surface, like the demo does.
+        // Wait for the final published snapshot, then read the product's own belief surface.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            JsonNode polled = new ObjectMapper().readTree(rest.withBasicAuth("admin", "pw")
+                    .getForEntity(url("/admin/bandit/state"), String.class).getBody());
+            double mass = 0;
+            for (String arm : new String[]{"demo-arm-a", "demo-arm-b", "demo-arm-c"}) {
+                double[] actual = betaOf(polled, arm);
+                double[] expectedBelief = OBSERVER.beliefs().get("openai:" + arm);
+                assertThat(actual[0]).isCloseTo(expectedBelief[0], within(1e-6));
+                assertThat(actual[1]).isCloseTo(expectedBelief[1], within(1e-6));
+                mass += observations(actual);
+            }
+            assertThat(mass).isCloseTo(n, within(1e-6));
+        });
         JsonNode state = new ObjectMapper().readTree(rest.withBasicAuth("admin", "pw")
                 .getForEntity(url("/admin/bandit/state"), String.class).getBody());
         double meanA = meanOf(state, "demo-arm-a");
@@ -372,7 +517,7 @@ class BanditConvergenceTest {
         throw new AssertionError("arm " + arm + " never appeared on the belief surface: " + state);
     }
 
-    /** Events folded into this posterior: every update adds exactly 1.0 across alpha+beta,
+    /** Decisions folded into this fractional observer: each contributes 1.0 across alpha+beta,
      *  so the count is the total minus the Beta(1,1) prior. */
     private static double observations(double[] ab) {
         return (ab[0] + ab[1]) - 2.0;
