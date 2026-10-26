@@ -99,6 +99,7 @@ class BanditConvergenceTest {
     static final List<String> WIRE_ERRORS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final AtomicLong VERSION = new AtomicLong(1);
     static HttpServer learner;
+    private static volatile String orgId; // published to the HTTP fixture after organization creation
 
     static {
         try {
@@ -131,8 +132,6 @@ class BanditConvergenceTest {
             throw new IllegalStateException(e);
         }
     }
-
-    private static String orgId;   // set once the org exists; the learner publishes under it
 
     private static String samplingKey() {
         return SamplingKey.compose(orgId == null ? "_anon" : orgId, "chat", RewardComposition.ADDITIVE);
