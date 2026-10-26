@@ -20,6 +20,11 @@
       "demo": 0.15,
       "default": 0.05,
       "why": "the demo wants every arm visibly alive in ninety seconds, which is worth 15% of traffic going to known-worse arms here and is NOT worth it in production - a paying operator would notice. The product default is 0.05 (raised from 0.01, which starved the arms Page-Hinkley needs to watch)"
+    },
+    "POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE": {
+      "demo": 0.6,
+      "default": 0.3,
+      "why": "The demonstration promises that a slow correct answer ranks above a fast wrong answer. With ts2, a rating revises one observation instead of adding another; the cost-leaning 0.3 default does not imply that ordering. The demo explicitly chooses 60% quality; the shipped default is unchanged."
     }
   },
   "question": "What is 7 times 8? Answer with just the number.",

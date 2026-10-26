@@ -293,6 +293,10 @@ class BanditConvergenceTest {
         // every one of them, or it is testing a different configuration than the demo ships.
         registry.add("pointsman.bandit.exploration.floor",
                 () -> ARMS.path("tuned_knobs").path("POINTSMAN_BANDIT_EXPLORATION_FLOOR").path("demo").asText());
+        // The demo promises correctness over speed, so it declares this trade-off rather than
+        // mistaking the cost-leaning product default for a correctness guarantee.
+        registry.add("pointsman.bandit.reward.quality-preference",
+                () -> ARMS.path("tuned_knobs").path("POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE").path("demo").asText());
         registry.add("spring.ai.openai.base-url", providers::baseUrl);
         // One routing group, three candidates, all on the openai dialect (three native dialects
         // would triple the stub grammar and prove nothing extra about the LOOP).
