@@ -21,8 +21,9 @@
 #     evaluation default. The image sizes its heap as 25 % of the limit, so the maximum heap is 640 MiB; the
 #     direct-buffer ceiling stays pinned at 512m by the image. Gate 3 measured the unreclaimable footprint at about
 #     1.5 GiB at 50 RPS, which is 74 % of 2 GiB; the resource policy bounds it at 80 % of this limit. The kernel
-#     keeps the cgroup near its limit with reclaimable cache, so alert on the unreclaimable footprint, not on
-#     memory usage.
+#     keeps the cgroup near its limit with reclaimable cache. The shipped working-set alert measures
+#     memory.current minus inactive_file, which still includes reclaimable slab; it is not the endurance
+#     policy's unreclaimable-footprint measure. See docs/reference/operational-limits.md.
 #   * image input is not supported in this profile: exact tokenizer mode cannot count image tokens and refuses
 #     image_url content with 400 unsupported_request_control.
 #   * journal I/O admission depth 32 (selected 30 September 2026 for qualification; the gateway default stays 64):

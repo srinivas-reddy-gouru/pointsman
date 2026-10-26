@@ -113,8 +113,8 @@ export default function Requests() {
             <SelectTrigger id="rq-outcome" className="h-9 w-36"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="any">Any</SelectItem>
-              <SelectItem value="success">Succeeded</SelectItem>
-              <SelectItem value="failure">Failed</SelectItem>
+              <SelectItem value="success">HTTP &lt; 400</SelectItem>
+              <SelectItem value="failure">HTTP ≥ 400</SelectItem>
             </SelectContent>
           </Select>
         </div>

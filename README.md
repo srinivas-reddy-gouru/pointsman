@@ -34,40 +34,37 @@ key**—a credential issued by Pointsman with its own access rules and limits.
 The actual provider credentials stay in the gateway. You can manage model choices,
 budgets and access centrally as the applications using them grow.
 
-Pointsman's particular focus is helping those model choices improve with evidence
-from your own workload. Its **bandit router** samples every routing decision locally
-from posteriors learned in the background from how earlier requests turned out -
-success, latency, cost and any feedback you send - so it shifts traffic when a
-provider slows down or starts failing, and comes back when it recovers. The sections
-below explain what it learns, [what it has been measured to do](#the-bandit-under-drift)
-and where you remain in control.
+Pointsman brings model access, hierarchical spending controls, routing and request
+inspection into one operator interface. Its optional **adaptive routers** explore a
+second question: which eligible model works best for your workload? The balanced
+bandit samples locally from parameters learned by a background Python service;
+the cost objective learns inside the gateway from cost and operational outcomes.
+Neither can infer answer correctness from a successful HTTP response. Adaptive
+routing remains experimental and opt-in, with no general cost or quality advantage
+claimed. The sections below explain the controls, the measurements and their limits.
 
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 17 October 2026:** v1.0 is **not yet released**. Its scope is the tested Chat Completions subset,
-deployed with the tested v1 Compose profile; the quickstart below is for evaluation. Routing defaults to
-weighted-random; **bandit routing is opt-in per model group** (`strategy: bandit`). Three builds matter here, and
-evidence belongs to the one it was gathered on:
+**Release status — 26 October 2026:** v1.0 is **not yet released**. We are finishing a
+fixed scope: the documented [Chat Completions subset](docs/reference/compatibility.md)
+on the single-instance [v1 deployment profile](docs/how-to/deploy.md). Routing defaults
+to weighted-random. Adaptive routing, quality-guarded policies and Jev remain opt-in
+experimental features; proving an adaptive advantage is a separate research task.
 
-- **The previously qualified build** - source `efbfc9ca`, gateway image `9b09bbcf`, learner image `c32582a3`. Its test
-  suites, a fresh installation with migration-failure and backup-restore rehearsals, small live provider checks, a
-  restore at representative data volume and a staged-rollout rehearsal passed. Its full endurance chain passed on
-  12-14 October 2026: preflight, slow-disk fault, 12 hours and 24 hours, with 4,320,000 requests in the measured day
-  and zero errors ([24-hour soak](#24-hour-soak)). The three long-run requirements that chain did not exercise (the
-  cache guard at its cap, traffic resuming after idle, an allocator trim probe) passed the supplementary two-hour run
-  `cqc-s120` on 15 October, on the same image. Its release register has 123 cases and none open.
-- **The candidate on this branch** (`bandit/headline`) - newer than that build: the bandit's every-arm forgetting and
-  change-point detection, the bandit `objective` (`balanced` or `cost`), the omitted-model setting, per-key and tenant
-  default models, learning from direct requests, and the dashboard for them, plus the repairs of the 17 October
-  review. It passes its source test suites. It has **not** run the endurance chain, and its installation, upgrade,
-  restore and permission checks are being repeated on its own images. The bandit's drift run (`aqd3a`) was made on
-  this branch, not on the qualified image.
-- **The release artifact** - not yet frozen. It will be this candidate's images once those checks and the endurance
-  chain pass on them; until then, nothing above is a claim about it.
+The current gateway runtime is `eb83df94` (image `a294897d`), including the integrated
+dashboard/backend and serving-usage trust repairs. Its saved source suites contain
+4,030 records each (4,024 passed and six declared skips), with identical outcomes.
+Packaged UI, installation and upgrade evidence from the combined build is being
+mapped to the final release candidate; applicable evidence is retained. The older
+runtime `efbfc9ca` passed its 12-hour and 24-hour chain and supplementary checks.
+The **current runtime still needs final-candidate endurance acceptance**.
 
-No real-provider cost or quality benefit is claimed for bandit routing, and the LinTS contextual variant and
-quality-guarded routing stay experimental. See [release status](docs/launch-status.md).
+The latest exploratory coding/extraction comparison completed 1,776 real-provider
+requests. Both Pointsman and the configured LiteLLM cost rule selected Haiku during
+evaluation; it did not establish an adaptive advantage or quality-preserving savings.
+It is not a general comparison of the two products. See
+[release status](docs/launch-status.md) for current gates, supported scope and limitations.
 
 **Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
 passed its twelve-hour qualification at 50 requests per second: 2.16 million

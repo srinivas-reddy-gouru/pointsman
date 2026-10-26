@@ -102,6 +102,8 @@ export default function Analytics() {
         ))}
       </div>
 
+      <p className="mt-3 text-xs text-ink-soft">HTTP status metrics do not prove stream completion or answer quality. A stream can fail after HTTP 200; rows without a recorded status are also not confirmed successes. Use the serving dispatch's terminal outcome when investigating a stream.</p>
+
       {orgList.isError && <QueryProblem title="Could not load organizations" onRetry={() => void orgList.refetch()} />}
       {!orgId ? (orgList.isLoading ? <QueryLoading label="Loading organizations..." /> : !orgList.isError &&
         <p role="status" className="mt-6 text-sm text-ink-soft">No organization is available yet. Set up an organization to view its traffic.</p>) : (
@@ -283,7 +285,7 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
       <KpiCard label="Requests" value={compactNumber(t.requests)} title={fullNumber(t.requests)}
         chip={<DeltaChip current={t.requests} prior={p?.requests} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests)} sparkFill />
-      <KpiCard label="Success"
+      <KpiCard label="No recorded HTTP error"
         value={t.success_rate_pct == null ? "-" : `${t.success_rate_pct.toFixed(1)}%`}
         chip={<DeltaChip current={t.success_rate_pct ?? 0} prior={p?.success_rate_pct} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests === 0 ? 100 : (1 - b.failures / b.requests) * 100)}
@@ -632,7 +634,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
       {q.data.length === 0 ? <Empty text="No traffic in this window." /> : (
         <RegistryTable head={
           <><Th>{dimension === "key" ? "Key" : dimension === "provider" ? "Provider" : "Model"}</Th>
-            <Th>Trend</Th><Th className="text-right">Requests</Th><Th className="text-right">Success</Th>
+            <Th>Trend</Th><Th className="text-right">Requests</Th><Th className="text-right">No recorded HTTP error</Th>
             <Th className="text-right">Tokens in</Th><Th className="text-right">Tokens out</Th>
             <Th className="text-right">Spend</Th><Th className="text-right">P95</Th></>
         }>

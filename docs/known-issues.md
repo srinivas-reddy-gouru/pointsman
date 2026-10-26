@@ -11,6 +11,29 @@ The dated investigations below retain their own evidence and status.
 > **CLOSED** (cause named and fixed). Severity: 🔴 correctness/money/security · 🟠 availability/behavior ·
 > 🟡 developer-experience.
 
+## Release interpretation — 26 October 2026
+
+The dated investigations below remain intact. Use [launch status](launch-status.md)
+for the current candidate and accepted v1 scope; an old OPEN or CLOSED label is not
+by itself a verdict on a newer image.
+
+Current limitations carried into release review:
+
+- Adaptive routing and quality/Jev features are experimental and opt-in. The O2
+  coding/extraction experiment did not demonstrate adaptive cost/quality benefits.
+- Analytics uses recorded HTTP statuses. A successful status does not establish
+  stream completion or answer quality; missing statuses are not confirmed successes.
+  The serving dispatch records a terminal outcome separately.
+- Final internal settlement/cache/learning decisions use the final usage-trust
+  verdict. A late stream failure cannot rewrite bytes already received by a caller.
+- Cancellation before response headers is not proof of zero upstream work or charge.
+  Model-reported usage priced by the gateway is not an independently verified invoice.
+- Auxiliary experimental judge calls have a narrower identity-evidence contract than
+  ordinary serving calls. They are not part of the supported default release path.
+- The supported release topology is one gateway instance. Recovery after a counter
+  loss remains the documented manual attestation procedure.
+
+
 ---
 
 ## KI-1 🟡 OPEN-UNREPRODUCED — `StreamingErrorEventTest` fails rarely under full-estate load
