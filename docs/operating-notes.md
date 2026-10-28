@@ -650,8 +650,12 @@ reduce the semantic hit rate. The existing `gateway.cache.l2_skipped{reason="win
 metric and `SKIPPED_WINDOW` outcome include this inability to establish window
 eligibility; they do not mean every skipped input has too many tokens.
 
-The limits bound an identified optional-work path. They are not proof that the
-mixed-workload memory failure is fixed; resource qualification remains required.
+The limits bound an identified optional-work path; the limits alone are not proof
+of resource stability. The documented v1 profile subsequently passed its frozen
+12-hour and 24-hour resource qualification; see the
+[final record](project/record/qualification-final-2026-10-28.md) for measured bounds
+and retained diagnostic failures. Changes to these limits or the workload require
+qualification of the affected resource behavior.
 
 ### Tokenizer admission under short bursts
 
@@ -665,7 +669,8 @@ refusal. A full queue, expired wait or interruption returns retryable 503 with
 There is no fallback to heuristic counting. The wait budget excludes execution
 and scheduling delay and is additional request latency, not a response deadline.
 
-These defaults are a candidate operating policy, pending mixed-workload validation.
+These settings are included in the final v1 profile
+[qualified on 28 October](project/record/qualification-final-2026-10-28.md).
 They do not guarantee admission under sustained overload. Keep the zero-unexpected-
 failure qualification gate for the declared supported workload; do not waive it
 merely because overload refusal is intentional.

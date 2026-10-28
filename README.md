@@ -125,9 +125,10 @@ The console brings provider connections, models, application keys and gateway co
 into one workspace. Start with a working provider and a first request, then explore
 routing, budgets and caching as your application needs them.
 
-![Pointsman provider console showing sample provider connections](docs/assets/dashboard/providers.png)
+![Pointsman provider console showing sample provider connections](docs/assets/dashboard/providers.jpg)
 
-*Demo screenshot with sample data; no live gateway is connected.*
+*Sample-data preview captured from the qualified dashboard source on 28 October 2026.
+No live gateway is connected. [Image provenance](docs/assets/dashboard/README.md).*
 
 The [dashboard tour](docs/tutorial/dashboard.md) walks through the screens and explains
 Configuration Studio, Canvas and Delivery. The [configuration guide](docs/how-to/configure-pointsman.md)

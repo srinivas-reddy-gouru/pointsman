@@ -18,7 +18,7 @@ trying to work out what you want, the explanation pages are the better door.
 Reference material that lives outside this directory because it predates it and is already
 complete:
 
-- [Routing strategies](../routing-strategies.md) - the ten strategies and the fallback ladder.
+- [Routing strategies](../routing-strategies.md) - the supported strategy names and the fallback ladder.
 - [Guardrails](../guardrails.md) - the rule set, the modes, and the failure semantics.
 - [Gateway controls](../gateway-controls.md) - the limit rule shape, its windows and its actions.
 - [Auth and tenancy](../auth-and-tenancy.md) - keys, scopes, and how access composes.

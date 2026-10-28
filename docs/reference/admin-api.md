@@ -296,6 +296,10 @@ Account and quality pages use `{items,total_items,total_pages,page,size}`. Accou
 
 Counts and rows share a repeatable-read transaction in each inventory read. Pages are live offset views, not multi-request snapshots or export/completeness proofs. Concurrent changes can shift later pages. The dashboard resets its page when the scope or filter changes, keeps mutations tied to explicit selected IDs, and refreshes totals after mutations. No access grants, key-kind semantics, promotion checks, rollback checks or quality verdicts are changed by browsing.
 
-These routes require the matching dashboard-scale backend; they are not available on the frozen endurance candidate. PostgreSQL and complete-estate qualification of this separate branch remain required before deployment. Bounded output is not evidence of constant-time substring search or a throughput benchmark.
+These routes are included in the matching gateway/dashboard candidate accepted on
+28 October (`e71e5da8`); see [launch status](../launch-status.md) for combined source,
+package and endurance evidence. Use the matched release artifacts rather than
+assuming an older gateway implements these APIs. Bounded output is not evidence of
+constant-time substring search or a throughput benchmark.
 
 See [Dashboard configuration ownership](dashboard-configuration.md) for conditional registry edits, Jev partial deployment drafts, operational observations and intentional API/deployment-only scope.

@@ -162,6 +162,8 @@ unset POINTSMAN_ADMIN_PASSWORD
 The input example is for Bash. The script reads Compose settings from
 `docker/.env`. Keep its per-checkpoint output and final verdict: seeing traffic pass
 is not the same as seeing the arms separate. This demo is an operator-run traffic
-test; its successful completion on the release candidate is still a launch gate.
+test. The packaged demo passed on the qualified release candidate; its evidence is
+recorded in [launch status](../launch-status.md). Running it yourself illustrates
+mechanics on your evaluation stack and does not establish real-model quality or savings.
 
 The [dashboard setup recipes](dashboard.md#choose-a-setup-recipe) explain role boundaries, credential types, exact recorded-request verification, shared budgets and optional adaptive routing.

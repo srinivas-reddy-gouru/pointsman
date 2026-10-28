@@ -1,7 +1,9 @@
 # Known Issues
 
-For the latest measured overload and native-resource gaps, start with
-[launch status](launch-status.md) and [the September benchmarks](benchmarks.md).
+For the current accepted scope and remaining limitations, start with
+[launch status](launch-status.md) and the
+[final qualification record](project/record/qualification-final-2026-10-28.md).
+The [September benchmarks](benchmarks.md) retain their original profiles.
 The dated investigations below retain their own evidence and status.
 
 > Live issues that are understood but not closed. Each entry records what was **proven**, what was
@@ -11,13 +13,15 @@ The dated investigations below retain their own evidence and status.
 > **CLOSED** (cause named and fixed). Severity: 🔴 correctness/money/security · 🟠 availability/behavior ·
 > 🟡 developer-experience.
 
-## Release interpretation — 26 October 2026
+## Release interpretation — 28 October 2026
 
 The dated investigations below remain intact. Use [launch status](launch-status.md)
 for the current candidate and accepted v1 scope; an old OPEN or CLOSED label is not
 by itself a verdict on a newer image.
 
-Current limitations carried into release review:
+Local qualification is complete (113 accepted, 10 owner-approved exclusions, zero
+pending release-blocking cases); publication is pending. Limitations carried into
+the qualified scope:
 
 - Adaptive routing and quality/Jev features are experimental and opt-in. The O2
   coding/extraction experiment did not demonstrate adaptive cost/quality benefits.
@@ -32,6 +36,16 @@ Current limitations carried into release review:
   ordinary serving calls. They are not part of the supported default release path.
 - The supported release topology is one gateway instance. Recovery after a counter
   loss remains the documented manual attestation procedure.
+- Cache Redis command timeouts occurred during both healthy endurance stages:
+  14 lookup / 9 async-store in 12 hours and 29 / 19 in 24 hours, at 50 ms. One
+  FT.INFO fallback occurred in 12 hours, with none additional in 24 hours. No
+  unexpected client outcome, accounting discrepancy or frozen service-bound
+  failure was observed. The underlying Redis latency/jitter cause remains unknown;
+  lookup failure can add a provider call and a store failure loses that insertion.
+- The legacy endurance diagnostic remains FAIL and natural-reclaim/drain-pressure
+  observations remain INCOMPLETE. They were not frozen acceptance dependencies.
+  Original failed-chain receipts and their bounded offline tooling reassessment
+  remain preserved; the healthy stages used no fault exception.
 
 
 ---

@@ -1,7 +1,11 @@
-# Journal epoch directories (L7 candidate)
+# Journal epoch directories
 
-This repair is awaiting qualification. It does not close G07 or change any memory, pressure,
-latency, accounting or endurance threshold. The historical failures remain failures.
+The journal implementation and Q=32 v1 deployment profile are included in the
+[accepted 28 October qualification](../project/record/qualification-final-2026-10-28.md)
+on source `e71e5da8`. Both healthy endurance stages passed their frozen resource and
+accounting rules. This is a single-instance profile qualification; the historical
+failures remain failures, and no memory, pressure, latency or accounting threshold
+was relaxed. Publication is pending.
 
 ## What changes
 
@@ -105,9 +109,11 @@ resource policy's 64; journal queue plateau 64 then 32; refusals 2,685 then 2,70
 stall 313 then 291, with their p99 latency 18.2 s then 11.5 s. Every refusal was clean in both runs: no ledger row,
 no provider send, reservation released. These are single observations, not a performance guarantee: a stall still
 degrades service. Pooled healthy-phase latency was similar in the two runs, which does not establish unchanged
-tolerance of healthy bursts; that is not separately measured. The 32 profile's own
-qualification on merged main is pending ([launch status](../launch-status.md)); until it passes, 32 is the
-qualification candidate, not a qualified default.
+tolerance of healthy bursts; that is not separately measured. The Q=32 v1 profile
+subsequently passed the final 12-hour and 24-hour qualification on the release
+branch ([launch status](../launch-status.md)). That result applies to the tested
+profile and source; it does not change the gateway library default of 64 or imply
+that the release branch has been merged or published.
 
 Epoch creation and removal (one maintenance thread), replay's directory listing and per-record `stat` (one thread)
 and the quarantine gauge are not gated. Each runs on one thread, so each adds at most one ungated unit, and gating epoch

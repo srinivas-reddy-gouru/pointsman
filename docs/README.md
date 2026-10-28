@@ -23,8 +23,11 @@ adaptive routing to make your first request.
 | **4. Add your own controls** | Choose the guides below for providers, routing, budgets and guardrails. |
 
 The local walkthrough is for evaluation. Use the deployment guide before exposing
-the gateway to other users. Pointsman's v1.0 Chat Completions qualification is
-still in progress; [release status](launch-status.md) documents its evidence and scope.
+the gateway to other users. Pointsman's v1.0 qualification is complete for the
+documented single-instance Chat Completions profile; publication is pending.
+[Release status](launch-status.md) records the accepted evidence and limits. For a
+first evaluation without provider credentials or charges, use the
+[mock-provider walkthrough](tutorial/mock-provider.md).
 
 ## Providers and models
 
@@ -142,10 +145,10 @@ Each result applies to the revision, workload and configuration named in its rep
 
 | Question | Read |
 |---|---|
-| What is ready, and what is still being validated? | [Launch status](launch-status.md) and [production-readiness checklist](production-readiness.md) |
+| What is qualified, and what is excluded? | [Launch status](launch-status.md), [final qualification record](project/record/qualification-final-2026-10-28.md) and [historical readiness checklist](production-readiness.md) |
 | What do the performance numbers measure? | [Benchmarks and reproduction details](benchmarks.md) |
 | What is planned for future versions? | [Roadmap](ROADMAP.md) |
-| Where are the maintainer test instructions? | [Execution plan](project/plans/production-launch-execution-2026-09-20.md) and [operator handoff](project/plans/qualification-operator-handoff-2026-09-20.md); these are dated working records. |
+| Where are the maintainer checks and historical plans? | [Estate gate](project/process/estate-gate.md), [final qualification record](project/record/qualification-final-2026-10-28.md) and the dated [September execution plan](project/plans/production-launch-execution-2026-09-20.md). |
 
 ## Contribute
 

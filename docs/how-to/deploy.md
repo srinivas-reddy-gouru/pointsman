@@ -130,8 +130,9 @@ memory limit and a journal I/O admission depth of 32 instead of the default 64 (
 new requests sooner; see [journal epochs](../operations/journal-epochs.md#bounded-journal-io)).
 Image input is not supported under it: exact tokenizer mode refuses `image_url`
 content with `400 unsupported_request_control`. The file lists each value and why it is
-fixed there. Its qualification status is in the
-[launch status](../launch-status.md); outside that overlay these switches stay off.
+fixed there. This profile passed the final local qualification on 28 October 2026;
+[launch status](../launch-status.md) records the tested source and limits. Outside
+that overlay these switches stay off.
 Loss of budget-counter trust deliberately refuses capped requests; manual attestation
 must account for unresolved spend and the backup gap before reopening. Under this profile
 cost rules must be tenant-scoped: a cost rule at the root scope or a platform cost ceiling

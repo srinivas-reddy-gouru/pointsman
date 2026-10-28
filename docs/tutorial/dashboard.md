@@ -11,6 +11,9 @@ complete, then open technical details when you need to automate or deploy it.
 screenshots of the real interface, not a connected production gateway. Model names,
 counts, budgets and request records are illustrative. On your installation, available
 pages and actions depend on your account's role, scope and enabled features.
+The images were refreshed on 28 October 2026 from the dashboard source included in
+the qualified candidate; [capture provenance](../assets/dashboard/README.md) records
+the routes and local draft states. They illustrate the UI, not endurance evidence.
 
 ## Open your console
 
@@ -33,6 +36,8 @@ viewing. A demo banner means the displayed data is simulated. Do not use demo va
 to assess your deployment's health or cost.
 
 ## Choose a setup recipe
+
+![Get started showing the three setup recipes and credential boundaries](../assets/dashboard/start.jpg)
 
 Open **Connect → Get started**, or the **Setup recipes** link in the compact guide.
 Choose **First application request**, **Protect a shared budget** or **Consider
@@ -73,7 +78,7 @@ A provider is an upstream service with an adapter, endpoint and credential refer
 A model is a callable entry associated with that provider. Registering a provider
 does not automatically make every model at that vendor available.
 
-![Provider cards with adapter, credential reference, enabled state and connection-test controls](../assets/dashboard/providers.png)
+![Provider cards with adapter, credential reference, enabled state and connection-test controls](../assets/dashboard/providers.jpg)
 
 In **Connect → Providers**, add or configure the provider. Supply the credential in
 the gateway's environment or secret system and reference it by the supported name;
@@ -90,7 +95,7 @@ Next open **Connect → Models**. Check the provider association, upstream model
 capabilities, context limit and pricing before enabling a model. Incorrect metadata
 can affect eligibility, context checks or cost estimates.
 
-![Model inventory showing available models and their configured metadata](../assets/dashboard/models.png)
+![Model inventory showing available models and their configured metadata](../assets/dashboard/models.jpg)
 
 [Detailed provider and model setup](../how-to/add-a-provider-and-a-model.md) ·
 [Provider credential rotation](../how-to/add-a-second-provider-key.md)
@@ -176,8 +181,10 @@ Weighted-random uses configured weights. Bandit groups support balanced and cost
 objectives; quality-guarded paths remain experimental. Follow the existing
 [strategy reference](../routing-strategies.md) and
 [outcome-learning guide](../how-to/turn-on-outcome-learning.md) for precise semantics.
-Final provider/model cost-arm DTOs and learner semantics remain a combined-build
-integration dependency; this journey does not repair or qualify them.
+Use the matching qualified gateway and dashboard build. Its provider/model cost-arm
+views preserve objective and provenance; the combined source and package checks
+are recorded in [launch status](../launch-status.md). This recipe itself establishes
+no routing-quality or savings result.
 
 Review every member, condition, objective and fallback in the complete draft,
 including choices outside the displayed page. Export, merge through the documented
@@ -199,7 +206,7 @@ how to choose among them. The default strategy for a group without an explicit
 strategy is weighted-random; an editor can start with a different explicit selection,
 so review the exported value.
 
-![Routing group builder with a group name, strategy and candidate model selection](../assets/dashboard/routing.png)
+![Routing group draft showing priority selection, model membership and configuration review](../assets/dashboard/routing.jpg)
 
 In **Control → Routing → Create group**:
 
@@ -237,13 +244,13 @@ guardrail and budget editors.
 
 ### Studio: understand the setting before changing it
 
-![Configuration Studio showing configuration areas and a local draft workflow](../assets/dashboard/studio.png)
+![Configuration Studio showing configuration areas and a local draft workflow](../assets/dashboard/studio.jpg)
 
 Choose an area such as **Cache**, then a setting. Studio presents its purpose,
 current value, available guidance and activation method. Technical details retain
 the exact configuration key for operators who need it.
 
-![Exact-cache capacity selected in Studio, with an example local draft of 12000 entries](../assets/dashboard/studio-setting.png)
+![Exact-cache capacity selected in Studio, with an example local draft of 12000 entries](../assets/dashboard/studio-setting.jpg)
 
 For example, **Exact-cache capacity** is easier to discover than
 `pointsman.cache.l1.max-size`. They name the same setting. The example draft above
@@ -265,7 +272,7 @@ started. Exported YAML is partial configuration, not a replacement for your full
 
 ### Canvas: explain a possible request path
 
-![Canvas showing the conceptual stages of identity, permissions, capabilities, limits, guardrails, cache, routing, provider and learning](../assets/dashboard/canvas.png)
+![Canvas showing the conceptual stages of identity, permissions, capabilities, limits, guardrails, cache, routing, provider and learning](../assets/dashboard/canvas.jpg)
 
 Select a stage to understand its role, or enter a model/group and sample prompt and
 choose **Trace**. The view combines configuration-derived checks with a guardrail
@@ -280,7 +287,7 @@ content even though Canvas does not call a model provider.
 
 ### Delivery: carry a change through deployment
 
-![Configuration delivery workspace for a reviewed change and its activation method](../assets/dashboard/delivery.png)
+![Configuration delivery workspace preparing a local cache-capacity change for review](../assets/dashboard/delivery.jpg)
 
 Export a reviewed package with baseline and proposed values, apply it through your
 normal deployment process, then use Delivery's comparison against a fresh read.
@@ -292,7 +299,7 @@ The page requires a gateway administrator.
 
 ## 5. Find out what happened to a request
 
-![Requests workspace showing sample request records and investigation controls](../assets/dashboard/requests.png)
+![Requests workspace showing sample request records and investigation controls](../assets/dashboard/requests.jpg)
 
 Retain response correlation and locate the numeric ledger ID in **Observe → Requests**.
 **Investigate request** reads that exact authorized ID; it does not search by
