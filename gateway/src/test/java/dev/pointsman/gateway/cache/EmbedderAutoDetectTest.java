@@ -76,10 +76,21 @@ class EmbedderAutoDetectTest {
         var config = new CacheBackendConfig();
         var registry = new SimpleMeterRegistry();
         assertThatThrownBy(() -> config.autoDetectedTextEmbedder(
-                new org.springframework.mock.env.MockEnvironment(), registry, false, "", "", false, 0, 2))
+                new org.springframework.mock.env.MockEnvironment(), registry, false, "", "", false, true, 0, 0, 2))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must be positive");
-        assertThatThrownBy(() -> config.forcedMiniLmTextEmbedder(registry, "", "", false, 32, 0))
+        assertThatThrownBy(() -> config.forcedMiniLmTextEmbedder(registry, "", "", false, true, 0, 32, 0))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must be positive");
+    }
+
+    @Test
+    void invalidWorkerCountFailsBeforeAutoFallbackOrModelLoad() {
+        var config = new CacheBackendConfig();
+        var registry = new SimpleMeterRegistry();
+        assertThatThrownBy(() -> config.autoDetectedTextEmbedder(
+                new org.springframework.mock.env.MockEnvironment(), registry, false, "", "", true, true, -1, 32, 2))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("intra-op-threads");
+        assertThatThrownBy(() -> config.forcedMiniLmTextEmbedder(registry, "", "", true, true, -1, 32, 2))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("intra-op-threads");
     }
 
     private static double gaugeValue(SimpleMeterRegistry reg) {

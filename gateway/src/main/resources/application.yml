@@ -551,9 +551,11 @@ pointsman:
     vector-backend: redis              # memory | redis  (L2 vector store)
     embedder: auto                     # auto (MiniLM, loud hashing fallback) | minilm | hashing
     minilm:
-      # Block idle ONNX workers instead of spending CPU polling for their next job.
-      # True restores the upstream spin-wait policy; qualify either setting on your workload.
-      allow-spinning: false
+      # Spin only during active inference; park workers when the last inference returns.
+      # Set allow-spinning=false for fully blocking workers, including during inference.
+      allow-spinning: true
+      force-spinning-stop: true
+      intra-op-threads: 0              # 0 = JVM container CPU count; positive = explicit size
       # Bound optional native token counting; exceeding either limit bypasses L2 only.
       max-check-characters: 16384       # UTF-16 code units, before native allocation
       max-concurrent-window-checks: 2  # per embedder; busy checks bypass without waiting

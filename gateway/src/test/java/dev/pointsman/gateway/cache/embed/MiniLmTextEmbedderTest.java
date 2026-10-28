@@ -40,12 +40,12 @@ class MiniLmTextEmbedderTest {
         model.afterPropertiesSet();
         upstreamModel = model;
         upstream = new MiniLmTextEmbedder(model);
-        SessionConfiguredEmbeddingModel blocking = new SessionConfiguredEmbeddingModel(false);
-        blocking.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
-        if (modelUri != null) blocking.setModelResource(modelUri);
-        blocking.afterPropertiesSet();
-        candidateModel = blocking;
-        embedder = new MiniLmTextEmbedder(blocking);
+        SessionConfiguredEmbeddingModel scheduled = new SessionConfiguredEmbeddingModel(true, true, 0);
+        scheduled.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
+        if (modelUri != null) scheduled.setModelResource(modelUri);
+        scheduled.afterPropertiesSet();
+        candidateModel = scheduled;
+        embedder = new MiniLmTextEmbedder(scheduled);
         SessionConfiguredEmbeddingModel spinning = new SessionConfiguredEmbeddingModel(true);
         spinning.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
         if (modelUri != null) spinning.setModelResource(modelUri);
@@ -101,7 +101,7 @@ class MiniLmTextEmbedderTest {
 
         double norm = Math.sqrt(cosine(v, v));
         assertThat(norm).isCloseTo(1.0, org.assertj.core.api.Assertions.within(1e-4));
-        // Session scheduling and masked-padding removal must not change the existing semantic-cache vector space.
+        // Session scheduling must not change the existing semantic-cache vector space.
         // Compare to the pinned upstream implementation, not two calls through our copy.
         for (String text : new String[] {
                 "What is the capital of France?", "", "東京での天気を教えてください。",
@@ -122,13 +122,13 @@ class MiniLmTextEmbedderTest {
     }
 
     @Test
-    void mixedLengthBatchAndPaddingBoundariesPreserveUpstreamVectors() {
+    void mixedLengthBatchAndWindowBoundariesPreserveUpstreamVectors() {
         java.util.List<String> inputs = new java.util.ArrayList<>(java.util.List.of("", "a", "東京", "hello world"));
         for (int n : new int[] {124, 125, 126, 127, 128, 129, 254, 510, 511, 512, 600}) {
             inputs.add(words("the", n));
         }
-        // A short mixed batch actually trims; the long mixed batch preserves the full
-        // window. Single-item batches exercise both sides of the 128-padding boundary.
+        // Exercise short and full-window mixed batches and single-item inputs on both
+        // sides of the old 128-token cap and actual 512-position model window.
         java.util.List<java.util.List<String>> batches = new java.util.ArrayList<>();
         batches.add(inputs.subList(0, 4));
         batches.add(inputs);
@@ -142,6 +142,31 @@ class MiniLmTextEmbedderTest {
                     assertThat((double) actual.get(row)[col]).as("batch row %s component %s", row, col)
                             .isCloseTo((double) expected.get(row)[col], org.assertj.core.api.Assertions.within(1e-6));
                 }
+            }
+        }
+    }
+
+    @Test
+    void overlappingInferenceAndWorkerParkingPreserveVectors() throws Exception {
+        String[] inputs = {"What is Java?", words("the quarterly report discusses revenue and expenses", 510)};
+        float[][] expected = {upstreamModel.embed(inputs[0]), upstreamModel.embed(inputs[1])};
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            for (int wave = 0; wave < 3; wave++) {
+                java.util.List<java.util.concurrent.Callable<Void>> calls = new java.util.ArrayList<>();
+                for (int n = 0; n < 8; n++) {
+                    final int index = n % 2;
+                    calls.add(() -> {
+                        float[] actual = candidateModel.embed(inputs[index]);
+                        for (int i = 0; i < actual.length; i++) {
+                            assertThat((double) actual[i]).isCloseTo((double) expected[index][i],
+                                    org.assertj.core.api.Assertions.within(1e-6));
+                        }
+                        return null;
+                    });
+                }
+                for (var future : executor.invokeAll(calls)) future.get();
+                // Let all Run calls return, then exercise the parked pool again.
+                Thread.sleep(50);
             }
         }
     }

@@ -33,7 +33,7 @@ def analyze(before,after):
  timers={};counters={}
  for key,value in after.items():
   name,labels=key;delta=value-before.get(key,0);tags=dict(labels)
-  if name.endswith(('_count','_sum','_bucket')) and name.startswith(('gateway_stage_seconds','gateway_cache_l2_op_seconds','pointsman_budget_manifest_seconds')):
+  if name.endswith(('_count','_sum','_bucket')) and name.startswith(('gateway_stage_seconds','gateway_cache_l2_op_seconds','pointsman_budget_manifest_seconds','gateway_usage_journal_io_duration_seconds','gateway_usage_journal_io_wait_seconds','gateway_usage_journal_admission_duration_seconds')):
    if delta < -1e-6:raise ValueError('timer reset in measured window')
    suffix=name.rsplit('_',1)[1];base=name.rsplit('_',1)[0]
    lab=tuple((k,v) for k,v in labels if k!='le')

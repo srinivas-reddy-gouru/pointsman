@@ -8,6 +8,10 @@ class AnalysisTests(unittest.TestCase):
   a=parse('gateway_stage_seconds_count{stage="identity.auth",instance="one"} 20\ngateway_stage_seconds_sum{instance="one",stage="identity.auth"} .1\ngateway_stage_seconds_bucket{le="0.001",stage="identity.auth",instance="one"} 20\ngateway_stage_seconds_bucket{le="+Inf",stage="identity.auth",instance="one"} 20')
   b=parse('gateway_stage_seconds_count{instance="one",stage="identity.auth"} 30\ngateway_stage_seconds_sum{stage="identity.auth",instance="one"} .105\ngateway_stage_seconds_bucket{stage="identity.auth",le="0.001",instance="one"} 30\ngateway_stage_seconds_bucket{stage="identity.auth",le="+Inf",instance="one"} 30')
   t=analyze(a,b)['timers'][0];self.assertEqual(t['count'],10);self.assertAlmostEqual(t['mean_ms'],.5);self.assertEqual(t['p99']['upper_ms'],1)
+ def test_journal_components_use_deltas_and_have_no_invented_percentiles(self):
+  a=parse('gateway_usage_journal_io_duration_seconds_count{op="record"} 10\ngateway_usage_journal_io_duration_seconds_sum{op="record"} .03')
+  b=parse('gateway_usage_journal_io_duration_seconds_count{op="record"} 14\ngateway_usage_journal_io_duration_seconds_sum{op="record"} .04')
+  t=analyze(a,b)['timers'][0];self.assertEqual(t['count'],4);self.assertAlmostEqual(t['mean_ms'],2.5);self.assertIsNone(t['p99'])
  def test_reset_rejected(self):
   a=parse('gateway_stage_seconds_count{stage="x"} 20');b=parse('gateway_stage_seconds_count{stage="x"} 10')
   with self.assertRaises(ValueError):analyze(a,b)

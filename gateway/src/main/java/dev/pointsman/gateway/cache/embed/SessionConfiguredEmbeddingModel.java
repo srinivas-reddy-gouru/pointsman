@@ -82,9 +82,8 @@ import org.springframework.util.StringUtils;
  * @since 1.0.0
  */
 // Adapted from Spring AI 1.1.8 TransformersEmbeddingModel (Apache-2.0).
-// Upstream has no SessionOptions customization hook. Model weights, active tokens and
-// pooling remain unchanged. We disable worker spinning and omit only the all-masked
-// trailing padding shared by a batch before invoking the dynamic-shape ONNX model.
+// Upstream has no SessionOptions customization hook. Keep inference/pooling identical;
+// the intentional functional delta is configurable worker sizing and wait policy.
 // See docs/operating-notes.md, "Local embedding CPU". Remove this adaptation when the
 // pinned Spring AI release provides an equivalent public session-options hook.
 public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel implements InitializingBean {
@@ -143,6 +142,10 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 
 	private final boolean allowSpinning;
 
+	private final boolean forceSpinningStop;
+
+	private final int intraOpThreads;
+
 	/**
 	 * Resource cache directory. Used to cache remote resources, such as the ONNX models,
 	 * to the local file system.
@@ -180,20 +183,37 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 	}
 
 	public SessionConfiguredEmbeddingModel(boolean allowSpinning) {
-		this(MetadataMode.NONE, ObservationRegistry.NOOP, allowSpinning);
+		this(MetadataMode.NONE, ObservationRegistry.NOOP, allowSpinning, false, 0);
 	}
 
 	public SessionConfiguredEmbeddingModel(MetadataMode metadataMode, ObservationRegistry observationRegistry) {
-		this(metadataMode, observationRegistry, false);
+		this(metadataMode, observationRegistry, false, false, 0);
 	}
 
 	private SessionConfiguredEmbeddingModel(MetadataMode metadataMode, ObservationRegistry observationRegistry,
-			boolean allowSpinning) {
+			boolean allowSpinning, boolean forceSpinningStop, int intraOpThreads) {
 		this.allowSpinning = allowSpinning;
+		this.forceSpinningStop = forceSpinningStop;
+		this.intraOpThreads = intraOpThreads;
 		Assert.notNull(metadataMode, "Metadata mode should not be null");
 		Assert.notNull(observationRegistry, "Observation registry should not be null");
 		this.metadataMode = metadataMode;
 		this.observationRegistry = observationRegistry;
+	}
+
+	/**
+	 * Container-aware scheduling. Zero selects the JVM's available processor count,
+	 * which honors container CPU limits; a positive value is an operator override.
+	 * Stopping spinning when the last concurrent Run returns avoids idle busy-waiting.
+	 */
+	public SessionConfiguredEmbeddingModel(boolean allowSpinning, boolean forceSpinningStop, int intraOpThreads) {
+		this(MetadataMode.NONE, ObservationRegistry.NOOP, allowSpinning, forceSpinningStop,
+				resolveIntraOpThreads(intraOpThreads));
+	}
+
+	public static int resolveIntraOpThreads(int configured) {
+		Assert.isTrue(configured >= 0, "MiniLM intra-op-threads must be zero (automatic) or positive");
+		return configured == 0 ? Runtime.getRuntime().availableProcessors() : configured;
 	}
 
 	private static Resource toResource(String uri) {
@@ -256,6 +276,10 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 			String spinning = this.allowSpinning ? "1" : "0";
 			sessionOptions.addConfigEntry("session.intra_op.allow_spinning", spinning);
 			sessionOptions.addConfigEntry("session.inter_op.allow_spinning", spinning);
+			sessionOptions.addConfigEntry("session.force_spinning_stop", this.forceSpinningStop ? "1" : "0");
+			// Explicit sizing also disables ORT's default host-wide worker affinity, which
+			// can target CPUs outside a container cpuset. Legacy constructors retain ORT auto sizing.
+			if (this.intraOpThreads > 0) sessionOptions.setIntraOpNumThreads(this.intraOpThreads);
 			if (this.gpuDeviceId >= 0) {
 				sessionOptions.addCUDA(this.gpuDeviceId); // Run on a GPU or with another
 				// provider
@@ -343,11 +367,6 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 						token_type_ids0[i] = encodings[i].getTypeIds();
 					}
 
-					TokenBatch trimmed = trimMaskedPadding(input_ids0, attention_mask0, token_type_ids0);
-					input_ids0 = trimmed.inputIds();
-					attention_mask0 = trimmed.attentionMask();
-					token_type_ids0 = trimmed.tokenTypeIds();
-
 					try (OnnxTensor inputIds = OnnxTensor.createTensor(this.environment, input_ids0);
 							OnnxTensor attentionMask = OnnxTensor.createTensor(this.environment, attention_mask0);
 							OnnxTensor tokenTypeIds = OnnxTensor.createTensor(this.environment, token_type_ids0);) {
@@ -396,39 +415,6 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 				return embeddingResponse;
 			});
 	}
-
-	/** Omit trailing padding only when every item masks it. Token positions, interior masks,
-	 * token IDs/types and the tokenizer's 512-token truncation/window contract are unchanged.
-	 * The model accepts a dynamic sequence dimension; masked suffix outputs never participate
-	 * in mean pooling. Keep an all-masked batch intact rather than create an empty ONNX input. */
-	static TokenBatch trimMaskedPadding(long[][] ids, long[][] masks, long[][] types) {
-		if (ids.length == 0 || masks.length != ids.length || types.length != ids.length)
-			throw new IllegalArgumentException("token batch dimensions disagree");
-		int width = ids[0].length;
-		int activeWidth = 0;
-		for (int row = 0; row < ids.length; row++) {
-			if (ids[row].length != width || masks[row].length != width || types[row].length != width)
-				throw new IllegalArgumentException("token batch must be rectangular");
-			for (int col = width - 1; col >= 0; col--) {
-				if (masks[row][col] != 0) {
-					activeWidth = Math.max(activeWidth, col + 1);
-					break;
-				}
-			}
-		}
-		if (activeWidth == 0 || activeWidth == width) return new TokenBatch(ids, masks, types);
-		long[][] trimmedIds = new long[ids.length][];
-		long[][] trimmedMasks = new long[ids.length][];
-		long[][] trimmedTypes = new long[ids.length][];
-		for (int row = 0; row < ids.length; row++) {
-			trimmedIds[row] = java.util.Arrays.copyOf(ids[row], activeWidth);
-			trimmedMasks[row] = java.util.Arrays.copyOf(masks[row], activeWidth);
-			trimmedTypes[row] = java.util.Arrays.copyOf(types[row], activeWidth);
-		}
-		return new TokenBatch(trimmedIds, trimmedMasks, trimmedTypes);
-	}
-
-	record TokenBatch(long[][] inputIds, long[][] attentionMask, long[][] tokenTypeIds) { }
 
 	private Map<String, OnnxTensor> removeUnknownModelInputs(Map<String, OnnxTensor> modelInputs) {
 

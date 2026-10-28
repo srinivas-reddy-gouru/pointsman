@@ -238,11 +238,14 @@ public class CacheBackendConfig {
             @Value("${pointsman.cache.require-semantic:false}") boolean requireSemantic,
             @Value("${pointsman.cache.minilm.model-uri:}") String modelUri,
             @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri,
-            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning,
+            @Value("${pointsman.cache.minilm.allow-spinning:true}") boolean allowSpinning,
+            @Value("${pointsman.cache.minilm.force-spinning-stop:true}") boolean forceSpinningStop,
+            @Value("${pointsman.cache.minilm.intra-op-threads:0}") int intraOpThreads,
             @Value("${pointsman.cache.minilm.max-check-characters:16384}") int maxCheckCharacters,
             @Value("${pointsman.cache.minilm.max-concurrent-window-checks:2}") int maxConcurrentWindowChecks) {
         MiniLmTextEmbedder.validateWindowCheckLimits(maxCheckCharacters, maxConcurrentWindowChecks);
-        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri, allowSpinning, maxCheckCharacters, maxConcurrentWindowChecks), requireSemantic);
+        SessionConfiguredEmbeddingModel.resolveIntraOpThreads(intraOpThreads);
+        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri, allowSpinning, forceSpinningStop, intraOpThreads, maxCheckCharacters, maxConcurrentWindowChecks), requireSemantic);
         registerSemanticGauge(metrics, embedder);
         return embedder;
     }
@@ -253,13 +256,16 @@ public class CacheBackendConfig {
             io.micrometer.core.instrument.MeterRegistry metrics,
             @Value("${pointsman.cache.minilm.model-uri:}") String modelUri,
             @Value("${pointsman.cache.minilm.tokenizer-uri:}") String tokenizerUri,
-            @Value("${pointsman.cache.minilm.allow-spinning:false}") boolean allowSpinning,
+            @Value("${pointsman.cache.minilm.allow-spinning:true}") boolean allowSpinning,
+            @Value("${pointsman.cache.minilm.force-spinning-stop:true}") boolean forceSpinningStop,
+            @Value("${pointsman.cache.minilm.intra-op-threads:0}") int intraOpThreads,
             @Value("${pointsman.cache.minilm.max-check-characters:16384}") int maxCheckCharacters,
             @Value("${pointsman.cache.minilm.max-concurrent-window-checks:2}") int maxConcurrentWindowChecks) {
         MiniLmTextEmbedder.validateWindowCheckLimits(maxCheckCharacters, maxConcurrentWindowChecks);
+        SessionConfiguredEmbeddingModel.resolveIntraOpThreads(intraOpThreads);
         // Explicitly chosen → no fallback: a MiniLM that can't load fails the boot with the
         // actionable message (falling back silently would resurrect the lexical false-hit default).
-        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri, allowSpinning, maxCheckCharacters, maxConcurrentWindowChecks);
+        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri, allowSpinning, forceSpinningStop, intraOpThreads, maxCheckCharacters, maxConcurrentWindowChecks);
         registerSemanticGauge(metrics, embedder);
         return embedder;
     }
@@ -366,6 +372,7 @@ public class CacheBackendConfig {
 
     /** Loads MiniLM; throws an actionable IllegalStateException on any failure (network, artifact, init). */
     private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri, boolean allowSpinning,
+                                             boolean forceSpinningStop, int intraOpThreads,
                                              int maxCheckCharacters, int maxConcurrentWindowChecks) {
         log.info("MiniLM window check limits: max-check-characters={}, max-concurrent-window-checks={}",
                 maxCheckCharacters, maxConcurrentWindowChecks);
@@ -373,8 +380,9 @@ public class CacheBackendConfig {
                 + "${java.io.tmpdir}/spring-ai-onnx-generative, ~90 MB downloaded once when remote)…",
                 StringUtils.hasText(modelUri) ? modelUri : "Spring AI default (GitHub raw)");
         try {
-            SessionConfiguredEmbeddingModel model = new SessionConfiguredEmbeddingModel(allowSpinning);
-            log.info("MiniLM ONNX intra/inter-op worker spinning: {}", allowSpinning);
+            SessionConfiguredEmbeddingModel model = new SessionConfiguredEmbeddingModel(allowSpinning, forceSpinningStop, intraOpThreads);
+            log.info("MiniLM ONNX workers: intra-op-threads={}, allow-spinning={}, force-spinning-stop={}",
+                    SessionConfiguredEmbeddingModel.resolveIntraOpThreads(intraOpThreads), allowSpinning, forceSpinningStop);
             if (StringUtils.hasText(modelUri)) {
                 model.setModelResource(modelUri.trim());
             }

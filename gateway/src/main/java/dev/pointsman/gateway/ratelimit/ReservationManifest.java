@@ -164,7 +164,7 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
         jdbc.execute("create index if not exists idx_uc_counter on usage_charges(counter_key, bucket_id, evidence_seq)");
     }
 
-    /** R1: the rows PREPARED, one transaction, with the tag's durable watermark read in it (the caller passes it on). */
+    /** R1: persist all PREPARED rows in one transaction before the reserve script runs. */
     public List<UUID> prepare(UUID requestId, String tag, List<Entry> entries) {
         if (!enabled || entries.isEmpty()) return List.of();
         long t = System.nanoTime();
