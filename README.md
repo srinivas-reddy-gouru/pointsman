@@ -321,7 +321,7 @@ response checks require buffering before those chunks are sent to the caller.
 For balanced outcome-learning routing, the policy service updates the routing parameters
 in the background, and the gateway uses its local copy to make decisions.
 See the [deployment view](docs/architecture-deployment.svg) for services and stores,
-the [architecture guide](docs/explanation/c4-model.md) for source-linked details, or
+the [architecture and design guides](docs/design/README.md) for each stage, or
 open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 
 <a id="24-hour-soak"></a>
@@ -359,7 +359,7 @@ continuation. No stage was retried and no healthy-stage exception was applied.
 The older 512 MiB diagnostic remains FAIL; the governing resource policy was frozen
 at 640 MiB heap / 2.5 GiB container before launch. No threshold was relaxed.
 
-[Exact source, image identities, cache comparison and evidence hashes →](docs/project/record/qualification-final-2026-10-28.md)
+[Qualification scope, observations and limitations](docs/release-status.md)
 
 ## Measured behavior
 
@@ -451,14 +451,14 @@ light/dark themes. It uses the same Markdown and screenshots; publication is pen
 | Make a first request | [Quickstart](docs/tutorial/README.md) |
 | Add a provider or configure a budget | [Task guides](docs/how-to/README.md) |
 | Look up a setting, header or API behavior | [Reference](docs/reference/README.md) |
-| Understand routing, caching or tenancy | [Explanations](docs/explanation/README.md) |
-| Review launch evidence | [Launch status](docs/launch-status.md) and [benchmarks](docs/benchmarks.md) |
+| Understand authentication, limits, guardrails, caching and routing | [Architecture and design](docs/design/README.md) |
+| Review qualification and its limits | [Release scope](docs/release-status.md) and [known limitations](docs/limitations.md) |
 | Report a bug or contribute | [Contributing](CONTRIBUTING.md) |
 
 Bug reports, reproducible workloads and contributions are welcome. See
 [SECURITY.md](SECURITY.md) for private vulnerability reporting and
-[the changelog](docs/CHANGELOG.md) for behavior changes. Design proposals and dated
-research live in the [project record](docs/project/README.md); shipped behavior is
-covered by the user documentation above.
+[the changelog](docs/CHANGELOG.md) for behavior changes. The public documentation
+website includes reviewed user guides and architecture; internal execution records
+and historical design proposals are excluded from its pages, search and downloads.
 
 Licensed under [Apache 2.0](LICENSE).

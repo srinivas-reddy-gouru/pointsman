@@ -9,6 +9,14 @@ gateway for your own workload.
 [Routing](#routing) · [Keys and budgets](#keys-and-budgets) ·
 [Deployment](#deployment-and-operations) · [API reference](#api-and-configuration-reference)
 
+## Architecture and design
+
+Read the [system architecture and request lifecycle](design/README.md), then the
+[authentication](design/authentication.md), [rate limiting and budgets](design/rate-limiting.md),
+[guardrails](design/guardrails.md), [cache](design/cache.md),
+[adaptive routing](design/adaptive-routing.md) and [policy service](design/policy-service.md)
+designs. Each explains state ownership, failure behavior and tradeoffs with diagrams.
+
 ## Getting started
 
 If this is your first time using an AI gateway, begin with the

@@ -1,14 +1,8 @@
 # Learning history: window, maintenance and recovery (learner)
 
-This runbook covers the learner's durable learning history: the record that lets it deduplicate retried rewards and
-revise ratings. It closes audit item A8b, which is prior finding N3.
+This runbook covers the learner's durable learning history: the record that lets it deduplicate retried rewards and revise ratings. The ts2 history is bounded by a supported window and compacted in the background. Legacy ts1 rows retain a separate cap, described below.
 
-Before 17 October 2026, one million durable events stopped learning for good until an operator intervened. Now the
-history of ts2 decisions is bounded by a supported window and compacted in the background. Learning continues across
-any number of cycles. The legacy ts1 rows keep their old cap, and the reason is given below.
-
-The contract is section 9 of the campaign's `LEARNING-CONTRACT.md`. The code is `BanditStore.compact_ts2` and
-`ThompsonRegistry.maintain` / `_check_history_window`.
+See [policy service design](../design/policy-service.md) for event identity, commit order and failure behavior. Implementation anchors are `BanditStore.compact_ts2` and `ThompsonRegistry.maintain` / `_check_history_window`.
 
 ## What is kept, what is compacted
 
@@ -68,29 +62,9 @@ rating for such a decision will be refused `outside_history_window`; raise W if 
 At the default W of 2 h, a budget of 1,000,000 supports a sustained **~138 events/s**. The reviewed 50-RPS endurance
 profile produces fewer than 60 events/s, including failed attempts and ratings.
 
-**Measured, Hetzner `192.0.2.10`, learner image, 17 October 2026.** These figures are the campaign's
-`P4/cap/result.jsonl`, produced by `history_capacity.py`: a store filled to N events spread over a 2 h window, 5,000 more
-applied, then the clock moved one window on and compacted in batches of 5,000, then refilled.
+Size the learner volume for the configured event budget, SQLite indexes and WAL, and leave headroom for maintenance. Bytes per event and durable transaction throughput depend on the host, event mix and history; the arithmetic above is a capacity requirement, not a throughput guarantee.
 
-| Retained events | Apply rate with that history (events/s) | Bytes per retained event | Compaction pass of 5,000 rows (lock hold), median / max |
-|---|---|---|---|
-| 20,000 | 314.6 | 702 | 35.0 ms / 62.9 ms |
-| 100,000 | 324.3 | 704 | 33.5 ms / 99.3 ms |
-
-Read it as follows:
-- **Apply rate.** Each event is one durable transaction, and the rate did not fall as the retained history grew five
-  times. The learner sustains about 300 events/s on this host, more than twice the default budget's ~138 events/s
-  steady state.
-- **Size.** About 0.7 KB per retained event: the default 1,000,000-event budget is about 0.7 GB of store at its high
-  water.
-- **Lock hold.** A maintenance pass holds the registry lock for tens of milliseconds, and rewards queue behind it for
-  at most that long.
-- **Page reuse.** After a full-window compaction the database freed all but ~0.1 MB of its pages. Refilling it to the
-  same level grew it by zero bytes.
-
-Storage is bounded. Compaction frees pages, and SQLite reuses them before growing the file: refilling to the same
-retained level after a compaction does not grow the database. The WAL is checkpointed as usual. `GET /policy/history`
-reports the files' current sizes in `storage_bytes`.
+Compaction releases SQLite pages for reuse. It need not shrink the database file on disk. `GET /policy/history` reports current file sizes in `storage_bytes`; monitor them alongside event counts, reward refusals and maintenance lock time. Verify apply throughput and compaction behavior on the intended deployment before increasing the event budget.
 
 **When the budget is reached,** the learner first compacts, inside the arriving event's own transaction, every row
 that is already outside the window but was waiting for the next maintenance run (counted as

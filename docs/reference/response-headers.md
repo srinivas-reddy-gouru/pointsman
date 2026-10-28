@@ -124,7 +124,7 @@ receipt issued before the upgrade keeps working until it expires.
   (`reasoning_effort=<value>` or `thinking_mode=<value>`): the setting that attempt was serialized with, from the snapshot the
   request was admitted under. Set on synchronous and buffered responses and at the first chunk of a
   live stream, from the same serve decoration as `X-Served-Provider` (observed on a live stream
-  against a real provider, campaign 76). The code also sets it on a synchronous cache hit, naming
+  against a real provider). The code also sets it on a synchronous cache hit, naming
   the setting of the cached answer's model in the admitted snapshot - the setting the cache
   identity was keyed on; that case is not covered by a test.
 - `X-Provider-Model` - the name the provider itself reported, sanitized (characters outside

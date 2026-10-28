@@ -288,7 +288,7 @@ Use these signals together:
   requests and denied capped requests. It does not mean the ledger was queried and is
   neither a current-state gauge nor a count of successful admissions. `pointsman.budget.unverifiable_refusals` is the refusal half on its own. The clean signal would be a 0/1
   gauge on `RedisBreaker`'s open state, which is what actually decides fast-failing; it is
-  proposed, not built, in `docs/project/record/launch-checklist.md` (A6). Until then, alert on
+  not implemented. Until then, alert on
   the rate of the errors counter above.
 - The Lettuce connection pools (commons-pool2, `pointsman.redis.pool.*`) register no metrics;
   pool exhaustion shows up only as `RedisConnectionFailureException` in the same errors counter.
