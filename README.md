@@ -452,6 +452,7 @@ light/dark themes. It uses the same Markdown and screenshots; publication is pen
 | Add a provider or configure a budget | [Task guides](docs/how-to/README.md) |
 | Look up a setting, header or API behavior | [Reference](docs/reference/README.md) |
 | Understand authentication, limits, guardrails, caching and routing | [Architecture and design](docs/design/README.md) |
+| Understand scopes, grants, inheritance and authorization defaults | [Policy-based authorization](docs/design/authorization.md) |
 | Review qualification and its limits | [Release scope](docs/release-status.md) and [known limitations](docs/limitations.md) |
 | Report a bug or contribute | [Contributing](CONTRIBUTING.md) |
 

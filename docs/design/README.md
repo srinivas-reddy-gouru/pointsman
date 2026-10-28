@@ -38,7 +38,8 @@ Live streaming overlaps steps 6–8. Before response commitment, a refusal can b
 
 | Stage | Questions answered |
 |---|---|
-| [Authentication and authorization](authentication.md) | How are keys resolved, revoked and isolated? How does admin access differ? |
+| [Authentication and identity](authentication.md) | How are keys resolved, revoked and isolated? How does admin login differ? |
+| [Policy-based authorization](authorization.md) | How do scopes, grants, delegation and model-policy inheritance work? Which path is enabled? |
 | [Rate limiting, budgets and settlement](rate-limiting.md) | Why reserve before execution? What is atomic? What happens on counter loss? |
 | [Guardrails](guardrails.md) | How do monitor, enforce, redaction and streaming interact? |
 | [Exact and semantic cache](cache.md) | What may be reused, under whose identity, and when must it become a miss? |

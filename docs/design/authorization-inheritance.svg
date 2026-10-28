@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 760" role="img" aria-labelledby="title desc"><title id="title">Inheritance: authority adds, model access narrows</title><desc id="desc">A tenant viewer and team administrator grant give administrator authority at a child project even if it has a viewer grant. Model policies intersect from three models at the tenant to one at the project. Unrelated sibling grants do not apply.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8" fill="#6366a4"/></marker></defs><style>text{font-family:Arial,sans-serif;fill:#20263d}.title{font-size:27px;font-weight:700}.heading{font-size:18px;font-weight:700}.body{font-size:16px}.small{font-size:15px;fill:#56627b}.edge{fill:none;stroke:#6366a4;stroke-width:2;marker-end:url(#arrow)}</style><rect width="100%" height="100%" rx="18" fill="#f7f8fc"/>
+<text x="32" y="46" class="title">Inheritance: authority adds, model access narrows</text>
+<rect x="32" y="84" width="468" height="80" rx="10" fill="#eef0ff" stroke="#d4d8e5"/>
+<text x="50" y="113" class="heading">Grant inheritance: strongest role</text>
+<text x="50" y="140" class="body">Role order: VIEWER &lt; DEVELOPER &lt; ADMIN &lt; OWNER</text>
+<rect x="540" y="84" width="468" height="80" rx="10" fill="#eef0ff" stroke="#d4d8e5"/>
+<text x="558" y="113" class="heading">Model policy inheritance: intersection</text>
+<text x="558" y="140" class="body">Only allowed_models / INTERSECT ships in this table.</text>
+<rect x="65" y="195" width="402" height="84" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="83" y="224" class="heading">Acme tenant</text>
+<text x="83" y="251" class="body">Principal holds VIEWER</text>
+<rect x="573" y="195" width="402" height="84" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="591" y="224" class="heading">Acme tenant</text>
+<text x="591" y="251" class="body">SCOPE value: {model-a, model-b, model-c}</text>
+<path class="edge" d="M266 279V307"/>
+<path class="edge" d="M774 279V307"/>
+<rect x="65" y="314" width="402" height="84" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="83" y="343" class="heading">ML team</text>
+<text x="83" y="370" class="body">Same principal holds ADMIN</text>
+<rect x="573" y="314" width="402" height="84" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="591" y="343" class="heading">ML team</text>
+<text x="591" y="370" class="body">SCOPE value: {model-a, model-b}</text>
+<path class="edge" d="M266 398V426"/>
+<path class="edge" d="M774 398V426"/>
+<rect x="65" y="433" width="402" height="84" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="83" y="462" class="heading">Search project</text>
+<text x="83" y="489" class="body">Same principal holds VIEWER</text>
+<rect x="573" y="433" width="402" height="84" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="591" y="462" class="heading">Search project</text>
+<text x="591" y="489" class="body">SCOPE value: {model-b}</text>
+<path class="edge" d="M266 517V545"/>
+<path class="edge" d="M774 517V545"/>
+<rect x="65" y="552" width="402" height="84" rx="10" fill="#eef0ff" stroke="#d4d8e5"/>
+<text x="83" y="581" class="heading">Effective role: ADMIN</text>
+<text x="83" y="608" class="body">A weaker child grant cannot downgrade it.</text>
+<rect x="573" y="552" width="402" height="84" rx="10" fill="#eef0ff" stroke="#d4d8e5"/>
+<text x="591" y="581" class="heading">Effective model set: {model-b}</text>
+<text x="591" y="608" class="body">A child policy cannot widen its ancestors.</text>
+<text x="32" y="680" class="small">Grants only apply at the target or its ancestors; a grant in a sibling team is irrelevant.</text>
+<text x="32" y="706" class="small">No grant → deny. No policy row → inherit. An empty composed model set → deny.</text>
+<text x="32" y="732" class="small">The optional tree request path and subject limitations still apply; a preview is not an enforcement receipt.</text>
+</svg>

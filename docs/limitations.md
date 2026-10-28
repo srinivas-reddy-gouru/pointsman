@@ -34,6 +34,12 @@ Quality evidence has a specific model version, task, rubric and validity window.
 
 The in-process cost sampler loses its learned state on gateway restart. Balanced learning uses a separate durable policy service. That service supports one worker and has no independent authentication boundary; it must remain on a private network. See [adaptive routing](design/adaptive-routing.md) and [policy service design](design/policy-service.md).
 
+## Authorization and scope policies
+
+Scoped administrative authorization is enabled by default. The stored scope-tree request path is separately opt-in; application requests default to the fixed organization/application/user/key policy path. Authored team controls do not become live merely because the team or its preview exists.
+
+The generic policy table currently implements only `allowed_models` by intersection. Stored `PRINCIPAL` rows are authorable and previewable, but live requests use the legacy user allow-list contribution. Live tree composition reads the first matching credential policy root-first, while subject preview can compose several. Its `enforced_on_request_path` field reports the feature flag, not proof of per-subject enforcement or absence of fallback. Existing admin gates can fall back to legacy authorization on an unresolvable/erroring core evaluation; tree request policy can fall back to the fixed calculator. See [authorization design](design/authorization.md) before relying on authored-only restrictions.
+
 ## Security and configuration
 
 Guardrails are configurable controls with false positives and false negatives, not proof against prompt injection or sensitive-data disclosure. External checks and hosted embedding/context services can receive content; evaluate their data handling separately.

@@ -24,7 +24,9 @@ External moderation, webhooks, hosted embeddings, optional context processing an
 
 ## If the control plane is reachable
 
-Administrative mutations require server-side authorization. Browser sessions use an `HttpOnly`, `SameSite=Strict` cookie and CSRF-token checks. HTTP Basic remains an automation authentication path. The gateway does not issue a browser Basic challenge, and mutating control-plane requests also undergo origin checks: cross-site fetches and mismatched origins are refused. Headerless machine clients remain supported. Basic credentials must still travel over TLS.
+Administrative mutations require server-side authorization. The scoped authorization core is enabled by default; the scope-tree application request path is separately disabled by default. Read [policy-based authorization](design/authorization.md) for inherited grants, delegation, tenant boundaries and the compatibility fallbacks. Policy previews do not prove every subject restriction is enforced on live requests.
+
+Administrative authentication is separate from application keys. Browser sessions use an `HttpOnly`, `SameSite=Strict` cookie and CSRF-token checks. HTTP Basic remains an automation authentication path. The gateway does not issue a browser Basic challenge, and mutating control-plane requests also undergo origin checks: cross-site fetches and mismatched origins are refused. Headerless machine clients remain supported. Basic credentials must still travel over TLS.
 
 `/admin/**`, sensitive actuator paths and `/internal/**` have controls distinct from the bearer-authenticated `/v1/**` API. A hidden dashboard button is not authorization. A compromised platform administrator can read and alter configuration, provider destinations and policies; an audit trail helps detection but cannot make that administrator unprivileged.
 

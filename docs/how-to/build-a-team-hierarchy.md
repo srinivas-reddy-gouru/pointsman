@@ -1,13 +1,16 @@
 # Build a team hierarchy
 
 **What you get at the end:** an organisation with a team scope below it, a team admin who can
-act inside that team and nowhere above it, a key homed at the team, and a budget authored
+manage that team while retaining tenant-wide read access, a key homed at the team, and a budget authored
 there - with the server telling you which rule binds, and an honest note on when it binds.
 
-Every command below was run against a live gateway while this page was written, including
-both refusals. The whole flow is also a script - `scripts/demo-deep-key.sh` - which adds the
-flag-on window that proves live binding; this page walks the same ground with the reasoning
-attached. Wire shapes for every door: [the admin API reference](../reference/admin-api.md).
+The examples below describe the current administrative API. The account-role correction
+has been checked against source; these commands were not executed against a live gateway
+during this documentation review. The existing `scripts/demo-deep-key.sh` is a separate
+traffic-generating demonstration, not part of viewing these docs. Wire shapes for every
+door: [the admin API reference](../reference/admin-api.md).
+
+For the architecture and precise role/policy inheritance rules, read [policy-based authorization](../design/authorization.md). Scoped administrative grants are enabled by default; the stored tree request path remains opt-in.
 
 All admin calls use Basic auth:
 
@@ -48,12 +51,15 @@ OWNER at the parent: handing out structure is delegation, not configuration.
 
 ## 3. A team admin, granted at the team
 
-An account for the team lead, inside the org:
+Create an explicit tenant `VIEWER` account for the team lead. Do not omit `role`: the
+account-creation API defaults an omitted role to global `ADMIN`. This starting role
+projects a read-only grant across the tenant; the team grant below adds management
+authority only within the team.
 
 ```bash
 LEAD=$(curl -s -u "$A" -X POST localhost:8080/admin/users \
   -H 'Content-Type: application/json' \
-  -d "{\"username\":\"ml-lead\",\"password\":\"change-me-234567\",\"org_id\":\"$ORG\"}" \
+  -d "{\"username\":\"ml-lead\",\"password\":\"change-me-234567\",\"role\":\"VIEWER\",\"org_id\":\"$ORG\"}" \
   | jq -r .id)
 
 curl -s -u "$A" -X POST "localhost:8080/admin/scopes/$TEAM/grants" \
@@ -62,14 +68,15 @@ curl -s -u "$A" -X POST "localhost:8080/admin/scopes/$TEAM/grants" \
 ```
 
 `201`, and the grant row names who granted it. The lead now holds ADMIN at `ml-team` and
-everywhere below it - and nowhere above: a grant confers downward from its scope, so the org
-and the platform stay out of reach.
+everywhere below it. That grant adds no management authority above or beside the team.
+The account's separate tenant `VIEWER` grant still permits tenant-wide reads; inherited
+authority is additive. This recipe therefore does not create a team-only visibility boundary.
 
-Two refusals you will meet here eventually, both run while writing this page:
+Two delegation boundaries to check:
 
-- **Granting above your own strength.** An ADMIN minting an OWNER gets
-  `403: Access denied: you may grant only a role strictly below your own strongest role at this
-  scope, and only at a scope on your own path`. That one check is the hierarchy.
+- **Granting above your own strength.** An `ADMIN` may grant only `DEVELOPER` or
+  `VIEWER` at an authorized target; granting `ADMIN` or `OWNER` is refused with 403.
+  An `OWNER` may grant any role, including `OWNER`.
 - **Granting across the tenant wall.** Granting a *platform* account a role inside a tenant's
   subtree gets a 400 spelling out the geography - platform staff act through grants at the
   root; tenant members are granted inside their tenant.
@@ -126,6 +133,6 @@ from exactly this rule - `scripts/demo-deep-key.sh` runs that end to end, verifi
 actually reached the process before claiming anything, and restores the default afterwards.
 
 So what you have built is real and inert by one flag: structure authored ahead of need, a
-team admin correctly caged, a key that will need no migration, and a budget whose binding
+team admin with the stated tenant read access, a key with its stored home, and a budget whose binding
 you can already watch. Why the flag is off, and what evidence flips it:
-[the tenancy explanation](../explanation/tenancy-and-the-scope-tree.md).
+[authorization defaults and rollout boundaries](../design/authorization.md#failure-boundaries-and-rollout-checks).

@@ -1,4 +1,4 @@
-# Authentication and authorization design
+# Authentication and identity design
 
 The gateway separates three credentials: a **virtual key** authorizes application requests, an **administrator login** authorizes management, and an **upstream provider credential** pays for inference. A caller with one does not automatically gain the privileges of another.
 
@@ -18,7 +18,9 @@ Virtual keys let an operator revoke one integration, attribute usage, restrict m
 
 ## Authorization and hierarchy
 
-With the shipped data-path flag off, the organization/application/user/key chain supplies the request path and its effective controls. The scope tree also supports administrative grants and authored policies. Enabling the tree data path changes which inherited scope rules participate; it is an explicit deployment choice, not an automatic consequence of creating a deep scope.
+Scoped grants already decide administrative authorization by default (`POINTSMAN_AUTHZ_CORE_DECIDES=true`), with a documented compatibility fallback for existing gates. Application requests still use the fixed organization/application/user/key policy path (`POINTSMAN_DATAPATH_TREE_ENABLED=false`). These switches govern different decisions. Creating a scope or viewing a policy preview does not enable tree enforcement.
+
+Read [policy-based authorization](authorization.md) for the architecture, scopes, grant roles, delegation, inheritance, model-policy composition, subject limitations and failure behavior. Grants combine by strongest role; model permissions combine by intersection. The Python routing learner is a separate subsystem.
 
 Model access is narrowed by the effective allow set and registry lifecycle/capabilities. Empty permission is a denial. Key-owned restrictions and inherited restrictions are distinct; use effective-policy reads when checking which rule actually binds.
 

@@ -2,6 +2,8 @@
 
 The policy service is the background learner for the gateway's balanced Thompson/LinTS paths. It accepts attributed observations and publishes parameter snapshots. Model selection happens in the gateway; the learner is not a mandatory network hop for each routing decision. The separate in-process cost objective does not use this learning loop.
 
+For administrator grants, scope inheritance and request model permissions, see [policy-based authorization](authorization.md). Those decisions live in the Java gateway; this Python service does not authorize administrative actions.
+
 ![Policy service design: gateway queues attributed observations, learner validates and commits them with state in SQLite, gateway polls published snapshots](policy-service.svg)
 
 ## The learning loop

@@ -12,7 +12,8 @@ gateway for your own workload.
 ## Architecture and design
 
 Read the [system architecture and request lifecycle](design/README.md), then the
-[authentication](design/authentication.md), [rate limiting and budgets](design/rate-limiting.md),
+[authentication](design/authentication.md), [policy-based authorization](design/authorization.md),
+[rate limiting and budgets](design/rate-limiting.md),
 [guardrails](design/guardrails.md), [cache](design/cache.md),
 [adaptive routing](design/adaptive-routing.md) and [policy service](design/policy-service.md)
 designs. Each explains state ownership, failure behavior and tradeoffs with diagrams.
