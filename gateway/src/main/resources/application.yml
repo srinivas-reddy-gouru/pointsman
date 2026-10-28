@@ -555,7 +555,7 @@ pointsman:
       # Set allow-spinning=false for fully blocking workers, including during inference.
       allow-spinning: true
       force-spinning-stop: true
-      intra-op-threads: 0              # 0 = JVM container CPU count; positive = explicit size
+      intra-op-threads: 0              # 0 = min(4, half JVM CPUs), at least 1; positive = explicit size
       # Bound optional native token counting; exceeding either limit bypasses L2 only.
       max-check-characters: 16384       # UTF-16 code units, before native allocation
       max-concurrent-window-checks: 2  # per embedder; busy checks bypass without waiting

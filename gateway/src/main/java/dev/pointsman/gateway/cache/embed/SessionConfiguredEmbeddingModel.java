@@ -202,8 +202,9 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 	}
 
 	/**
-	 * Container-aware scheduling. Zero selects the JVM's available processor count,
-	 * which honors container CPU limits; a positive value is an operator override.
+	 * Container-aware scheduling. Zero uses at most four workers and half the JVM's
+	 * available processors (minimum one), leaving room for request/accounting work.
+	 * A positive value is an operator override.
 	 * Stopping spinning when the last concurrent Run returns avoids idle busy-waiting.
 	 */
 	public SessionConfiguredEmbeddingModel(boolean allowSpinning, boolean forceSpinningStop, int intraOpThreads) {
@@ -213,7 +214,10 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 
 	public static int resolveIntraOpThreads(int configured) {
 		Assert.isTrue(configured >= 0, "MiniLM intra-op-threads must be zero (automatic) or positive");
-		return configured == 0 ? Runtime.getRuntime().availableProcessors() : configured;
+		// Inference shares the gateway CPU allowance with tokenization, HTTP and durable
+		// accounting. A pool spanning every CPU can lower model time while raising response
+		// latency through contention. Keep the automatic pool bounded; overrides are explicit.
+		return configured == 0 ? Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() / 2)) : configured;
 	}
 
 	private static Resource toResource(String uri) {
