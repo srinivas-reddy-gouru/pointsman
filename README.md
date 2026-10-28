@@ -7,11 +7,11 @@
 
 # Pointsman
 
-**An open-source AI gateway whose router learns from results: a Thompson-sampling bandit that shifts traffic away from a
-degrading provider and back when it recovers, inside the set of models you allow. In one pre-registered run against
-simulated providers it left a slowed provider within the first minute ([the bandit under drift](#the-bandit-under-drift)).**
+**An open-source Chat Completions gateway with virtual keys, hierarchical budgets,
+routing, caching and an integrated operator dashboard. Optional adaptive routing
+learns from workload outcomes and remains experimental.**
 
-[Quickstart](docs/tutorial/README.md) · [Documentation](docs/README.md) ·
+[Quickstart](docs/tutorial/README.md) · [Try with mock providers](docs/tutorial/mock-provider.md) · [Documentation](docs/README.md) ·
 [API compatibility](docs/reference/compatibility.md) · [Benchmarks](docs/benchmarks.md) ·
 [Roadmap](docs/ROADMAP.md)
 
@@ -46,35 +46,29 @@ claimed. The sections below explain the controls, the measurements and their lim
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 26 October 2026:** v1.0 is **not yet released**. We are finishing a
-fixed scope: the documented [Chat Completions subset](docs/reference/compatibility.md)
-on the single-instance [v1 deployment profile](docs/how-to/deploy.md). Routing defaults
-to weighted-random. Adaptive routing, quality-guarded policies and Jev remain opt-in
-experimental features; proving an adaptive advantage is a separate research task.
+**Release status — 28 October 2026:** the final candidate has completed its local
+v1 qualification; **publication is pending**. The supported scope is the documented
+[Chat Completions subset](docs/reference/compatibility.md) on the single-instance
+[v1 deployment profile](docs/how-to/deploy.md). Routing defaults to weighted-random.
+Adaptive cost/balanced routing, LinTS, quality-guarded policies, judges/cascades and
+Jev remain opt-in experimental features.
 
-The current gateway runtime is `eb83df94` (image `a294897d`), including the integrated
-dashboard/backend and serving-usage trust repairs. Its saved source suites contain
-4,030 records each (4,024 passed and six declared skips), with identical outcomes.
-Packaged UI, installation and upgrade evidence from the combined build is being
-mapped to the final release candidate; applicable evidence is retained. The older
-runtime `efbfc9ca` passed its 12-hour and 24-hour chain and supplementary checks.
-The **current runtime still needs final-candidate endurance acceptance**.
+Candidate `e71e5da8` (runtime `eb83df94`, gateway image `a294897d`) passed the final
+12-hour and 24-hour stages with 2,160,000 and 4,320,000 measured requests. Both passed
+all 12 adaptive and 14 resource rules, exact accounting and owned cleanup under the
+unchanged frozen contract. These were simulated-provider workloads at 50 RPS.
 
-The latest exploratory coding/extraction comparison completed 1,776 real-provider
-requests. Both Pointsman and the configured LiteLLM cost rule selected Haiku during
-evaluation; it did not establish an adaptive advantage or quality-preserving savings.
-It is not a general comparison of the two products. See
-[release status](docs/launch-status.md) for current gates, supported scope and limitations.
+Cache errors were observed: the 24-hour run recorded 29 lookup and 19 async-store
+Redis timeouts at 50 ms; the 12-hour run recorded 14 and 9, plus one FT.INFO fallback.
+No unexpected client outcomes or accounting discrepancy were observed. The original
+failed chain and non-governing diagnostic failures are preserved in the
+[final qualification record](docs/project/record/qualification-final-2026-10-28.md).
 
-**Twelve-hour qualification — 30 September 2026:** the v1.0 Chat Completions candidate
-passed its twelve-hour qualification at 50 requests per second: 2.16 million
-measured attempts completed, accounting reconciled, and every resource and service
-check passed. This includes intentional cancellation scenarios, not just successful
-responses. The [qualification record](docs/project/record/qualification-12h-2026-09-30.md)
-identifies the exact tested snapshot and configuration. Main also includes newer
-dashboard and admin work; the combined revision still needs integration verification.
-It is superseded by the [24-hour soak](#24-hour-soak) on the image `9b09bbcf` (14 October). See
-[release status](docs/launch-status.md) for the full scope and limitations.
+The exploratory O2 comparison completed 1,776 real-provider requests. Both Pointsman
+and the configured LiteLLM cost rule selected Haiku during evaluation; it established
+neither an adaptive advantage nor quality-preserving savings. See
+[release status](docs/launch-status.md) and [release notes](docs/release-notes-v1.0.md)
+for the qualified scope, retained evidence and limitations.
 
 <a id="try-it-locally"></a>
 <a id="five-minutes"></a>
@@ -192,7 +186,9 @@ A response that arrives quickly and costs little can still be wrong. Even valid
 JSON only proves that the format is valid, not that the extracted values are
 correct. **Without quality feedback, learning primarily reflects efficiency and
 operational signals.** Pointsman does not independently verify the truth of an
-answer, and an automatic model-based quality judge is planned rather than shipped.
+answer. The optional experimental judge produces proxy evidence; it is not a
+calibrated truth oracle or a supported quality guarantee. See the
+[judge limits](docs/how-to/quality-guarded-routing.md#the-optional-judge-proxy-only).
 
 [Read how the router learns, including its signals and limitations →](docs/explanation/how-the-router-learns.md)
 
@@ -233,8 +229,9 @@ See [quality-guarded routing](docs/how-to/quality-guarded-routing.md).
 
 Three development experiments, run through Pointsman against real providers in October 2026, compared fixed model
 configurations with Claude Haiku 4.5 as the reference. All three used one benchmark, GSM8K math word problems. Each
-stopped at a planning gate before calibration, so **no held-out test has run and no cost-saving or quality claim is
-made.**
+stopped at a planning gate before calibration, so **none of those three studies reached held-out testing or
+established a cost-saving or quality claim.** The later O2 comparison is summarized in the current release status
+above; it also established no adaptive advantage.
 
 | Experiment | Configuration | Correct | Cost vs Haiku | p95 latency vs Haiku | Outcome |
 |---|---|---:|---:|---:|---|
@@ -303,155 +300,45 @@ open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 
 <a id="24-hour-soak"></a>
 
-## 24-hour soak: a production-shaped day
+## 24-hour qualification: final candidate
 
-<p align="center">
-  <img alt="24-hour soak: accepted" src="https://img.shields.io/badge/24--hour_soak-ACCEPTED-2ea44f">
-  <img alt="Requests in the measured day: 4,320,000" src="https://img.shields.io/badge/requests_in_24_h-4%2C320%2C000-1f6feb">
-  <img alt="Errors in the measured window: 0" src="https://img.shields.io/badge/errors_in_window-0-2ea44f">
-  <img alt="Out-of-memory kills: 0" src="https://img.shields.io/badge/OOM_kills-0-2ea44f">
-  <img alt="Journal write failures: 0" src="https://img.shields.io/badge/journal_failures-0-2ea44f">
-  <img alt="Unreconciled requests: 0" src="https://img.shields.io/badge/unreconciled_requests-0-2ea44f">
-  <img alt="Provider spend: 0 dollars, fake providers" src="https://img.shields.io/badge/provider_spend-%240_(fake_providers)-6e7781">
-</p>
+The final measured window ran from **27 October 07:23:14.430 UTC to
+28 October 07:23:14.430 UTC**. One gateway instance offered 50 requests per second
+completed all **4,320,000 scheduled attempts**, including intentional cancellations.
+The workload included ordinary and adaptive sync/SSE calls, repeat questions,
+35,000-word prompts, slow readers, and both sync and stream cancellation.
 
-On 12-14 October 2026 the previously qualified build (gateway image `9b09bbcf`, source `efbfc9ca`) ran a four-stage
-endurance chain on one machine. The candidate on this branch is newer and has not run it yet
-([release status](#what-it-is)):
-- a preflight;
-- a slow-disk fault;
-- 12 hours;
-- 24 hours.
-
-Every stage was **accepted** by rules frozen before the first request was sent. No stage was retried, and no threshold was changed
-after launch. The workload has the shape of a production day: steady traffic, streaming, users who disconnect, slow readers,
-very large prompts, repeat questions and a midnight crossing. The providers are **simulated** (WireMock), so this measures the
-gateway, not any model vendor.
-
-```mermaid
-gantt
-    title Endurance chain, 12-14 October 2026 (UTC)
-    dateFormat YYYY-MM-DD HH:mm
-    axisFormat %d %b %H:%M
-    section Accepted
-    Preflight 30 min           :done, pf, 2026-10-12 20:18, 2026-10-12 20:59
-    Slow-disk fault 60 min     :done, ft, 2026-10-12 21:01, 2026-10-12 22:15
-    12-hour soak               :done, h12, 2026-10-12 22:17, 2026-10-13 10:41
-    24-hour soak               :done, h24, 2026-10-13 10:57, 2026-10-14 11:40
-```
-
-### What the day looked like
-
-Requests were sent at a constant 50 per second, after a 2-minute warm-up. The 24-hour measured window ran from 2026-10-13 11:00:41
-to 2026-10-14 11:00:41 UTC and contains exactly 4,320,000 requests, split by design:
-
-```mermaid
-pie showData
-    title 24-hour traffic mix (4,320,000 requests)
-    "Synchronous chat" : 1944000
-    "Streaming (SSE)" : 864000
-    "Repeat question, cache hit" : 648000
-    "Very large prompt, 35,000 words" : 216000
-    "Slow reader, streaming" : 216000
-    "Stream cancelled by the client" : 216000
-    "Sync request cancelled by the client" : 216000
-```
-
-| Real-world situation | How the soak reproduced it | Requests (24 h) | Outcome |
-|---|---|---:|---|
-| Ordinary chat calls | synchronous requests | 1,944,000 | all 200; p50 301 ms, p99 685 ms |
-| Token streaming to a UI | SSE streams | 864,000 | all 200; p50 279 ms, p99 292 ms |
-| Users asking the same thing again | answered from the gateway cache (L1) | 648,000 | all `HIT-L1`; p50 **21 ms**, p99 33 ms |
-| Pasting a whole document | 35,000-word prompts through the bounded token counter | 216,000 | all 200; p50 359 ms, p99 742 ms |
-| A phone on a weak connection | stream reader pausing 500 ms between chunks | 216,000 | all 200, every stream finished (p50 6.64 s by design) |
-| Closing the tab mid-answer | stream cancelled after it started | 216,000 | every one settled; 0 stream-settlement failures |
-| Client timeout or retry | sync request aborted at ~100 ms | 216,000 | 215,996 aborted cleanly (max 111 ms); 4 completed first |
-| Crossing midnight | UTC midnight is inside the window | - | accounting reconciled across it |
-
-Latencies are end-to-end as the client saw them, including the simulated provider's generation time, so they are not
-gateway overhead. Gateway-added latency is measured separately under [Measured behavior](#measured-behavior).
-
-### Every stage, every number
-
-| | Preflight | Slow-disk fault | 12 hours | **24 hours** |
-|---|---:|---:|---:|---:|
-| Measured window | 30 min | 60 min | 12 h | **24 h** |
-| Requests in window | 90,000 | 60-min fault protocol | 2,160,000 | **4,320,000** |
-| Completed responses | 85,500 | - | 2,052,001 | **4,104,004** |
-| Client-cancelled (by design) | 4,500 | - | 107,999 | **215,996** |
-| Errors in window | 0 | refusals only, see below | 0 | **0** |
-| Requests not reconciled with the gateway's own record | 0 | 0 | 0 | **0** |
-| Usage-journal deliveries | 166,506 | - | 3,996,301 | **7,992,593** |
-| Journal write failures | 0 | - | 0 | **0** |
-| Peak journal backlog (records pending) | 74 | - | 81 | **97** |
-| Journal backlog when traffic stopped | 0 | 0 | 0 | **0** |
-| Cache hits / misses | 13,497 / 76,483 | - | 323,996 / 1,835,976 | **647,998 / 3,671,988** |
-| Peak container memory (limit 2,684,354,560 B) | 2.28 GB | 2.29 GB | 2.26 GB | **2.24 GB** |
-| Out-of-memory events | 0 | 0 | 0 | **0** |
-| Acceptance gates passed | 13 / 13 | fault rules | 13 / 13 | **13 / 13** |
-| Verdict | ACCEPTED | FAULT ACCEPTED | ACCEPTED | **ACCEPTED** |
-
-Memory did not creep upward over the 24 hours: its peak was lower than in the 30-minute preflight. When traffic stopped:
-- in-flight requests went from 8 at first traffic to 0 at idle;
-- open files went from 193 to 155;
-- live threads ended at 82, against 77 at first traffic.
-
-Each stage also had a few `503 budget_recovering` responses during warm-up, before its measured window opened (11 in the
-24-hour run). These came while the freshly started gateway confirmed its budget state; they are counted, not hidden.
-
-### When the disk stalls
-
-The fault stage put the usage journal on a device-mapper disk and slowed every write and flush on it by 50 ms for a full minute.
-This was in the middle of a 60-minute run under the same 50-requests-per-second load. The gateway **failed closed and honestly**:
-- **2,704 requests** were refused while the journal could not keep up, each with a gateway request id;
-- **0** of the refused requests reached a provider, and **0** were billed;
-- all **5,408** budget reservations they held were released, unsettled;
-- the run's own reconciliation found 0 violations, 0 unknown attempts, and 0 journal records pending at the end;
-- threads grew by 4, open files by 40 and carrier threads peaked at 22, against frozen bounds of 64 each.
-
-The general integrity check reported the expected refusals as a capture failure. The fault rules, frozen before the run, accept
-exactly that one difference when every refusal is proven clean, and it was.
-
-### The setup
-
-| | |
+| Result | Final 24-hour candidate |
 |---|---|
-| Machine | one Hetzner cloud VM: 16 vCPU AMD EPYC (Genoa), 30 GiB RAM |
-| On the same machine | gateway, learner, Postgres 16, Redis Stack, Redis counter store, WireMock providers, Prometheus, Grafana, dashboard, load generator |
-| Gateway limits | 8 vCPUs (pinned), container memory 2.5 GiB, Java heap max 640 MiB |
-| Profile | the v1 release profile: virtual-key auth, budgets, the usage journal (admission queue 32, IO concurrency 16) and the MiniLM semantic cache (L2 in Redis, 1-hour TTL) |
-| Candidate | `843125d3` (runtime source `efbfc9ca`), gateway image `sha256:9b09bbcf...`, learner image `sha256:c32582a3...` |
-| Rules | 13 acceptance gates and 14 resource and service rules, hashed into a freeze before launch and re-verified before every stage |
+| Frozen acceptance | All 12 adaptive and 14 resource rules passed |
+| Accounting | 4,326,001 total rows including setup; zero violations or unexplained outcomes; both counters matched exactly |
+| Journal | Maximum recursive occupancy 84, maximum pending 81; fully drained at closeout |
+| Gateway resource profile | 2.5 GiB container limit, 640 MiB heap, journal I/O waiting capacity Q=32 |
+| Resource result | Peak policy footprint 1,746.5 MiB against 2,048 MiB; zero OOM events or restarts |
+| Service latency | Ordinary sync p99 690 ms, cache-hit p99 35 ms, ordinary SSE p99 294 ms; slow-reader p99 6,653 ms against its 10,000 ms bound |
+| Cache observation | 29 lookup and 19 async-store 50 ms Redis timeouts; zero dropped-store counter; no accounting or service-bound failure |
+| Evidence | All 387 sealed files independently rehashed; all six service log captures covered the run; owned containers stopped |
 
-### What this does and does not show
+Latencies include simulated-provider generation time and are not gateway overhead.
+The generator shared the VM; CPU affinity does not make shared vCPUs dedicated cores.
+This is a fixed-load reliability qualification, not a capacity, real-model quality,
+provider-invoice or multi-instance availability result.
 
-It shows that one gateway instance, carrying a production-shaped mix at a steady 50 requests per second, ran for a full day:
-- with zero errors;
-- with every request accounted for;
-- with memory flat;
-- with the journal drained;
-- refusing cleanly, rather than losing or double-charging, when its disk stalled.
+The 12-hour prerequisite also passed. The original chain stopped at a fault-checker
+path-normalization defect; its failed result remains intact. Preserved fault evidence
+was reassessed offline, followed by one separately owner-authorized 12h → 24h
+continuation. No stage was retried and no healthy-stage exception was applied.
+The older 512 MiB diagnostic remains FAIL; the governing resource policy was frozen
+at 640 MiB heap / 2.5 GiB container before launch. No threshold was relaxed.
 
-It does **not** show:
-- real-provider latency, errors or cost (the providers were simulated);
-- throughput above 50 requests per second, or more than one gateway instance;
-- any cost or quality benefit of adaptive routing (see [what the adaptive evaluations have shown](#what-the-adaptive-evaluations-have-shown-so-far)).
-
-Three long-run release requirements were not exercised by this chain; a supplementary two-hour run (15 October,
-`cqc-s120`) then passed all three:
-- the cache write guard closing and reopening at its cap;
-- traffic resuming after idle;
-- an allocator trim probe.
-
-The signed receipts and raw evidence are retained on the qualification host.
+[Exact source, image identities, cache comparison and evidence hashes →](docs/project/record/qualification-final-2026-10-28.md)
 
 ## Measured behavior
 
-The latest sustained result is the [24-hour soak](#24-hour-soak) above, on the current
-candidate. Before it came the
-[accepted twelve-hour qualification](docs/project/record/qualification-12h-2026-09-30.md).
-Both measure reliability under a controlled workload; neither is a maximum-throughput
-result or a live-provider invoice audit. The latency
+The latest sustained result is the [24-hour qualification](#24-hour-soak) above, on
+the final candidate. Earlier qualification records remain historical evidence.
+These runs measure reliability under a controlled workload, not maximum throughput
+or live-provider invoice accuracy. The latency
 measurements below are historical results from a different revision and profile.
 
 Measured on 13 September 2026 at source `c2654045`, on a Hetzner CPX62 KVM VM
@@ -486,14 +373,14 @@ budgets, caching, observability and opt-in bandit routing. Start with the
 [quickstart](docs/tutorial/README.md) and
 [supported-provider matrix](docs/reference/compatibility.md). Production adoption
 should begin with a staged rollout; the [launch report](docs/launch-status.md)
-documents tested workloads and outstanding validation.
+documents the accepted scope and remaining publication decision.
 
 **Unknown model names fail closed.** In the shipped Compose profiles a `model` that resolves to nothing your key may
 use returns `400 model_unresolvable`; a real model outside the key's allowed set is `403 model_not_allowed`. Falling
 back to an allowed model instead is an explicit opt-in, disclosed on the response and billed as served
 ([how-to](docs/how-to/add-a-provider-and-a-model.md)).
 
-The accepted twelve-hour snapshot is preserved in commit
+The historical September twelve-hour snapshot is preserved in commit
 [`cd084707`](https://github.com/srinivas-reddy-gouru/pointsman/commit/cd08470792def595e6d5d9347d6c341aa045fdc2).
 Its pass is a release milestone, not an unqualified production-readiness claim.
 
@@ -514,8 +401,8 @@ Its pass is a release milestone, not an unqualified production-readiness claim.
 - The semantic Redis cache does not support Redis Cluster. Other Redis-backed
   controls have separate cluster support and tests.
 - [Live-provider validation](docs/benchmarks-data/2026-09-13-live/README.md) covers
-  JSON/SSE, multilingual conversations, tools and selected long contexts. Recovery
-  drills, longer soaks and broader client workloads remain rollout requirements.
+  JSON/SSE, multilingual conversations, tools and selected long contexts. For an operator
+  rollout, recovery drills and workload-specific validation remain necessary in that environment.
 
 [Launch status](docs/launch-status.md) · [Known issues](docs/known-issues.md) ·
 [Deployment guide](docs/how-to/deploy.md) · [Security posture](docs/security.md)

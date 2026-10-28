@@ -4,6 +4,8 @@ Run Pointsman locally, issue a virtual key, and make a real provider request. Th
 is an evaluation setup. Read the [deployment guide](../how-to/deploy.md) before
 exposing the stack to other users.
 
+Prefer a trial without model-provider credentials? Use the [mock-provider walkthrough](mock-provider.md).
+
 ## 1. Prepare the environment
 
 Install Docker with Compose **2.24 or newer**, `curl`, `jq` and `openssl`. You need
