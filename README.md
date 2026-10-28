@@ -46,8 +46,10 @@ claimed. The sections below explain the controls, the measurements and their lim
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 28 October 2026:** the final candidate has completed its local
-v1 qualification; **publication is pending**. The supported scope is the documented
+**Release status — 28 October 2026:** runtime `e71e5da8` completed local v1
+qualification; publication is pending. **This branch contains performance candidate
+`2981c99a`, which has not repeated the 12-hour/24-hour qualification.** See the
+[candidate comparison and limits](docs/performance.md#performance-candidate). The supported scope is the documented
 [Chat Completions subset](docs/reference/compatibility.md) on the single-instance
 [v1 deployment profile](docs/how-to/deploy.md). Routing defaults to weighted-random.
 Adaptive cost/balanced routing, LinTS, quality-guarded policies, judges/cascades and
@@ -363,56 +365,33 @@ at 640 MiB heap / 2.5 GiB container before launch. No threshold was relaxed.
 
 ## Measured behavior
 
-A fresh **28 October 2026** benchmark uses the unchanged qualified gateway runtime
-with **durable accounting, tokenization, local guardrails and MiniLM enabled**.
-Two fresh repetitions at 50 requests/sec each completed 6,000/6,000 measured
-requests per path successfully. Values below are **total client-observed response
-latency**, with a local zero-delay provider; each cell is **Run 1 / Run 2**.
+The **28 October 2026 performance candidate** (`2981c99a`) changes ONNX worker
+scheduling and batches durable settlement SQL. Four matched runs retained the same
+durable accounting, tokenization, local guardrails, MiniLM weights and CPU limits:
+candidate → baseline → baseline → candidate, at 50 requests/sec. Each path had
+60 seconds of discarded warmup and 6,000 measured requests per repetition.
 
-| Path | Median (ms) | p99 (ms) |
-|---|---:|---:|
-| Direct zero-delay fixture | 1.2 / 1.2 | 2.0 / 1.9 |
-| Semantic-cache miss | 51.0 / 51.2 | 64.4 / 65.2 |
-| Explicit cache bypass | 33.3 / 33.3 | 42.9 / 44.1 |
-| Exact L1 cache hit | 20.3 / 20.5 | 28.1 / 28.6 |
+These are **total client-observed response latencies** against a zero-delay local
+provider. Each cell shows two independent repetitions.
 
-There is no fixed “23 ms per request” surcharge. Cache paths differ, and the current
-profile includes durable journal/settlement work absent from the old benchmark.
-[Full stage breakdown, timer boundaries, data and reproduction](docs/performance.md).
-These short measurements do not replace the [24-hour reliability qualification](#24-hour-soak).
+| Path | Baseline p50 (ms) | Candidate p50 (ms) | Baseline p99 (ms) | Candidate p99 (ms) |
+|---|---:|---:|---:|---:|
+| Direct zero-delay fixture | 1.27 / 1.24 | 1.21 / 1.24 | 2.06 / 2.12 | 2.07 / 1.99 |
+| Semantic-cache miss | 50.88 / 51.68 | 46.69 / 46.78 | 63.36 / 64.45 | 57.79 / 59.62 |
+| Cache read bypass | 33.31 / 33.89 | 31.63 / 31.90 | 43.97 / 46.11 | 41.38 / 51.58 |
+| Exact L1 cache hit | 20.59 / 21.05 | 20.43 / 19.63 | 28.34 / 29.57 | 28.54 / 28.61 |
 
-### Historical September results and retained limitations
+Semantic-miss medians and p99s improved in both repetitions. Read-bypass medians
+improved, but its second candidate p99 increased to **51.58 ms**; tail-latency
+improvement is not uniform across paths.
 
-The latest sustained result is the [24-hour qualification](#24-hour-soak) above, on
-the final candidate. Earlier qualification records remain historical evidence.
-These runs measure reliability under a controlled workload, not maximum throughput
-or live-provider invoice accuracy. The latency
-measurements below are historical results from a different revision and profile.
+All 96,000 measured requests returned HTTP 200 with no measured timeout, transport
+failure, dropped launch or outstanding request. Accounting and journal-drain checks
+passed. File/directory fsyncs and database durability settings were retained.
 
-Measured on 13 September 2026 at source `c2654045`, on a Hetzner CPX62 KVM VM
-(16 vCPUs). Generator, stores, provider stub and gateway shared the machine.
-Auth, limits, guardrails and MiniLM caching were enabled; logging was INFO and
-tracing was disabled. These are synthetic **nonstreaming** workloads in estimate
-token-count mode.
-
-| Cache path at 50 requests/sec | Added p50 | Added p99 |
-|---|---:|---:|
-| Semantic-cache miss | 23.4 ms | 44.3 ms |
-| Explicit cache bypass | 10.5 ms | 18.8 ms |
-| L1 cache hit | 3.2 ms | 5.0 ms |
-
-Each measured leg completed 6,000/6,000 requests successfully. Added latency is a
-difference between gateway and direct-stub percentiles, not a paired transit timing.
-A separate two-instance, 13-minute measured run at 100 requests/sec completed
-78,001/78,001 requests with exact fixture accounting; its whole-arm counters recorded
-some cache errors. **Overload did not pass:** refusal p99 was 1.04 seconds against a
-100-ms gate, and the post-GC heap delta was +92 MiB. Native embedding CPU usage also
-needs work. A 512-MiB heap was not a 512-MiB process: peak RSS in the 50-RPS arm was
-2,227 MiB.
-
-[Method, raw results, failed runs and reproduction →](docs/benchmarks.md)
-
-
+Read the [stage breakdown, validation and limitations](docs/performance.md#performance-candidate).
+**This optimized runtime has not repeated the 12-hour/24-hour qualification.** The
+accepted [reliability result](#24-hour-soak) covers the earlier `e71e5da8` runtime.
 
 <a id="known-limits-and-where-each-one-stands"></a>
 

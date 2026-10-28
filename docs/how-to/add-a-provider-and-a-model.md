@@ -3,7 +3,7 @@
 **What you get at the end:** a new vendor your keys can route to, added with four HTTP calls and
 no restart, and a paper trail that proves it worked before any real traffic touched it.
 
-Every command below was run against a live gateway while this page was written.
+The examples use an OpenAI-compatible provider. Replace endpoint, model and credential references with the values for your provider.
 
 ## First, the shape of the thing
 
@@ -45,7 +45,9 @@ PID=$(curl -sf -X POST localhost:8080/admin/registry/providers -u "$A" \
   }' | jq -r .id)
 ```
 
-**The API key is not in that payload.** `credential_ref` names an environment variable on the
+### Credential storage
+
+The API key is not in that payload. `credential_ref` names an environment variable on the
 gateway process; the secret itself never travels through the API and never lands in the database.
 The response tells you immediately whether the reference resolves:
 
@@ -141,7 +143,9 @@ records the verdict on the row:
 "probe_status": "ok", "probe_at": "2026-08-31T22:13:39Z"
 ```
 
-**The probe is advisory, not a gate.** If it fails and you know better - the vendor is briefly
+### Verify provider connectivity
+
+The probe is advisory, not a gate. If it fails and you know better - the vendor is briefly
 down, or the probe model is not one you bound - you can enable anyway; enabling is just the PUT
 below. But a failed probe on a fresh row is almost always the base URL or the credential, and
 finding that out now costs one curl instead of a stretch of failing production traffic.
@@ -168,8 +172,7 @@ curl -sf -X PUT "localhost:8080/admin/registry/providers/$PID" -u "$A" \
   }'
 ```
 
-No restart. When this page was written, a request routed through the new provider two seconds
-after the PUT returned.
+The registry reloads without a gateway restart. Verify a request after enabling the row.
 
 ## Prove a request actually lands there
 
@@ -232,8 +235,7 @@ about what ran; the gateway forwards it rather than papering over it.
 
 Disable is the same PUT with `enabled: false`. Nothing is deleted and the probe history stays
 on the row - but note what happens to in-flight demand: requests for its models do not start
-failing, they take the fallback ladder to another provider, disclosed on the response. Run
-immediately after disabling the provider this page was written against:
+failing, they take the fallback ladder to another provider, disclosed on the response. For example, a fallback response can report:
 
 ```
 X-Served-Provider: openai
@@ -244,9 +246,11 @@ That is the designed behaviour - availability over refusal - but it means disabl
 moves its spend to whatever the ladder lands on rather than stopping it. Disabling the model
 rows behaves differently: the name just becomes unresolvable, which the shipped profiles refuse
 with `400 model_unresolvable` (with `fallback-to-allowed` opted in, it is answered by an allowed
-model, disclosed the same way). Both were run while writing this.
+model, disclosed the same way).
 
-**The registry cannot make a name refuse.** If you mean *this key must not generate this
+### Model resolution policy
+
+The registry cannot make a name refuse. If you mean *this key must not generate this
 traffic at all*, that is admission control, not registry state: restrict the key's allowed
 models, or put a limit rule in front of it. The registry decides where traffic goes; the
 control plane decides whether it goes.

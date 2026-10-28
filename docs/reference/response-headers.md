@@ -1,166 +1,130 @@
 # Response headers
 
-**Every header the gateway adds to a chat completion, and the condition under which it appears.**
-The condition is the point. An earlier version of this list named the headers and not the
-conditions, and was wrong in a way only running it revealed: several of these are absent on an
-ordinary request, and a client that reads them unconditionally gets a null rather than a value.
+Response headers identify a request, explain model selection and expose cache or control decisions. Read the presence condition for each header: a missing value does not necessarily mean the feature is disabled.
 
-Every entry below was checked twice: against the code that sets it, and against a real response
-from a running gateway.
+## Request identity
 
-## The ones that are always there
+Use the two request IDs for different forms of correlation.
 
-- `X-Request-ID` - the correlation id for this request, also on every log line it produced. Quote
-  it when reporting a problem. A caller may supply one and it is used verbatim when it is 1 to 128
-  characters of letters, digits, `.`, `_` or `-`; anything else is replaced by a generated id, which
-  is the one echoed here (review finding 8.15: an unbounded value reached every log line).
-- `X-Pointsman-Request-ID` - the gateway's own identity for this request, a UUID minted on receipt and
-  set before anything else can refuse it, so it is on refusals (401, 503 `overloaded`, 503
-  `accounting_unavailable`) and on streams as well as on answers. It is the value the usage ledger, the provider
-  dispatch records and the budget reservation rows are keyed by, so it joins your record of an attempt to the
-  gateway's even when the request left no ledger row. Never taken from the request: a value you send in this
-  header is ignored, and reusing an `X-Request-ID` does not reuse it. A client that disconnects before the response
-  headers arrive never sees it; that attempt cannot be joined.
-- `X-Requested-Model` - the model string exactly as you sent it, after whitespace stripping. This
-  is what you asked for, not what answered.
-- `X-Cache` - `MISS`, `HIT-L1`, or `HIT-L2`. L1 is the in-process exact-match tier; L2 is the
-  shared semantic one.
-- `X-Cache-Threshold` - the similarity a semantic hit needs, `0.92` by default. Present when a
-  semantic tier is configured for the request's modality; absent when none is.
-- `X-Cache-Semantic` - why the semantic tier did or did not run: `consulted`, `not-consulted`
-  when the exact tier already answered, `skipped-short` when the prompt is too short for a
-  meaningful embedding, `skipped-temperature` when the request is sampled (an explicit
-  temperature above zero, or no temperature at all, under the default `exact-only` mode),
-  `skipped-tools`, `skipped-window`, `skipped-mutable-image` (an image by remote URL is never
-  cached), `skipped-circuit-open` when the L2 circuit breaker refused the operation (no embedding
-  or index lookup happened), `replay-refused` (an entry existed but its served model is outside your key's allow
-  set: served as a miss and routed), `bypassed`, `disabled`, `unready`, `error`.
+| Header | Meaning | Presence and constraints |
+|---|---|---|
+| `X-Request-ID` | Log correlation ID | Accepts a caller value of 1–128 letters, digits, `.`, `_` or `-`; otherwise the gateway generates one |
+| `X-Pointsman-Request-ID` | Gateway-generated request UUID | Set before early refusals, including 401 and accounting/intake 503s; joins usage, provider dispatch and reservation records |
+| `X-Requested-Model` | Requested model after whitespace stripping | Describes the request, not the serving model |
 
-## The ones that appear only when something happened
+A supplied `X-Pointsman-Request-ID` is ignored. Reusing `X-Request-ID` does not reuse the gateway UUID. If the client disconnects before receiving headers, it cannot recover that attempt's UUID from the response.
 
-**`X-Resolved-Model` - only when resolution CHANGED the model, and the value is annotated rather
-than bare.** If you asked for a name that exists exactly as written, this header is absent, because
-nothing was resolved. When it does appear it carries the reason in parentheses:
+<a id="the-ones-that-are-always-there"></a>
 
-```
+## Cache outcome
+
+Cache headers describe the path taken by the request.
+
+| Header | Value | Presence |
+|---|---|---|
+| `X-Cache` | `MISS`, `HIT-L1` or `HIT-L2` | Cache outcome on the response path; L1 is exact, L2 is semantic |
+| `X-Cache-Threshold` | Required semantic similarity, default `0.92` | Only when a semantic tier is configured for the request modality |
+| `X-Cache-Semantic` | Reason listed below | Explains whether semantic lookup ran or was skipped |
+
+### Semantic reason vocabulary
+
+Interpret the reason together with `X-Cache`.
+
+| Reason | Meaning |
+|---|---|
+| `consulted` | Semantic lookup ran |
+| `not-consulted` | Exact cache already answered |
+| `skipped-short` | Text is below the semantic minimum length |
+| `skipped-temperature` | Sampling policy excluded reuse; default `exact-only` excludes nonzero or omitted temperature |
+| `skipped-tools` | Request declares tools |
+| `skipped-window` | Embedding-window eligibility could not be established; also includes bounded eligibility-work refusal |
+| `skipped-mutable-image` | Remote image URL is not cacheable |
+| `skipped-circuit-open` | L2 breaker skipped embedding and index lookup |
+| `replay-refused` | Cached serving model was outside the caller's allow set; request routed as a miss |
+| `bypassed` | Request directive skipped lookup |
+| `disabled` | Cache path disabled |
+| `unready` | Required cache capability not ready |
+| `error` | Cache operation failed |
+
+See [cache behavior](../semantic-cache.md) for eligibility and failure policy.
+
+<a id="the-ones-that-appear-only-when-something-happened"></a>
+
+## Model resolution and routing
+
+These headers appear when the corresponding decision occurred.
+
+| Header | Meaning | Presence |
+|---|---|---|
+| `X-Resolved-Model` | Annotated resolution result | Resolution changed the requested name |
+| `X-Model-Resolution` | How the request was served or substituted | Resolution/fallback path supplied a reason |
+| `X-Routing-Mode` | Selected smart-routing mode | Smart-routed request |
+| `X-Semantic-Group` | Group selected by prompt meaning | No explicit model or applicable key default; match cleared the threshold |
+| `X-Semantic-Score` | Winning cosine similarity, four decimal places | With `X-Semantic-Group` |
+| `X-Attempted-Models` | Models attempted in order | Request entered the fallback ladder; pre-attempt substitution alone has no attempted models |
+
+`X-Resolved-Model` is annotated, for example:
+
+```text
 X-Resolved-Model: gpt-4o-mini (normalized from "GPT-4O-MINI")
 ```
 
-The parenthetical is one of `alias`, `prefix`, `normalized`, `redirect`, `default`, `fallback`,
-`substituted`, `smart:<mode>`, or `semantic`. **Do not parse the value as a model name** - split on
-the first space, or read `X-Provider-Model` instead, which is always the bare identifier the
-provider itself reported.
+Reasons include `alias`, `prefix`, `normalized`, `redirect`, `default`, `fallback`, `substituted`, `smart:<mode>` and `semantic`. Do not treat the complete value as a bare model name. `X-Provider-Model`, when present, describes the provider-reported name instead.
 
-- `X-Model-Resolution` - the same event in one word, absent under the same conditions. The value
-  `fallback (unresolvable "<name>")` appears only where unresolvable names are opted in to
-  `fallback-to-allowed` (globally or per key): the shipped Compose profiles refuse such a name
-  with `400 model_unresolvable` instead. A request
-  that laddered through a fallback overwrites it with
-  `fallback(<primary> -> <served>, rung <n>, <error>)`. A request whose model was excluded
-  before any attempt, because its provider's breaker was open or every key was cooling, and
-  was served by a provider fallback instead carries
-  `fallback(<requested> -> <served>, pre-attempt, unavailable)` and no `X-Attempted-Models`,
-  since nothing was attempted. The reason is always the one word `unavailable`: the caller
-  learns that a substitution happened and what served, which is their own request's outcome,
-  and not whether a breaker or a cooldown caused it, which is other callers' traffic.
-- `X-Routing-Mode` - only on a smart-routed request, naming the mode chosen.
-- `X-Semantic-Group` - only when a prompt was routed to a group by meaning: the caller sent
-  no model, no key default applied, and the best description match cleared the semantic
-  threshold.
-- `X-Semantic-Score` - beside `X-Semantic-Group`, the cosine similarity that won (four decimal
-  places). This is the number to read before touching
-  `pointsman.routing.semantic-threshold`: a fleet of scores hugging the threshold is a
-  threshold doing work, and scores far above it mean the dial has slack.
-- `X-Attempted-Models` - only when the request laddered, listing every model tried in order. Its
-  absence means the first choice answered.
+A health exclusion before any attempt can report `fallback(<model> -> <served>, pre-attempt, unavailable)` without `X-Attempted-Models`. The reason does not disclose whether another caller's traffic opened a breaker or caused cooldown.
 
-**`X-RateLimit-Remaining-Requests` and `X-RateLimit-Remaining-Tokens` - only when a rule of that
-metric applied to you.** These are per-metric and independent: a tenant with a requests-per-minute
-rule and no token rule gets the first header and not the second. Absence means no rule of that kind
-governs this request, which is not the same as unlimited - a rule may exist at a scope that did not
-match. The number is the tightest remaining across every rule that did apply, so it answers "how
-many more" rather than "how big is my limit".
+## Limits and guardrails
 
-**`X-Decision-Id` - only when the OUTCOME-LEARNING router made the choice.** This is narrower than
-it sounds and the narrowness is the point: it is the handle you quote when telling the gateway how
-an answer turned out, and feedback is only meaningful about a decision something can learn from.
+Control headers are conditional on a matching rule or action.
 
-A request naming one model directly has nothing to decide, so there is no header. **But a group
-using a non-learning strategy has no header either, even though it plainly chose.** A
-`weighted-random` group picks between candidates, writes a decision id to the log, and still sends
-no `X-Decision-Id`, because a random draw has nothing to update. Only a bandit decision carries the
-header, which is the same condition the reward endpoint itself applies.
+| Header | Meaning | Presence |
+|---|---|---|
+| `X-RateLimit-Remaining-Requests` | Tightest remaining request headroom across applicable rules | A request-count rule matched |
+| `X-RateLimit-Remaining-Tokens` | Tightest remaining token headroom across applicable rules | A token-count rule matched |
+| `X-Degraded` | Limit-rule substitution, `<from>-><to>` | A degrade action selected another model |
+| `X-Guardrail-Result` | Guardrail action | A rule acted |
 
-So the rule for a client is: **if the header is absent, there is nothing to rate**, and that is a
-statement about the routing strategy rather than about whether routing happened.
+The request and token headroom headers are independent. Absence means no rule of that metric matched this request, not a promise of unlimited capacity.
 
-**`X-Decision-Receipt` - the same decision, signed, alongside every `X-Decision-Id`.** Send either
-one back as `decision_id` when you rate an answer. They differ only in where the rating can land.
-The bare id correlates through an in-process memo held by the instance that made the decision, so
-behind a load balancer it only works if your rating happens to return to that instance - at ten
-instances, one time in ten. The receipt carries the facts with it, so any instance can attribute
-the rating without shared state, which is what makes ratings usable on more than one gateway.
-Prefer the receipt; the bare id keeps working.
+## Outcome-learning feedback
 
-The receipt is **signed, not encrypted**. Anyone holding it can decode it and read the sampling
-key, the served arm, the routing provenance and the trace ids - all of which the response's own
-headers already disclose. What the signature buys is that it cannot be altered or used by another
-key: the API key that made the decision is bound into the signature rather than written into the
-receipt, so a receipt only ever rewards the decision it was issued for, and only for the caller who
-made it. A receipt is refused once it is older than the decision memory's window
-(`pointsman.bandit.decision-memory-ttl-min`, fifteen minutes by default), the same age the bare id
-would have expired at.
+Only an outcome-learning routing decision supplies feedback headers. A direct model request has none. A non-learning group such as weighted-random can log a decision without returning a feedback handle.
 
-Since 17 October 2026 a receipt starts `v3.` and also carries the decision's own time (the call's
-start) beside the time it was sealed, so a rating sent as the receipt and the same rating sent as
-the bare id are one rating to the learner, wherever each lands. Treat the receipt as opaque: a `v2.`
-receipt issued before the upgrade keeps working until it expires.
+| Header | Purpose | Attribution boundary |
+|---|---|---|
+| `X-Decision-Id` | Bare decision identifier | Uses the originating gateway's in-process memo |
+| `X-Decision-Receipt` | Signed receipt for the same decision | Carries attribution so another gateway instance can process feedback |
 
-- `X-Degraded` - only when a limit rule substituted a cheaper model, formatted `<from>-><to>`.
-- `X-Guardrail-Result` - only when a guardrail rule acted.
-- `X-Served-Provider` - who answered. Present whenever a provider answered, including at the first
-  chunk of a live stream; absent on a cache hit, because nobody did.
-- `X-Served-Generation` - only when the serving model's registry row fixes a generation setting
-  (`reasoning_effort=<value>` or `thinking_mode=<value>`): the setting that attempt was serialized with, from the snapshot the
-  request was admitted under. Set on synchronous and buffered responses and at the first chunk of a
-  live stream, from the same serve decoration as `X-Served-Provider` (observed on a live stream
-  against a real provider). The code also sets it on a synchronous cache hit, naming
-  the setting of the cached answer's model in the admitted snapshot - the setting the cache
-  identity was keyed on; that case is not covered by a test.
-- `X-Provider-Model` - the name the provider itself reported, sanitized (characters outside
-  `[A-Za-z0-9._:/@+-]` replaced, at most 96 kept). Present on a synchronous provider-served
-  response; never set on a live stream (the concrete model arrives in the first chunk, after the
-  headers), and absent on a cache hit. It is evidence, not the billed identity: a name the
-  deployment does not accept leaves the usage unverified (see
-  [compatibility](compatibility.md)).
-- `X-Quality-Route` - only on a `quality-guarded` group (experimental, off by default): whether the
-  SERVED model was `qualified` or the declared `baseline` (with its closed `reason`), the profile and
-  the policy version. `outside` would mean a routing bug and is counted as an invariant breach.
-- `X-Quality-Receipt` - with `X-Quality-Route`, when the caller's key belongs to an organization: a
-  signed, unencrypted receipt binding the organization, decision, served model, profile, policy and
-  serving conditions. Cite it in `POST /v1/quality/assessments`. See
-  [quality-guarded routing](../how-to/quality-guarded-routing.md).
-- `X-Quality-Audit: selected; lane=audit; p=<rate>` - only when the audit lane selected this response
-  (decided at serve time, before any outcome). The application's validator should label it; an
-  unlabelled selection makes a sealed audit cohort incomplete.
-- `X-Quality-Cascade: primary_accepted; stages=1; check=format` or `escalated_accepted; stages=2; check=format` -
-  only on a cascade group (experimental, off by default). `check=format` means the answer passed a FORMAT check
-  (shape, not correctness); semantic verification is not implemented. Present on every released answer there; a
-  refusal is a 502 `quality_cascade_unverified` with the reason instead. See
-  [the bounded cascade](../how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off).
+Send either value as `decision_id` when rating an answer; prefer the receipt when requests can reach different instances. If neither header exists, there is no outcome-learning decision to rate.
 
-## Request headers you can send
+Treat a receipt as opaque. Its security and lifetime properties are:
 
-- `X-Cache-Control: no-cache` - skip the cache for this request, both tiers.
-- `X-Cache-Context-Mode` and `X-Cache-Temperature-Mode` - override how the cache scopes this
-  request. See [the semantic cache](../semantic-cache.md).
-- `X-Guardrails` - override which guardrail set applies.
-- `X-Include-Reasoning` - ask for reasoning content where the provider supports it.
+- **Signed, not encrypted:** holders can decode sampling key, served arm, routing provenance and trace IDs.
+- **Caller-bound:** the requesting API key is bound into the signature; another key cannot use it.
+- **Time-bounded:** it expires with `pointsman.bandit.decision-memory-ttl-min`, default 15 minutes.
+- **Revision-aware:** `v3.` includes decision time and sealing time so receipt and bare-ID feedback refer to the same decision. Older `v2.` receipts remain accepted until expiry.
 
-## Why some of these are absent rather than empty
+## Serving identity
 
-A header that is always present with an empty or sentinel value teaches a client to check for the
-sentinel, and clients forget. A header that is absent unless it means something forces the check to
-happen at the only place it can be got right. That is why `X-Decision-Id` is missing rather than
-blank on a direct request, and why the rate limit headers do not report a fabricated ceiling when
-no rule applies.
+Use serving evidence separately from the originally requested name.
+
+| Header | Meaning | Presence and limits |
+|---|---|---|
+| `X-Served-Provider` | Provider that answered | Synchronous provider response or first live-stream chunk; absent on cache hits |
+| `X-Served-Generation` | Admitted `reasoning_effort` or `thinking_mode` setting | Model row fixes that setting; synchronous, buffered and first live-stream decoration. Also set on synchronous cache hits; that cache case lacks separate test coverage |
+| `X-Provider-Model` | Sanitized provider-reported model | Synchronous provider-served response; absent on live streams and cache hits |
+
+`X-Provider-Model` retains at most 96 characters and replaces characters outside `[A-Za-z0-9._:/@+-]`. It is identity evidence, not the billing identity. An unexpected reported name leaves usage unverified; see [compatibility](compatibility.md).
+
+## Experimental quality routing
+
+These headers apply only to the corresponding opt-in quality feature.
+
+| Header | Meaning | Presence |
+|---|---|---|
+| `X-Quality-Route` | Served model was `qualified` or the declared `baseline`, with reason, profile and policy version | Quality-guarded group; `outside` is an invariant breach |
+| `X-Quality-Receipt` | Signed, unencrypted binding of organization, decision, model, profile, policy and serving conditions | With quality routing when the key belongs to an organization; cite in `/v1/quality/assessments` |
+| `X-Quality-Audit` | `selected; lane=audit; p=<rate>` | Response selected before its outcome; missing labels leave the sealed cohort incomplete |
+| `X-Quality-Cascade` | `primary_accepted; stages=1; check=format` or `escalated_accepted; stages=2; check=format` | Every released answer in an enabled cascade group |
+
+`check=format` establishes a format check, not semantic correctness. An unverified cascade refuses with `502 quality_cascade_unverified`. See [quality-guarded routing](../how-to/quality-guarded-routing.md) and its [bounded cascade](../how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off).

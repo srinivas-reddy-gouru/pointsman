@@ -2,7 +2,7 @@
 
 Pointsman separates **who can administer a resource** from **which models and limits apply to an application request**. Both use scopes, but they have different decisions and different defaults. Authentication establishes identity first; a valid login or virtual key does not bypass authorization.
 
-**By default, scoped grants decide administrative authorization through the authorization core. Application requests still use the fixed organization → application → user → key policy path.** The stored scope-tree request path is opt-in. Creating a team, granting an administrator access, or seeing a policy preview does not enable it.
+> **Defaults:** scoped grants decide administrative authorization. Application requests use the fixed organization → application → user → key policy path. The stored scope-tree request path is separately opt-in; creating a team, adding an admin grant or viewing a preview does not enable it.
 
 ## Architecture and responsibilities
 
@@ -71,7 +71,14 @@ A grant at ML team reaches Search project, but not Support team, Acme itself or 
 
 ### Delegation and revocation
 
-An actor may create a grant **strictly below** their strongest role at the target. Thus a `DEVELOPER` may grant `VIEWER`; an `ADMIN` may grant `DEVELOPER` or `VIEWER`, but not another `ADMIN`. An `OWNER` may grant any role, including `OWNER`. A `VIEWER` cannot delegate a role. The actor must be active and have applicable authority on that target's ancestry.
+Delegation depends on the actor's strongest applicable role at the target. The actor must also be active and have authority on that target's ancestry.
+
+| Actor role | Roles they may grant |
+|---|---|
+| `VIEWER` | None |
+| `DEVELOPER` | `VIEWER` |
+| `ADMIN` | `DEVELOPER`, `VIEWER` |
+| `OWNER` | Any role, including `OWNER` |
 
 Revocation normally requires the standing to grant that role. An actor may also revoke a grant they authored if their current applicable role is **at least** that grant's role. Authorship alone is insufficient after losing the necessary authority. The API checks tenant association when creating grants: tenant principals receive grants within their tenant; platform staff act through root grants. Revocation marks the stored grant rather than deleting its audit history.
 
@@ -91,7 +98,15 @@ A policy value has an attachment scope, subject kind, optional subject ID, key a
 
 The write API validates subject IDs, key vocabulary and non-empty, non-blank values. A missing row means **no additional restriction**, not deny-all. An explicit empty policy list is rejected. However, the **result** of intersecting restrictions can be empty, in which case no model is permitted. Existing explicit-empty legacy user/key contributions also remain deny-all, rather than becoming unrestricted during composition.
 
-For example, a tenant allowing `{model-a, model-b, model-c}`, a team allowing `{model-a, model-b}`, and a project allowing `{model-b}` produce `{model-b}`. Omitting the team row leaves the tenant/project restrictions intact. A child cannot add `model-c` back. Policy creation rejects entries already excluded by the relevant scope composition; a later ancestor change can still make existing descendant combinations incompatible. Review descendants when tightening an ancestor.
+For example, model restrictions narrow at each level:
+
+| Scope | Authored policy | Effective models |
+|---|---|---|
+| Tenant | `{model-a, model-b, model-c}` | `{model-a, model-b, model-c}` |
+| Team | `{model-a, model-b}` | `{model-a, model-b}` |
+| Project | `{model-b}` | `{model-b}` |
+
+Omitting the team row leaves tenant/project restrictions intact. A child cannot add `model-c` back. Creation rejects entries excluded by the relevant scope composition; a later ancestor change can still make descendants incompatible. Review descendants when tightening an ancestor.
 
 All levels silent means unrestricted **by this allow-list**, not unrestricted access to every provider. Registry lifecycle, successor rules, capabilities, credential validity, budgets and guardrails still constrain execution. Both request paths use the same registry post-processing after obtaining the raw allow set.
 
@@ -125,13 +140,17 @@ The optional tree path resolves ancestry when building the identity bundle and c
 
 Use [team hierarchy](../how-to/build-a-team-hierarchy.md) for organization/account/key setup and [admin API reference](../reference/admin-api.md) for surrounding endpoints. These examples show request bodies; replace model names and IDs with values from your deployment. Admin authentication and CSRF/origin requirements still apply.
 
-Create a group with `POST /admin/scopes` (requires `OWNER` at its parent):
+### 1. Create a group
+
+Use `POST /admin/scopes` (requires `OWNER` at its parent):
 
 ```json
 {"parent_id":"<tenant-scope-id>","name":"ML team","slug":"ml-team"}
 ```
 
-Grant a role with `POST /admin/scopes/{teamScopeId}/grants`:
+### 2. Delegate access
+
+Use `POST /admin/scopes/{teamScopeId}/grants`:
 
 ```json
 {"principal_id":"<admin-account-id>","role":"ADMIN"}
@@ -139,13 +158,17 @@ Grant a role with `POST /admin/scopes/{teamScopeId}/grants`:
 
 Omit `expires_at` for no expiry, or supply an ISO-8601 instant. An existing unrevoked grant for the same principal and scope is a conflict, even if expired; changing that grant requires revoke then grant. List grants with `GET /admin/scopes/{id}/grants`; revoke through `DELETE /admin/scopes/grants/{grantId}`.
 
-Create a model restriction with `POST /admin/scopes/{teamScopeId}/policy` (requires `ADMIN`):
+### 3. Restrict models
+
+Use `POST /admin/scopes/{teamScopeId}/policy` (requires `ADMIN`):
 
 ```json
 {"subject_kind":"SCOPE","key":"allowed_models","value":["model-a","model-b"]}
 ```
 
 The field is **`value`**, not `entries`. Omit `subject_id` for `SCOPE`. A credential row uses `subject_kind: "CREDENTIAL"` and its API-key ID; a principal row uses `"PRINCIPAL"` and its principal ID, subject to the live limitations above.
+
+### 4. Preview and verify
 
 Read scope policy with `GET /admin/scopes/{id}/policy`. Preview scope composition at `GET /admin/scopes/{id}/policy/preview?key=allowed_models`; optionally add both `subject_kind=CREDENTIAL` and `subject_id=<key-id>` (or `PRINCIPAL` and its ID). There is no policy `PUT`: a duplicate scope/subject/key returns `409`; replacement requires delete then create. Those two calls are not atomic, so removing a restriction can temporarily broaden access. Plan changes accordingly rather than treating replacement as a single transaction.
 

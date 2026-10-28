@@ -1,37 +1,25 @@
 # Configuration reference
 
-For feature ownership, bound types, database settings and dashboard edit/read/deployment scope, see [Dashboard configuration ownership](dashboard-configuration.md).
+Configure gateway environment values in `docker/.env`. Learner settings use the separate `docker/learner.env` file and appear at the end of this page.
 
 <!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.
      Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true
-     Guarded by ConfigReferenceTest, which fails the build when this page and
-     the file disagree. -->
+     Guarded by ConfigReferenceTest. -->
 
-**Every setting the gateway binds with `@Value`, with its shipped default** (the
-learner's follow, from its own file, at the end of the page). This page is
-generated from `docker/.env.example`, the file you actually edit, so the two
-cannot drift apart. If a `@Value` setting is missing here it is missing there too,
-and `EnvExampleCoverageTest` fails the build for exactly that.
+## Reading this reference
 
-**What is NOT on this page.** Settings bound through `@ConfigurationProperties`
-types, and the few the code reads straight from the `Environment`, are not
-enumerated here: the coverage test does not see them, so this page cannot promise
-them. Their defaults live on the types themselves; most also have a line and a
-comment in `gateway/src/main/resources/application.yml`, and some have only the
-type. Until they are generated from those types, there is no complete reference
-for them, and this page does not pretend to be one.
+Each setting lists its declared value and the conditions under which it is required.
 
-**How to read a default.** A setting shown with a default is already set to that
-value, and you only need a line in your `.env` to change it. A setting marked
-required has no default on purpose: the gateway refuses to start rather than
-inventing one, because a quiet default for the key-hash pepper or the key
-environment would be worse than a startup error. A setting marked required
-once a feature is selected is the same refusal, scoped: leave it alone unless
-you turn that feature on, and then it has to be set.
+| Declaration | What to do |
+|---|---|
+| Defaults to a value | Omit it to use that default; add an environment entry to override it |
+| No default; you supply this | Supply the value according to the requirement described with the setting |
+| Required once a feature is selected | Supply it when enabling that feature; it is ignored otherwise |
+| Shipped as a value | The example environment file explicitly sets that value |
 
-**Where defaults actually live.** In Java, at the `@Value` site or on the
-`@ConfigurationProperties` type. This page and `.env.example` both restate them,
-which is why the restatement is generated and tested rather than typed.
+**Coverage:** this generated catalog covers `docker/.env.example` and the learner environment example. It is not a complete inventory of every Spring property. Settings bound through configuration types or read directly from the environment may be documented in feature guides instead.
+
+For scopes, activation and dashboard editability, use [configuration ownership](dashboard-configuration.md). For a setup workflow, use [configure Pointsman](../how-to/configure-pointsman.md).
 
 ## REQUIRED. Compose refuses to start without these two.
 
@@ -347,9 +335,15 @@ Local embedder artifacts. Blank downloads on first use.
 - `POINTSMAN_CACHE_MINILM_MODEL_URI` - defaults to empty.
 - `POINTSMAN_CACHE_MINILM_TOKENIZER_URI` - defaults to empty.
 
-ONNX worker wait policy; false blocks between jobs, true restores upstream spinning. Pool sizes, model/tokenizer artifacts and embedding arithmetic are unchanged.
+ONNX workers spin only during active inference, then park when the last call returns. Set ALLOW_SPINNING=false for fully blocking workers; FORCE_SPINNING_STOP=false with
 
-- `POINTSMAN_CACHE_MINILM_ALLOW_SPINNING` - shipped as `false`.
+- `ALLOW_SPINNING` - defaults to `true restores unrestricted spinning. Model arithmetic is unchanged.`.
+- `POINTSMAN_CACHE_MINILM_ALLOW_SPINNING` - shipped as `true`.
+- `POINTSMAN_CACHE_MINILM_FORCE_SPINNING_STOP` - shipped as `true`.
+
+0 uses min(4, half JVM container CPUs), at least one, reserving CPU for other stages. Positive values explicitly size the worker pool.
+
+- `POINTSMAN_CACHE_MINILM_INTRA_OP_THREADS` - shipped as `0`.
 
 Optional native window checks: UTF-16 input ceiling and concurrent calls per embedder. Positive integers. Oversized/busy checks bypass semantic caching, not provider requests.
 
@@ -909,13 +903,9 @@ Bounded cascade (EXPERIMENTAL): for the listed quality-guarded groups, the route
 
 # The learner (policy-service)
 
-<!-- GENERATED FROM docker/learner.env.example - the same discipline as above. -->
+<!-- GENERATED FROM docker/learner.env.example -->
 
-**Every setting the bandit learner reads, with its shipped default.** Generated from
-`docker/learner.env.example`, a SEPARATE file from the gateway's: the learner has no
-authentication and must never hold the gateway's provider keys, so its environment
-comes from its own file (`docker/learner.env`). Typed and validated at startup; a
-value outside its range refuses the boot with the field named.
+The learner reads `docker/learner.env`, separately from gateway configuration. Keep it on a private network and do not give it gateway provider keys: it has no authentication boundary of its own. Settings are typed and validated at startup; an out-of-range value refuses startup with the field named.
 
 ## LEARNING
 

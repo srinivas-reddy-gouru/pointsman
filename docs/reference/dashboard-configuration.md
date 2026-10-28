@@ -1,8 +1,8 @@
 # Dashboard configuration ownership
 
-The integrated dashboard is included in the candidate accepted by the
-[28 October qualification](../project/record/qualification-final-2026-10-28.md).
-A local dashboard check or sample-data screenshot alone does not qualify a gateway image. Settings follow their actual owner and activation mechanism; observations, counts, protocol versions and availability are never editable configuration simply because an API returns them.
+The dashboard exposes live edits, deployment drafts and operational observations. Each setting keeps its own source of truth and activation mechanism. Read-only observations, counts, protocol versions and availability are not editable settings.
+
+Use the table to find where a change belongs. The [release scope](../release-status.md) identifies the runtime covered by qualification; a screenshot or local UI check does not qualify a gateway image.
 
 | Family | Authoritative source and scope | Activation / UI treatment | Documentation |
 |---|---|---|---|
@@ -34,15 +34,45 @@ Every row is a family-level coverage decision, not a claim to expose every neste
 
 ## Conditional registry edits
 
-New dashboard `PATCH /admin/registry/models/{id}` and `PATCH /admin/registry/providers/{id}` require the opaque `expected_revision` returned by reads. Typed absent fields preserve, explicit null clears nullable fields, required identity/enabled/lifecycle fields cannot be cleared, and unknown fields refuse. Toggles carry only `enabled` and the revision. Existing POST/PUT/import replacement semantics remain compatible. Database `@Version` covers every JPA writer, including PUT/import/probe; changed rows advance `edit_version` in V66. During an upgrade, move every registry writer to the version-aware binary (or freeze writes) before using conditional edits; an older binary cannot advance the new revision column. Optimistic compare-and-update occurs in the same transaction as validation, registry version, audit and after-commit publication. Conflict is 409 and rolls back the write. The UI retains its draft and requires explicit current-row review plus a later Save. It never automatically merges/retries.
+### Edit and resolve conflicts
+
+Use this workflow for `PATCH /admin/registry/models/{id}` and `/admin/registry/providers/{id}`:
+
+1. Read the row and retain its opaque `expected_revision`.
+2. Send typed changes with that revision. Omitted fields preserve their value; explicit null clears nullable fields. Identity, enabled and lifecycle fields cannot be cleared; unknown fields are refused.
+3. For a toggle, send only `enabled` and the revision.
+4. On `409`, review the current row and explicitly save again. The UI retains the draft and does not automatically merge or retry.
+
+Optimistic comparison, validation, registry version and audit commit in the same transaction; publication follows commit. A conflict rolls the write back. Existing POST/PUT/import replacement semantics remain available.
+
+> **Upgrade boundary:** every registry writer must use version-aware code, or writes must be frozen before conditional editing. JPA `@Version` covers PUT, import and probe; an older binary cannot advance the V66 `edit_version` column.
 
 Per-row provider reads return stored non-secret headers; import/export/review redacts values with the existing digest marker and refuses that marker as input. Do not import a redacted export as a complete editable row. New API-only credential-pool scope is not a claim that one primary ref represents the entire pool.
 
 ## Deployment drafts and observations
 
-`GET /admin/control/jev-configuration` is root-ADMIN only and never creates a client. It returns complete sanitized settings, credential presence and a receipt, with disabled/effective/unready distinctions. `POST /admin/control/jev-configuration/review` validates the receipt, full proposed typed settings, tenant UUIDs and every model ranking, but performs no writes or classification. Export contains only changed keys and the receipt. Merge individual keys, preserve omitted settings and existing secret binding; if `task-models` changes, deliberately replace the complete ordered map and remove deleted tasks. A shallow map merge can otherwise retain removed tasks. Environment overrides can defeat YAML edits; validate, restart and fetch readback. `max-calls-per-process` resets with a process and is neither a durable dollar budget nor a fleet-wide quota.
+These root-ADMIN endpoints distinguish configuration review from live actions.
 
-`GET /admin/control/operational-readiness` is root-ADMIN only. It reads actual holders and cached observations. No Environment reflection, store check/refresh, health probe, recovery or provider call occurs. Distinct configured Redis endpoints do not establish physical separation. Cached `-1` age means never observed. Missing holders remain unavailable; stale observations do not imply healthy. Volume durability and collector delivery remain unverified until their runbooks run. Readouts describe this instance, not cluster state or qualified-profile acceptance.
+| Endpoint | Returns or validates | Does not do |
+|---|---|---|
+| `GET /admin/control/jev-configuration` | Sanitized settings, credential presence, receipt and disabled/effective/unready state | Create a classifier client |
+| `POST /admin/control/jev-configuration/review` | Receipt, complete proposed settings, tenant UUIDs and model rankings | Write configuration or classify content |
+| `GET /admin/control/operational-readiness` | Runtime holders and cached observations for this instance | Refresh stores, probe health, recover state or call a provider |
+
+### Apply a reviewed Jev export
+
+1. Merge the exported changed keys and preserve omitted settings and the existing secret binding.
+2. If `task-models` changes, replace the complete ordered map and remove deleted tasks. A shallow merge can retain obsolete tasks.
+3. Check environment overrides, validate, restart and fetch readback.
+
+`max-calls-per-process` resets with the process. It is neither a durable dollar budget nor a fleet-wide quota.
+
+### Interpret readiness observations
+
+- Distinct Redis endpoint settings do not prove physical separation.
+- Cached age `-1` means never observed. Missing holders remain unavailable; stale data does not imply health.
+- Volume durability and collector delivery need their operating procedures and evidence.
+- Readouts describe one instance, not cluster state or acceptance of the qualified profile.
 
 ## Guided configuration lifecycle
 
@@ -52,13 +82,19 @@ traffic automatically. Only account/origin-scoped recipe and dismissal preferenc
 persist. Correlation is memory-only; organization selection clears on account change
 or reload. No credentials, prompts, outputs or tenant selections are saved by the guide.
 
-Contextual help on Providers/Models/Keys, budgets/hierarchy, Studio, Canvas, Routing,
-Delivery, Jev, readiness and request inspection explains scope, known provenance,
-activation, failure and verification. **Local draft**, **Saved configuration**,
-**Deployment required**, **Observed effective value** and **Behavior verified** are
-separate facts. A row's enabled state, a successful save, a matching comparison or a
-recent timestamp cannot collapse those stages into a completion badge. If an API
-supplies only a value, its explicit/default/inherited provenance remains unknown.
+The dashboard keeps these configuration stages separate.
+
+| Stage | What it establishes | What remains |
+|---|---|---|
+| Local draft | A proposed change | Save or export review |
+| Saved configuration | Storage accepted a change | Activation, where required |
+| Deployment required | Restart or deployment work is pending | Apply and read back |
+| Observed effective value | A runtime value was read | Verify the intended behavior |
+| Behavior verified | A relevant check observed the outcome | Stay within that check's scope and conditions |
+
+An enabled row, successful save or recent timestamp does not prove all stages completed. When an API supplies only a value, explicit/default/inherited provenance remains unknown.
+
+### Global limits and activation
 
 The four `pointsman.ratelimit.global-*` ceilings are gateway-wide, shared across
 organizations; organization/application/user/key limits are additional constraints.
@@ -76,14 +112,14 @@ including when null, zero or a negative value at construction synthesized no rul
 a later positive property target cannot create one. Loaded windows are described
 from the rules themselves: RPM/TPM roll over one minute, spending uses a calendar
 day anchored at 00:00 UTC. Separately labelled configured counter-window properties
-are not those loaded windows. No rule/default/counter/reservation mechanism changed.
+are not those loaded windows.
 
 Concurrency is deliberately separate: its existing mutable property value and
 refreshable metadata remain, and admission reads that holder on each call. Only a
 positive concurrency value adds the global scope; null/non-positive adds none.
-The UI does not reinterpret zero for unrelated controls. A read-only regression
-mutates properties after constructing a real rule snapshot and exercises the
-actual effective-config API; it does not invoke refresh, Redis or live admission.
+The UI does not reinterpret zero for unrelated controls.
+
+### Policy path versus enforcement
 
 The tree's `enforced_on_request_path` describes policy path mode, not every rule or
 grant. With it off, mirrored fixed-chain rules still apply, and deeper-only rules do
@@ -91,6 +127,8 @@ not automatically join that path. With it on, stored-path mode is reported, with
 runtime fallback where applicable. Missing/loading/stale/error mode evidence is
 unverified. Scope binding previews are not per-request enforcement certificates;
 management permissions remain separate.
+
+### Request correlation
 
 Requests use the numeric ledger ID for exact authorized detail. `X-Request-ID` is log
 correlation; `X-Pointsman-Request-ID` is the gateway UUID stored as `request_id`.

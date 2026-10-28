@@ -3,7 +3,7 @@
 **What you get at the end:** for any request a caller complains about, the model that answered, the
 provider it went to, what it cost, how long it took, and whether it was refused - without guessing.
 
-Every step here was run against a live gateway while this page was written.
+Use the request identifiers to correlate response headers, gateway logs and ledger records. The values shown below are examples.
 
 ## Start from the request id
 
@@ -13,7 +13,9 @@ Every response carries one, and every log line that request produced is tagged w
 X-Request-ID: req-82792eaf
 ```
 
-**Ask the complaining caller for this first.** Without it you are searching by timestamp, and
+### Collect request correlation
+
+Ask the complaining caller for this first. Without it you are searching by timestamp, and
 timestamps do not distinguish between two users with the same problem.
 
 ```bash
@@ -30,7 +32,9 @@ OpenAiProvider - sync call model=gpt-4o-mini messages=1
 audit - event=llm_response  model=chat-tier  latency_ms=773  tokens_prompt=11  tokens_completion=5
 ```
 
-**Read it as a sequence of decisions.** What was asked for, what the router chose and why, which
+### Read the decision path
+
+Read it as a sequence of decisions. What was asked for, what the router chose and why, which
 provider was actually called, and what came back. A request that went wrong is usually a request
 where one of those lines is missing, and which one is missing tells you where to look.
 
@@ -46,7 +50,9 @@ Each row carries `model`, `provider`, `status`, `latency_ms`, `cost_usd`, `cache
 `error_type`, `total_tokens` and `trace_id`. Sort by latency to find the slow ones, filter by
 `error_type` to find the failing ones.
 
-**A note on an error you will probably hit first:** omitting `org` returns `502` with
+### Troubleshoot administrative authentication
+
+ omitting `org` returns `502` with
 `"The upstream provider returned an error: Required request parameter 'org' ... is not present"`.
 No provider was involved. It is a missing query parameter wearing a provider error's clothes, and
 if you see that message with a parameter name in it, read it as a `400`.

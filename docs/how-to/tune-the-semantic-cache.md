@@ -1,62 +1,59 @@
 # Tune the semantic cache
 
-**What you get at the end:** a higher hit rate you can defend - measured before and after, with
-the false-positive risk held where you decided it should be, not where a default left it.
+Tune semantic reuse against a representative workload. Measure hit rate, inspect whether reused answers are appropriate, and retain the same tenant and serving checks throughout the comparison. Similarity thresholds and lexical verification reduce false matches; neither proves answer equivalence.
 
-Every command below was run against a live gateway while this page was written; the numbers are
-from that run.
+For tier behavior and architecture, see [the semantic cache](../semantic-cache.md) and [cache design](../design/cache.md).
 
-## The instrument first
+<a id="the-instrument-first"></a>
 
-Every `/v1` response tells you what the cache did:
+## Read cache outcomes
 
-```
+Inspect the cache verdict on each response:
+
+```http
 X-Cache: HIT-L1
 X-Cache-Semantic: not-consulted
 X-Cache-Threshold: 0.92
 ```
 
-`X-Cache` is `MISS`, `HIT-L1` (exact match, in-process) or `HIT-L2` (semantic match, shared).
-The semantic tier is consulted for deterministic requests only in the default `exact-only`
-mode, and a request that names NO temperature is not deterministic: providers sample at their
-own default for it, so since ruling R4 (September 2026 review) it is its own key value and the
-exact tier alone serves its retries. Send `temperature: 0` for semantic reuse, or run `full` /
-`probabilistic`; `X-Cache-Semantic: skipped-temperature` is the tell. Two more values that
-header can carry: `replay-refused` (an entry existed but its served model is outside your key's
-allow set; served as a miss and routed) and `skipped-mutable-image` (an image by remote URL,
-whose bytes can change, is never cached).
-`X-Cache-Semantic` says why the semantic tier did or did not run, and `X-Cache-Threshold` is
-the similarity floor currently in force - the dial this page is about. The aggregate view is:
+| Signal | Meaning | Next check |
+|---|---|---|
+| `X-Cache: HIT-L1` | Exact, in-process reuse | Confirm the request and answer contract match your intent |
+| `X-Cache: HIT-L2` | Semantic reuse from the shared index | Evaluate sampled matches and answer suitability |
+| `X-Cache: MISS` | No response reused | Read `X-Cache-Semantic` for the reason |
+| `skipped-temperature` | Sampling policy excludes semantic reuse | Default `exact-only` requires explicit `temperature: 0` |
+| `replay-refused` | Stored serving identity or contract is unsuitable | The request proceeds as a miss through normal routing |
+| `skipped-mutable-image` | Remote image bytes can change | The mutable-image request is not cached |
+| `X-Cache-Threshold` | Current similarity floor | Compare with the intended configuration |
+
+Omitting temperature is distinct from declaring zero. Under the default policy, omitted or nonzero temperature stays off semantic L2; eligible exact requests can still use L1. Other temperature modes change this tradeoff. See the complete [header reference](../reference/response-headers.md).
+
+Read the aggregate view before changing configuration:
 
 ```bash
 curl -s -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
   "localhost:8080/admin/observe/analytics/cache?org=$ORG"
 ```
 
-```json
-{"hits": 3, "misses": 34, "hit_rate_pct": 8.1,
- "hit_mean_latency_ms": 189.0, "miss_mean_latency_ms": 1286.4,
- "saved_estimate_usd": 0.00003}
-```
+| Field | Use |
+|---|---|
+| `hits`, `misses`, `hit_rate_pct` | Measure reuse for this workload |
+| `hit_mean_latency_ms`, `miss_mean_latency_ms` | Compare observed paths; provider time and workload can differ |
+| `saved_estimate_usd` | Inspect estimated avoided provider cost; this is not invoice verification |
 
-That latency pair is the argument for doing this tuning at all: on the gateway this was written
-against, a hit answered in 189ms against 1286ms for a miss - roughly seven times faster, at
-zero provider cost. Get your own before-numbers from this endpoint before touching anything,
-or you will not know whether your tuning did anything.
+<a id="the-one-dial-that-matters"></a>
 
-## The one dial that matters
+## Choose a similarity threshold
 
-`pointsman.cache.modalities.text.threshold`, default `0.92`: how similar a stored prompt must
-be (cosine similarity of embeddings) before its answer is served for a new prompt.
+`pointsman.cache.modalities.text.threshold` defaults to `0.92`. It is the cosine-similarity floor for considering a semantic candidate; the other verification and serving checks still apply.
 
-- **Lower it** and more paraphrases hit - and eventually prompts that *look* alike but ask
-  different things start getting each other's answers. A false positive here is not a slow
-  response; it is a **wrong answer served confidently**, which is the worst failure a cache
-  can have.
-- **Raise it** and false positives vanish - along with most of your semantic hits, until only
-  near-verbatim rephrasing matches and L2 is an expensive way of doing what L1 already does.
+| Change | Likely effect | Risk to evaluate |
+|---|---|---|
+| Lower the threshold | More candidate matches | More unsuitable reuse, including superficially similar questions |
+| Raise the threshold | Fewer candidate matches | Lower hit rate; false matches are still possible |
+| Disable semantic text reuse | Exact L1 remains available | Provider traffic can increase |
 
-It retunes on a running gateway, no restart:
+The threshold can be retuned on a running gateway:
 
 ```bash
 curl -s -X POST localhost:8080/actuator/env \
@@ -65,117 +62,115 @@ curl -s -X POST localhost:8080/actuator/env \
   -d '{"name":"pointsman.cache.modalities.text.threshold","value":"0.95"}'
 ```
 
-The very next response carried `X-Cache-Threshold: 0.95` when this was run. The change lives in
-the running process's environment - a restart returns to the configured value, so once you
-settle on a number, write it into your deployment config too.
+Check `X-Cache-Threshold` on subsequent responses. This changes the running process's environment; persist the chosen value in deployment configuration so it survives a restart.
 
-## Tune from evidence, not vibes
+<a id="tune-from-evidence-not-vibes"></a>
 
-Guessing a threshold from first principles does not work - similarity scores are a property of
-the embedding model, not of your intuition. The gateway records evidence for you:
-`POINTSMAN_CACHE_DEBUG_SAMPLE_RATE` (default 0.02) samples a fraction of semantic hits
-durably, with their similarity scores. The workflow:
+## Evaluate sampled matches
 
-1. Run at the default threshold with sampling on. Traffic accumulates samples.
-2. Read the sampled hits - they are durable rows in the `cache_hit_samples` table. Each is a
-   pair your users actually sent, with the score that matched them.
-3. Find where the pairs stop meaning the same thing. That score is your floor, plus a margin.
+`POINTSMAN_CACHE_DEBUG_SAMPLE_RATE` defaults to `0.02` and samples semantic hits into durable `cache_hit_samples` rows.
 
-By default a sample stores scores and metadata but **not prompt text**
-(`POINTSMAN_CACHE_DEBUG_SAMPLE_CONTENT=false`). Reading real pairs means turning content
-sampling on, and the gateway warns loudly at startup when you do - prompts land durably in
-your store, which is a data-retention decision, not a tuning detail.
+1. Record the current threshold, hit rate and workload.
+2. Collect sampled matches at that configuration.
+3. Evaluate whether the matched prompts can safely reuse the same answer. Include negation, quantities, identifiers and domain-specific distinctions.
+4. Change one setting and repeat the evaluation on comparable traffic.
+5. Persist the chosen setting and continue monitoring both hit rate and unsuitable matches.
 
-Behind the vector match sits a second, cheaper guard: a lexical verifier
-(`POINTSMAN_CACHE_VERIFICATION_MIN_OVERLAP`, default 0.4) that rejects a vector match whose
-words barely overlap. It exists because embeddings occasionally score two unrelated prompts as
-neighbours, and it is the reason lowering the threshold is survivable at all.
+> **Prompt retention:** samples contain scores and metadata by default. Setting `POINTSMAN_CACHE_DEBUG_SAMPLE_CONTENT=true` also stores prompt text durably and emits a startup warning. Apply your data-retention policy before enabling it.
 
-## What never caches, and why
+The lexical verifier provides an additional filter. `POINTSMAN_CACHE_VERIFICATION_MIN_OVERLAP` defaults to `0.4`; a vector match whose words barely overlap is rejected. The verifier also applies the documented literal checks for digit-bearing tokens. These checks remain heuristic; see [verification boundaries](../semantic-cache.md#lexical-verification-safety-boundaries).
 
-- **Short prompts** - anything under `min-prompt-chars` (20) returns
-  `X-Cache-Semantic: skipped-short`. "hello" and "help" embed too close together for a match
-  to mean anything.
-- **Requests that ask not to** - `X-Cache-Control: no-cache` on a request skips both tiers.
-  Use it on every request while verifying gateway behaviour changes; the first draft of the
-  guardrail guide chased a "bug" for several minutes that was a byte-identical cached response.
-- **Other tenants' entries, ever.** Cache keys are tenant-scoped; a hit can only come from
-  your own tenant's traffic. This is an invariant, not a setting.
+<a id="what-never-caches-and-why"></a>
+
+## Check eligibility and bypass directives
+
+Different conditions skip different parts of the cache.
+
+| Condition | Read behavior | Write or scope behavior |
+|---|---|---|
+| Prompt shorter than `min-prompt-chars` (default 20) | Skip L2 with `skipped-short`; L1 can still serve | Do not treat this as a global cache-off switch |
+| `X-Cache-Control: no-cache` | Skip both tiers | Eligible writes remain enabled |
+| `X-Cache-Control: no-store` | Skip both tiers | Skip writes and single-flight |
+| Another tenant's entry | Cannot be reused across the admitted tenant scope | Tenant isolation is mandatory |
+
+Use `no-store` when a request must neither read nor populate the cache. Use `no-cache` when you want a fresh provider response while still allowing normal write-through.
 
 ## Lifetimes
 
-L1 holds up to 10,000 exact entries for 15 minutes (entries, not bytes: a long-form workload
-can put a gigabyte behind that number; see the sizing table in the operating notes). L2 entries live 24 hours by default, a hit
-extends an entry's life (`refresh-on-hit`), and `max-age-hours` (168) caps how long popular
-entries can keep themselves warm. Two levers worth knowing:
+Set retention independently from similarity.
 
-- **Per-model TTL overrides** (`model-ttl-hours`) - answers about volatile things should
-  expire faster; a model you use for news summaries does not want yesterday's cache.
-- **The version salt** (`pointsman.cache.version`) - bump it and every entry misses at once.
-  This is the honest "flush everything" after a change that makes old answers wrong.
+| Setting | Default or behavior | Operator decision |
+|---|---|---|
+| L1 TTL | 15 minutes | Balance local reuse against freshness |
+| L1 capacity | 10,000 entry-equivalents plus configured payload-weight bounds | Size for response lengths; entry count is not a heap-memory measurement |
+| L2 TTL | 24 hours | Shorten for volatile answers |
+| `refresh-on-hit` | Extend an entry's lifetime on reuse | Account for frequently accessed entries |
+| `max-age-hours` | 168 hours | Cap how long an entry can remain reusable |
+| `model-ttl-hours` | Per-model overrides | Give volatile models shorter retention |
+| `pointsman.cache.version` | Cache namespace salt | Changing it makes previous entries unreachable |
 
-For one tenant rather than everyone:
+Invalidate one literal tenant ID with:
 
 ```bash
 curl -X DELETE "localhost:8080/internal/cache?tenant=$TENANT_ID" \
   -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD"
 ```
 
+See [invalidation and capacity behavior](../semantic-cache.md#operating-it) for shared L2 and replica-local L1 handling.
+
 ## When the cache degrades
 
-L2 lookups carry a hard budget (`POINTSMAN_CACHE_L2_OP_TIMEOUT_MS`, 50ms): if Redis does not
-answer in time, the request goes to the provider and the response says so. Observed live while
-writing this page, under deliberate host load:
+Cache lookup failures normally become misses. A failed Redis operation can produce:
 
-```
+```http
 X-Cache: MISS
 X-Cache-Semantic: error
 ```
 
-with the gateway log naming the cause (`RedisCommandTimeoutException: Command timed out after
-50 millisecond(s)`). This is the designed posture: a cache that saves 1100ms on a hit must not
-be allowed to *add* more than 50ms on a bad day. If you see `error` steadily rather than under
-load spikes, your Redis is undersized or far away - raising the budget hides that rather than
-fixing it.
+`POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` defaults to 50 ms **per Redis command**. It does not bound embedding plus the entire multi-command lookup. The L2 circuit breaker can skip work while open; provider admission and budget checks still govern the resulting miss.
+
+| Observation | Investigate |
+|---|---|
+| Occasional timeout | Command duration, scheduling and network jitter |
+| Sustained `error` | Redis availability, command cost, network distance and resource pressure |
+| Low semantic hit rate without errors | Eligibility, threshold, corpus, occupancy and verification refusals |
+
+Use logs and metrics to establish the cause before changing the timeout. A larger timeout can increase foreground waiting. The [release observations](../release-status.md#cache-timeouts) include bounded cache timeouts; qualification does not imply zero cache errors.
 
 ## When the cache stops accepting writes
 
-The section above is the READ path. Writes have their own gate, and it fails differently: lookups
-keep working, hits keep being served, and the hit rate slowly decays as the stored answers age out
-and nothing replaces them. Nothing errors. You find it by looking.
-
-The gate admits or refuses new L2 writes every `POINTSMAN_CACHE_L2_SIZE_CHECK_MS` (10s), and the
-decision carries a reason you can read in the gateway log:
+L2 write admission is separate from lookup. Reads can continue while new entries are refused; hit rate may decline as old entries expire. Inspect `gateway.cache.store.skipped`, `gateway.cache.l2.store_checks_failing` and `l2WriteAdmission` health details.
 
 | Reason | What it means | What to do |
 |---|---|---|
-| `open` | Writes are being accepted. | Nothing. |
-| `full` | The index reached `POINTSMAN_CACHE_L2_MAX_DOCUMENTS`. | Raise the cap, or give entries a lifetime so the store stops growing. |
-| `size_unknown` | The document count could not be read. | Usually a timed-out `FT.SEARCH`; see below. |
-| `store_checks` | The cache Redis has no memory bound or no allkeys eviction policy, or its configuration could not be read. | Set `maxmemory` and an `allkeys-*` policy on the server. |
-| `*_tolerated` | A reading did not arrive and the gate is waiting for the next one. | Nothing, unless it persists. |
+| `open` | Writes accepted | Monitor occupancy and retention |
+| `full` | Observed document count reached `POINTSMAN_CACHE_L2_MAX_DOCUMENTS` | Review retention and document/memory capacity |
+| `size_unknown` | Document count could not be read | Inspect Redis command errors and timeout logs |
+| `store_checks` | Required cache memory/eviction checks failed or were unreadable | Verify cache-only Redis configuration and connectivity |
+| `*_tolerated` | A bounded unreadable observation is tolerated | Watch for persistence and stale checks |
 
-**Give entries a lifetime, then size for it.** Without `POINTSMAN_CACHE_L2_TTL_HOURS` the default is
-24 hours, which never expires anything inside a shorter run, so the index grows until it hits a
-bound. With a lifetime set, the steady-state document count is roughly `miss rate x TTL` and stops
-growing. Size both bounds above that number and neither binds: the cap clear above `rate x TTL`,
-and the store's memory above `rate x TTL x 5.8 KB` with headroom. Get this backwards and the
-symptom misleads you - a cap set at the steady state closes writes with `full` while the store
-holds a fifth of its memory, and a run sized by memory alone reads that as a cache problem.
+### Set retention and capacity
 
-**A closure of exactly one check interval is a timeout, not a limit.** Both readings the gate
-depends on are Redis commands, and either can fail to arrive within
-`POINTSMAN_CACHE_L2_OP_TIMEOUT_MS`. Measured over six hours: 180 closures on one replica, every one
-a command timeout, none of them `full`, and not one store-check closure reporting an actual
-misconfiguration - while the cache store sat at 13 percent CPU with its memory falling. The store
-was not busy; one of the questions was expensive to ask, and that is fixed. A bounded run of
-unreadable readings is also tolerated now (`POINTSMAN_CACHE_L2_SIZE_UNKNOWN_TOLERANCE`, default 3)
-rather than closing writes each time. If you still see this steadily, the cache store is overloaded
-or distant - the same diagnosis as a steady `X-Cache-Semantic: error` above, and the same warning:
-raising the budget hides an undersized store rather than fixing it.
+1. Estimate retained unique entries from write rate and TTL, allowing for refresh and eviction.
+2. Set the document cap above the expected retained population with headroom.
+3. Measure payload sizes and Redis usage, then set a compatible memory bound.
+4. Configure cache-only Redis with `maxmemory` and `allkeys-lru` or `allkeys-lfu`; enable enforced store checks for the intended deployment profile.
 
-## The honest loop
+The document cap is soft because admitted writes can still land. Redis memory is a separate bound. **Counter Redis requires `noeviction`** and must not inherit cache eviction settings.
 
-Change one thing, then read `hit_rate_pct` and your sampled hits again after real traffic has
-flowed. The hit rate tells you what you gained; the samples tell you what it cost. A tuning
-change you cannot see in those two numbers did not do anything.
+### Diagnose write-admission pauses
+
+Admission checks run every `POINTSMAN_CACHE_L2_SIZE_CHECK_MS` (default 10 seconds). A short closure alone does not identify the cause: inspect the recorded reason and underlying command result.
+
+`POINTSMAN_CACHE_L2_SIZE_UNKNOWN_TOLERANCE` defaults to three unreadable readings. Bounded tolerance avoids reacting to every isolated missing reading; persistent or stale observations still close writes. Do not increase tolerance to conceal an unknown store state.
+
+<a id="the-honest-loop"></a>
+
+## Verify the tuning result
+
+Compare both outcomes after each change:
+
+- **Reuse benefit:** hit rate, observed latency and estimated avoided provider calls.
+- **Reuse quality:** whether sampled matches and outputs remain suitable for the application.
+
+A higher hit rate alone is not a successful tuning result.

@@ -4,8 +4,7 @@
 tested against sample text before it touches live traffic, watched in monitor mode before it
 blocks anything, and visible in the ledger afterwards.
 
-Every command below was run against a live gateway while this page was written, including the
-mistakes.
+The examples configure the shipped `contains` rule. Replace the sample text and model with values appropriate to your deployment.
 
 ## The shape of the thing
 
@@ -36,16 +35,19 @@ curl -s -X PUT localhost:8080/admin/control/guardrails/contains \
        "params":{"words":["project-hushpuppy"],"operator":"any","not":false}}'
 ```
 
-`204`, live immediately, no restart. Two things about that body, both learned the hard way
-while writing this page:
+A successful write returns `204` and applies without a restart. Verify the effective parameters before enforcing the rule.
 
-**Rule parameters go inside `params`.** A flat body - `{"enabled":true,"words":[...]}` - is
+### Verify parameter nesting
+
+ A flat body - `{"enabled":true,"words":[...]}` - is
 accepted with a `204`, the `enabled` flip takes, and the words are silently ignored, leaving
 you with an enabled rule configured to match nothing. After any write, read
 `/admin/control/effective` back and look at the rule's actual values rather than trusting the
 status code.
 
-**Know which direction your rule fires.** `contains` *fires when the condition holds*: with
+### Check the rule condition
+
+Know which direction your rule fires. `contains` *fires when the condition holds*: with
 `operator: any` it is a blocklist (fires when a word is present), and `not: true` inverts it
 into a require-list (fires when the words are *absent* - useful for "every prompt must carry
 the compliance preamble"). Setting `not: true` on a blocklist, which reads plausibly as "not
@@ -74,9 +76,7 @@ external services (moderation vendors, webhooks) are never called with your test
 rows read `external - not evaluated` instead. Rules downstream of a would-be block read `not
 reached`, which is exactly what live traffic would experience.
 
-When this page was written, the dry run is what exposed the inverted `not` flag: the sample
-that should have read `would block` read `would pass`, ten seconds after the misconfigured
-write.
+Test both a matching and a nonmatching sample. Confirm the expected verdict before moving from monitor to enforce.
 
 ## Watch it in monitor mode
 
@@ -93,8 +93,7 @@ curl -s -o /dev/null -w "%{http_code}\n" localhost:8080/v1/chat/completions \
 ```
 
 Every fire is written to the guardrail audit trail - the `guardrail_events` table - as a row
-naming the rule, the stage, and what happened. The monitored request above produced exactly
-this, checked in the database while writing:
+naming the rule, the stage, and what happened. A monitored match is represented as:
 
 ```
 guardrail_name | stage | action |  mode

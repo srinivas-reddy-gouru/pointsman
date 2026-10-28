@@ -24,6 +24,27 @@ The key/namespace binds tenant scope, admitted generation/configuration and the 
 
 Tools, short text, an unavailable embedder, excessive context, sampling policy or unsupported content can skip semantic reuse while leaving some exact reuse possible. A miss is not necessarily an error. Use `X-Cache` and `X-Cache-Semantic` according to the [header reference](../reference/response-headers.md).
 
+## Local embedding work
+
+The performance candidate uses an explicit ONNX worker budget. Its automatic setting
+uses half of Java's available processors (rounded down), with a minimum of one and
+a maximum of four. Java's processor count respects container CPU limits.
+
+| Worker control | Behavior | Operator choice |
+|---|---|---|
+| Automatic thread count (`0`) | Half the available processors, bounded to 1–4 | Default candidate setting |
+| Positive thread count | Explicit intra-operation worker count | Tune against your workload and CPU limit |
+| Active-only spinning | Workers can spin during inference, then park after the last concurrent call returns | Reduces wake-up overhead; may increase active CPU use |
+| Fully blocking workers | Spinning disabled | Lower active polling at a possible latency cost |
+
+Model weights, tokenization, mean pooling, normalization, the 512-token window and
+vector namespace are unchanged. Exact L1 hits still avoid semantic embedding.
+This does not relax the similarity threshold, lexical verification, scope filter,
+window check or serving-identity checks. More active workers can increase CPU
+consumption while reducing latency; measure both at your concurrency and CPU limit.
+See [validation and benchmark scope](../performance.md#performance-candidate) and
+[worker configuration](../operating-notes.md#local-embedding-cpu).
+
 ## Sharing work and writing results
 
 Eligible synchronous deterministic misses can share a single in-flight computation. Sharing is scoped to the admitted generation; each follower must still pass its own permissions, output-cap and response-policy checks. A leader's successful call is not blanket permission to replay it to every waiter.
@@ -40,6 +61,6 @@ Tenant scope is part of the exact digest and semantic namespace/query filter. Th
 
 `no-cache` bypasses reads while allowing eligible writes; `no-store` bypasses reuse and storage. Keep deterministic exact caching distinct from opting into reuse of stochastic requests. Invalidation must cover local and shared tiers; expiry and capacity policies bound retention. Hosted embeddings or optional context processing introduce their own service dependencies and content transfers.
 
-The accepted 24-hour run retained 29 lookup and 19 asynchronous store Redis timeouts at the 50 ms cache operation bound. These did not create unexpected client outcomes or accounting discrepancies, but they are not evidence of zero cache errors. See [release status](../release-status.md).
+The accepted 24-hour run retained 29 lookup and 19 asynchronous store Redis timeouts at the 50 ms Redis command timeout. These did not create unexpected client outcomes or accounting discrepancies, but they are not evidence of zero cache errors. See [release status](../release-status.md).
 
 Implementation anchors: `cache/CacheService`, `CacheKeys`, `ExactMatchCache`, `SemanticCache`, `ContextResolver`, `LexicalOverlapHitVerifier`, generation scopes and the controller's replay checks. See [cache behavior](../semantic-cache.md), [cache tuning](../how-to/tune-the-semantic-cache.md) and [configuration](../reference/configuration.md).

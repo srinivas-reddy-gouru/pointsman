@@ -32,7 +32,9 @@ SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
   docker compose --env-file docker/.env -f docker/docker-compose.yml up -d gateway
 ```
 
-**This is boot-scoped and leaves on the next plain restart.** That is a real constraint and it cuts
+### Persist the configuration
+
+This is boot-scoped and leaves on the next plain restart. That is a real constraint and it cuts
 both ways: an experiment cannot outlive its container by accident, and a split you meant to keep
 disappears the next time somebody runs `docker compose up` without the variable. Put it in your
 `.env` if you mean to keep it.
@@ -66,10 +68,9 @@ X-Provider-Model: gpt-4o-mini-2024-07-18
 
 Count them across a few dozen requests and you will see roughly your weights.
 
-**Do not conclude anything from twenty requests.** At nine-to-one, twenty requests all landing on
-the same model happens about one time in eight by chance alone. When this page was written, the
-first twenty requests did exactly that, and the split was working perfectly - the log line was what
-settled it:
+### Interpret the observed split
+
+A small sample does not establish the configured proportions. With a 90/10 split, the probability that twenty independent choices all select the 90% model is about 12%. Verify the resolved strategy and collect a larger sample before interpreting the split. For example:
 
 ```
 strategy=weighted-random chose openai:gpt-4o-mini (decisionId=5924a680-...)

@@ -1,31 +1,44 @@
 # Journal epoch directories
 
-The journal implementation and Q=32 v1 deployment profile are included in the
-[accepted 28 October qualification](../project/record/qualification-final-2026-10-28.md)
-on source `e71e5da8`. Both healthy endurance stages passed their frozen resource and
-accounting rules. This is a single-instance profile qualification; the historical
-failures remain failures, and no memory, pressure, latency or accounting threshold
-was relaxed. Publication is pending.
+The durable journal stores each request identity in one bounded epoch directory. Its records stay together so existing obligations can settle even when new admission is full. This page explains the storage protocol, configuration bounds and recovery behavior.
+
+The Q=32 single-instance profile on `e71e5da8` passed the documented [release qualification](../release-status.md). Qualification of later runtime changes is separate.
 
 ## What changes
 
-Each new request identity is assigned to one bounded directory under the existing durable journal volume.
-The record protocol remains file write → file fsync → atomic rename → containing-directory fsync.
-All records for an identity stay in that directory. Existing records may settle when admission is full.
-Replay serializes with that identity's writer; it skips a busy identity without blocking unrelated work.
-Snapshots carry directory-incarnation objects so a reused slot name cannot validate an old snapshot.
+### Durable record protocol
 
-The directory ring uses `s00` through the configured last hexadecimal slot. New directories become usable
-only after the journal root has been fsynced. One prepared directory and one creation operation may exist;
-a timed-out waiter does not cancel that operation or create another worker. Directory retirement requires
-no mapped identities, no in-flight pins, an empty listing, successful rmdir and a root fsync. Failures retain
-the slot. Thus held records or cleanup failures eventually refuse NEW accounting identities, instead of
-creating an unbounded sequence of directories. Retained epochs include creating/removing states.
+Every record follows the same order:
 
-The request-side index removes speculative filesystem probes/unlinks for nonexistent intent files.
-Failed replacement before rename preserves the previous PRESENT record. After rename, a directory-fsync
-failure leaves the new record indexed for replay. Quarantine-rename uncertainty retains the identity and
-requires restart/reconciliation; it must not be reported as delivered.
+1. Write the file.
+2. Fsync the file.
+3. Atomically rename it into place.
+4. Fsync the containing directory before acknowledging durability.
+
+Replay serializes with the identity's writer. It skips a busy identity without blocking unrelated work. Snapshots carry directory-incarnation objects so reusing a slot name cannot validate an old snapshot.
+
+### Epoch lifecycle
+
+The ring uses `s00` through the configured last hexadecimal slot.
+
+| Transition | Required evidence | Failure behavior |
+|---|---|---|
+| Prepare a directory | Fsync the journal root before use | A timed-out waiter does not cancel creation or add another worker |
+| Assign identities | Remain within the epoch's cumulative capacity | Rotate only to a prepared durable directory |
+| Retire a directory | No mapped identities or in-flight pins; empty listing; successful removal and root fsync | Retain the slot on failure |
+| Ring exhausted | No reusable slot | Refuse new accounting identities; do not create directories without bound |
+
+Only one preparation and one creation operation may exist. Creating/removing states count toward the retained-epoch limit. Held records and failed cleanup can therefore eventually close new admission.
+
+### Record replacement failures
+
+| Failure point | Retained state |
+|---|---|
+| Before atomic rename | Previous PRESENT record remains |
+| Directory fsync after rename | New record remains indexed for replay |
+| Uncertain quarantine rename | Retain the identity for restart/reconciliation; do not report delivery |
+
+The request-side index avoids speculative probes or unlinks for nonexistent intent files.
 
 ## Configuration
 
@@ -70,58 +83,60 @@ provider send (a cache hit, a coalesced delivery) first secures its journal iden
 hit is announced and before anything settles: a refusal there is a clean 503 whose reservation is released, never a
 settled admission whose record could not land. This costs a cache hit one more record and one more unlink.
 
-**A clean journal refusal has no usage-ledger row, by design** (28 September, follow-up 3). When a request is refused
-at journal admission and holds no provider obligation of its own - nothing sent upstream, nothing settled; a direct
-request refused at its first record, a refused cache hit, a coalesced follower whose delivery was refused, a stream
-refused before its provider stream started - the gateway does NOT attempt its optional failure row. That row would be
-another new identity: usually refused again, but when a place had just freed, admitted and then left waiting for a
-stalled filesystem permit, holding the 503 (or the stream's settlement) until storage recovered. The client's response,
-the reservation release, the concurrency release, `X-Pointsman-Request-ID` and the metrics are unchanged, and a
-coalesced follower refused while settling an output-policy block keeps its 400. The refusal is still accountable per
-request: the response id joins the RELEASED reservation rows, with no dispatch and no charge. Ordinary journal I/O
-failures, partially written records, upstream bills and already-owed settlements keep their failure rows and their
-existing error handling.
+### Clean refusals and existing obligations
 
-What the two numbers bound, and what they do not (corrected 28 September after review finding F3): they bound journal
-filesystem UNITS - at most `IO_CONCURRENCY` in a filesystem call, and new identities refused while `IO_ADMISSION_WAITING`
-units hold or wait for a queue place. They do not bound requests. A new identity that needs an epoch to be created waits
-for that creation BEFORE the admission point, so those waiters are not counted as queued; their wait is bounded in time
-by `EPOCH_CREATE_WAIT_MS` (refused `epoch_create_timeout`), not in number (pinned by
-`JournalIoBoundTest.callersWaitingForEpochCreationAreOutsideTheIoAdmissionCount`). Units of identities already
-admitted - settlements, dispatch records, deletions - join the queue unconditionally, so the queue itself can exceed
-`IO_ADMISSION_WAITING`; their number is bounded by `journal-max-entries`, not by these settings. The request-level bound
-is a separate control at ingress: `pointsman.intake.max-in-flight` (default 256) sheds `/v1` requests with 503
-`overloaded`. It bounds concurrent HTTP request lifecycles; work that outlives one - a stream's settlement continuing
-after the client timed out or disconnected - is not counted by it (corrected 28 September, follow-up 2). An earlier revision of this page said the bound on blocked requests was the admission bound plus the
-concurrency plus requests already past admission; that was not a proven bound and is withdrawn.
+A clean journal-admission refusal has no optional usage-ledger failure row. It has incurred no provider obligation and must not wait behind the same stalled storage it just refused.
+
+| Request state | Treatment |
+|---|---|
+| Direct request refused at first record | Return the clean refusal; release reservation and concurrency |
+| Cache hit or coalesced delivery refused before settlement | Do not announce the hit; release its reservation |
+| Stream refused before provider stream starts | No provider dispatch; clean refusal |
+| Coalesced follower already settling an output-policy block | Preserve the 400 outcome |
+| Partially written record, provider bill or already-owed settlement | Keep existing failure-row and recovery handling |
+
+`X-Pointsman-Request-ID` joins the RELEASED reservation rows and refusal metrics; a clean refusal has no dispatch or charge. An absent ledger row does not make the refusal unobservable.
+
+### What each bound covers
+
+The I/O settings bound filesystem units, not complete requests.
+
+| Bound | Covers | Does not cover |
+|---|---|---|
+| `IO_CONCURRENCY` | Journal units currently holding a filesystem permit | Other blocking work or the complete JDK carrier pool |
+| `IO_ADMISSION_WAITING` | Queue pressure at which new identities refuse | A hard ceiling on all queued units; existing obligations still join |
+| `EPOCH_CREATE_WAIT_MS` | Time a new identity waits for directory creation before I/O admission | Number of those waiters |
+| `journal-max-entries` | Admitted journal identities | An HTTP request concurrency limit |
+| `pointsman.intake.max-in-flight` | Concurrent `/v1` HTTP request lifecycles (default 256) | Settlement work continuing after timeout or disconnect |
+
+The intake gate returns `503 overloaded`. Journal admission returns `503 accounting_unavailable`, including `io_saturated` or `epoch_create_timeout` reasons as applicable.
 
 | Suffix | Default | Meaning |
 |---|---:|---|
 | `IO_CONCURRENCY` | 16 | Journal filesystem units running at once, 1-256; about two descriptors per unit. It limits how many journal units block in the kernel at once; it does not bound the JDK carrier pool, which other blocking work also grows and which keeps compensating carriers after a burst |
 | `IO_ADMISSION_WAITING` | 64 | Waiting units at which new identities are refused, 1-100000 |
 
-**The v1 release profile sets `IO_ADMISSION_WAITING` to 32** (`docker/docker-compose.v1.yml`, 30 September 2026);
-the gateway default stays 64 and `IO_CONCURRENCY` stays 16. A smaller depth refuses new identities sooner while
-journal storage is slow: fewer requests wait behind a stall, holding sockets and descriptors, and more are turned
-away quickly with 503 `accounting_unavailable`. One slow-storage diagnostic per depth on the same snapshot (50 ms of added write latency for 60 s at
-50 RPS; 30 September, runs l7bjr-2 and l7bjr-3) observed, at 64 then 32: descriptor rise +71 then +39 against the
-resource policy's 64; journal queue plateau 64 then 32; refusals 2,685 then 2,706; successful requests during the
-stall 313 then 291, with their p99 latency 18.2 s then 11.5 s. Every refusal was clean in both runs: no ledger row,
-no provider send, reservation released. These are single observations, not a performance guarantee: a stall still
-degrades service. Pooled healthy-phase latency was similar in the two runs, which does not establish unchanged
-tolerance of healthy bursts; that is not separately measured. The Q=32 v1 profile
-subsequently passed the final 12-hour and 24-hour qualification on the release
-branch ([launch status](../launch-status.md)). That result applies to the tested
-profile and source; it does not change the gateway library default of 64 or imply
-that the release branch has been merged or published.
+### Qualified profile and storage-pressure observation
 
-Epoch creation and removal (one maintenance thread), replay's directory listing and per-record `stat` (one thread)
-and the quarantine gauge are not gated. Each runs on one thread, so each adds at most one ungated unit, and gating epoch
-creation would put it behind the saturated queue that admissions are waiting on. (An earlier revision said gating could
-deadlock; it could not - an admission waits for creation before it reserves a place and holds no permit while it
-waits, and a permit holder never waits for an epoch - so the reason is latency, not a lock cycle.) Under storage
-that stays slow, the bound turns accumulation into explicit refusals; it does not make slow storage fast. Group
-commit is not implemented.
+The v1 overlay sets `IO_ADMISSION_WAITING=32`; the gateway default remains 64 and `IO_CONCURRENCY` remains 16. A smaller admission depth refuses new work sooner during a storage stall.
+
+One diagnostic per depth added 50 ms write latency for 60 seconds at 50 RPS (30 September 2026):
+
+| Observation | Depth 64 | Depth 32 |
+|---|---:|---:|
+| Descriptor rise | +71 | +39 |
+| Journal queue plateau | 64 | 32 |
+| Refused requests | 2,685 | 2,706 |
+| Successful requests during stall | 313 | 291 |
+| Successful-request p99 during stall | 18.2 s | 11.5 s |
+
+All refusals were clean: no ledger row or provider send, reservation released. These single observations do not establish healthy-burst tolerance or a general performance guarantee. Slow storage still degrades service.
+
+The Q=32 profile later passed the frozen 12-hour and 24-hour qualification on `e71e5da8`. See [release status](../release-status.md) for scope; this does not change the library default or qualify later runtime changes.
+
+### Work outside the permit gate
+
+Epoch maintenance, replay directory listing/per-record `stat`, and the quarantine gauge each run on one thread outside the I/O permit gate. Epoch creation stays outside the saturated queue so admissions can obtain a directory without waiting behind that queue. Group commit is not implemented.
 
 ## Upgrade, corruption and downgrade
 
@@ -130,8 +145,7 @@ records remain readable and replayable; new identities use epochs. Existing lega
 place. No bulk flat-layout conversion occurs. Boot plans recovery before deleting any competing record.
 A valid settled record supersedes its intent only after durability validation. Identical settlements are
 deduplicated. Conflicting bytes, malformed competing settlements or an identity split between surviving
-directories refuse startup with the originals unchanged. This deliberately replaces the earlier proposal
-to quarantine conflicts and continue; silently releasing that accounting is unsafe.
+directories refuse startup with the originals unchanged. Conflicting accounting evidence must be reconciled before startup.
 
 Malformed standalone replay records move intact to `q/` with collision-resistant names. Quarantine is
 never automatically erased. Keep the volume and reconcile it against the ledger and reservation manifest.

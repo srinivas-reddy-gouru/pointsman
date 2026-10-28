@@ -4,11 +4,7 @@
 manage that team while retaining tenant-wide read access, a key homed at the team, and a budget authored
 there - with the server telling you which rule binds, and an honest note on when it binds.
 
-The examples below describe the current administrative API. The account-role correction
-has been checked against source; these commands were not executed against a live gateway
-during this documentation review. The existing `scripts/demo-deep-key.sh` is a separate
-traffic-generating demonstration, not part of viewing these docs. Wire shapes for every
-door: [the admin API reference](../reference/admin-api.md).
+The examples use the administrative API to create scopes, delegate roles and attach a key. Replace names, IDs and credentials with your own values. See the [admin API reference](../reference/admin-api.md) for request and response contracts.
 
 For the architecture and precise role/policy inheritance rules, read [policy-based authorization](../design/authorization.md). Scoped administrative grants are enabled by default; the stored tree request path remains opt-in.
 

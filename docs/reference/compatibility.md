@@ -103,13 +103,17 @@ What happens instead:
 Valid usage is unchanged, including an explicit zero, a legitimate cache discount below the
 reservation and a valid overrun above it.
 
-**Streamed usage is audited per event, as the SDK reads it.** A server-sent event's `data:`
+### Streaming usage validation
+
+Streamed usage is audited per event, as the SDK reads it. A server-sent event's `data:`
 lines are joined (one event can span several lines) before its usage is checked, so a usage
 split across lines is checked like a single-line one. An event over 1 MiB, or a data payload
 that is not JSON, makes the usage unverified (`native_usage_unaudited`); it is never read as
 observed.
 
-**The serving identity is checked against the deployment.** A model row accepts its own
+### Serving-model identity
+
+The serving identity is checked against the deployment. A model row accepts its own
 `model_id` and the extra exact ids it declares in `accepted_response_models` (a documented
 alias or a dated snapshot, at most 16; no prefixes or patterns). A response that names another
 model (`native_model_mismatch`), names none (`native_model_absent`), or changes its name
@@ -121,7 +125,9 @@ object's unverified marker carries the reason code alone, so the body never name
 such as OpenAI answer with dated snapshot ids; declare them, or their usage is booked as
 unverified estimates. Ollama's native responses are checked for identity and count validity.
 
-**A stream's terminal outcome is recorded apart from its HTTP status.** Once the first chunk is
+### Stream terminal outcomes
+
+A stream's terminal outcome is recorded apart from its HTTP status. Once the first chunk is
 sent the status stays 200; the usage row's `error_type` then records how the stream ended: the
 typed provider error, `upstream_stream_truncated`, `client_cancelled` or `stream_timeout` (null
 only for a completed stream), and the serving dispatch's `error_class` records the same (an

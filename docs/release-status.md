@@ -1,39 +1,98 @@
 # Release scope and qualification
 
-The v1 candidate completed local release qualification on **28 October 2026**. Publication and a released version/tag are separate steps. This page describes the accepted scope and observations; it is not a claim that every deployment or optional integration has been qualified.
+Pointsman's single-instance v1 Compose profile completed local release qualification on **28 October 2026**. Qualification applies to a specific runtime and workload; publication, a version tag and qualification of later runtime changes are separate steps.
+
+## Qualification at a glance
+
+The qualified runtime and the performance candidate have different acceptance states.
+
+| Item | Status | Applies to |
+|---|---|---|
+| Qualified runtime | **Passed local qualification** | `e71e5da8` and the documented single-instance v1 Compose profile |
+| Requirement review | **113 accepted · 10 approved exclusions · 0 pending blockers** | Qualified runtime; some cases reuse applicable earlier evidence |
+| 12-hour and 24-hour healthy stages | **Passed** | Frozen workload, configuration and resource bounds |
+| Performance candidate | **Not yet long-run qualified** | Later ONNX worker-scheduling and settlement-SQL changes |
+| Publication / released version | **Separate release step** | Local qualification does not publish or tag a release |
+
+> **Evaluating this branch:** its changed runtime must pass separate long-run qualification. A short benchmark or targeted correctness test does not transfer the earlier runtime's acceptance.
 
 ## Supported scope
 
-The accepted deployment is the documented **single-instance v1 Compose profile** and its [Chat Completions subset](reference/compatibility.md). The qualified source is `e71e5da8ad7186aaa4962d331c6ddfd7a9c8320b`; later documentation changes do not expand runtime acceptance.
+Use this scope when deciding whether the evidence matches your deployment.
 
-Weighted-random is the default routing strategy. Adaptive cost/balanced routing, LinTS, quality-guarded profiles, judges/cascades and Jev are experimental, opt-in paths. They remain subject to tenant, credential, budget and accounting constraints.
+| Area | Qualified scope or default | Outside the established claim |
+|---|---|---|
+| Deployment | One gateway instance in the documented v1 Compose profile | Multi-instance high availability, multi-region resilience and zero-downtime upgrades |
+| Client API | Documented [Chat Completions subset](reference/compatibility.md) | Blanket compatibility with every OpenAI API |
+| Routing | Weighted-random is the default | Adaptive cost/balanced routing, LinTS, quality-guarded profiles, judges/cascades and Jev remain experimental and opt-in |
+| Workload | 50 scheduled attempts/second in the frozen endurance profile | Maximum throughput or performance above that profile |
+| Infrastructure | 640 MiB gateway heap; 2.5 GiB gateway container | A dedicated physical-core guarantee on shared-vCPU infrastructure |
+
+Experimental routing paths still obey tenant, credential, budget and accounting constraints. Their presence does not make every optional integration a qualified deployment.
+
+Qualified source: `e71e5da8ad7186aaa4962d331c6ddfd7a9c8320b`. Later documentation changes do not expand runtime acceptance.
 
 ## Qualification summary
 
-The final requirement review recorded **113 accepted cases, 10 approved exclusions, and zero pending release-blocking cases**. Some acceptance reuses applicable earlier evidence; this does not mean all 113 cases were freshly executed.
+Both governing healthy stages passed without threshold relaxation or a fault exception.
 
-| Stage | Measured result |
-|---|---|
-| 12-hour healthy stage | 2,160,000 scheduled attempts; all 12 adaptive and 14 resource checks passed; exact accounting and cleanup |
-| 24-hour healthy stage | 4,320,000 scheduled attempts; all 12 adaptive and 14 resource checks passed; no unexplained outcomes or reconciliation violations; journal drained |
-| 24-hour resource/cleanup review | No observed OOM or container restarts; owned run resources stopped; log coverage and sealed evidence identities verified |
+| Stage | Scheduled attempts | Checks and outcome |
+|---|---:|---|
+| 12-hour healthy stage | 2,160,000 | All 12 adaptive and 14 resource checks passed; exact accounting and cleanup |
+| 24-hour healthy stage | 4,320,000 | All 12 adaptive and 14 resource checks passed; no unexplained outcomes or reconciliation violations; journal drained |
+| 24-hour resource and cleanup review | — | No observed OOM or container restarts; owned run resources stopped; log coverage and sealed evidence identities verified |
 
-Attempts include deliberate client cancellation, not only successful responses. The 24-hour stage ran at a measured 50 scheduled attempts per second under its frozen workload/profile. These numbers are not a general maximum-throughput benchmark.
+Scheduled attempts include deliberate client cancellation. They are not a count of successful responses alone.
 
-For gateway timing, read the separate [latency and benchmark breakdown](performance.md). Endurance response latencies include simulated provider time and are not gateway-overhead measurements.
+Endurance response times include simulated provider time. Use the separate [latency and benchmark breakdown](performance.md) to assess gateway timing.
+
+## Performance candidate in this branch
+
+The candidate changes two areas:
+
+- **Local embedding:** explicit ONNX worker sizing and scheduling.
+- **Durable accounting:** batched settlement SQL with the existing transaction and journal boundaries.
+
+See [performance validation](performance.md#performance-candidate) for targeted tests and the current comparison. **The previous 12-hour and 24-hour qualification does not cover these runtime changes.**
 
 ## Observations that remain disclosed
 
-The 24-hour stage recorded **29 lookup and 19 asynchronous cache-store Redis timeouts at the 50 ms cache operation bound**. The 12-hour stage recorded 14 and 9 respectively, plus one FT.INFO fallback. No unexpected client outcomes, accounting discrepancy or frozen service-bound failure was observed from them. The underlying latency/jitter cause is not established. There is no zero-cache-error claim.
+### Cache timeouts
 
-A legacy fixed-512-MiB diagnostic remained failed, and a natural-reclaim/drain-pressure observation remained incomplete. Neither was a governing acceptance dependency. The governing resource policy was frozen at a 640 MiB heap and 2.5 GiB gateway container before the healthy stages; no threshold was relaxed and no fault exception applied to them. An earlier chain stopped on a tooling path-normalization defect; its failure was retained and independently reassessed before a separately authorized continuation.
+The healthy stages recorded bounded Redis cache-operation timeouts.
 
-A separate 1,776-request real-provider comparison did **not** establish an adaptive advantage: both compared routers selected the same model throughout evaluation. This release makes no quality-preserving savings or superiority claim.
+| Observation | 12-hour stage | 24-hour stage |
+|---|---:|---:|
+| Cache lookup timeouts | 14 | 29 |
+| Asynchronous cache-store timeouts | 9 | 19 |
+| FT.INFO fallbacks | 1 | 0 additional |
+| Redis command timeout | 50 ms | 50 ms |
+
+No unexpected client outcomes, accounting discrepancy or frozen service-bound failure was observed from these events. Their underlying latency/jitter cause is not established. The qualification does **not** establish zero cache errors.
+
+### Diagnostic and routing limits
+
+The following observations remain part of the release's limits.
+
+| Observation | Result | Effect on the claim |
+|---|---|---|
+| Legacy fixed-512-MiB diagnostic | Failed | Not a governing acceptance dependency; the governing resource policy used the bounds listed above |
+| Natural-reclaim / drain-pressure observation | Incomplete | Not a governing acceptance dependency |
+| Separate real-provider comparison | 1,776 requests; both routers selected the same model throughout evaluation | No established adaptive advantage, quality-preserving savings or superiority claim |
 
 ## Limits of the claim
 
-Qualification does not establish multi-instance high availability, zero-downtime upgrades, multi-region resilience, provider-invoice accuracy or performance above the measured profile. Shared-vCPU infrastructure is not a dedicated physical-core guarantee.
+Interpret each signal within its boundary:
 
-HTTP 200 does not establish that a stream completed. Semantic similarity is not exact equivalence. A database backup does not establish spend lost with counter state; recovery requires independent evidence and the documented procedure. Model capabilities, credentials and optional external services remain deployment-specific.
+- **HTTP 200:** a stream started; it does not prove completion or answer quality.
+- **Semantic similarity:** an approximate match; it does not prove exact equivalence.
+- **Usage accounting:** gateway estimates or provider-reported usage; it does not independently verify provider invoices.
+- **Database backup:** retained database state; it does not establish spend lost with counter state. Recovery requires independent evidence and the documented procedure.
+- **Deployment configuration:** model capabilities, credentials and external services remain specific to the operator's environment.
 
-Read [deployment](how-to/deploy.md), [known issues](known-issues.md), [security](security.md) and [architecture](design/README.md) before evaluating or operating Pointsman.
+## Before deploying
+
+1. Check the [deployment guide](how-to/deploy.md) against your topology.
+2. Review [known limitations](limitations.md) and the [security posture](security.md).
+3. Read the [architecture and stage designs](design/README.md) for the controls your application relies on.
+4. Match the runtime and configuration you intend to run to its qualification evidence.

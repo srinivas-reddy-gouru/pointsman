@@ -110,13 +110,17 @@ public final class ConfigReferenceGenerator {
     }
 
     private static String learnerHeader() {
-        return "\n---\n\n# The learner (policy-service)\n\n"
-                + "<!-- GENERATED FROM docker/learner.env.example - the same discipline as above. -->\n\n"
-                + "**Every setting the bandit learner reads, with its shipped default.** Generated from\n"
-                + "`docker/learner.env.example`, a SEPARATE file from the gateway's: the learner has no\n"
-                + "authentication and must never hold the gateway's provider keys, so its environment\n"
-                + "comes from its own file (`docker/learner.env`). Typed and validated at startup; a\n"
-                + "value outside its range refuses the boot with the field named.\n\n";
+        return """
+
+                ---
+
+                # The learner (policy-service)
+
+                <!-- GENERATED FROM docker/learner.env.example -->
+
+                The learner reads `docker/learner.env`, separately from gateway configuration. Keep it on a private network and do not give it gateway provider keys: it has no authentication boundary of its own. Settings are typed and validated at startup; an out-of-range value refuses startup with the field named.
+
+                """;
     }
 
     private static boolean isBanner(String line) {
@@ -198,33 +202,30 @@ public final class ConfigReferenceGenerator {
     }
 
     private static String header() {
-        return "# Configuration reference\n\n"
-                + "For feature ownership, bound types, database settings and dashboard edit/read/deployment scope, see [Dashboard configuration ownership](dashboard-configuration.md).\n\n"
-                + "<!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.\n"
-                + "     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true\n"
-                + "     Guarded by ConfigReferenceTest, which fails the build when this page and\n"
-                + "     the file disagree. -->\n\n"
-                + "**Every setting the gateway binds with `@Value`, with its shipped default** (the\n"
-                + "learner's follow, from its own file, at the end of the page). This page is\n"
-                + "generated from `docker/.env.example`, the file you actually edit, so the two\n"
-                + "cannot drift apart. If a `@Value` setting is missing here it is missing there too,\n"
-                + "and `EnvExampleCoverageTest` fails the build for exactly that.\n\n"
-                + "**What is NOT on this page.** Settings bound through `@ConfigurationProperties`\n"
-                + "types, and the few the code reads straight from the `Environment`, are not\n"
-                + "enumerated here: the coverage test does not see them, so this page cannot promise\n"
-                + "them. Their defaults live on the types themselves; most also have a line and a\n"
-                + "comment in `gateway/src/main/resources/application.yml`, and some have only the\n"
-                + "type. Until they are generated from those types, there is no complete reference\n"
-                + "for them, and this page does not pretend to be one.\n\n"
-                + "**How to read a default.** A setting shown with a default is already set to that\n"
-                + "value, and you only need a line in your `.env` to change it. A setting marked\n"
-                + "required has no default on purpose: the gateway refuses to start rather than\n"
-                + "inventing one, because a quiet default for the key-hash pepper or the key\n"
-                + "environment would be worse than a startup error. A setting marked required\n"
-                + "once a feature is selected is the same refusal, scoped: leave it alone unless\n"
-                + "you turn that feature on, and then it has to be set.\n\n"
-                + "**Where defaults actually live.** In Java, at the `@Value` site or on the\n"
-                + "`@ConfigurationProperties` type. This page and `.env.example` both restate them,\n"
-                + "which is why the restatement is generated and tested rather than typed.\n\n";
+        return """
+                # Configuration reference
+
+                Configure gateway environment values in `docker/.env`. Learner settings use the separate `docker/learner.env` file and appear at the end of this page.
+
+                <!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.
+                     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true
+                     Guarded by ConfigReferenceTest. -->
+
+                ## Reading this reference
+
+                Each setting lists its declared value and the conditions under which it is required.
+
+                | Declaration | What to do |
+                |---|---|
+                | Defaults to a value | Omit it to use that default; add an environment entry to override it |
+                | No default; you supply this | Supply the value according to the requirement described with the setting |
+                | Required once a feature is selected | Supply it when enabling that feature; it is ignored otherwise |
+                | Shipped as a value | The example environment file explicitly sets that value |
+
+                **Coverage:** this generated catalog covers `docker/.env.example` and the learner environment example. It is not a complete inventory of every Spring property. Settings bound through configuration types or read directly from the environment may be documented in feature guides instead.
+
+                For scopes, activation and dashboard editability, use [configuration ownership](dashboard-configuration.md). For a setup workflow, use [configure Pointsman](../how-to/configure-pointsman.md).
+
+                """;
     }
 }

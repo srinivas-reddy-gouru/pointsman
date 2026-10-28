@@ -34,6 +34,25 @@ A request may have several physical provider attempts. Each attempt's usage and 
 
 Unused reservations and concurrency permits are released. Provider work already incurred is not erased because an output guardrail blocked delivery or a client disconnected. Missing provider usage may require estimation and uncertainty disclosure; an absent success response does not prove zero provider charge.
 
+## Reducing settlement round trips
+
+The performance candidate batches charge inserts and reservation-state updates,
+and verifies all charged amounts with one query. Admission transitions update the
+selected reservation IDs together. An unused read during prepare is removed.
+These changes reduce database exchanges; they do not defer acknowledgement to an
+in-memory queue or remove persistence work.
+
+Settlement still locks the reservation rows and budget-trust row, validates every
+sibling, and commits the ledger row, charges and settled states in one database
+transaction. A conflicting charge or missing sibling aborts the transaction.
+Replay retains the original evidence sequence and deferred-operation identity;
+it cannot apply a charge twice. Journal file fsync, atomic rename, directory fsync
+and durable deletion ordering remain unchanged. The benchmark also verifies
+PostgreSQL `fsync`, `synchronous_commit` and `full_page_writes` remain enabled.
+
+The [performance results](../performance.md#performance-candidate) are separate
+from the accepted long-run qualification of the earlier runtime.
+
 ## Failure policy
 
 | Failure | Intended behavior |

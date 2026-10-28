@@ -1,6 +1,6 @@
 # Latency and benchmark breakdown
 
-Pointsman does not add a fixed 23 ms to every request. The earlier **23.4 ms** figure was the difference between the medians of a semantic-cache-miss run and a direct zero-delay provider run on the September build. It included several gateway stages. Cache bypass and exact cache hits followed different paths.
+Pointsman processes requests through authentication, model authorization, budgets, guardrails, caching, routing and durable usage accounting. Latency depends on the path: an exact cache hit avoids provider dispatch and semantic embedding, a semantic miss performs cache lookup before forwarding, and an explicit cache bypass skips cache lookup. This page reports those paths separately and explains the work measured by each stage.
 
 Use the path that matches your application, and keep three measurements separate:
 
@@ -12,62 +12,184 @@ Use the path that matches your application, and keep three measurements separate
 
 For streaming, time to first token and time to completion are separate measurements. A slow reader can increase completion time without increasing time to first token. The short synchronous benchmark below measures neither streaming TTFT nor real-provider generation time.
 
-## Current measurement
+## Performance candidate
 
-**28 October 2026, qualified runtime `e71e5da8`: two fresh repetitions at 50 requests/second.** Each path had 60 seconds of discarded warmup followed by 120 measured seconds. All eight measured legs completed **6,000/6,000 requests with HTTP 200**, with no measured timeouts, transport failures, outstanding requests or dropped launches. Misses, bypass and exact L1 hits each met their path-specific header checks.
+**28 October 2026: candidate runtime `2981c99a`, compared with qualified runtime
+`e71e5da8` in four fresh runs ordered candidate → baseline → baseline → candidate.**
+Both variants used the same durable profile with the intentional worker-policy
+change described below.
 
-The following are **client-observed total response times**, including the local fixture exchange where applicable. Each cell shows **Run 1 / Run 2**, not a pooled percentile or confidence interval.
+| Measurement setting | Value |
+|---|---|
+| Arrival rate | 50 requests/second |
+| Warmup | 60 seconds discarded per path |
+| Measurement | 120 seconds / 6,000 requests per path |
+| Repetitions | Two fresh runs per variant |
+| Request shape | Short, nonstreaming prompts; zero-delay local provider fixture |
 
-| Path | Median p50 (ms) | p99 (ms) |
+Values separated by `/` show independent repetitions, not pooled percentiles or
+confidence intervals. These are total client-observed response times.
+
+### Client response times
+
+| Path | Baseline p50 (ms) | Candidate p50 (ms) | Baseline p99 (ms) | Candidate p99 (ms) |
+|---|---:|---:|---:|---:|
+| Direct zero-delay fixture | 1.27 / 1.24 | 1.21 / 1.24 | 2.06 / 2.12 | 2.07 / 1.99 |
+| Semantic-cache miss | 50.88 / 51.68 | 46.69 / 46.78 | 63.36 / 64.45 | 57.79 / 59.62 |
+| Cache read bypass | 33.31 / 33.89 | 31.63 / 31.90 | 43.97 / 46.11 | 41.38 / 51.58 |
+| Exact L1 cache hit | 20.59 / 21.05 | 20.43 / 19.63 | 28.34 / 29.57 | 28.54 / 28.61 |
+
+Read the result by path:
+
+- **Semantic miss:** both candidate medians and p99s were lower than both baseline repetitions.
+- **Read bypass:** both medians improved, but the second candidate p99 rose to **51.58 ms**, above both baselines. The comparison does not establish a consistent tail-latency improvement for this path.
+- **Exact hit:** medians improved modestly; the p99 ranges overlap.
+
+![Baseline and candidate median and p99 latency, showing each independent repetition](assets/benchmarks/performance-candidate-20261028.svg)
+
+### Stage breakdown
+
+The instrumented semantic-miss stages changed as follows. These are **means per
+invocation**, with inclusive boundaries; do not add them to reconstruct a response
+or treat a provider-attempt span as pure model inference.
+
+| Semantic-miss stage | Baseline mean (ms) | Candidate mean (ms) |
 |---|---:|---:|
-| Direct zero-delay fixture | 1.25 / 1.21 | 1.97 / 1.93 |
-| Semantic-cache miss | 51.04 / 51.23 | 64.35 / 65.18 |
-| Explicit cache bypass | 33.28 / 33.31 | 42.91 / 44.09 |
-| Exact L1 cache hit | 20.29 / 20.50 | 28.14 / 28.64 |
+| `identity.auth` | 0.08 / 0.08 | 0.08 / 0.08 |
+| `model.resolve` | 0.08 / 0.08 | 0.08 / 0.08 |
+| `ratelimit.reserve` | 4.37 / 4.44 | 4.12 / 4.16 |
+| `guardrail.input` | 0.08 / 0.08 | 0.08 / 0.08 |
+| `cache.lookup` | 17.54 / 17.67 | 14.32 / 14.25 |
+| `router.select` | 0.50 / 0.50 | 0.51 / 0.50 |
+| `provider.attempt` | 14.12 / 14.41 | 13.96 / 14.07 |
+| `guardrail.output` | 0.04 / 0.04 | 0.04 / 0.04 |
+| `ledger.write` | 10.88 / 11.16 | 10.23 / 10.37 |
 
-![Client-observed median and p99 latency for direct, semantic miss, cache bypass and exact hit paths, shown separately for two runs](assets/benchmarks/latency-20261028.svg)
+### CPU cost
 
-For forwarding paths only, subtracting the direct fixture’s percentile gives these **distribution differences**, not paired per-request overhead percentiles:
+The worker policy can trade more active CPU for lower latency. The following is
+**JVM process CPU time per completed request**, including background work during
+each measured window; it is not wall time or total deployment CPU. The gateway
+retains the same 8-CPU allowance. The read-bypass requests use `no-cache`, so eligible
+asynchronous stores and their embedding work still run. `no-store` is a different
+path and was not measured here. The direct-fixture window's idle/background JVM
+CPU is retained in the downloadable CPU CSV.
 
-| Path | Difference of medians (ms), Run 1 / Run 2 | Difference of p99s (ms), Run 1 / Run 2 |
+| Measured path | Baseline JVM CPU (ms/request) | Candidate JVM CPU (ms/request) |
 |---|---:|---:|
-| Semantic-cache miss | 49.79 / 50.02 | 62.38 / 63.25 |
-| Explicit cache bypass | 32.03 / 32.10 | 40.94 / 42.16 |
+| Semantic-cache miss | 66.42 / 66.94 | 63.57 / 63.10 |
+| Cache read bypass | 65.44 / 65.92 | 58.82 / 59.30 |
+| Exact L1 cache hit | 10.20 / 10.23 | 9.61 / 9.42 |
 
-### Measured stages
+### Durable accounting components
 
-These are **mean milliseconds per invocation**, again **Run 1 / Run 2**. A dash means the stage was not exercised. These are inclusive timer boundaries, not additive shares of the total.
+Manifest transactions and journal I/O explain some of the remaining accounting cost:
 
-| Stage | Semantic miss | Cache bypass | Exact hit |
-|---|---:|---:|---:|
-| `identity.auth` | 0.08 / 0.08 | 0.05 / 0.06 | 0.05 / 0.05 |
-| `model.resolve` | 0.08 / 0.08 | 0.06 / 0.06 | 0.05 / 0.05 |
-| `ratelimit.reserve` | 4.36 / 4.42 | 4.40 / 4.40 | 4.38 / 4.48 |
-| `guardrail.input` | 0.08 / 0.08 | 0.07 / 0.08 | 0.07 / 0.07 |
-| `cache.lookup` | 17.62 / 17.58 | — / — | 0.12 / 0.12 |
-| `router.select` | 0.50 / 0.49 | 0.50 / 0.51 | — / — |
-| `provider.attempt` | 14.14 / 14.30 | 13.98 / 14.07 | — / — |
-| `guardrail.output` | 0.04 / 0.04 | 0.03 / 0.04 | 0.03 / 0.03 |
-| `ledger.write` | 10.90 / 11.01 | 11.13 / 11.18 | 10.31 / 10.47 |
+| Manifest transaction on semantic misses | Baseline mean (ms) | Candidate mean (ms) |
+|---|---:|---:|
+| `prepare` | 1.84 / 1.87 | 1.54 / 1.57 |
+| `transition` | 1.53 / 1.56 | 1.57 / 1.58 |
+| `settle` | 5.19 / 5.33 | 4.55 / 4.60 |
 
-![Mean duration of nine instrumented stages on the semantic miss path; timings are inclusive and must not be summed](assets/benchmarks/stage-cost-20261028.svg)
+| Journal operation on semantic misses | Baseline mean per operation (ms) | Candidate mean per operation (ms) |
+|---|---:|---:|
+| `record` | 2.84 / 2.91 | 2.83 / 2.88 |
+| `delete` | 1.31 / 1.36 | 1.31 / 1.34 |
 
-The cache lookup, provider-attempt work and durable settlement dominate this profile. The small local stages are reported as measured means rather than misleading sub-millisecond histogram quantiles. These observations do not extend to cold identities, large prompts, custom rules or external moderation.
+A record operation includes writing, file fsync, atomic rename and directory fsync.
+A delete operation includes unlink and directory fsync. A request can perform
+several operations; these per-operation means are nested observations, not extra
+stages to sum with the table above. The downloadable CSV retains their counts
+and journal-admission/I/O-wait observations.
 
-Download the [client timing and attempt counts](assets/benchmarks/latency-20261028.csv) and [stage means, call counts and histogram percentile bounds](assets/benchmarks/stage-cost-20261028.csv). The stage CSV also separates L2 operations and reservation-manifest transactions; those are nested/background component observations, not extra milliseconds to add to the table.
+### Cache execution and accounting durability
 
-### Profile and validity
+- **Cache lookup:** size ONNX workers to half the JVM container CPU count (one to four workers),
+  permit spinning during active inference, and park workers when the last concurrent
+  inference returns. In this 8-CPU rig the candidate has four intra-op workers;
+  the baseline uses automatic ONNX sizing with fully blocking workers. These are
+  intentional worker-policy changes alongside the runtime update. Model weights,
+  tokenizer, input window, pooling, normalization, similarity thresholds, lexical
+  verification, scopes and replay checks are unchanged. This does not change the
+  50 ms Redis timeout or establish that earlier long-run cache timeouts are resolved.
+- **Durable accounting:** batch reservation transitions and settlement writes;
+  verify charge amounts in one query; remove an unused prepare read. Reservation
+  locks, the budget-trust lock, conflict checks and the single ledger/charge/state
+  transaction remain. Replay retains the original evidence and operation identity.
+  No file fsync, directory fsync, atomic rename, durable deletion ordering or
+  acknowledgement boundary was removed. PostgreSQL `fsync`, `synchronous_commit`
+  and `full_page_writes` were all `on` in both variants.
 
-- One gateway container, unchanged qualified image `a294897dcb30`, Java 21 with generational ZGC, 256–640 MiB heap and a 2.5 GiB container limit.
-- Shared 16-vCPU Linux KVM machine. Gateway affinity: eight vCPUs; generator: three; stores/fixture/learner: four. No concurrent foreign containers during these measurements. The generator and dependencies share the machine.
-- Durable journal, enforced counter/cache store checks, reservation manifests and transaction-first settlement enabled; intake limit 32. Authentication and the shipped local guardrail chain enabled. INFO logging; tracing export disabled.
-- MiniLM and Redis semantic cache enabled. Native artifacts were copied to new owned caches with hashes retained. The model uses `cl100k_base` and the gateway uses tokenizer mode.
-- Short synthetic user prompts (`soak` plus ten pseudorandom vocabulary items), `temperature: 0`, nonstreaming, no tools/images, one named model and one row-backed provider deployment. Exact hits use a prepopulated set of 20 prompts.
-- Internal Docker HTTP network with no external connectivity. WireMock injects zero delay. No real provider, external guardrail, judge or optional adaptive-routing call is part of the measured request.
+The candidate JAR differs in four entries: the embedding adapter, its configuration
+wiring, shipped application settings and reservation-manifest class. Packaged
+libraries, model/tokenizer artifacts and journal classes are byte-identical. The
+candidate image is `b0c1d3a43ab3`; the baseline image is `a294897dcb30`.
 
-The final captures are checked for ledger-row agreement with successful gateway responses, journal drain, container identity and restart/OOM state. These are benchmark validity checks, not a new endurance or full accounting qualification. Initial rig setup failures occurred before measured traffic and are retained; no measured traffic failure was discarded.
+### Verification and remaining scope
 
-The September numbers are not comparable as a single-variable experiment: this refresh includes durable request accounting, tokenizer mode, a different resource profile and changed runtime code. The current measurements describe this heavier profile; they do not isolate the cost of any one change. Cache observations from the longer qualification runs remain disclosed in [release status](release-status.md); a short benchmark cannot supersede them.
+All **96,000 measured requests** completed with HTTP 200: 72,000 through the gateway
+and 24,000 directly to the fixture. Each path passed its cache-header checks, with
+zero measured timeouts, transport failures, dropped launches or outstanding
+requests. Semantic consultation retains the original ≥99% gate; conservative
+window-check bypasses are disclosed rather than counted as semantic lookups:
+
+| Run | Semantic-miss headers |
+|---|---|
+| candidate 1 | consulted=6000 |
+| baseline 2 | consulted=6000 |
+| baseline 3 | consulted=6000 |
+| candidate 4 | consulted=5999, skipped-window=1 |
+
+Final captures matched successful gateway responses to unique ledger
+rows, matched charges to settled reservations, found no charge/amount/evidence
+mismatch or unresolved settlement, and verified journal drain. All owned containers
+stopped with no observed restart or OOM. No cache error counter or cache-timeout
+log was observed in these short runs; the longer-run observations remain disclosed
+in [release status](release-status.md).
+
+**183 distinct targeted Java tests passed with no skips**, plus six offline analysis tests, including real PostgreSQL
+JPA/JDBC rollback and replay, conflicting charges, missing siblings, journal
+failure/recovery bounds and cache checks. Real MiniLM vectors matched the upstream
+implementation at the existing `1e-6` component tolerance across empty, Unicode,
+short, mixed-batch and window-boundary inputs, including overlapping calls and parked-worker reuse.
+
+> **Qualification boundary:** this performance candidate has not repeated the
+> 12-hour/24-hour qualification. The accepted release evidence belongs to `e71e5da8`.
+
+The short named-model comparison does not establish:
+
+- Adaptive-routing performance or superiority.
+- Long-prompt or streaming performance.
+- Maximum production capacity or a production latency SLO.
+- Semantic-hit answer quality.
+
+Durable filesystem and database work still contributes to latency. The response
+acknowledgement retains its existing durability boundary.
+
+Download the [per-run client timings and attempt counts](assets/benchmarks/performance-candidate-20261028.csv),
+[stage/component timings with counts and histogram bounds](assets/benchmarks/performance-candidate-stages-20261028.csv),
+and [CPU observations](assets/benchmarks/performance-candidate-cpu-20261028.csv).
+
+## Benchmark environment
+
+- One gateway container per run, Java 21 with generational ZGC, 256–640 MiB heap
+  and a 2.5 GiB container limit. The qualified baseline image is `a294897dcb30`;
+  the candidate image is `b0c1d3a43ab3`.
+- Shared 16-vCPU Linux KVM host. Gateway affinity: eight vCPUs; load generator:
+  three; stores, provider fixture and learner: four. Runs are sequential and use
+  fresh stores, with no unrelated containers active during the comparison.
+- Durable journal, enforced counter/cache-store checks, reservation manifests and
+  transaction-first settlement enabled; intake limit 32. Authentication and local
+  guardrails enabled. INFO logging; tracing export disabled.
+- Local MiniLM and Redis semantic cache enabled with identical model, tokenizer
+  and native-library artifacts. The intentional worker-policy difference is
+  documented above. Tokenizer accounting uses `cl100k_base`.
+- Short synthetic user prompts: `soak` plus ten pseudorandom vocabulary items,
+  `temperature: 0`, nonstreaming, no tools/images, one named model and one provider
+  deployment. Exact hits use a prepopulated set of 20 prompts.
+- Internal Docker HTTP network with no external connectivity. WireMock injects
+  zero provider delay. No real-provider, external guardrail, judge or optional
+  adaptive-routing call is part of the measured request.
 
 ## What each section does
 
@@ -95,28 +217,53 @@ The Python [policy service](design/policy-service.md) is a learner, separate fro
 
 ## Read the stage numbers correctly
 
-Stage means use the change in accumulated timer duration divided by the change in call count. Stage percentiles are estimates from the change in Prometheus histogram buckets. Component timers that publish only sums/counts have no percentile estimate; their percentile CSV fields stay blank. Small operations can fall entirely within the first bucket, so an apparent sub-millisecond percentile has limited resolution; use the mean alongside its sample count.
+| Signal | Calculation | Interpretation |
+|---|---|---|
+| Stage mean | Change in accumulated duration ÷ change in call count | Mean duration of the instrumented operation |
+| Stage percentile | Estimate from changes in Prometheus histogram buckets | Bucket-resolution estimate; very small operations can share the first bucket |
+| Component with only sum/count | Mean only; percentile CSV fields remain blank | Percentiles are unavailable, not zero |
+| Client percentile | Distribution of complete client-observed responses | Includes work outside the named stage timers |
 
 The boundary scrapes bracket the client measurement and the harness's own metric reads. Their populations can differ slightly from the client-window population because requests cross those boundaries. Raw counts are retained; the tables do not claim exact per-request tracing.
 
-Do not sum stage p50s or p99s. They come from different observations, and some timers nest. Uninstrumented work, HTTP encoding/decoding, scheduling, socket transfers and response delivery remain outside these named timers. Do not label a residual obtained by subtracting unrelated percentiles as “network time.”
+When comparing results:
 
-A cache hit avoids the provider call entirely, so its client-observed total is the useful number. Subtracting a direct provider call from a cache-hit distribution does not describe the overhead of forwarding that request.
+- Keep stage p50s and p99s separate: they describe different observations, and some timers nest.
+- Allow for uninstrumented work, HTTP encoding/decoding, scheduling, socket transfers and response delivery. A residual from unrelated percentiles cannot identify “network time.”
+- Use total response latency for cache hits. A hit avoids the provider call, so subtracting a direct-provider distribution does not measure forwarding overhead.
 
 ## Scope and limitations
 
 This is a short, single-instance, warm, fixed-arrival-rate benchmark with a local zero-delay fixture and short synthetic prompts. It is separate from the accepted [12-hour and 24-hour reliability runs](release-status.md). Their latency distributions include simulated provider delay, long prompts, streaming, deliberate cancellations and slow readers; they must not be presented as gateway overhead.
 
-Shared vCPUs, co-located stores/provider/load generator, corpus, prompt size, connection reuse, cache occupancy, logging, durable accounting, JVM/native allocations and configured controls all affect results. CPU affinity is not a dedicated physical-core guarantee. These measurements do not establish internet/TLS ingress latency, a production p99 SLO, maximum capacity, real semantic hit quality or a comparison with another gateway.
+| Factor | Why your deployment may differ |
+|---|---|
+| Infrastructure | Shared vCPUs and co-located stores, provider fixture and generator affect scheduling. CPU affinity does not guarantee dedicated physical cores. |
+| Workload | Prompt size, corpus, connection reuse and cache occupancy change the work per request. |
+| Controls | Logging, durable accounting, JVM/native allocations and enabled optional stages affect cost. |
+| Network and providers | Internet/TLS ingress and real-provider generation are outside this local-fixture measurement. |
 
-The September baseline used a different runtime, a 512 MiB heap, estimated token counting and no durable usage journal. Keep it as historical evidence; changes between the two profiles cannot be attributed to a single feature or called a controlled performance improvement.
+These measurements do not establish a production p99 SLO, maximum capacity, real semantic-hit quality or a comparison with another gateway.
 
 ## Reproduce and measure your deployment
 
-Use the repository's standalone `load-test/OverheadScenario` on disposable, isolated stores and a fake provider. Record the runtime/image identity, full effective configuration, CPU/memory limits, native model/library hashes, corpus, offered rate, attempt outcomes, cache headers and start/end metrics. Keep warmup separate from measurement, retain failed attempts and drain before checking final accounting.
+Use the repository's standalone `load-test/OverheadScenario` on disposable, isolated stores and a fake provider.
 
-The harness is configured against an already running disposable rig; it does not make an arbitrary production target safe to test. Set all endpoint and output variables explicitly.
+1. Start an isolated rig. The harness targets an already running environment; it does not provision isolation for an arbitrary target.
+2. Record runtime/image identity, effective configuration, CPU/memory limits, native model/library hashes and corpus.
+3. Set endpoint and output variables explicitly, using a fresh output directory for each repetition.
+4. Run direct, miss, read-bypass and hit paths with the same client/load shape. Separate warmup from measurement.
+5. Retain every attempt outcome, cache header and start/end metric. Report timeouts, transport failures and dropped launches beside percentiles.
+6. Drain pending work, then verify final accounting and resource cleanup.
 
-The harness supports `RPS`, `WARMUP_SEC`, `MEASURE_MIN`, `GATEWAY_A`, `WIREMOCK_URL`, `PG_URL`, `RESULTS_DIR` and `BENCHMARKS_MD`. `BENCH_TOKEN_ENCODING=cl100k_base` declares the benchmark model's encoding; leaving it unset preserves the old unspecified-encoding behavior. `RAW_METRICS_DIR` saves immutable before/after Prometheus snapshots for each leg. Use a fresh output directory for every repetition. The provider URL must be reachable from both the generator and the gateway.
+### Harness configuration
 
-Run the direct, miss, bypass and hit legs with the same client/load shape. Preserve each distribution, verify the cache-path headers and report timeout/transport/drop counts beside percentiles. A missing stage is “not exercised” or “unavailable,” never zero cost. To price a specific optional feature, run a matched experiment changing only that feature and inspect both distributions and stage timers; a difference in p99s is still not a per-request overhead percentile.
+| Variables | Purpose |
+|---|---|
+| `RPS`, `WARMUP_SEC`, `MEASURE_MIN` | Offered rate and warmup/measurement durations |
+| `GATEWAY_A`, `WIREMOCK_URL`, `PG_URL` | Disposable gateway, provider fixture and database endpoints; the provider must be reachable from both generator and gateway |
+| `RESULTS_DIR`, `BENCHMARKS_MD` | Fresh result destinations |
+| `BENCH_TOKEN_ENCODING=cl100k_base` | Explicit model encoding; leaving it unset omits the encoding declaration |
+| `RAW_METRICS_DIR` | Immutable before/after Prometheus snapshots for each path |
+
+Report an absent stage as “not exercised” or “unavailable.” To measure an optional feature, change only that feature in a matched comparison and inspect both client distributions and stage timers. A difference in p99s remains a distribution difference, not a per-request overhead percentile.

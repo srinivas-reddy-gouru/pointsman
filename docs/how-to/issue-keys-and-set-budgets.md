@@ -3,7 +3,7 @@
 **What you get at the end:** a key a team can put in their `OPENAI_API_KEY` slot, that stops
 working when the money runs out, without you having to watch it.
 
-Every command below was run against a live gateway while this page was written.
+The examples create an organization budget and a virtual key. Replace the example names and caps with your intended policy.
 
 ## First, the shape of the thing
 
@@ -17,8 +17,7 @@ above it; the tighter of the two wins.
 
 ## Log in
 
-The admin API uses a session cookie and a CSRF token, so a single `curl` will not do - you need a
-cookie jar and the token it hands back.
+This walkthrough uses an admin session: keep its cookie jar and send the CSRF token on mutations. HTTP Basic is also supported for scripts; see [admin authentication](../reference/admin-api.md#authentication-once).
 
 ```bash
 J=$(mktemp)
@@ -56,7 +55,9 @@ curl -s -b "$J" -H "X-XSRF-TOKEN: $X" \
        "action":"block"}'
 ```
 
-**`action` is the interesting field.** `block` refuses the request when the cap is reached. If you
+### Choose an enforcement action
+
+ `block` refuses the request when the cap is reached. If you
 would rather be told than stopped, `warn` counts and logs without ever refusing, which is the
 honest way to find out what a team actually spends before you cap them. `degrade` sends them to a
 cheaper model instead of refusing, which keeps the service up at lower quality.
@@ -70,7 +71,9 @@ curl -s -b "$J" -H "X-XSRF-TOKEN: $X" \
   -d '{"name":"acme-prod","kind":"service"}'
 ```
 
-**`kind` is required and the choice matters.** A `service` key belongs to the organisation and
+### Choose a window
+
+`kind` is required and the choice matters. A `service` key belongs to the organisation and
 keeps working when the person who created it leaves. A `personal` key is bounded by its creator's
 account and stops the moment that account is disabled. Omit it and the request is refused with a
 message explaining exactly this, which is deliberate: a key that outlives its owner by accident is
@@ -83,7 +86,9 @@ The response contains the key **once**:
   "budget_usd": null, "rate_limit_rpm": null, "scope_id": "..." }
 ```
 
-**`budget_usd: null` does not mean unlimited.** It means this key has no cap of its own, and draws
+### Understand inherited budgets
+
+`budget_usd: null` does not mean unlimited. It means this key has no cap of its own, and draws
 on the organisation's. The prefix is what you will see in logs and on the dashboard; the full key
 is shown only here, because only a hash of it is stored.
 
@@ -112,34 +117,26 @@ that is worth fixing before you trust it.
 
 ## What happens if Redis goes down
 
-Rate limits stop being enforced and requests are admitted; budgets keep being enforced, because
-spend is checked against the durable ledger in Postgres rather than the fast counters in Redis.
-That asymmetry is deliberate: a rate limit exists to protect a provider from a burst, and refusing
-all traffic because the limiter is down is a worse outage than the burst. Money is different.
+Rate-limit checks can fail open when the counter store is unreachable. Spend-cap admission depends on `pointsman.budget.failure-mode`:
 
-One qualification. The ledger records the identity chain only, so a cost rule it cannot answer
-from that chain - one counted by an authored tree scope, a platform ceiling, a model or a session
-rule - cannot be read at all, and each one increments `pointsman.budget.oracle.unanswerable`.
-What happens next is `pointsman.budget.failure-mode`. Under the default, `deny`, the ledger is not
-read at all during the outage: any request governed by an enforcing spend cap - on an organization,
-app, user, key or any other scope - is refused with a 503 and the code `budget_unverifiable`,
-including a caller already over a cap the ledger could have shown, and traffic with no enforcing
-spend cap passes. Under `allow` the gateway admits on the ledger estimate: readable caps are checked
-against committed spend, unreadable ones are skipped and counted, and at most
-`POINTSMAN_BUDGET_LEDGER_FALLBACK_MAX_CONCURRENT` ledger reads run at once. See
-[KI-6](../known-issues.md) for the history and the residuals.
+| Mode | Enforcing spend cap applies | No enforcing spend cap |
+|---|---|---|
+| `deny` (default) | Refuse `503 budget_unverifiable`; do not query the ledger | Continue without counter-store enforcement |
+| `allow` (opt-in) | Check readable caps against committed ledger spend; skip and count caps the ledger cannot answer | Continue |
+
+The ledger records the identity chain. Rules counted by authored tree scopes, platform ceilings, models or sessions cannot be reconstructed from that chain; each unanswerable read increments `pointsman.budget.oracle.unanswerable`. In `allow` mode, concurrent ledger reads are bounded by `POINTSMAN_BUDGET_LEDGER_FALLBACK_MAX_CONCURRENT`.
+
+Ledger estimates do not provide atomic reservations, so `allow` can overspend. Neither mode bypasses a lost-trust fence. See [counter-store failure behavior](../gateway-controls.md#when-redis-is-down).
 
 ## What happens if Redis restarts or loses data
 
-Redis coming back is a different case from Redis being down. A budget counter restored from an older snapshot, flushed,
-or lost used to read as unspent, which quietly granted the spend again. Budgets now refuse instead. After any Redis
+After any Redis
 restart, failover, reload or data loss, a request governed by a blocking, degrading or throttling cost rule gets a 503
 with the code `budget_recovering`. That happens under both failure modes, until the balance is re-established. A
 clean restart that lost nothing refuses too, because nothing yet proves what it kept. Rate limits, warn-only budgets
 and keys with no budget are unaffected.
 
-To reopen a tenant's budgets, attest their balances from your own evidence, for example the usage ledger or a
-counter snapshot:
+To reopen a tenant's budgets, review retained counters, journal evidence and provider usage, including any database-backup gap. A ledger total or backup-time counter snapshot alone may be incomplete. Follow the [budget-trust recovery procedure](../operating-notes.md#recovering-budget-trust-after-counter-store-loss) before attesting:
 
 ```bash
 curl -u admin:... https://gateway.example/admin/budget/trust

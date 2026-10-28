@@ -130,13 +130,17 @@ below are an illustration, not a recommendation.
 (`{"schema":"pointsman.quality-eval-batch/v2","rows":[...]}`) of labelled rows - one row per task per
 model, `outcome` `success`, `failure` or `missing` - and records the verdict forever.
 
-**The cohort is frozen, not described (v2).** The batch must be EXACTLY the manifest: every expected
+### Frozen cohort membership
+
+The cohort is frozen, not described. The batch must be EXACTLY the manifest: every expected
 (task, model) pair once - a failure, a timeout and an absent label are all rows (`missing` for the
 last two) - and nothing else. A row for a task the manifest does not list, a task in another group than
 the manifest says, or an expected pair left out refuses the batch: an export that drops its failures
 cannot qualify a model by omission.
 
-**Every compared model answers every task (17 October 2026).** Qualification compares the baseline and
+### Complete model/task coverage
+
+Every compared model answers every task. Qualification compares the baseline and
 each candidate on the SAME complete task population in every group. A task whose `models` subset
 leaves out the baseline or a candidate is refused as an unsupported design (`spec_unsupported`). That
 covers a candidate run on the easy half, disjoint populations and partial overlap. Such a cohort is
@@ -144,7 +148,9 @@ never intersected away. Independently randomised populations are not certified b
 epoch registered before this rule with such a cohort keeps its verdict readable and cannot promote
 (`legacy_unpaired_cohort`).
 
-**The corpus identity is the membership, not the order (spec v3).** `corpus_sha256` is derived by the
+### Corpus identity
+
+The corpus identity is the membership, not the order. `corpus_sha256` is derived by the
 server as the order-independent identity of the manifest's entries: task id, group, model set and
 `content_sha256` when declared. The same tasks in another order are the same corpus, and so the same
 repeated look. The model set is canonical as well: leaving `models` out, listing every compared model,
@@ -160,13 +166,17 @@ corpus in another order or under another schema version is a repeated look. v1 s
 corpus hash) are no longer accepted; v1 epochs stay readable and never promote. The epoch view reports
 `corpus_identity`, `execution_identity` and `content_bound`.
 
-**The evaluated identity is captured, not assumed.** At registration the server records the registry
+### Evaluated model identity
+
+The evaluated identity is captured, not assumed. At registration the server records the registry
 digest of every model the spec evaluates (each must be in the registry). The batch is refused if any of
 those rows changed while the evaluation ran, and promotion compares the CURRENT row with the EVALUATED
 one - so an alias repointed after the evaluation cannot inherit its verdict, even on the first
 promotion. A price change does not count as a change: it moves cost ordering, not answer quality.
 
-**The pipeline is bound.** `pipeline` names everything the gateway controls about how a task reached
+### Pipeline identity
+
+ `pipeline` names everything the gateway controls about how a task reached
 the model: the task source and classifier version, the `task_types` mapping that routes labels to the
 profile, the baseline's declared fallbacks, and the cascade verifier between answer and client
 (`"none"` without one). Promotion requires the profile to serve exactly that pipeline (and that
@@ -188,7 +198,9 @@ tasks, declared clusters and weighted or sequential designs are refused as UNSUP
 counted as independent. Price is never an input: a cheap model qualifies exactly when its labels
 support it.
 
-**Optional latency gate.** Add `"latency":{"quantile":0.95,"ratio_max":1.5}` to the spec and every
+### Optional latency gate
+
+ Add `"latency":{"quantile":0.95,"ratio_max":1.5}` to the spec and every
 labelled row carries `latency_ms` (end-to-end; a batch missing one is refused). The candidate then
 also needs its p95 (here) proved within 1.5x the baseline's, on the same frozen tasks: the upper
 bound of its p95 must be at most `ratio_max` times the LOWER bound of the baseline's. It is REJECTED
@@ -279,7 +291,9 @@ pipeline - and sealing refuses a window in which an alias served a different ide
 evaluated, or a different pipeline, rather than relabelling it. A window with any dropped selection is
 refused.
 
-**Seal within `pointsman.quality.audit.retention-days` of the window's START (known limitation, 7 October 2026).** The
+### Audit sealing deadline
+
+Seal within `pointsman.quality.audit.retention-days` of the window's START. The
 daily audit purge deletes finished jobs older than `retention-days` (default 30) and does not know which windows are still
 unsealed. A window sealed later than that adjudicates only the jobs that survived: a quietly smaller cohort, not an
 INCOMPLETE one, and the adjudication is final. Because an audit window never promotes, this cannot qualify a model, but
@@ -307,7 +321,9 @@ anything; even then it stays a proxy.
 Judge, audit, classifier, alternative-answer and cascade attempts reserve against ONE operator account
 held in Postgres (`POINTSMAN_QUALITY_AUX_*`): every limit is fleet-wide and survives restarts.
 
-**Each attempt reserves its own estimated bound, under a deliberately narrow contract.** An auxiliary
+### Auxiliary attempt reservations
+
+Each attempt reserves its own estimated bound, under a deliberately narrow contract. An auxiliary
 attempt is admitted only when all three hold, and is refused BEFORE anything is sent otherwise:
 
 - the provider's adapter type is declared in `POINTSMAN_QUALITY_AUX_BOUNDED_ADAPTERS` (default
@@ -328,7 +344,9 @@ edit mid-attempt changes neither. `MAX_ATTEMPT_MICROS` caps one attempt's bound;
 caps spent + reserved + unknown across the fleet, so two replicas racing cannot jointly admit more
 liability than the account holds.
 
-**Every send is one governed dispatch.** Judge, alternative-answer and cascade calls go through the same
+### Dispatch controls
+
+Every send is one governed dispatch. Judge, alternative-answer and cascade calls go through the same
 single-attempt seam: provider capacity, one observation of the credential pool (a configured pool with
 no usable key refuses - it never falls through to the adapter's default key - and a key selected for the
 attempt that disappears before the adapter uses it refuses rather than being replaced by another),
@@ -337,12 +355,16 @@ permit is taken, refuses before sending; a refusal before sending gives the perm
 breaker outcome per real send, the outbound tally kept and a rate-limited key cooled. One send, never a
 hidden retry or failover.
 
-**Admission is one transaction.** The account mutation, the attempt row and its pricing identity are
+### Transactional admission
+
+ The account mutation, the attempt row and its pricing identity are
 written together; a failure inside it rolls the whole admission back (refused, nothing sent). A failure
 while COMMITTING is reported as uncertain, never as a rollback: nothing is sent, and if the reservation
 did commit it expires into unknown exposure rather than vanishing.
 
-**What the bound is.** A conditional conservative ESTIMATE for the declared adapters under their
+### Estimation boundary
+
+ A conditional conservative ESTIMATE for the declared adapters under their
 tokenizer and framing assumptions - not an absolute invoice-spend guarantee and not a universal provider
 bound. `openai_compatible` names a wire protocol, not a tokenizer or a pricing guarantee: declaring an
 adapter bounded is the operator's claim about that provider, and a live evaluation permit must name the
@@ -361,7 +383,9 @@ amount. No tenant budget, usage row or invoice is touched.
 
 ## 6. Task profiles from Jev, observation before enforcement
 
-**Jev as a task source.** A profile with `"pipeline": {"task_source": "jev", "classifier": "jev-1.13.0"}` and
+### Jev task attribution
+
+ A profile with `"pipeline": {"task_source": "jev", "classifier": "jev-1.13.0"}` and
 `hints.task_types: ["extract"]` is chosen when Jev labels the request `extract` - with Jev's own opt-ins (enabled,
 the tenant listed in `allowed-tenants`) and bounds, one call per request, and never for a request that declares
 tools. The label chooses a PROFILE, never eligibility: a confident misclassification lands in that profile's own
@@ -371,18 +395,24 @@ one the profile names all fall back to the group default, and the reason travels
 The profile's evidence must have been gathered through the same pipeline: promotion refuses an epoch whose spec
 names a different task source or classifier. Jev confidence is a classification signal, not answer correctness.
 
-**Decision-only observation.** `POINTSMAN_QUALITY_OBSERVATION_DECISION_ONLY=true`, plus a policy profile for a
+### Observe decisions
+
+ `POINTSMAN_QUALITY_OBSERVATION_DECISION_ONLY=true`, plus a policy profile for a
 group that still uses another strategy: every decision there also records what quality-guarded WOULD have served
 (`GET /admin/quality/observation`, a bounded buffer, and `pointsman.quality.observation` agree/disagree counts).
 Nothing served, billed or learned changes, and no remote call is made (groups with Jev-sourced profiles are
 skipped).
 
-**Alternative answers.** A separate, paid permission (`..._ALTERNATIVE_ANSWERS=true`, payload consent, an enabled
+### Generate alternative answers
+
+ A separate, paid permission (`..._ALTERNATIVE_ANSWERS=true`, payload consent, an enabled
 operator account, a rate of at most 0.1 and a per-minute cap): for sampled disagreements, the would-be qualified
 model is asked too, in the background, through the provider adapter. Only its cost and status are kept - the
 content is dropped, so it can never leak into evidence, learning, the cache or a held-out set.
 
-**Off-policy evaluation.** A quality decision logs propensity 1.0 when it is deterministic (exploration 0, price
+### Evaluation support
+
+ A quality decision logs propensity 1.0 when it is deterministic (exploration 0, price
 selection) and NULL otherwise, with `propensity_kind: unknown_marginal`, the branch, epsilon and the qualified set in its
 decision record. Under `selection: bandit` the bandit logs the decision itself, with its sampled snapshot, as it does
 for any bandit decision. The offline estimator (`policy_service/ope.py`) refuses those rows and also refuses the legacy
@@ -397,7 +427,9 @@ routed answer is HELD and never written until a deterministic format verifier ac
 escalation to the profile's first baseline model runs, and its answer is released only if the same verifier accepts
 it. Anything else is refused. Nothing provisional ever reaches the client.
 
-**A format check, not a correctness check.** The verifiers decide whether an answer has the shape the task needs. A
+### Verifier scope
+
+A format check, not a correctness check. The verifiers decide whether an answer has the shape the task needs. A
 well-formed WRONG answer - the wrong total in valid JSON, an allowed but wrong label - passes. That is why an
 acceptance is disclosed as `check=format`, writes no quality event and moves no success count: it is never quality
 evidence. Semantic verification (checking content against trusted, request-specific context under a versioned
@@ -426,7 +458,9 @@ a provider that cut the answer off (`finish_reason: length`) or filtered it (`co
 object that happens to parse is not accepted. A model judge is deliberately not a verifier here. It is uncalibrated,
 and a cascade must not judge recursively.
 
-**The escalation is a destination like any other.** Before it is called, the baseline must pass the same per-hop test
+### Escalation eligibility
+
+The escalation is a destination like any other. Before it is called, the baseline must pass the same per-hop test
 the router applies to every fallback hop, for this caller and this request: the effective allowed set, lifecycle,
 capabilities and context fit against the request's pinned admission context, then live health (breaker and a usable
 credential). Its registry row must be the one admission pinned. Failing any of these is a refusal before any call

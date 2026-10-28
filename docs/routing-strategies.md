@@ -1,10 +1,6 @@
 # Routing strategies
 
-**Who this is written for:** someone choosing a `strategy:` for a model group, who needs the
-menu, what each choice does *badly* - the column that actually decides - and what applies no
-matter which one you pick. Derived from the strategy classes and `routing.yml` at HEAD; the
-original design document this page replaced is preserved at
-[project/design/routing-strategies-design.md](project/design/routing-strategies-design.md).
+Choose a routing strategy for each model group. Strategies select among eligible candidates; authentication, model permissions, budgets, health and fallback checks still apply. **Weighted-random is the default.** Adaptive and quality-based paths remain experimental and opt-in; see [release scope](release-status.md).
 
 ## Where a strategy applies
 
@@ -19,62 +15,46 @@ Two things happen before any strategy runs, whichever you chose:
   429 cooldown, or which fails a capability or context-window check is dropped from the set
   the strategy sees. No strategy can pick a candidate the filter removed.
 - **Vocabulary checking.** An unknown strategy name refuses at boot and names the legal set -
-  it used to become `weighted-random` silently, which is how four wrong names shipped in this
-  file's own predecessor. A custom strategy you register as a Spring bean is legal even
+  A custom strategy you register as a Spring bean is legal even
   though it is not in the shipped list; the vocabulary closes over registered beans, not over
   this page.
 
 ## The menu
 
-**`priority`** - always the first candidate; the rest exist only for fallback. Predictable
-failover order, the safe building block. *Does badly:* nothing spreads - a healthy primary
-takes 100 percent of traffic, and you learn nothing about the others until the day you need
-them.
+Use the selection rule and tradeoff together when choosing a strategy.
 
-**`random` / `weighted-random`** - honest dice, optionally loaded by `weight`. The default
-strategy, and the right tool for canaries and A/B splits precisely *because* it never adapts:
-the split you declared is the split you get. *Does badly:* it never learns - weights rot as
-vendors reprice and models change, and nobody tells you.
+| Strategy | Selects by | Useful for | Main limitation |
+|---|---|---|---|
+| `priority` | First eligible candidate | Predictable primary/fallback order | Healthy primary takes all traffic; no spreading |
+| `random` / `weighted-random` | Random choice, optionally weighted | Canaries and A/B splits | Weights do not adapt to price or model changes |
+| `round-robin` | Even rotation with a counter per group | Equal request distribution | Unequal candidates receive equal traffic |
+| `latency` | Peak EWMA × (1 + in-flight requests) | Avoiding slow or overloaded candidates | Speed is not answer quality |
+| `cost` | Lowest declared blended input/output price per 1k tokens | Static cost preference | Sees neither latency nor quality |
+| `least-busy` | Fewest live in-flight requests; priority breaks ties | Shifting work from occupied deployments | Busyness does not measure suitability |
+| `usage` | Most outbound TPM headroom | Spreading traffic across provider quotas | Capacity is not quality or price |
+| `bandit` | Observed outcomes under a cost or balanced objective | Experimental adaptive selection | Depends on evidence and cold-start behavior |
+| `lints` | Linear Thompson Sampling conditioned on request features | Experimental contextual selection | Requires the learner and meaningful feedback |
+| `jev` | External task classification plus operator rankings | Experimental task-specific routing | Exports content and adds operator-paid classification |
+| `quality-guarded` | Task-qualified models with valid evidence | Experimental evidence-constrained selection | Qualification covers the recorded rubric and distribution |
 
-**`round-robin`** - even rotation, one counter per group (a new group starts at the top of
-its own rotation, not mid-phase of a neighbour's). *Does badly:* treats unequal candidates as
-equal; a slow model gets exactly as much traffic as a fast one.
+### Static selection details
 
-**`latency`** - Peak EWMA scoring (`ewma x (1 + in-flight)`), the Finagle algorithm: folding
-in-flight count into the score drains overloaded providers even while their average is still
-fast. Unmeasured candidates are probed first so everyone earns a sample, and selection is
-random within a buffer zone of the best score rather than deterministic, so the fastest
-provider is not hammered into slowness. *Does badly:* latency is not quality - a model that
-answers instantly and wrongly wins forever. Nothing in this strategy can see a wrong answer.
+The `latency` strategy probes unmeasured candidates first and randomizes within a buffer of the best score. This avoids permanently starving unmeasured candidates or concentrating every request on a single fast provider.
 
-**`cost`** - cheapest blended `$/1k` (input + output), priced by the same chokepoint budgets
-use. A deliberately free model declares rate `0` and wins; an *undeclared* price is not a
-cost answer and that candidate is **dropped from selection** - counted
-(`pointsman.routing.unpriced_excluded`), never silent, because a null price ranking as free
-once handed a candidate total capture of a group. With no priced candidate at all it says so
-loudly and behaves like `priority`. *Does badly:* deterministic total capture by the cheapest
-- and cost sees neither latency nor quality.
+The static `cost` strategy treats declared zero as free, but excludes undeclared prices and increments `pointsman.routing.unpriced_excluded`. If every candidate is unpriced, it reports the condition and uses priority order.
 
-**`least-busy`** - fewest in-flight requests, read live; ties keep priority order, so at zero
-load it *is* `priority`. Naturally drains away from a stalled deployment without needing
-latency data. *Does badly:* busy is not bad - a good model that is popular sheds traffic to
-an idle worse one.
+### Adaptive objectives (`bandit`)
 
-**`usage`** - most outbound TPM headroom wins, for groups spanning providers with different
-quota ceilings: traffic shifts off a saturating provider before the 429 arrives rather than
-after. *Does badly:* headroom says nothing about fitness - it is a capacity answer, not a
-quality or price answer.
+The `bandit` strategy uses Thompson sampling over observed outcomes. Enable `pointsman.bandit.enabled`; without the flag, the strategy name remains legal but the group falls back to the default strategy.
 
-**`bandit`** - Thompson sampling over observed outcomes: latency, relative cost, and any
-quality signal you report. The wedge, and the only entry that improves with traffic. Requires
-the learner process and `pointsman.bandit.enabled`; with the flag off the name is still legal
-config and the group degrades to the default - a flag, not a typo. *Does badly:* cold start
-is deliberately a fair coin flip, and without a quality signal it optimises efficiency, not
-correctness - [what it optimises, exactly](explanation/how-the-router-learns.md) is written
-down because "learns which model works" is easy to over-read. Turning it on:
-[the how-to](how-to/turn-on-outcome-learning.md).
+- **Balanced objective:** uses the learner's blended reward. Cold start begins with equal priors; without a quality signal it optimizes efficiency rather than correctness.
+- **Cost objective:** learns observed cost per completed call in the gateway. It does not require or send data to the learner.
 
-  *Objective.* A bandit group optimises one of two objectives, chosen per group:
+Read [the learning model](explanation/how-the-router-learns.md) for the objectives and [the setup guide](how-to/turn-on-outcome-learning.md) to enable feedback.
+
+#### Choose an objective
+
+ A bandit group optimises one of two objectives, chosen per group:
 
   ```yaml
   pointsman:
@@ -91,87 +71,98 @@ down because "learns which model works" is easy to over-read. Turning it on:
   - `cost`: Thompson sampling on each member's **observed cost per completed call**. That is the registry's
     cache-aware price applied to the usage the provider reported, started from the declared prices. On day one it
     ranks as the prices do. When a model's real cost per request drifts from its price (it writes or reasons more, a
-    prompt-cache discount), it moves within a few hundred requests and comes back when that stops. It runs in-process
+    prompt-cache discount), it can adapt as observations accumulate. It runs in-process
     and sends nothing to the learner. The group still needs `pointsman.bandit.enabled`, because that flag creates the
     bandit strategy.
 
-  Not the same as the static **`cost`** strategy below: that one always takes the lowest *declared* price and never
+  Different from the static **`cost`** strategy: that one always takes the lowest *declared* price and never
   looks at a bill.
 
-  *Where each objective's state lives.* `balanced` learns in the policy service (the learner), which publishes
+#### State and persistence
+
+ `balanced` learns in the policy service (the learner), which publishes
   posteriors the gateway polls; it survives a gateway restart. `cost` learns in the gateway's memory, per tenant and
   group: a restart starts again from declared prices, and the state is bounded (at most 10,000 tenant-group states, the
   least recently used dropped beyond that, which only returns that group to declared prices; at most 64 members per
   state; `pointsman.cost-sampler.*`). The cost-state read and the Observe > Belief page show it.
 
-  *Members are deployments.* Both objectives learn per **provider and model** (`provider:model`): the same model behind
+#### Deployment identity
+
+ Both objectives learn per **provider and model** (`provider:model`): the same model behind
   two providers is two members with their own cost and reliability, and a failure at one never lowers the other.
 
-  *Free and unpriced models* (`objective: cost`). A model whose declared rates are both zero is free: it scores zero
+#### Free and unpriced models
+
+For `objective: cost`, A model whose declared rates are both zero is free: it scores zero
   and wins on cost; its successes and failures are still learned, and among free members the more reliable wins. A
   model with no declared price is never treated as free: it is chosen last. Neither has a cost multiplier to learn. A
   free model that fails is still subject to the health filter, the breaker, cooldown and the fallback ladder.
 
-  *Members without their own evidence.* A member the sampler has not observed yet - a second deployment, or a member
+#### Members without observations
+
+ A member the sampler has not observed yet - a second deployment, or a member
   added later - is judged at its declared price times what the group's observed members actually cost against theirs,
   so it is tried and not starved by siblings whose bills came in under their estimates. With nothing observed in the
   group, the declared prices decide, as on day one.
 
-  *Streams.* A row reports usage on streams only when it declares the `streamUsage: stream_options` quirk. Without it a
+#### Streaming usage
+
+ A row reports usage on streams only when it declares the `streamUsage: stream_options` quirk. Without it a
   completed stream still counts as completed, but it teaches no cost; use the quirk where the provider supports it.
 
-  *What `objective: cost` does not do:* judge answers. It optimises cost per completed call, so it will happily buy
+#### Quality boundary
+
+`objective: cost` does not judge answers. It optimises cost per completed call, so it will happily buy
   cheap wrong answers if the group contains models that are not good enough for the work. Put only models you trust
   for that work in such a group, or use quality-guarded routing with `selection: cost`, which restricts the same
   sampler to models qualified on your own labelled data.
 
-  Measured in two pre-registered live runs on 16 October 2026, as `selection: cost` inside quality-guarded routing
-  (gateway-priced cost estimates, not invoices; see the adaptive-q1 cost reports), on development images `574b4085`
-  and `025971d7`, before the 17 October repairs (per-deployment state, free prices); they are evidence for those images,
-  not for this candidate, and not for a `strategy: bandit, objective: cost` group:
-  - 0.33x and 0.48x a pinned Haiku 4.5;
-  - 0.72x a static cheapest-qualified rule once a model's real cost rose about 1.9x without its price changing.
-
   An unknown objective, or `objective` on a group whose strategy is not `bandit`, refuses startup.
 
-  *Parameters in v1.* The objective is the one choice a group makes. Every other bandit and policy-service parameter
+#### Supported parameters
+
+ The objective is the one choice a group makes. Every other bandit and policy-service parameter
   ships at its default and is not a supported tuning surface in v1. A dashboard playground for tuning, with a what-if
   replay before a change takes effect, is planned after v1.0 ([roadmap](ROADMAP.md)).
 
-**`lints`** - Linear Thompson Sampling, the contextual variant: the bandit above, but the
-posterior conditions on request features. Same flag, same learner. (Earlier documents
-advertised this as `linucb`; that is a different algorithm and never existed here - the name
-was corrected rather than the claim kept.)
+### Contextual selection (`lints`)
 
-**`jev`** - external task classification: the conversation goes to a separate classifier
-(TypeSafe's Jev, pinned `jev-1.13.0`) that names the kind of work - code, summarize, extract,
-reasoning, knowledge, chat - and the ranking *you* wrote for that kind is applied within the
-candidates already on the shortlist. Off by default and per-tenant opt-in, because enabling it
-exports accepted conversation text - system and developer messages included - to that
-classifier; the calls are operator-paid overhead, never a tenant charge. A request that
-declares tools, exceeds the input bounds, carries no user turn, or that the classifier cannot
-place with confidence gets the first candidate - the `priority` answer - and the reason rides
-the decision's provenance (`jev_task-v1_<reason>`). A valid `X-Task-Type` hint stands in for the
-call. *Does badly:* a task label is a coarse signal, not evidence that the ranked model is
-better; until you have measured it on your own labeled traffic, the ranking is your opinion
-applied consistently, and this rule never learns. Setting it up, what it exports, its bounds
-and the evaluation you owe yourself first: [the how-to](how-to/jev-routing.md).
+ Linear Thompson Sampling, the contextual variant: the bandit above, but the
+posterior conditions on request features. Same flag, same learner.
 
-**`quality-guarded`** - EXPERIMENTAL, off by default (`pointsman.quality.enabled`): serves only models
-QUALIFIED for the request's task profile - each backed by an evaluation epoch you registered and
-adjudicated (exact intervals, absolute and baseline-relative requirements, a severe-error ceiling),
-with evidence that has not expired and a registry row that has not changed since - and among those
-the cheapest declared price. With no qualified model it serves the baseline you declared, and with
-no policy at all it refuses (`503 quality_policy_unavailable`) rather than guess. Unlike every other
-rule, its boundary also binds what composes on top: session affinity and family preference may only
-keep a permitted model, every fallback hop is checked, the group never escalates to a neighbour, and
-the response cache is bypassed. Each response says what served it (`X-Quality-Route`) and carries a
-signed `X-Quality-Receipt` that evidence must cite. A group that names it while the feature is off
-refuses to start. *Does badly:* it is only as good as the evaluation behind it - qualification
-covers the recorded task distribution and rubric, not every answer - and without evidence it
-routes no cheaper than your baseline. Setting it up: [the how-to](how-to/quality-guarded-routing.md). An optional,
-also experimental, bounded cascade can hold a listed group's answer until a deterministic FORMAT verifier accepts it (shape, not correctness)
-([section 7](how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off)).
+### Task classification (`jev`)
+
+Jev classifies the task, then applies the operator's ranking within the already eligible shortlist. See [setup and evaluation](how-to/jev-routing.md).
+
+| Aspect | Behavior |
+|---|---|
+| Classifier | TypeSafe Jev, pinned `jev-1.13.0`; labels code, summarize, extract, reasoning, knowledge or chat |
+| Default | Disabled; each tenant must opt in |
+| Data and cost | Accepted conversation text, including system/developer messages, goes to the classifier. Calls are operator-paid overhead, not tenant charges. |
+| Valid `X-Task-Type` hint | Uses the hint instead of calling the classifier |
+| Tools, excessive input, no user turn or uncertain classification | Selects the first eligible candidate, as `priority` would |
+| Provenance | Records the decision reason as `jev_task-v1_<reason>` |
+
+A task label is a coarse signal, not evidence that the ranked model is better. This strategy does not learn rankings. Evaluate them on your own labeled traffic before relying on them.
+
+### Evidence-constrained selection (`quality-guarded`)
+
+Quality-guarded routing is experimental and disabled by default (`pointsman.quality.enabled`). It selects among models qualified for the request's task profile. Qualification requires a registered, adjudicated evaluation epoch with valid intervals, absolute and baseline-relative requirements, a severe-error ceiling, unexpired evidence and an unchanged registry row.
+
+| Situation or control | Behavior |
+|---|---|
+| Qualified models available | Selects the cheapest declared price by default |
+| No qualified model | Uses the declared baseline |
+| No policy | Refuses `503 quality_policy_unavailable` |
+| Group selects this strategy while feature is disabled | Refuses startup |
+| Session affinity or family preference | Can retain only a permitted model |
+| Fallback | Checks every hop; never escalates to a neighboring group |
+| Response cache | Bypassed |
+| Response evidence | `X-Quality-Route` identifies the route; signed `X-Quality-Receipt` must be cited by evaluation evidence |
+
+Qualification covers the recorded task distribution and rubric, not every answer. Without evidence, this strategy offers no cost advantage over the baseline.
+
+The optional [bounded cascade](how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off) can hold a listed group's answer until a deterministic format verifier accepts it. That verifier checks shape, not correctness. See the [quality-guarded setup guide](how-to/quality-guarded-routing.md) for policy and evaluation steps.
 
 ## What composes on top, regardless of strategy
 
@@ -285,27 +276,20 @@ degrades to absence, never to an error. A matched group is also intersected with
 may use: a match whose members are all disallowed or incapable falls through the same way,
 because a description is a suggestion and the allow-set is a rule.
 
-*What it optimises:* getting unlabelled traffic to the group a human would have picked, using
-only words already in the request. *What it needs configured:* a `description:` on each group
-that should participate (a group without one is invisible to this rung; descriptions are
-embedded at startup, so changing one is a restart), and the real embedding model - the
-hashing embedder that dev and test profiles use scores near zero similarity, so semantic
-routing effectively does not fire outside production configuration. *Feedback:* none used
-and none needed - though the strategy *inside* the matched group can still be the bandit, and
-the two compose. *Determinism:* deterministic - the same latest turn against the same
-descriptions matches the same group every time. *Cost:* one extra embedding per request on
-this path, through the same embedder the cache uses; the vector is not shared with the cache
-lookup, because the cache embeds a different text (the redacted, context-scoped key), so a
-request that goes on to consult the semantic cache pays for two embeddings.
+| Aspect | Semantic group routing |
+|---|---|
+| Selection input | Latest user turn compared with operator-written group descriptions |
+| Configuration | A `description:` on each participating group; changes require restart |
+| Embedding dependency | Requires a useful semantic embedder; lexical hashing typically does not clear the similarity threshold |
+| Feedback | Not used for group matching; the selected group's own strategy can still learn |
+| Selection rule | Deterministic similarity matching for the same vectors and configuration |
+| Cost | One embedding on this path. It is separate from the cache's redacted, context-scoped text, so a subsequent semantic-cache lookup can require another embedding |
 
-*What it does badly:* **it is exactly as good as the descriptions someone wrote, and a bad
-description fails invisibly** - traffic just lands somewhere surprising, and the only tell is
-`X-Semantic-Group` on responses you did not expect. And **it matches each turn on that turn's
-words alone**: "make it shorter" says nothing about SQL, so a follow-up in a conversation
-that opened with a database question will usually miss the threshold and fall to the tiers -
-or, worse, match a different group - meaning a multi-turn conversation can change groups
-mid-flight. Point conversational traffic at a named group and reserve semantic routing for
-single-shot callers, which is where its guess has the most to work with.
+Choose descriptions and callers with these limits in mind:
+
+- A poor description can select an unsuitable group; inspect `X-Semantic-Group` on responses.
+- Matching uses the current turn alone. A follow-up such as “make it shorter” can miss the original group or select another one.
+- Use a named group when conversational traffic must retain that group. Evaluate semantic selection on representative single-turn traffic.
 
 ### The mode tiers
 
@@ -319,5 +303,4 @@ model *names* enter the cost tier the same way, disclosed via `X-Model-Resolutio
 A strategy is a Spring bean implementing `RoutingStrategy`
 (`gateway/src/main/java/dev/pointsman/gateway/routing/strategy/`). Register a `@Component`
 and its bean name is a legal `strategy:` value - the boot-time vocabulary check accepts any
-registered bean, which is pinned by a test precisely because an earlier version of the check
-would have refused boot for exactly the extension this section invites you to write.
+registered bean.

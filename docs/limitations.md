@@ -38,7 +38,17 @@ The in-process cost sampler loses its learned state on gateway restart. Balanced
 
 Scoped administrative authorization is enabled by default. The stored scope-tree request path is separately opt-in; application requests default to the fixed organization/application/user/key policy path. Authored team controls do not become live merely because the team or its preview exists.
 
-The generic policy table currently implements only `allowed_models` by intersection. Stored `PRINCIPAL` rows are authorable and previewable, but live requests use the legacy user allow-list contribution. Live tree composition reads the first matching credential policy root-first, while subject preview can compose several. Its `enforced_on_request_path` field reports the feature flag, not proof of per-subject enforcement or absence of fallback. Existing admin gates can fall back to legacy authorization on an unresolvable/erroring core evaluation; tree request policy can fall back to the fixed calculator. See [authorization design](design/authorization.md) before relying on authored-only restrictions.
+The current policy implementation has these boundaries:
+
+| Area | Limit | Operational implication |
+|---|---|---|
+| Generic policy vocabulary | Only `allowed_models` with intersection | Use the separate limit/guardrail machinery for other controls |
+| Stored `PRINCIPAL` rows | Authorable and previewable; live requests use the legacy user contribution | A principal preview is not proof of live enforcement |
+| Credential rows on a tree path | Live composition takes the first matching row root-first; preview can compose several | Do not assume stacked credential rows are cumulative live restrictions |
+| `enforced_on_request_path` | Reports the feature flag | Does not prove per-subject enforcement or absence of fallback |
+| Compatibility fallbacks | Existing admin gates may use legacy authorization; tree policy may use the fixed calculator | Authored-only restrictions are not guaranteed during fallback |
+
+Read [authorization design](design/authorization.md) and verify representative allowed and denied requests before relying on stored-tree policies.
 
 ## Security and configuration
 

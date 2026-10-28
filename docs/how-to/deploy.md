@@ -7,12 +7,19 @@ a deployment, work through the items that affect your intended workload. The
 [launch status](../launch-status.md) separates implemented features from completed
 release evidence.
 
-**Quickstart and production are different profiles.** In this documentation, a production deployment means the tested
-v1 profile: `docker/docker-compose.yml` plus `docker/docker-compose.v1.yml`, described
-[below](#select-and-record-the-operating-profile). The quickstart runs the base file alone. It has no durable usage
-journal, no separate counter store, and store checks that report instead of refusing. Some records exist only
-in the v1 profile. For example, the quickstart records no per-provider-attempt rows, so the dashboard's request detail
-says "Per-attempt recording is not enabled on this gateway" there instead of showing an empty list.
+## Choose the deployment profile
+
+The evaluation quickstart and qualified v1 profile use different accounting and storage settings.
+
+| Capability | Base quickstart | Qualified v1 profile |
+|---|---|---|
+| Compose files | `docker-compose.yml` | Base plus `docker-compose.v1.yml` |
+| Usage journal | Disabled | Durable journal enabled |
+| Counter Redis | Shared evaluation store | Separate persistent counter store |
+| Store checks | Report failures | Enforce configured protections |
+| Per-provider-attempt records | Not enabled | Enabled with the durable accounting profile |
+
+On the quickstart, request detail explains that per-attempt recording is not enabled. An empty view is not evidence that no provider work occurred.
 
 ## Credentials and network boundary
 
@@ -34,14 +41,13 @@ need to recover. Test restoring a backup with the same pepper. Apply migrations
 to a representative database copy before a version upgrade; see
 [operating notes](../operating-notes.md).
 
-**Upgrade scope for v1.** No supported published predecessor was identified: there is no release record and no
-release notes, and the repository's `v0.x` tags are development markers, not supported releases. This does not mean
-that nobody ever deployed a pre-release tag. It means v1 makes no upgrade promise from one. v1 is therefore the
-**initial supported installation**. Upgrading an existing pre-release deployment into v1 is not a
-supported or tested path. The schema migrations that pre-date v1 are development history, not upgrade evidence. Later
-releases will state their own supported upgrade path.
+### Supported upgrade scope
 
-**What a failed migration does (tested on the v1 profile, 11 October 2026, disposable data).** At startup the gateway
+V1 is the initial supported installation. Repository `v0.x` tags are development markers; upgrading a pre-release deployment into v1 is not a supported or tested path. Earlier schema migrations are development history, not upgrade evidence. Later releases must state their supported upgrade paths.
+
+### Migration failures
+
+On the v1 profile (tested 11 October 2026 with disposable data), At startup the gateway
 validates the schema history and applies any pending migration before it serves anything. Two failures were induced on a
 populated v1 installation:
 - a **validation failure**: the recorded checksum of an applied migration no longer matched the shipped script;
@@ -58,7 +64,9 @@ Not tested:
 - a large database;
 - running an older gateway on a newer schema.
 
-**Recovery contract.** There is **no in-place downgrade**. Running an older gateway on a newer schema, or rolling a
+### Recovery contract
+
+ There is **no in-place downgrade**. Running an older gateway on a newer schema, or rolling a
 migration back, is not supported and has not been tested. The supported recovery from a failed or unwanted upgrade is to
 **restore the verified stopped-write backup** taken before it. A database restore alone does not make spending safe again,
 so follow the budget-recovery procedure in [operating notes](../operating-notes.md#recovering-budget-trust-after-counter-store-loss):
@@ -121,25 +129,31 @@ for configuring Redis correctly. The evaluation defaults use `report` for those
 checks, and an empty journal directory selects best-effort usage recording. Those
 settings are not equivalent to the tested durable/enforcing profile.
 
-The v1.0 release profile is the overlay `docker/docker-compose.v1.yml`:
-`docker compose --env-file docker/.env -f docker/docker-compose.yml -f docker/docker-compose.v1.yml up -d`.
-It adds a separate persistent counter Redis and turns on the journal, reservation manifests,
-the reconcile applier and transaction-first delivery, with deny/enforce budget settings,
-exact tokenizer mode, a required MiniLM embedder, a one-hour L2 TTL, a 2.5-GiB gateway
-memory limit and a journal I/O admission depth of 32 instead of the default 64 (a stall refuses
-new requests sooner; see [journal epochs](../operations/journal-epochs.md#bounded-journal-io)).
-Image input is not supported under it: exact tokenizer mode refuses `image_url`
-content with `400 unsupported_request_control`. The file lists each value and why it is
-fixed there. This profile passed the final local qualification on 28 October 2026;
-[launch status](../launch-status.md) records the tested source and limits. Outside
-that overlay these switches stay off.
-Loss of budget-counter trust deliberately refuses capped requests; manual attestation
-must account for unresolved spend and the backup gap before reopening. Under this profile
-cost rules must be tenant-scoped: a cost rule at the root scope or a platform cost ceiling
-(even one that only warns) and an enforcing per-model cost rule refuse the requests they apply to with
-`503 accounting_unavailable`, counted on `pointsman_limits_engine_errors_total{stage="manifest_unsupported"}`,
-because the reservation manifest cannot account for them. See the
-[readiness record](../production-readiness.md) for the tested recovery boundary.
+### Start the v1 overlay
+
+```bash
+docker compose --env-file docker/.env \
+  -f docker/docker-compose.yml \
+  -f docker/docker-compose.v1.yml up -d
+```
+
+The overlay fixes these settings for the qualified profile:
+
+| Area | Profile setting |
+|---|---|
+| Counters and spend | Separate persistent Redis; deny/enforce budget settings |
+| Durable accounting | Journal, reservation manifests, reconcile applier and transaction-first delivery enabled |
+| Tokenization and cache | Exact tokenizer mode; required MiniLM; one-hour L2 TTL |
+| Memory | 2.5 GiB gateway limit and 640 MiB maximum heap |
+| Journal I/O admission | Depth 32 instead of the base default 64; [bounded I/O](../operations/journal-epochs.md#bounded-journal-io) |
+
+The qualified runtime passed this profile on 28 October 2026. Match the image/source to [release status](../release-status.md); later performance candidates require separate qualification.
+
+### Profile restrictions
+
+- **Image input:** tokenizer mode refuses `image_url` content with `400 unsupported_request_control`.
+- **Cost rules:** use tenant-scoped rules. Root-scope cost rules, platform cost ceilings (including warn-only) and enforcing per-model cost rules cannot be represented by this reservation manifest. Applicable requests receive `503 accounting_unavailable`, counted by `pointsman_limits_engine_errors_total{stage="manifest_unsupported"}`.
+- **Counter-trust loss:** capped requests are deliberately refused. Before reopening, manual attestation must cover unresolved spend and the backup gap.
 
 Outbound network restriction is the operator's prerequisite: the profile does not install
 any firewall or egress rule. The application refuses admin-set destinations that resolve to
@@ -155,20 +169,22 @@ zero temperature. Use `X-Cache-Control: no-store` when a request must be recompu
 
 ## Capacity and observability
 
-Size total process memory, not only Java heap. `POINTSMAN_GATEWAY_MEMORY_LIMIT` selects
-the Compose cgroup limit (evaluation default `2g`); increasing it also affects JVM heap
-ergonomics and requires a matching workload qualification. The v1 overlay fixes the limit at
-2.5 GiB (a 640-MiB maximum heap). The cgroup sits near its limit because the kernel keeps
-reclaimable cache there, so alert on the unreclaimable footprint (anonymous plus shared plus
-unreclaimable kernel memory), not on memory usage. The unconstrained native-JVM diagnostic
-observed 2,227 MiB peak RSS with a 512-MiB heap. A separate normal-Compose qualification
-completed 15,001 measured cache misses at 50 RPS under the shipped 2-GiB cgroup limit,
-with exact usage/cost/budget reconciliation and no OOM kill. That run reached the cgroup
-limit and recorded 893 reclaim events, so it qualifies one controlled profile rather than
-providing spare-capacity evidence. Read the [resource investigation](../project/record/resource-validation-2026-09-14.md)
-and test the actual container limits, providers and traffic shape before routing production traffic.
+Size total process memory, including heap, native allocations and kernel memory. `POINTSMAN_GATEWAY_MEMORY_LIMIT` selects the Compose cgroup limit; changing it can also affect JVM heap ergonomics and requires matching workload validation.
 
-**PostgreSQL disk (v1 profile).** At a sustained 50 RPS, a 90-minute run on 25 September 2026
+| Profile or observation | Memory setting | Interpretation |
+|---|---|---|
+| Evaluation Compose default | 2 GiB container | Starting configuration, not a spare-capacity guarantee |
+| Qualified v1 overlay | 2.5 GiB container; 640 MiB maximum heap | Bounds used by the v1 qualification |
+| Earlier normal-Compose check | 15,001 measured misses at 50 RPS under 2 GiB | Exact usage/cost/budget reconciliation and no OOM; 893 reclaim events and the cgroup limit reached |
+| Unconstrained native-JVM diagnostic | 512 MiB heap; 2,227 MiB peak RSS | Heap size alone does not bound total process memory |
+
+Reclaimable cache can keep the cgroup near its limit. The qualification footprint is anonymous plus shared plus unreclaimable kernel memory. The shipped [memory alerts](../operating-notes.md#gateway-memory-alerts) use a broader working-set estimate as an early warning; neither raw usage nor heap alone explains pressure.
+
+Validate your actual container limits, providers and traffic shape before routing production traffic.
+
+### PostgreSQL disk
+
+ At a sustained 50 RPS, a 90-minute run on 25 September 2026
 grew the database by about 0.55 GiB per hour: about 13 GiB per day and about 400 GiB per
 30 days. The billing ledger and its provider-dispatch evidence are kept 730 days
 (`POINTSMAN_RETENTION_USAGE_EVENTS_DAYS`, operator-only, floor 365), reservation manifest
@@ -177,7 +193,9 @@ profile keeps those defaults, so the database keeps growing for up to two years 
 nightly purge bounds it: size the disk for your request rate and retention, and watch free
 space. The retention knobs are listed in the [configuration reference](../reference/configuration.md).
 
-**Startup network dependencies (v1 profile, observed 11 October 2026).** On a fresh v1 installation, from the first
+### Startup network dependencies
+
+Observed on the v1 profile, 11 October 2026. On a fresh v1 installation, from the first
 container start through the first requests and a gateway restart, every connection from the stack to an address outside
 its own network was recorded. The provider was a local fake:
 
@@ -194,7 +212,10 @@ unreachable was not tested. Allow these destinations, or pre-populate the `model
 egress. Provider and operator-configured destinations come on top, as described in
 [security](../security.md#outbound-destinations).
 
-**Startup and first requests (v1 profile, measured 25 September 2026).**
+### Startup and first requests
+
+The following observations were measured on the v1 profile on 25 September 2026.
+
 - **Time to readiness.** The gateway reports ready about 18 s after its container starts. Readiness waits for the MiniLM
   model probe, which passes about 11 s in, and for both tokenizer encodings, which are warmed at boot. So the first
   counted request never pays a tokenizer or embedder load.

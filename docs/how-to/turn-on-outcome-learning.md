@@ -74,7 +74,9 @@ your application holds so it can report how the answer turned out. If you do not
 request did not go through a bandit group, and the place to look is the group's `strategy`.
 
 `X-Decision-Receipt` is the same decision, signed. Either value works as `decision_id` below.
-**Send the receipt if you run more than one gateway instance**: the bare id is correlated from
+### Attribute feedback across instances
+
+: the bare id is correlated from
 memory held by the instance that decided, so behind a balancer a rating reaches it one time in N,
 and the rest used to be dropped. The receipt carries what the learner needs, so any instance can
 attribute it. It is signed rather than encrypted, it is only usable by the key that made the
@@ -115,7 +117,9 @@ To withdraw a rating, send `{"decision_id": ..., "retract": true, "revision": <h
 `rating`: the decision returns to the reward it had before it was rated. A rating of `-1` is a
 rating, not a withdrawal.
 
-**Revisions decide, not arrival order.** The learner applies a revision only above the one it
+### Feedback revisions
+
+ The learner applies a revision only above the one it
 holds, and the decision log does the same. A delayed retry of an older rating, or an older
 withdrawal that arrives late, changes nothing. A second operation with the same revision is a
 retry if it says the same thing, and is ignored as a conflict if it says something else. The
@@ -137,7 +141,7 @@ curl -s -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
   localhost:8080/admin/bandit/state | jq
 ```
 
-From the gateway this page was written against, after a few hundred requests:
+Example state values (these are illustrative observations, not comparative model-quality scores):
 
 ```json
 {"arm": "deepseek:deepseek-chat",  "mean": 0.867, "live_observations": 470.7},

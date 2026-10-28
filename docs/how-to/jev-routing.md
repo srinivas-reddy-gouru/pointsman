@@ -6,14 +6,13 @@ routing policy. This is task-aware selection, not evidence that the selected
 model is optimal. It does not learn model quality, alter budget enforcement, or
 replace the existing bandit strategies.
 
-**Status: source-verified, not live-qualified.** The mocked protocol, transport, router,
-configuration, dashboard and alert checks and the full gateway estate pair cover this code;
-every change to the integration is gated on that estate before commit (`scripts/estate.sh`,
-with the expected inventory and its evidence notes in `scripts/estate-baseline.env`; the Jev
-commit `99895c89` records its own two estates there). Live Jev inference, classification
-quality, cost and latency: **NOT RUN**. Do not advertise production qualification or measured
-savings. It is disabled by default; no Jev client or strategy bean is created while disabled.
-No default group uses it.
+| Area | Status |
+|---|---|
+| Enablement | Experimental; disabled by default; no default group uses Jev |
+| Disabled behavior | No Jev client or strategy bean is created |
+| Implementation checks | Mocked protocol, transport, router, configuration, dashboard and alert checks |
+| Live Jev inference, quality, cost and latency | Not measured or qualified by these checks |
+| Production savings claim | Not established |
 
 ## Request flow
 
@@ -49,25 +48,20 @@ The question vocabulary is `code`, `summarize`, `extract`, `reasoning`, `knowled
 `chat` and `unknown`. Question version is `task-v1`, with model version pinned
 initially to `jev-1.13.0`. A validated `X-Task-Type` hint avoids the external call.
 
-An accepted classification includes all supplied text messages, including system
-and developer messages. Oversized conversations are skipped, never truncated
-(`input_limit`). Messages with images, tool calls/results or reasoning content are
-skipped (`unsupported_context`); a conversation with no user turn is skipped
-(`no_context`). A request that declares tools is skipped with its own reason
-(`tools_declared`): the task-v1 question carries no tool definitions, so classifying
-the messages alone would read a partial conversation. This applies whatever
-`tool_choice` says - a request that declares tools and forbids their use (`"none"`) is
-still skipped, deliberately: the declared tools are part of the conversation the classifier
-would not see. The router decides that eligibility before the strategy runs and settles it
-on the request's memo, so no tier re-asks. An explicit, validated `X-Task-Type` hint still applies the ranking without a
-remote call, tools or not.
+Accepted classification includes all supplied text messages, including system and developer messages. Eligibility is decided before strategy execution and retained on the request memo, so later tiers do not ask again.
 
-**Deadline.** Each exchange is bounded by `TIMEOUT_MS` (connection, headers and body
-together) on the request thread, and a request makes at most one exchange however many
-tiers it is decided for. The gateway has no end-to-end request deadline for this to
-inherit - `LedgerBudgetOracle` documents the same fact for its own cooperative elapsed
-budget - so this is a bound per exchange, not an end-to-end guarantee; inventing one
-here would have been a gateway-wide timeout policy smuggled in under a feature flag.
+| Conversation or request | Classifier behavior |
+|---|---|
+| Complete supported text within bounds | Eligible for classification |
+| Oversized input | Skip with `input_limit`; never truncate |
+| Images, tool calls/results or reasoning content | Skip with `unsupported_context` |
+| No user turn | Skip with `no_context` |
+| Declared tools, including `tool_choice: "none"` | Skip with `tools_declared`; task-v1 cannot represent the complete declared tool context |
+| Valid explicit `X-Task-Type` | Apply the ranking without a remote call, including tool-bearing requests |
+
+### Request deadline
+
+`TIMEOUT_MS` bounds one exchange, including connection, headers and body, on the request thread. A request makes at most one exchange even when several routing tiers are considered. This is a per-exchange bound; the gateway does not supply a global end-to-end request deadline for it to inherit.
 
 ## Configure deliberately
 
@@ -100,6 +94,7 @@ pointsman:
 Check the existing `routing.yml` group schema when editing. Use an additional
 Spring YAML configuration file or the existing configuration-management path;
 this example is a fragment, not a complete runnable deployment.
+
 4. Set `POINTSMAN_JEV_ENABLED=true` and restart. Missing credentials, tenant
    allowlist or mappings refuse startup. Properties are bound at startup; restart
    after changing Jev limits, key, allowlist or mappings.
@@ -195,7 +190,9 @@ violated the pinned contract) and `transport_failed` (an unclassified transport 
 reports `tools_declared` instead of `no_context`. Dashboards keyed on the old labels must
 follow. The Grafana board `Pointsman - Jev task routing` is provisioned from `docker/grafana/`.
 
-**Alerts.** The `jev-classifier` group in `docker/grafana/alert-rules.yml` is RENDERED from
+### Configure alerts
+
+ The `jev-classifier` group in `docker/grafana/alert-rules.yml` is RENDERED from
 `docker/grafana/alert-policy.env` by `scripts/render-alert-rules.sh` - the window, the minimum
 event volume, the two ratios and the `for` durations live in that one file, edited at deployment
 time and never in Java; `JevAlertRulesRenderedTest` refuses a committed block that was not
