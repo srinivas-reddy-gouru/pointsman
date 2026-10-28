@@ -160,6 +160,6 @@ Design proposals, historical research and maintainer process live in the
 Existing guide paths are preserved so links from issues and earlier discussions
 continue to work.
 
-[Documentation authoring and future website publishing](authoring.md)
+[Documentation authoring and website publishing](authoring.md)
 
 New to the console? Follow the [three dashboard setup recipes](tutorial/dashboard.md#choose-a-setup-recipe) for an explicit first request, shared-budget constraints and a considered routing draft.

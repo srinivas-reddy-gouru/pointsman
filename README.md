@@ -13,7 +13,7 @@ learns from workload outcomes and remains experimental.**
 
 [Quickstart](docs/tutorial/README.md) · [Try with mock providers](docs/tutorial/mock-provider.md) · [Documentation](docs/README.md) ·
 [API compatibility](docs/reference/compatibility.md) · [Benchmarks](docs/benchmarks.md) ·
-[Roadmap](docs/ROADMAP.md)
+[Release status](docs/launch-status.md) · [Roadmap](docs/ROADMAP.md)
 
 <a id="what-it-is"></a>
 
@@ -53,6 +53,11 @@ v1 qualification; **publication is pending**. The supported scope is the documen
 Adaptive cost/balanced routing, LinTS, quality-guarded policies, judges/cascades and
 Jev remain opt-in experimental features.
 
+The final register has **113 accepted cases, 10 owner-approved exclusions and zero
+pending qualification cases**. Qualification applies to the exact source and
+deployment profile in the [qualification record](docs/project/record/qualification-final-2026-10-28.md);
+it does not automatically apply to a different checkout or configuration.
+
 Candidate `e71e5da8` (runtime `eb83df94`, gateway image `a294897d`) passed the final
 12-hour and 24-hour stages with 2,160,000 and 4,320,000 measured requests. Both passed
 all 12 adaptive and 14 resource rules, exact accounting and owned cleanup under the
@@ -80,9 +85,18 @@ for the qualified scope, retained evidence and limitations.
 [Request flow](#how-a-request-moves-through-pointsman) ·
 [Performance](#measured-behavior) · [Release scope](#launch-scope)
 
-You need Docker with Compose **2.24 or newer**, `curl`, `jq`, `openssl`, and an
-OpenAI API key for the first real completion. The [full quickstart](docs/tutorial/README.md)
-walks through these three steps:
+Choose the setup that matches what you want to try:
+
+| Goal | Start here | What you need |
+|---|---|---|
+| Explore the dashboard | [Sample-data preview](dashboard/README.md#preview-without-infrastructure) | Node 22 and npm; no gateway or provider credentials. Fixtures illustrate the interface, not live traffic. |
+| Try a complete local gateway with simulated providers | [Mock-provider walkthrough](docs/tutorial/mock-provider.md) | Docker with Compose 2.24+, `curl`, `jq`, `openssl` and Bash; no model-provider charges. Initial images and dependencies need network access. |
+| Send a real model request | [Real-provider quickstart](docs/tutorial/README.md) | Docker with Compose 2.24+, `curl`, `jq`, `openssl` and an OpenAI API key; requests incur provider charges. |
+
+The steps below outline the real-provider path. The linked walkthrough contains
+the complete setup and troubleshooting commands. Use the
+[deployment guide](docs/how-to/deploy.md) for the qualified single-instance v1
+profile; these quickstarts are local evaluation setups.
 
 ### 1. Get the project
 
@@ -111,7 +125,9 @@ curl --fail-with-body -i http://localhost:8080/v1/chat/completions \
 ```
 
 The dashboard is at [localhost:3001](http://localhost:3001). Applications use their
-virtual key with the gateway's `/v1` base URL. Compatibility is a
+virtual key with the gateway base URL `http://localhost:8080/v1`. The dashboard
+uses the admin login you configured; a provider key, virtual key and admin password
+serve different roles. Compatibility is a
 [documented Chat Completions subset](docs/reference/compatibility.md), including
 provider-specific limits.
 
@@ -165,7 +181,8 @@ requests according to weights you configure; it does not learn automatically.
 
 ### How learning works—and what it needs from you
 
-The learning loop connects a routing decision to what happened afterward:
+For a bandit group with the default `balanced` objective, the learning loop
+connects a routing decision to what happened afterward:
 
 1. **You define the choices.** Configure the models available for a group and
    enable an outcome-learning strategy.
@@ -181,6 +198,13 @@ The learning loop connects a routing decision to what happened afterward:
 The gateway does not wait for an HTTP call to the learner to choose a model.
 Learning happens in the background, while requests use the parameters already
 available to the gateway.
+
+The alternative bandit objective, `cost`, learns from priced provider usage and
+completion outcomes in gateway memory. It does not use the Python learner or
+quality ratings, and its learned state resets on gateway restart. This also
+differs from the static `cost` routing strategy, which selects by declared prices.
+See the [routing strategy reference](docs/routing-strategies.md#the-menu) before
+choosing an objective.
 
 The feedback you provide determines what the router can learn about quality.
 A response that arrives quickly and costs little can still be wrong. Even valid
@@ -269,9 +293,10 @@ same system.
 
 | Capability | What it gives you |
 |---|---|
-| Virtual keys and budgets | Give applications their own credentials, restrict which models they can use, set spending limits and revoke access without replacing a provider key everywhere. |
+| Provider and model registry | Configure OpenAI, Anthropic, Ollama and OpenAI-compatible provider connections. Register models, prices and capabilities; forwarding support varies by adapter and model. |
+| Virtual keys and hierarchical budgets | Give applications their own credentials, restrict model access, and enforce shared limits through organization and team scopes. Revoke a virtual key without replacing a provider key everywhere. |
 | Routing and fallback | Choose a model directly or use a named model group. Configure how requests are distributed and which alternatives can be tried when a provider fails. |
-| Exact and semantic caching | Reuse eligible responses to repeated or sufficiently similar requests. Cached responses stay scoped to their tenant, and requests expose whether the cache served them. |
+| Exact and semantic caching | Reuse eligible repeated requests or sufficiently similar requests. Exact and approximate reuse have different correctness trade-offs; responses stay scoped to their tenant and expose whether the cache served them. |
 | Guardrails | Configure rules for request and response content, with modes to observe violations or enforce the rules. |
 | Usage and observability | Inspect recorded usage, costs and request outcomes, with metrics and response headers to help investigate failures and routing behavior. |
 | Dashboard | Manage providers, keys, budgets and routing, inspect requests, and prepare configuration changes with guided review and export. File-based changes still need to be deployed. |
@@ -293,7 +318,7 @@ and records usage for accounting. The details differ between a complete JSON
 response and a streaming response, where the answer arrives in chunks; some
 response checks require buffering before those chunks are sent to the caller.
 
-For outcome-learning routing, the policy service updates the routing parameters
+For balanced outcome-learning routing, the policy service updates the routing parameters
 in the background, and the gateway uses its local copy to make decisions.
 See the [deployment view](docs/architecture-deployment.svg) for services and stores,
 the [architecture guide](docs/explanation/c4-model.md) for source-linked details, or
@@ -304,8 +329,10 @@ open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 ## 24-hour qualification: final candidate
 
 The final measured window ran from **27 October 07:23:14.430 UTC to
-28 October 07:23:14.430 UTC**. One gateway instance offered 50 requests per second
-completed all **4,320,000 scheduled attempts**, including intentional cancellations.
+28 October 07:23:14.430 UTC**. At an offered load of 50 requests per second,
+the single-instance workload completed all **4,320,000 scheduled attempts**,
+including intentional cancellations. Completed attempts include those cancellations
+and are not a count of successful client responses.
 The workload included ordinary and adaptive sync/SSE calls, repeat questions,
 35,000-word prompts, slow readers, and both sync and stream cancellation.
 
@@ -399,6 +426,9 @@ Its pass is a release milestone, not an unqualified production-readiness claim.
   tool arguments currently arrive assembled rather than progressively.
 - Supported controls vary by adapter. `response_format` and `n != 1` are rejected;
   see the [compatibility table](docs/reference/compatibility.md).
+- The v1 exact-tokenizer profile accepts text, not image inputs. A stream can fail
+  after HTTP 200; clients must check its events and successful completion, not just
+  the initial status. See [streaming and accounting](docs/reference/compatibility.md#streaming-and-accounting).
 - The semantic Redis cache does not support Redis Cluster. Other Redis-backed
   controls have separate cluster support and tests.
 - [Live-provider validation](docs/benchmarks-data/2026-09-13-live/README.md) covers
@@ -411,6 +441,10 @@ Its pass is a release milestone, not an unqualified production-readiness claim.
 <a id="where-to-go-next"></a>
 
 ## Documentation and contributing
+
+Prefer browsing a documentation website? The [local website builder](docs-site/README.md)
+renders these guides with sidebar navigation, search, code copying, image zoom and
+light/dark themes. It uses the same Markdown and screenshots; publication is pending.
 
 | You want to… | Start here |
 |---|---|
