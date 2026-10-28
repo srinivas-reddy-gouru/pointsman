@@ -442,6 +442,42 @@ class ReservationManifestTest {
     }
 
     @Test
+    void aConflictingLastChargeRollsBackEveryNewSiblingAndTheLedger() {
+        ReservationManifest on = transactionFirst();
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = java.util.stream.IntStream.range(0, 12)
+                .mapToObj(i -> entry("{t1}:limitrule:batch-" + i + ":2026-09", 1_000_000, 3)).toList();
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        jdbc.update("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id, bucket_id, micros, generation, evidence_seq)"
+                + " values (?, ?, ?, ?, ?, 99, 3, nextval('evidence_seq_seq'))", request, ids.getLast(),
+                entries.getLast().counterKey(), entries.getLast().ruleId(), entries.getLast().bucketId());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> on.deliver(
+                record(request, ids, entries, "0.000035", 3), ledger()))
+                .isInstanceOf(dev.pointsman.gateway.tenancy.SettlementDelivery.SettlementConflictException.class);
+        assertThat(jdbc.queryForObject("select count(*) from usage_events where event_id = ?", Long.class, request)).isZero();
+        assertThat(jdbc.queryForList("select micros from usage_charges where event_id = ?", Long.class, request)).containsExactly(99L);
+        assertThat(states(ids)).containsOnly("ADMITTED");
+    }
+
+    @Test
+    void mixedDeferredAndLegacySiblingsCommitAndReplayWithoutChangingTheirEvidence() {
+        ReservationManifest on = transactionFirst();
+        UUID request = UUID.randomUUID();
+        List<ReservationManifest.Entry> entries = List.of(entry("{t1}:mixed:a", 100, 3),
+                entry("{t1}:mixed:b", 35, 3), entry("{t1}:mixed:c", 100, 3));
+        List<UUID> ids = on.prepare(request, "t1", entries);
+        on.transition(ids, ReservationManifest.Transition.ADMITTED, 3);
+        var event = record(request, ids, entries, "0.000035", 3, "DEFERRED", "DEFERRED", "FENCED");
+        assertThat(on.deliver(event, ledger())).isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.SETTLED);
+        var before = jdbc.queryForList("select * from counter_reservation where request_id = ? order by counter_key", request);
+        assertThat(before.stream().map(r -> r.get("apply_state")).toList()).containsExactly("OWED", "APPLIED", "LEGACY_FENCED");
+        assertThat(on.deliver(event, ledger())).isEqualTo(dev.pointsman.gateway.tenancy.SettlementDelivery.Result.ALREADY_SETTLED);
+        assertThat(jdbc.queryForList("select * from counter_reservation where request_id = ? order by counter_key", request)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("select count(*) from usage_charges where event_id = ?", Long.class, request)).isEqualTo(3);
+    }
+
+    @Test
     void transactionFirstRefusesToBootWithoutTheManifest() {
         ObjectProvider<JdbcTemplate> j = mock(ObjectProvider.class);
         ObjectProvider<org.springframework.transaction.PlatformTransactionManager> t = mock(ObjectProvider.class);

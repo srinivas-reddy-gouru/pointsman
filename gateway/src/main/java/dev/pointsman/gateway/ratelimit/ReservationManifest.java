@@ -170,7 +170,6 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
         long t = System.nanoTime();
         List<UUID> ids = new ArrayList<>(entries.size());
         tx.executeWithoutResult(status -> {
-            jdbc.queryForList("select max_durable_seq from budget_trust where tag = ?", Long.class, tag);
             List<Object[]> batch = new ArrayList<>(entries.size());
             for (Entry e : entries) {
                 ids.add(e.counterReservationId());
@@ -190,14 +189,13 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
     public void transition(List<UUID> ids, Transition to, long generation) {
         if (!enabled || ids.isEmpty()) return;
         long t = System.nanoTime();
-        List<Object[]> batch = new ArrayList<>(ids.size());
-        for (UUID id : ids) batch.add(new Object[] {to.name(), generation, to.name(), id});
         // A RELEASED row is the release's durable INTENT, written before the counter moves (v1 qualification gate 2,
         // 25 September 2026): release_pending until releaseOutcome records what the store did. A release whose store
         // call then fails stays findable, and ReservationResolver finishes it through the reservation's marker.
-        tx.executeWithoutResult(status -> jdbc.batchUpdate(
+        tx.executeWithoutResult(status -> jdbc.update(
                 "update counter_reservation set state = ?, generation = ?, apply_status = case when ? = 'RELEASED'"
-                        + " then '" + RELEASE_PENDING + "' else apply_status end, updated_at = now() where counter_reservation_id = ?", batch));
+                        + " then '" + RELEASE_PENDING + "' else apply_status end, updated_at = now() where counter_reservation_id = any(?)",
+                to.name(), generation, to.name(), ids.toArray(UUID[]::new)));
         transition.record(System.nanoTime() - t, java.util.concurrent.TimeUnit.NANOSECONDS);
     }
 
@@ -274,7 +272,9 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                 long horizon = System.currentTimeMillis() - retentionDays * 86_400_000L;
                 return youngestPeriodEnd < horizon ? Result.RETIRED : Result.EVIDENCE_HELD;
             }
-            boolean changed = false;
+            // The reservation locks and trust share-lock remain held through commit. Validate
+            // every sibling before batching writes; a conflict still rolls back the ledger too.
+            List<Object[]> charges = new ArrayList<>(settlement.counters.size());
             for (dev.pointsman.gateway.tenancy.SettlementReservation.Counter c : settlement.counters) {
                 java.util.Map<String, Object> r = rows.get(c.counterReservationId);
                 if (r == null) {
@@ -292,11 +292,19 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                     throw new SettlementConflictException("reservation " + c.counterReservationId + " is " + state
                             + ", not ADMITTED: a settlement record cannot settle it");
                 }
-                jdbc.update("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id, bucket_id, micros,"
-                        + " generation, evidence_seq) values (?, ?, ?, ?, ?, ?, ?, nextval('evidence_seq_seq')) on conflict do nothing",
-                        eventId, c.counterReservationId, c.counterKey, c.ruleId, c.bucketId, micros, c.generation);
-                Long charged = jdbc.queryForObject("select micros from usage_charges where event_id = ? and counter_reservation_id = ?",
-                        Long.class, eventId, c.counterReservationId);
+                charges.add(new Object[] {eventId, c.counterReservationId, c.counterKey, c.ruleId, c.bucketId, micros, c.generation});
+            }
+            jdbc.batchUpdate("insert into usage_charges (event_id, counter_reservation_id, counter_key, rule_id, bucket_id, micros,"
+                    + " generation, evidence_seq) values (?, ?, ?, ?, ?, ?, ?, nextval('evidence_seq_seq')) on conflict do nothing", charges);
+            java.util.Map<UUID, Long> chargedMicros = new java.util.HashMap<>();
+            for (var charge : jdbc.queryForList("select counter_reservation_id, micros from usage_charges"
+                    + " where event_id = ? and counter_reservation_id = any(?)", eventId, ids.toArray(UUID[]::new))) {
+                chargedMicros.put((UUID) charge.get("counter_reservation_id"), ((Number) charge.get("micros")).longValue());
+            }
+            List<Object[]> deferred = new ArrayList<>();
+            List<Object[]> legacy = new ArrayList<>();
+            for (dev.pointsman.gateway.tenancy.SettlementReservation.Counter c : settlement.counters) {
+                Long charged = chargedMicros.get(c.counterReservationId);
                 if (charged == null || charged != micros) {
                     throw new SettlementConflictException("charge for reservation " + c.counterReservationId + " of event "
                             + eventId + " exists at " + charged + " micros; the record says " + micros);
@@ -306,19 +314,29 @@ public class ReservationManifest implements dev.pointsman.gateway.tenancy.Settle
                     // the settlement transaction (design 5, revision 4: created time, lifetime and bucket width are
                     // the operation's, never the caller's configuration at apply time). No delta: nothing is owed.
                     long delta = micros - c.reservedMicros;
-                    changed |= jdbc.update("update counter_reservation set state = 'SETTLED', settled_micros = ?,"
-                            + " evidence_seq = (select evidence_seq from usage_charges where event_id = ? and counter_reservation_id = ?),"
-                            + " apply_state = ?, apply_status = ?, apply_delta_micros = ?, op_created_ms = ?, op_lifetime_ms = ?,"
-                            + " op_bucket_ms = ?, updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'",
-                            micros, eventId, c.counterReservationId, delta == 0 ? "APPLIED" : "OWED", delta == 0 ? "no_delta" : null,
-                            delta, System.currentTimeMillis(), dedupeLifetimeMs, dedupeLifetimeMs, c.counterReservationId) > 0;
+                    deferred.add(new Object[] {micros, eventId, c.counterReservationId, delta == 0 ? "APPLIED" : "OWED",
+                            delta == 0 ? "no_delta" : null, delta, System.currentTimeMillis(), dedupeLifetimeMs,
+                            dedupeLifetimeMs, c.counterReservationId});
                     continue;
                 }
                 String applyState = "LEGACY_" + (c.legacyAdjustment == null ? "NONE" : c.legacyAdjustment);
-                changed |= jdbc.update("update counter_reservation set state = 'SETTLED', settled_micros = ?,"
+                legacy.add(new Object[] {micros, eventId, c.counterReservationId, applyState, c.counterReservationId});
+            }
+            boolean changed = false;
+            if (!deferred.isEmpty()) {
+                for (int count : jdbc.batchUpdate("update counter_reservation set state = 'SETTLED', settled_micros = ?,"
                         + " evidence_seq = (select evidence_seq from usage_charges where event_id = ? and counter_reservation_id = ?),"
-                        + " apply_state = ?, updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'",
-                        micros, eventId, c.counterReservationId, applyState, c.counterReservationId) > 0;
+                        + " apply_state = ?, apply_status = ?, apply_delta_micros = ?, op_created_ms = ?, op_lifetime_ms = ?,"
+                        + " op_bucket_ms = ?, updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'", deferred)) {
+                    changed |= count > 0 || count == java.sql.Statement.SUCCESS_NO_INFO;
+                }
+            }
+            if (!legacy.isEmpty()) {
+                for (int count : jdbc.batchUpdate("update counter_reservation set state = 'SETTLED', settled_micros = ?,"
+                        + " evidence_seq = (select evidence_seq from usage_charges where event_id = ? and counter_reservation_id = ?),"
+                        + " apply_state = ?, updated_at = now() where counter_reservation_id = ? and state <> 'SETTLED'", legacy)) {
+                    changed |= count > 0 || count == java.sql.Statement.SUCCESS_NO_INFO;
+                }
             }
             return changed ? Result.SETTLED : Result.ALREADY_SETTLED;
         });

@@ -82,8 +82,9 @@ import org.springframework.util.StringUtils;
  * @since 1.0.0
  */
 // Adapted from Spring AI 1.1.8 TransformersEmbeddingModel (Apache-2.0).
-// Upstream has no SessionOptions customization hook. Keep inference/pooling identical;
-// the intentional functional delta is the two allow_spinning entries before creation.
+// Upstream has no SessionOptions customization hook. Model weights, active tokens and
+// pooling remain unchanged. We disable worker spinning and omit only the all-masked
+// trailing padding shared by a batch before invoking the dynamic-shape ONNX model.
 // See docs/operating-notes.md, "Local embedding CPU". Remove this adaptation when the
 // pinned Spring AI release provides an equivalent public session-options hook.
 public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel implements InitializingBean {
@@ -342,6 +343,11 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 						token_type_ids0[i] = encodings[i].getTypeIds();
 					}
 
+					TokenBatch trimmed = trimMaskedPadding(input_ids0, attention_mask0, token_type_ids0);
+					input_ids0 = trimmed.inputIds();
+					attention_mask0 = trimmed.attentionMask();
+					token_type_ids0 = trimmed.tokenTypeIds();
+
 					try (OnnxTensor inputIds = OnnxTensor.createTensor(this.environment, input_ids0);
 							OnnxTensor attentionMask = OnnxTensor.createTensor(this.environment, attention_mask0);
 							OnnxTensor tokenTypeIds = OnnxTensor.createTensor(this.environment, token_type_ids0);) {
@@ -390,6 +396,39 @@ public class SessionConfiguredEmbeddingModel extends AbstractEmbeddingModel impl
 				return embeddingResponse;
 			});
 	}
+
+	/** Omit trailing padding only when every item masks it. Token positions, interior masks,
+	 * token IDs/types and the tokenizer's 512-token truncation/window contract are unchanged.
+	 * The model accepts a dynamic sequence dimension; masked suffix outputs never participate
+	 * in mean pooling. Keep an all-masked batch intact rather than create an empty ONNX input. */
+	static TokenBatch trimMaskedPadding(long[][] ids, long[][] masks, long[][] types) {
+		if (ids.length == 0 || masks.length != ids.length || types.length != ids.length)
+			throw new IllegalArgumentException("token batch dimensions disagree");
+		int width = ids[0].length;
+		int activeWidth = 0;
+		for (int row = 0; row < ids.length; row++) {
+			if (ids[row].length != width || masks[row].length != width || types[row].length != width)
+				throw new IllegalArgumentException("token batch must be rectangular");
+			for (int col = width - 1; col >= 0; col--) {
+				if (masks[row][col] != 0) {
+					activeWidth = Math.max(activeWidth, col + 1);
+					break;
+				}
+			}
+		}
+		if (activeWidth == 0 || activeWidth == width) return new TokenBatch(ids, masks, types);
+		long[][] trimmedIds = new long[ids.length][];
+		long[][] trimmedMasks = new long[ids.length][];
+		long[][] trimmedTypes = new long[ids.length][];
+		for (int row = 0; row < ids.length; row++) {
+			trimmedIds[row] = java.util.Arrays.copyOf(ids[row], activeWidth);
+			trimmedMasks[row] = java.util.Arrays.copyOf(masks[row], activeWidth);
+			trimmedTypes[row] = java.util.Arrays.copyOf(types[row], activeWidth);
+		}
+		return new TokenBatch(trimmedIds, trimmedMasks, trimmedTypes);
+	}
+
+	record TokenBatch(long[][] inputIds, long[][] attentionMask, long[][] tokenTypeIds) { }
 
 	private Map<String, OnnxTensor> removeUnknownModelInputs(Map<String, OnnxTensor> modelInputs) {
 

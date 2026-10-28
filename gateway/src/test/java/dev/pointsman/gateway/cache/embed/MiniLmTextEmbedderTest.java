@@ -22,6 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfSystemProperty(named = "pointsman.test.minilm", matches = "true")
 class MiniLmTextEmbedderTest {
 
+    private static TransformersEmbeddingModel upstreamModel;
+    private static SessionConfiguredEmbeddingModel candidateModel;
     private static MiniLmTextEmbedder embedder;
     private static MiniLmTextEmbedder upstream;
     private static MiniLmTextEmbedder spinningControl;
@@ -33,14 +35,20 @@ class MiniLmTextEmbedderTest {
         // default artifact is 128-capped (the wrong-answer bug this class now pins against).
         model.setTokenizerResource(
                 dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
+        String modelUri = System.getProperty("pointsman.test.minilm-model");
+        if (modelUri != null) model.setModelResource(modelUri);
         model.afterPropertiesSet();
+        upstreamModel = model;
         upstream = new MiniLmTextEmbedder(model);
         SessionConfiguredEmbeddingModel blocking = new SessionConfiguredEmbeddingModel(false);
         blocking.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
+        if (modelUri != null) blocking.setModelResource(modelUri);
         blocking.afterPropertiesSet();
+        candidateModel = blocking;
         embedder = new MiniLmTextEmbedder(blocking);
         SessionConfiguredEmbeddingModel spinning = new SessionConfiguredEmbeddingModel(true);
         spinning.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
+        if (modelUri != null) spinning.setModelResource(modelUri);
         spinning.afterPropertiesSet();
         spinningControl = new MiniLmTextEmbedder(spinning);
     }
@@ -93,7 +101,7 @@ class MiniLmTextEmbedderTest {
 
         double norm = Math.sqrt(cosine(v, v));
         assertThat(norm).isCloseTo(1.0, org.assertj.core.api.Assertions.within(1e-4));
-        // Session scheduling must not change the existing semantic-cache vector space.
+        // Session scheduling and masked-padding removal must not change the existing semantic-cache vector space.
         // Compare to the pinned upstream implementation, not two calls through our copy.
         for (String text : new String[] {
                 "What is the capital of France?", "", "東京での天気を教えてください。",
@@ -108,6 +116,31 @@ class MiniLmTextEmbedderTest {
                 for (int i = 0; i < actual.length; i++) {
                     assertThat((double) actual[i]).as("vector component %s for %s", i, text)
                             .isCloseTo((double) expected[i], org.assertj.core.api.Assertions.within(1e-6));
+                }
+            }
+        }
+    }
+
+    @Test
+    void mixedLengthBatchAndPaddingBoundariesPreserveUpstreamVectors() {
+        java.util.List<String> inputs = new java.util.ArrayList<>(java.util.List.of("", "a", "東京", "hello world"));
+        for (int n : new int[] {124, 125, 126, 127, 128, 129, 254, 510, 511, 512, 600}) {
+            inputs.add(words("the", n));
+        }
+        // A short mixed batch actually trims; the long mixed batch preserves the full
+        // window. Single-item batches exercise both sides of the 128-padding boundary.
+        java.util.List<java.util.List<String>> batches = new java.util.ArrayList<>();
+        batches.add(inputs.subList(0, 4));
+        batches.add(inputs);
+        for (String input : inputs) batches.add(java.util.List.of(input));
+        for (var batch : batches) {
+            var expected = upstreamModel.embed(batch);
+            var actual = candidateModel.embed(batch);
+            assertThat(actual).hasSize(expected.size());
+            for (int row = 0; row < actual.size(); row++) {
+                for (int col = 0; col < actual.get(row).length; col++) {
+                    assertThat((double) actual.get(row)[col]).as("batch row %s component %s", row, col)
+                            .isCloseTo((double) expected.get(row)[col], org.assertj.core.api.Assertions.within(1e-6));
                 }
             }
         }
