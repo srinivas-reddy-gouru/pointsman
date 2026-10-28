@@ -363,6 +363,26 @@ at 640 MiB heap / 2.5 GiB container before launch. No threshold was relaxed.
 
 ## Measured behavior
 
+A fresh **28 October 2026** benchmark uses the unchanged qualified gateway runtime
+with **durable accounting, tokenization, local guardrails and MiniLM enabled**.
+Two fresh repetitions at 50 requests/sec each completed 6,000/6,000 measured
+requests per path successfully. Values below are **total client-observed response
+latency**, with a local zero-delay provider; each cell is **Run 1 / Run 2**.
+
+| Path | Median (ms) | p99 (ms) |
+|---|---:|---:|
+| Direct zero-delay fixture | 1.2 / 1.2 | 2.0 / 1.9 |
+| Semantic-cache miss | 51.0 / 51.2 | 64.4 / 65.2 |
+| Explicit cache bypass | 33.3 / 33.3 | 42.9 / 44.1 |
+| Exact L1 cache hit | 20.3 / 20.5 | 28.1 / 28.6 |
+
+There is no fixed “23 ms per request” surcharge. Cache paths differ, and the current
+profile includes durable journal/settlement work absent from the old benchmark.
+[Full stage breakdown, timer boundaries, data and reproduction](docs/performance.md).
+These short measurements do not replace the [24-hour reliability qualification](#24-hour-soak).
+
+### Historical September results and retained limitations
+
 The latest sustained result is the [24-hour qualification](#24-hour-soak) above, on
 the final candidate. Earlier qualification records remain historical evidence.
 These runs measure reliability under a controlled workload, not maximum throughput
@@ -391,6 +411,8 @@ needs work. A 512-MiB heap was not a 512-MiB process: peak RSS in the 50-RPS arm
 2,227 MiB.
 
 [Method, raw results, failed runs and reproduction →](docs/benchmarks.md)
+
+
 
 <a id="known-limits-and-where-each-one-stands"></a>
 

@@ -38,6 +38,7 @@ Use [traffic weights](how-to/split-traffic-between-models.md), [guardrail rules]
 - [Application API](reference/client-api.md), [admin API](reference/admin-api.md) and [response headers](reference/response-headers.md).
 - [Configuration keys](reference/configuration.md) and [operational limits](reference/operational-limits.md).
 - [Request troubleshooting](how-to/diagnose-a-request.md), [operating notes](operating-notes.md), [security](security.md) and [known issues](known-issues.md).
+- [Latency and benchmark breakdown](performance.md).
 - [Release scope and qualification](release-status.md).
 
 The [GitHub repository](https://github.com/srinivas-reddy-gouru/pointsman) contains the project source. These public guides focus on using, understanding and operating the product.

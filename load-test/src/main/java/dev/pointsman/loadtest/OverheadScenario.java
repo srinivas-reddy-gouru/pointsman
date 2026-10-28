@@ -47,7 +47,8 @@ import static dev.pointsman.loadtest.SoakScenario.log;
  *       every measured request: no provider hop at all: the "cached responses add ~X ms" number.</li>
  * </ol>
  *
- * <b>Overhead = gateway minus direct, per percentile, from the HdrHistograms.</b> Percentiles are
+ * <b>Reported delta = gateway minus direct, per percentile, from the HdrHistograms.</b> This is
+ * a comparison of distributions, NOT the percentile of paired per-request added time. Percentiles are
  * never averaged; both distributions are reported and the delta is the percentile-wise difference
  * (overhead p99 := gwP99 minus directP99), stated as such in the doc.
  *
@@ -319,6 +320,7 @@ public final class OverheadScenario {
         }, 0, 1_000_000_000L / RPS, TimeUnit.NANOSECONDS);
 
         Thread.sleep(Duration.ofSeconds(WARMUP_SEC));
+        captureRawMetrics(name, "before");
         stagesBefore = RunFacts.stageCounts(GATEWAY_A);
         Map<String, java.util.TreeMap<Double, Double>> bucketsBefore = RunFacts.stageBuckets(GATEWAY_A);
         // The measured window ends on a MONOTONIC deadline, and the flag flips before anything
@@ -332,6 +334,7 @@ public final class OverheadScenario {
         Map<String, Double> stagesAfter = RunFacts.stageCounts(GATEWAY_A);
         Map<String, java.util.TreeMap<Double, Double>> bucketsAfter = RunFacts.stageBuckets(GATEWAY_A);
         ticker.shutdownNow();
+        captureRawMetrics(name, "after");
         // Await every attempt the window accepted before reading its counters: the client
         // timeout is 10 s, so 30 s is enough for each of them to complete, time out or fail.
         // Whatever is still in flight after that is counted as OUTSTANDING and fails the gate,
@@ -372,6 +375,23 @@ public final class OverheadScenario {
         return new Leg(name, copy, statuses, cacheHeaders, semanticHeaders, attempts, stageDelta, stageMs);
     }
 
+    /** Optional raw boundary scrapes for independent timer analysis. These bracket the existing
+     * count/bucket reads, so timer populations can differ slightly from client-window populations.
+     * Raw snapshots are never advertised as paired per-request timings. */
+    static void captureRawMetrics(String leg, String boundary) throws Exception {
+        String directory = env("RAW_METRICS_DIR", "");
+        if (directory.isBlank()) return;
+        Path out = Path.of(directory);
+        Files.createDirectories(out);
+        String stem = leg.replaceAll("[^A-Za-z0-9]+", "-") + "-" + boundary;
+        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(
+                URI.create(GATEWAY_A + "/actuator/prometheus"))
+                .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) throw new IOException("metrics snapshot failed: " + response.statusCode());
+        Files.writeString(out.resolve(stem + ".prom"), response.body(), StandardOpenOption.CREATE_NEW);
+        Files.writeString(out.resolve(stem + ".utc"), Instant.now().toString(), StandardOpenOption.CREATE_NEW);
+    }
+
     static double ms(Histogram h, double pct) {
         return h.getValueAtPercentile(pct) / 1000.0;
     }
@@ -405,7 +425,8 @@ public final class OverheadScenario {
                 Map.entry("input_per1k", new BigDecimal("0.0002")),
                 Map.entry("output_per1k", new BigDecimal("0.0006")),
                 Map.entry("context_window", 128_000),
-                Map.entry("capabilities", Map.of()),
+                Map.entry("capabilities", env("BENCH_TOKEN_ENCODING", "").isBlank() ? Map.of()
+                        : Map.of("token_encoding", env("BENCH_TOKEN_ENCODING", ""))),
                 Map.entry("enabled", true)), 201);
         Thread.sleep(1_500);
 
@@ -572,7 +593,7 @@ public final class OverheadScenario {
         | arm | `%s` |
         | gateway commit | `%s` |
         | host | %s, %s, %d cores, harness JVM %s |
-        | gateway JVMs | Java 21, two local JVMs, single instance targeted (%s); heap and collector are in the flags row |
+        | gateway target | Java 21, single instance targeted (%s); deployment topology is recorded separately; heap and collector are in the flags row |
         | gateway JVM cost | peak RSS %s, CPU %s per 1000 gateway requests |
         | native memory (committed, jcmd) | %s |
         | unaccounted (peak RSS minus the JVM's own committed total) | %s |
@@ -655,7 +676,8 @@ public final class OverheadScenario {
                 + ", cache=" + env("CACHE_ENABLED", "true")
                 + ", otel=" + env("OTEL_ENABLED", "true")
                 + ", embedder=" + env("CACHE_EMBEDDER", "hashing")
-                + ", request_temperature=0.0";
+                + ", request_temperature=0.0"
+                + ", bench_token_encoding=" + env("BENCH_TOKEN_ENCODING", "unspecified");
     }
 
     static String flagLine() {

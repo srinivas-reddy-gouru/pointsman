@@ -155,7 +155,7 @@ Each result applies to the revision, workload and configuration named in its rep
 | Question | Read |
 |---|---|
 | What is qualified, and what is excluded? | [Launch status](launch-status.md), [final qualification record](project/record/qualification-final-2026-10-28.md) and [historical readiness checklist](production-readiness.md) |
-| What do the performance numbers measure? | [Benchmarks and reproduction details](benchmarks.md) |
+| What do the performance numbers measure? | [Latency and stage breakdown](performance.md), plus [historical benchmark records](benchmarks.md) |
 | What is planned for future versions? | [Roadmap](ROADMAP.md) |
 | Where are the maintainer checks and historical plans? | [Estate gate](project/process/estate-gate.md), [final qualification record](project/record/qualification-final-2026-10-28.md) and the dated [September execution plan](project/plans/production-launch-execution-2026-09-20.md). |
 

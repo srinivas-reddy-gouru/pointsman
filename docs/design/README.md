@@ -34,6 +34,8 @@ A static documentation website is outside this runtime. Hosting `docs.pointsman.
 
 Live streaming overlaps steps 6–8. Before response commitment, a refusal can be an HTTP error. After commitment, a terminal failure is an SSE error and an incomplete stream; HTTP 200 alone is not success. Enforcing whole-response output policy may require buffering and replay, which delays the first byte.
 
+For measured costs and timer boundaries, see the [latency and benchmark breakdown](../performance.md).
+
 ## Read each design
 
 | Stage | Questions answered |

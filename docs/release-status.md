@@ -20,6 +20,8 @@ The final requirement review recorded **113 accepted cases, 10 approved exclusio
 
 Attempts include deliberate client cancellation, not only successful responses. The 24-hour stage ran at a measured 50 scheduled attempts per second under its frozen workload/profile. These numbers are not a general maximum-throughput benchmark.
 
+For gateway timing, read the separate [latency and benchmark breakdown](performance.md). Endurance response latencies include simulated provider time and are not gateway-overhead measurements.
+
 ## Observations that remain disclosed
 
 The 24-hour stage recorded **29 lookup and 19 asynchronous cache-store Redis timeouts at the 50 ms cache operation bound**. The 12-hour stage recorded 14 and 9 respectively, plus one FT.INFO fallback. No unexpected client outcomes, accounting discrepancy or frozen service-bound failure was observed from them. The underlying latency/jitter cause is not established. There is no zero-cache-error claim.

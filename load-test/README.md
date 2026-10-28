@@ -103,8 +103,9 @@ not a power-loss or provider-invoice reconciliation test.
 
 ## Overhead benchmark (gateway-only latency)
 
-Isolates the gateway's own added latency against a ZERO-delay stub: direct-vs-through percentile
-deltas. See `docs/benchmarks.md` for methodology and recorded runs.
+Compares direct and gateway response distributions against a zero-delay stub. Their percentile
+differences are not percentiles of paired per-request added time. See [latency and stage
+breakdown](../docs/performance.md) for current interpretation and `docs/benchmarks.md` for historical runs.
 
 Four legs per arm: direct, gateway miss, gateway no-cache (`X-Cache-Control: no-cache`;
 `NO_CACHE_LEG=false` skips it) and gateway hit (skipped on a cache-off arm). Four sanity gates fail
@@ -128,6 +129,35 @@ semantic-cache work. The overload scenario retains its original short-request sh
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
   mvn -q compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.OverheadScenario
 ```
+
+### Raw stage evidence and model encoding
+
+Set `RAW_METRICS_DIR` to a fresh directory to retain immutable before/after Prometheus
+scrapes for every leg. Existing filenames fail rather than overwrite evidence. The scrapes
+bracket the client measurement and the harness's separate count/bucket reads; their timer
+populations can differ slightly from the client samples. Counters and duration sums permit
+independent mean-per-invocation calculation. Histogram percentiles have bucket-resolution
+limits, and nested timers must not be added together.
+
+`BENCH_TOKEN_ENCODING=cl100k_base` registers that encoding on the benchmark model. The
+existing default leaves its encoding unspecified. The gateway token-counting mode is a
+separate runtime setting; record both. Generator, gateway and fixture must agree on a
+reachable `WIREMOCK_URL` because it is also the row-backed provider URL. For a container rig,
+run the generator on the same private network rather than registering its host loopback URL
+as a gateway upstream.
+
+Place each arm's CSV and `metrics/` directory under a distinct `run-*` directory, then analyze
+the preserved files offline:
+
+```bash
+python3 analyze-latency.py /path/to/benchmark-root --output /path/to/timer-analysis.json
+python3 -m unittest -v test_latency_analysis.py
+```
+
+The analyzer uses timer-sum/count deltas and parses labels independently of their order.
+Missing/unexecuted timers remain absent; resets are refused and open-ended percentile buckets
+are marked unbounded. Raw metrics can contain deployment identifiers: curate a public summary
+rather than copying complete captures into a website.
 
 ### Arms: label the run, or the number is not reusable
 
