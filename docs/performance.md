@@ -14,24 +14,37 @@ For streaming, time to first token and time to completion are separate measureme
 
 ## Usage-journal unit fusion comparison
 
-**29 October 2026: candidate runtime `e6f4d43b` against the optimized runtime
+**29 October 2026: candidate runtime `c8de5d86` against the optimized runtime
 `2981c99a`, same PostgreSQL profile, model, CPU and memory in all four runs.**
 The candidate changes one thing: how often the durable usage journal fsyncs its
 directory. Each request used to force the journal directory seven times (after
 each of four record renames and after each of three unlinks). The candidate performs
-a record write and the unlink of the record it replaces as one unit with one
-directory fsync, and writes the request intent together with the first dispatch
-intent, so a request forces the directory four times. Every record is still
-written, fsynced and atomically renamed before it counts, the durable states a crash
-can leave are the states the earlier protocol could leave, and boot recovery and
-replay resolve them as before. PostgreSQL `fsync`, `synchronous_commit` and
-`full_page_writes` stayed on; no SQL, lock, transaction boundary or acknowledgement
-boundary changed.
+a record write and the unlink of the record it replaces as one unit: the new record is
+written, fsynced and atomically renamed, the directory is fsynced once, and only then
+is the replaced record unlinked, so the replacement is durable before the old name is
+removed on any filesystem whose directory fsync persists the operations issued before
+it. The request intent is written together with the first dispatch intent in one unit
+immediately before the send. A request therefore forces the directory four times.
+Every record is still written, fsynced and atomically renamed before it counts, the
+durable states a crash can leave are the states the earlier protocol could leave, and
+boot recovery and replay resolve them as before. PostgreSQL `fsync`,
+`synchronous_commit` and `full_page_writes` stayed on; no SQL, lock, transaction
+boundary or acknowledgement boundary changed.
+
+The candidate was measured twice. Its first form, `e6f4d43b`, unlinked the replaced
+record before the unit's directory fsync and passed the same rule (38.21 / 38.11 ms
+against 41.66 / 41.82 ms). A review then found that this order made the replacement's
+durability before the old name's removal depend on the filesystem persisting directory
+operations in issue order, which ext4 and XFS do, POSIX does not promise, and the
+journal volume check does not require. `c8de5d86` moves the unlink after the fsync,
+with the same four forces per request, and the comparison was repeated on it in full.
+The tables below are that second run; the first run's data remain downloadable at the
+end of this section.
 
 The acceptance rule was fixed before the run: both candidate read-bypass p99 values
-below both control values. **It passed**: 38.21 / 38.11 ms against 41.66 / 41.82 ms.
-Medians fell on every gateway path. Rarer tails (p99.9, maximum) moved less and
-remain storage-sensitive, as the sections below explain.
+below both control values. **It passed**: 37.05 / 37.70 ms against 41.31 / 40.22 ms.
+Medians fell on every gateway path. Rarer tails (p99.9, maximum) moved less, in both
+directions, and remain storage-sensitive, as the sections below explain.
 
 Each path uses 60 seconds of discarded warmup and 120 seconds measured at 50
 requests/second against a zero-delay local provider, ordered candidate → control →
@@ -40,31 +53,31 @@ repetitions; these are total client response times, not pooled percentiles.
 
 | Path | Control p50 (ms) | Candidate p50 (ms) | Control p99 (ms) | Candidate p99 (ms) |
 |---|---:|---:|---:|---:|
-| Direct zero-delay fixture | 1.19 / 1.25 | 1.25 / 1.24 | 1.95 / 2.01 | 2.02 / 1.93 |
-| Semantic-cache miss | 46.72 / 46.49 | 43.68 / 43.45 | 59.55 / 57.79 | 54.56 / 54.30 |
-| Cache read bypass | 31.70 / 31.86 | 28.69 / 28.45 | 41.66 / 41.82 | 38.21 / 38.11 |
-| Exact L1 cache hit | 19.77 / 19.57 | 18.64 / 18.57 | 27.52 / 26.86 | 25.84 / 26.30 |
+| Direct zero-delay fixture | 1.16 / 1.27 | 1.22 / 1.19 | 1.93 / 2.11 | 1.96 / 1.94 |
+| Semantic-cache miss | 46.37 / 46.21 | 42.72 / 42.43 | 58.72 / 58.21 | 53.95 / 52.77 |
+| Cache read bypass | 31.57 / 31.26 | 27.95 / 28.45 | 41.31 / 40.22 | 37.05 / 37.70 |
+| Exact L1 cache hit | 19.28 / 19.49 | 18.22 / 18.35 | 26.32 / 26.50 | 25.34 / 26.19 |
 
-![Client median and p99 for the control and candidate runtimes, showing every repetition](assets/benchmarks/journal-units-20261029.svg)
+![Client median and p99 for the control and candidate runtimes, showing every repetition](assets/benchmarks/journal-units-b-20261029.svg)
 
 ### Read-bypass tail, stages and journal units
 
 | Read-bypass percentile | Control (ms) | Candidate (ms) |
 |---|---:|---:|
-| p99 | 41.66 / 41.82 | 38.21 / 38.11 |
-| p99.9 | 70.66 / 69.76 | 66.37 / 68.29 |
-| Maximum | 93.69 / 87.74 | 81.60 / 75.33 |
+| p99 | 41.31 / 40.22 | 37.05 / 37.70 |
+| p99.9 | 67.52 / 65.92 | 60.73 / 70.91 |
+| Maximum | 80.77 / 83.39 | 79.30 / 84.86 |
 
 | Read-bypass stage | Control mean (ms) | Candidate mean (ms) |
 |---|---:|---:|
-| `identity.auth` | 0.05 / 0.06 | 0.05 / 0.05 |
-| `model.resolve` | 0.06 / 0.06 | 0.06 / 0.07 |
-| `ratelimit.reserve` | 4.14 / 4.13 | 4.26 / 4.24 |
-| `guardrail.input` | 0.07 / 0.07 | 0.07 / 0.07 |
-| `router.select` | 0.48 / 0.49 | 0.48 / 0.48 |
-| `provider.attempt` | 13.69 / 13.75 | 11.45 / 11.31 |
+| `identity.auth` | 0.05 / 0.06 | 0.05 / 0.06 |
+| `model.resolve` | 0.05 / 0.06 | 0.06 / 0.05 |
+| `ratelimit.reserve` | 4.10 / 4.12 | 4.20 / 4.22 |
+| `guardrail.input` | 0.07 / 0.08 | 0.07 / 0.07 |
+| `router.select` | 0.46 / 0.48 | 0.48 / 0.47 |
+| `provider.attempt` | 13.58 / 13.34 | 10.92 / 11.28 |
 | `guardrail.output` | 0.04 / 0.04 | 0.04 / 0.04 |
-| `ledger.write` | 10.28 / 10.27 | 9.25 / 9.23 |
+| `ledger.write` | 10.31 / 10.02 | 9.00 / 9.27 |
 
 `provider.attempt` includes the request and dispatch intents written before the
 send and the settled dispatch record written after it; `ledger.write` includes the
@@ -74,74 +87,75 @@ are not additive.
 
 | Journal unit on cache read bypass | Control units/request | Candidate units/request | Control mean (ms) | Candidate mean (ms) |
 |---|---:|---:|---:|---:|
-| `record` | 4.00 / 4.00 | 3.00 / 3.00 | 2.86 / 2.86 | 3.58 / 3.55 |
-| `delete` | 4.00 / 4.00 | 2.00 / 2.00 | 1.33 / 1.33 | 1.40 / 1.38 |
+| `record` | 4.01 / 4.01 | 3.00 / 3.00 | 2.85 / 2.77 | 3.41 / 3.53 |
+| `delete` | 4.00 / 4.01 | 2.00 / 2.01 | 1.33 / 1.28 | 1.33 / 1.39 |
 
-A candidate `record` unit may now write two files or write one and unlink another,
-which is why its mean is higher while there are fewer of them; one `delete` per
-request in both variants belongs to the background replay of the dispatch record,
-not to the request thread. The manifest transactions (`prepare`, `transition`,
-`settle`) were unchanged within 0.1 ms.
+A candidate `record` unit may write two files, or write one, fsync the directory and
+then unlink another, which is why its mean is higher while there are fewer of them.
+Unlinking after the fsync did not lengthen the unit: 3.41 / 3.53 ms here against
+3.58 / 3.55 ms in the first run. One `delete` per request in both variants belongs to
+the background replay of the dispatch record, not to the request thread. The manifest
+transactions (`prepare`, `transition`, `settle`) were unchanged within 0.15 ms.
 
 ### CPU and verification
 
 | Path | Control JVM CPU (ms/request) | Candidate JVM CPU (ms/request) |
 |---|---:|---:|
-| Semantic-cache miss | 63.17 / 62.89 | 63.83 / 62.94 |
-| Cache read bypass | 59.01 / 59.49 | 59.22 / 58.54 |
-| Exact L1 cache hit | 9.33 / 9.56 | 9.34 / 9.14 |
+| Semantic-cache miss | 62.69 / 61.98 | 62.58 / 62.52 |
+| Cache read bypass | 58.52 / 58.12 | 57.52 / 58.11 |
+| Exact L1 cache hit | 9.16 / 9.42 | 9.16 / 9.29 |
 
 JVM process CPU includes background work during each measured window; it excludes
 PostgreSQL and other services. No CPU change is claimed.
 
-All **96,001 measured requests** completed with HTTP 200 (72,001 through the gateway,
-24,000 directly to the fixture), with zero measured timeout, transport failure,
-dropped launch or outstanding request. The first control's semantic-miss window
-included one extra scheduler-boundary request (6,001), included under the
-predeclared time-window population rule. In every run the ledger rows equal the
-successful gateway responses and the distinct event ids, each carries the fixture's
-two settled budget charges with matching amounts and evidence, every dispatch record
-was delivered, and journal pending, held, failure and replay-failure counts are
-zero. No container restart or OOM was observed; all owned run containers stopped.
+All **96,000 measured requests** completed with HTTP 200 (72,000 through the gateway,
+24,000 directly to the fixture), exactly 6,000 per path in every run, with zero
+measured timeout, transport failure, dropped launch or outstanding request. In every
+run the ledger rows equal the successful gateway responses and the distinct event ids,
+each carries the fixture's two settled budget charges with matching amounts and
+evidence, every dispatch record was delivered, and journal pending, held, failure and
+replay-failure counts are zero. No container restart or OOM was observed; all owned
+run containers stopped. In the last run one semantic-miss request's index lookup
+window was skipped; it was served as a miss with HTTP 200 and a ledger row, and the
+harness's consultation gate (at least 99 percent) passed.
 
 | Run order | Runtime | Semantic-miss headers |
 |---:|---|---|
-| 1 | candidate `e6f4d43b` | consulted=6000 |
-| 2 | control `2981c99a` | consulted=6001 |
+| 1 | candidate `c8de5d86` | consulted=6000 |
+| 2 | control `2981c99a` | consulted=6000 |
 | 3 | control `2981c99a` | consulted=6000 |
-| 4 | candidate `e6f4d43b` | consulted=6000 |
+| 4 | candidate `c8de5d86` | consulted=5999, skipped-window=1 |
 
 The candidate JAR differs from the control JAR only in the usage-journal, journal
 epoch store and router classes. Before the comparison, 26 targeted test classes
-(268 tests: journal protocol and crash-state tests, settlement transaction
+(270 tests: journal protocol and crash-state tests, settlement transaction
 atomicity, budget restore and recovery, stream settlement and the router) passed
-on the benchmark host with real PostgreSQL containers, and the four new journal
-tests pin the fused protocol and its crash states. **This short comparison does not
-transfer any 12-hour/24-hour qualification to the candidate**. On 29 October the
-shipped whole-stack crash-resolution drill passed on the candidate runtime (45 checks,
-none failed): the gateway was killed with SIGKILL while 20 dispatched requests were
-unanswered, restarted on the same journal, recovered each request's intent and its
-dispatch intent as `UNKNOWN` (20 interrupted ledger rows, 20 unresolved dispatches, 20
-admitted reservations), held the budget counter at settled plus held through the
-alert's 15-minute window, raised and then resolved the unresolved-reservation alert
-after one accepted attestation, refused the under-floor and stale attestations without
-writing, and served, charged and forwarded nothing during the attestation race. One
-crash shape was exercised, not power loss. The endurance run remains to be done before
-release.
+on the benchmark host with real PostgreSQL containers. Six new journal tests pin the
+fused protocol and its crash states, the rename-fsync-unlink order, and that a dispatch
+intent found without its request intent boots and replays as an `UNKNOWN` send.
+**This short comparison does not transfer any 12-hour/24-hour qualification to the
+candidate.**
 
-A review of the fused unit after that drill found that it unlinked the replaced intent
-before its single directory force, which made the replacement's durability before the
-old name's removal depend on the filesystem persisting directory operations in issue
-order (ext4 and XFS do; POSIX does not promise it, and the volume check accepts any
-persistent filesystem). The unit now unlinks only after that force, with the same four
-forces per request; a unit test pins the order, and another pins that a dispatch intent
-left without its request intent boots and replays as an `UNKNOWN` send. **This change is
-later than the measured candidate and the drilled image; the comparison and the drill are
-to be repeated on it before any freeze.**
+The shipped whole-stack crash-resolution drill was run on 29 October against both
+forms of the candidate, `e6f4d43b` and `c8de5d86`, and passed both times (45 checks
+each, none failed) with the same recovered figures: the gateway was killed with SIGKILL
+while 20 dispatched requests were unanswered, restarted on the same journal, recovered
+each request's intent and its dispatch intent as `UNKNOWN` (20 interrupted ledger rows,
+20 unresolved dispatches, 20 admitted reservations), held the budget counter at settled
+plus held through the alert's 15-minute window, raised and then resolved the
+unresolved-reservation alert after one accepted attestation, refused the under-floor
+and stale attestations without writing, and served, charged and forwarded nothing
+during the attestation race. One crash shape was exercised, not power loss, and a
+process kill cannot reach the reordering state that `c8de5d86` removes. The endurance
+run remains to be done before release.
 
-Download [client timings and attempt counts](assets/benchmarks/journal-units-20261029.csv),
-[stage, transaction and journal-unit measurements](assets/benchmarks/journal-units-stages-20261029.csv),
-and [JVM CPU observations](assets/benchmarks/journal-units-cpu-20261029.csv).
+Download [client timings and attempt counts](assets/benchmarks/journal-units-b-20261029.csv),
+[stage, transaction and journal-unit measurements](assets/benchmarks/journal-units-b-stages-20261029.csv),
+and [JVM CPU observations](assets/benchmarks/journal-units-b-cpu-20261029.csv) of this
+run; the first run's [client timings](assets/benchmarks/journal-units-20261029.csv),
+[stages](assets/benchmarks/journal-units-stages-20261029.csv),
+[CPU](assets/benchmarks/journal-units-cpu-20261029.csv) and
+[chart](assets/benchmarks/journal-units-20261029.svg) are kept.
 
 ## WAL segment-size comparison
 
