@@ -117,8 +117,17 @@ epoch store and router classes. Before the comparison, 26 targeted test classes
 atomicity, budget restore and recovery, stream settlement and the router) passed
 on the benchmark host with real PostgreSQL containers, and the four new journal
 tests pin the fused protocol and its crash states. **This short comparison does not
-transfer any 12-hour/24-hour qualification to the candidate**; a whole-stack crash
-drill and endurance run remain to be done before release.
+transfer any 12-hour/24-hour qualification to the candidate**. On 29 October the
+shipped whole-stack crash-resolution drill passed on the candidate runtime (45 checks,
+none failed): the gateway was killed with SIGKILL while 20 dispatched requests were
+unanswered, restarted on the same journal, recovered each request's intent and its
+dispatch intent as `UNKNOWN` (20 interrupted ledger rows, 20 unresolved dispatches, 20
+admitted reservations), held the budget counter at settled plus held through the
+alert's 15-minute window, raised and then resolved the unresolved-reservation alert
+after one accepted attestation, refused the under-floor and stale attestations without
+writing, and served, charged and forwarded nothing during the attestation race. One
+crash shape was exercised, not power loss. The endurance run remains to be done before
+release.
 
 Download [client timings and attempt counts](assets/benchmarks/journal-units-20261029.csv),
 [stage, transaction and journal-unit measurements](assets/benchmarks/journal-units-stages-20261029.csv),
