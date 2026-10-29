@@ -20,8 +20,11 @@ replacing its request intent - runs as one unit: the new record is written, fsyn
 the replaced record is unlinked after that fsync, so the replacement is durable before the old name goes
 without relying on the filesystem persisting directory operations in issue order. The request intent and the first dispatch intent
 are written in one unit the same way, immediately before the send. Each step therefore fsyncs its directory once
-(four times over a request's lifecycle, where the earlier protocol fsynced seven times); what is durable before
-what is unchanged, and the states a crash can leave are the same states the two-force protocol could leave.
+(four times over a request's lifecycle, where the earlier protocol fsynced seven times).
+The unlink has no additional directory fsync: its persistence can wait because the replacement is already durable.
+A crash may leave the old intent beside the settled record; recovery keeps the settled record and delivers it once.
+Before the fused begin's directory fsync completes, a crash may leave either intent alone. No provider send has
+occurred at that point; surviving intents recover as `UNKNOWN`, including a dispatch intent without a request intent.
 
 Replay serializes with the identity's writer. It skips a busy identity without blocking unrelated work. Snapshots carry directory-incarnation objects so reusing a slot name cannot validate an old snapshot.
 
@@ -43,6 +46,7 @@ Only one preparation and one creation operation may exist. Creating/removing sta
 | Failure point | Retained state |
 |---|---|
 | Before atomic rename | Previous PRESENT record remains |
+| Fused begin before its directory fsync | Neither, either or both intents may survive; no provider send yet; surviving intents recover as UNKNOWN |
 | Directory fsync after rename | New record remains indexed for replay |
 | After a record's directory fsync, before the unlink of the record it replaces (one unit) | Both records remain and stay indexed; boot recovery keeps the settled record and discards its intent; replay delivers it once |
 | Uncertain quarantine rename | Retain the identity for restart/reconciliation; do not report delivery |

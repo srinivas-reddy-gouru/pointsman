@@ -11,7 +11,7 @@ The qualified runtime and the performance candidate have different acceptance st
 | Qualified runtime | **Passed local qualification** | `e71e5da8` and the documented single-instance v1 Compose profile |
 | Requirement review | **113 accepted · 10 approved exclusions · 0 pending blockers** | Qualified runtime; some cases reuse applicable earlier evidence |
 | 12-hour and 24-hour healthy stages | **Passed** | Frozen workload, configuration and resource bounds |
-| Performance candidate | **Not yet long-run qualified** | Later ONNX worker-scheduling and settlement-SQL changes |
+| Performance candidate | **Not yet long-run qualified** | Later ONNX worker-scheduling, settlement-SQL and journal-unit changes |
 | Publication / released version | **Separate release step** | Local qualification does not publish or tag a release |
 
 > **Evaluating this branch:** its changed runtime must pass separate long-run qualification. A short benchmark or targeted correctness test does not transfer the earlier runtime's acceptance.
@@ -48,10 +48,11 @@ Endurance response times include simulated provider time. Use the separate [late
 
 ## Performance candidate in this branch
 
-The candidate changes two areas:
+The candidate changes three areas:
 
 - **Local embedding:** explicit ONNX worker sizing and scheduling.
 - **Durable accounting:** batched settlement SQL with the existing transaction and journal boundaries.
+- **Usage journal:** fewer directory fsyncs, with replacements durable before their old intents are removed.
 
 The read-bypass p99 investigation found the cost in the usage journal's directory
 fsyncs, not in PostgreSQL. A further candidate, `c8de5d86`, forces the journal

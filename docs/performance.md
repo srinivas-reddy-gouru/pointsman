@@ -25,9 +25,11 @@ is the replaced record unlinked, so the replacement is durable before the old na
 removed on any filesystem whose directory fsync persists the operations issued before
 it. The request intent is written together with the first dispatch intent in one unit
 immediately before the send. A request therefore forces the directory four times.
-Every record is still written, fsynced and atomically renamed before it counts, the
-durable states a crash can leave are the states the earlier protocol could leave, and
-boot recovery and replay resolve them as before. PostgreSQL `fsync`,
+Both intents must be durable before a provider send. A replacement is durable before
+its old intent is unlinked; the unlink itself has no additional directory fsync, so
+a crash may leave both names and recovery keeps the settled record. A crash before
+the fused begin's directory fsync may leave either intent alone; no provider send
+has occurred at that point, and surviving intents recover as `UNKNOWN`. PostgreSQL `fsync`,
 `synchronous_commit` and `full_page_writes` stayed on; no SQL, lock, transaction
 boundary or acknowledgement boundary changed.
 

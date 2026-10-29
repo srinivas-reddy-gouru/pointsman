@@ -48,7 +48,7 @@ learning and a React dashboard. Licensed under **Apache 2.0**.
 
 **Release status — 28 October 2026:** runtime `e71e5da8` completed local v1
 qualification; publication is pending. **This branch contains performance candidate
-`2981c99a`, which has not repeated the 12-hour/24-hour qualification.** See the
+`c8de5d86`, which has not repeated the 12-hour/24-hour qualification.** See the
 [candidate comparison and limits](docs/performance.md#performance-candidate). The supported scope is the documented
 [Chat Completions subset](docs/reference/compatibility.md) on the single-instance
 [v1 deployment profile](docs/how-to/deploy.md). Routing defaults to weighted-random.
@@ -391,11 +391,13 @@ passed. File/directory fsyncs and database durability settings were retained.
 
 A **29 October storage comparison**, keeping the same optimized runtime in every
 run, found no consistent read-bypass p99 improvement from smaller PostgreSQL WAL
-segments. No storage-profile change was adopted. The cost was in the gateway's own
-usage journal: a **second 29 October comparison** of a candidate that fsyncs the
-journal directory four times per request instead of seven, with the same records,
-renames and recovery, lowered read-bypass p99 in both repetitions (38.21 / 38.11 ms
-against 41.66 / 41.82 ms) and medians on every gateway path. The
+segments. No storage-profile change was adopted. The **latest 29 October comparison**
+measured candidate `c8de5d86`, which fsyncs the journal directory four times per
+request instead of seven and makes each replacement durable before unlinking its
+old intent. Read-bypass p99 was lower in both repetitions (37.055 / 37.695 ms
+against 41.311 / 40.223 ms), with lower medians on every gateway path. The candidate
+also passed the whole-stack SIGKILL crash-resolution drill (45 checks, zero failures);
+that process-crash result does not establish power-loss recovery or endurance. The
 [latest matched results](docs/performance.md#usage-journal-unit-fusion-comparison)
 report all repetitions, rarer tails, CPU and accounting checks.
 
