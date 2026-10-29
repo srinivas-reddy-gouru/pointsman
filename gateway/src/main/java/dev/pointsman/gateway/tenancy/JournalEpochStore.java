@@ -464,8 +464,9 @@ final class JournalEpochStore implements AutoCloseable {
                 force(directory()); // on error the disk name is already gone; do not restore a false PRESENT state
             }
         }
-        /** The unlink half of {@link #delete}, for a caller that forces the directory itself, once, for a whole unit
-         *  (a record replaced together with the intent it settles). Runs under the caller's permit; never alone. */
+        /** The unlink half of {@link #delete}, for a caller that has already forced the directory once for a whole unit
+         *  (a record replaced together with the intent it settles) and removes the replaced name after that force, so
+         *  the replacement is durable before the old name goes. Runs under the caller's permit; never alone. */
         void unlink(String name) throws IOException {
             Path path = present(name);
             if (path == null) return;

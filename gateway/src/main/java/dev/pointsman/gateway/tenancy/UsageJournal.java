@@ -373,17 +373,26 @@ public class UsageJournal implements AutoCloseable {
 
     /**
      * ONE bounded filesystem unit (JournalIoLimiter) under the lease of {@code fileIdentity}: every record of
-     * {@code records} is written to its temporary name, forced and atomically renamed into place, in order; then every
-     * name in {@code unlinks} the identity still holds is unlinked, in order; then the directory is forced ONCE. The
-     * permit covers all of it and is released only after the last step returned or threw. Every record and every
-     * unlinked name belongs to {@code fileIdentity}, so all of them live in the one directory the single force
-     * covers; {@code capacityHolder} is the slot the unit rides on (see {@link #writeRecord}).
+     * {@code records} is written to its temporary name, forced and atomically renamed into place, in order; then the
+     * directory is forced ONCE; then every name in {@code unlinks} the identity still holds is unlinked, in order,
+     * WITHOUT a force of its own. The permit covers all of it and is released only after the last step returned or
+     * threw. Every record and every unlinked name belongs to {@code fileIdentity}, so all of them live in the one
+     * directory the single force covers; {@code capacityHolder} is the slot the unit rides on (see {@link #writeRecord}).
      *
-     * <p>Durable states a crash can leave: none of the unit; a prefix of its renames (ext4 orders a directory's
-     * metadata, so a later rename is never durable without the earlier ones, and no unlink without every rename);
-     * all of it. A failed replacement before its rename leaves the OLD index entry intact. After a rename the record
-     * is present even if a later step fails; the lease prevents replay until publication completes, and a name whose
-     * unlink did not run stays indexed, exactly as a failed separate unlink used to leave it.
+     * <p>The force stands between the renames and the unlinks on purpose: a replaced name is removed only after the
+     * record replacing it is durable, on any filesystem whose directory fsync persists the directory operations issued
+     * before it - the only ordering this unit relies on. It does NOT rely on the filesystem persisting directory
+     * operations in issue order (ext4 and XFS do; POSIX does not promise it and the volume check accepts any
+     * persistent filesystem), which an unlink issued before the force would have needed: with reordering, the old
+     * name could be gone while the new record was not yet durable, and a power loss there would have lost the record.
+     * The unlink's own durability is lazy - the next force of the directory, or the filesystem's own commit - and a
+     * crash before it leaves the replaced name beside its replacement, which boot recovery and replay already resolve
+     * (the settled record wins, each record is delivered once).
+     *
+     * <p>Durable states a crash can leave: none of the unit; some of its renames; all of them; all of them with the
+     * replaced names gone. A failed replacement before its rename leaves the OLD index entry intact. After a rename the
+     * record is present even if a later step fails; the lease prevents replay until publication completes, and a name
+     * whose unlink did not run stays indexed, exactly as a failed separate unlink used to leave it.
      */
     private void writeUnit(String fileIdentity, String capacityHolder, java.util.List<Pending> records,
                            java.util.List<String> unlinks) {
@@ -418,9 +427,9 @@ public class UsageJournal implements AutoCloseable {
                     lease.present(pending.base() + pending.suffix(), destination);
                     store.gate.at("afterRename", destination);
                 }
-                for (String name : unlinks) lease.unlink(name);
                 store.gate.at("beforeDirectoryForce", lease.directory());
                 JournalEpochStore.force(lease.directory());
+                for (String name : unlinks) lease.unlink(name);   // after the force: the replacement is durable first
             }
         } catch (IOException failure) { throw unavailable(failure); }
     }

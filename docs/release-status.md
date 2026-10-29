@@ -63,7 +63,9 @@ read-bypass p99 repetitions were lower than both controls (38.21 / 38.11 ms agai
 The tested WAL settings were not adopted; the PostgreSQL profile and durability
 barriers remain unchanged. See the [storage comparison](performance.md#wal-segment-size-comparison).
 The shipped whole-stack crash-resolution drill passed on `e6f4d43b` on 29 October
-(45 checks, none failed; see the comparison's section).
+(45 checks, none failed; see the comparison's section). The branch head since then
+unlinks a replaced journal intent only after the unit's directory force, removing a
+dependence on filesystem metadata ordering; that head is not yet measured or drilled.
 **Neither candidate has repeated the 12-hour/24-hour qualification.**
 
 See [performance validation](performance.md#performance-candidate) for targeted tests and the current comparison. **The previous 12-hour and 24-hour qualification does not cover these runtime changes.**

@@ -708,6 +708,61 @@ class UsageJournalTest {
         }
     }
 
+    /** A replaced name is unlinked only AFTER the unit's directory force: the record replacing it is durable before the
+     *  old name goes, on any filesystem whose directory fsync persists the operations issued before it, without relying
+     *  on directory operations persisting in issue order (an unlink issued before the force would have). The settled
+     *  dispatch and the row each show the same sequence: rename, force, unlink. */
+    @Test void aReplacedIntentIsUnlinkedOnlyAfterTheDirectoryForceThatMadeItsReplacementDurable() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            var journal = ignored.journal;
+            java.util.List<String> points = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+            UUID request = UUID.randomUUID();
+            UUID dispatch = UUID.randomUUID();
+            journal.beginRequestAndDispatch(TestBundles.expiringAt(null), new RequestIdentity(request, "caller"), "model", "provider",
+                    dispatchIntent(dispatch, request));
+            java.util.Set<String> unitPoints = java.util.Set.of("afterRename", "beforeDirectoryForce", "beforeUnlink");
+            journal.epochGate((point, path) -> { if (unitPoints.contains(point)) points.add(point); });
+            journal.settleDispatch(dispatchObserved(dispatch, request));
+            assertThat(points).as("the settled dispatch: rename, ONE force, then the intent's unlink")
+                    .containsExactly("afterRename", "beforeDirectoryForce", "beforeUnlink");
+            points.clear();
+            UsageEvent row = event(dispatch);
+            row.requestIdentity(request, "caller");
+            journal.append(row);
+            assertThat(points).as("the row: rename, ONE force, then the request intent's unlink")
+                    .containsExactly("afterRename", "beforeDirectoryForce", "beforeUnlink");
+            assertThat(record(request + ".json")).exists();
+            assertThat(record(request + ".intent")).doesNotExist();
+            assertThat(record(request + "." + dispatch + ".dispatch.intent")).doesNotExist();
+        }
+    }
+
+    /** The one state a filesystem that persists directory operations out of issue order can add to the fused begin
+     *  (a power loss before its single force, so before any send): the dispatch intent durable without the request
+     *  intent. It must not stop the journal: boot recovery converts it, replay records the send as UNKNOWN, there is
+     *  no request row to write (its identity went with the intent), and nothing is left pending. */
+    @Test void aDispatchIntentWithoutItsRequestIntentBootsAndReplaysAsAnUnknownSend() throws Exception {
+        UUID request = UUID.randomUUID();
+        UUID dispatch = UUID.randomUUID();
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            ignored.journal.beginRequestAndDispatch(TestBundles.expiringAt(null), new RequestIdentity(request, "caller"),
+                    "model", "provider", dispatchIntent(dispatch, request));
+        }
+        Files.delete(record(request + ".intent"));   // the request intent's rename never became durable
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            assertThat(record(request + ".intent")).doesNotExist();
+            assertThat(record(request + ".json")).doesNotExist();
+            ignored.journal.replay();
+            verifyNoInteractions(repo);
+            var send = org.mockito.ArgumentCaptor.forClass(ProviderDispatch.class);
+            verify(dispatches).saveAndFlush(send.capture());
+            assertThat(send.getValue().getDispatchId()).isEqualTo(dispatch);
+            assertThat(send.getValue().getRequestId()).isEqualTo(request);
+            assertThat(send.getValue().getOutcome()).isEqualTo(ProviderDispatch.Outcome.UNKNOWN);
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
     private record AutoClose(UsageJournal journal) implements AutoCloseable {
         @Override public void close() throws Exception { journal.close(); }
     }

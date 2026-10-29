@@ -129,6 +129,16 @@ writing, and served, charged and forwarded nothing during the attestation race. 
 crash shape was exercised, not power loss. The endurance run remains to be done before
 release.
 
+A review of the fused unit after that drill found that it unlinked the replaced intent
+before its single directory force, which made the replacement's durability before the
+old name's removal depend on the filesystem persisting directory operations in issue
+order (ext4 and XFS do; POSIX does not promise it, and the volume check accepts any
+persistent filesystem). The unit now unlinks only after that force, with the same four
+forces per request; a unit test pins the order, and another pins that a dispatch intent
+left without its request intent boots and replays as an `UNKNOWN` send. **This change is
+later than the measured candidate and the drilled image; the comparison and the drill are
+to be repeated on it before any freeze.**
+
 Download [client timings and attempt counts](assets/benchmarks/journal-units-20261029.csv),
 [stage, transaction and journal-unit measurements](assets/benchmarks/journal-units-stages-20261029.csv),
 and [JVM CPU observations](assets/benchmarks/journal-units-cpu-20261029.csv).
