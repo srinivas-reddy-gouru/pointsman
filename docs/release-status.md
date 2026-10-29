@@ -53,6 +53,10 @@ The candidate changes two areas:
 - **Local embedding:** explicit ONNX worker sizing and scheduling.
 - **Durable accounting:** batched settlement SQL with the existing transaction and journal boundaries.
 
+The read-bypass p99 investigation has not established a consistent fix. The tested
+WAL settings were not adopted; the PostgreSQL profile and durability barriers remain
+unchanged. See the [storage comparison](performance.md#wal-segment-size-comparison).
+
 See [performance validation](performance.md#performance-candidate) for targeted tests and the current comparison. **The previous 12-hour and 24-hour qualification does not cover these runtime changes.**
 
 ## Observations that remain disclosed

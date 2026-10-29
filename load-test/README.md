@@ -117,6 +117,16 @@ the hit leg. The per-leg population by outcome and the header composition are CS
 `latency_basis` says the percentiles cover completed responses only (timeouts are censored). The
 gates are unit-tested: `mvn -q test` in this directory.
 
+The no-cache leg bypasses cache reads; eligible asynchronous stores and their embedding
+work still run. `X-Cache-Control: no-store` disables both reads and stores and is a different
+workload. Do not substitute it when comparing read-bypass results.
+
+For durable profiles, record PostgreSQL `wal_segment_size`, `wal_init_zero`, `wal_buffers`,
+`wal_sync_method`, `fsync`, `synchronous_commit` and `full_page_writes`, plus the filesystem
+and storage topology. Fresh clusters can create WAL files on the request path before they
+have enough recycled segments. Keep store initialization and warmup consistent between
+variants; report startup and steady-state measurements separately if both are tested.
+
 Overhead and session requests explicitly send `temperature: 0` on both direct and gateway
 legs. An omitted temperature preserves provider sampling and is not eligible for semantic
 caching under the default policy; it would not measure the advertised full cache path.
@@ -241,10 +251,9 @@ because a zeroed row reads as "hits are free" instead of "there were none".
 
 ## Footprint (what the JVM costs, per heap size and per embedder)
 
-`OverheadScenario` answers a latency question and pays for three legs to do it, two of which tell a
-memory question nothing - the direct leg never enters the gateway. Sizing needs several heap points
-under one configuration, and paying 18 minutes per point is how a sizing model ends up resting on a
-single measurement. This runs ONE leg and captures the footprint twice.
+`OverheadScenario` compares four latency paths, including a direct-provider leg that never
+enters the gateway. `FootprintScenario` measures one cache-miss path so several heap sizes
+can be compared under the same configuration. It captures the footprint at boot and under load.
 
 ```bash
 GC=zgc CACHE_EMBEDDER=minilm HEAP_MAX=512m HEAP_MIN=256m ARM="minilm 512m" ./run-gateways.sh

@@ -12,6 +12,92 @@ Use the path that matches your application, and keep three measurements separate
 
 For streaming, time to first token and time to completion are separate measurements. A slow reader can increase completion time without increasing time to first token. The short synchronous benchmark below measures neither streaming TTFT nor real-provider generation time.
 
+## WAL segment-size comparison
+
+**29 October 2026: same application runtime `2981c99a` in all four runs.**
+This comparison isolates PostgreSQL WAL segment size: 1 MiB → 16 MiB → 16 MiB →
+1 MiB, with fresh stores for each repetition. Both settings retain 4 MiB WAL buffers,
+eager initialization, recycling, `fdatasync`, `fsync`, synchronous commits and
+full-page writes. Gateway journal, SQL, model, CPU and memory settings are identical.
+
+**The 1 MiB setting was not adopted.** It did not consistently improve read-bypass
+p99: the acceptance rule required both candidate repetitions to be lower than both
+16 MiB controls. Lower p99.9 values alone do not establish a p99 fix. The shipped
+PostgreSQL profile remains unchanged, and the runtime remains pending separate
+12-hour/24-hour qualification.
+
+Each path uses 60 seconds of discarded warmup and 120 seconds measured at 50
+requests/second against a zero-delay local provider. `/` separates independent
+repetitions; these are total client response times, not pooled percentiles.
+
+| Path | 16 MiB p50 (ms) | 1 MiB p50 (ms) | 16 MiB p99 (ms) | 1 MiB p99 (ms) |
+|---|---:|---:|---:|---:|
+| Direct zero-delay fixture | 1.22 / 1.20 | 1.23 / 1.17 | 2.14 / 1.99 | 2.01 / 1.98 |
+| Semantic-cache miss | 46.62 / 46.34 | 46.91 / 46.30 | 58.43 / 57.73 | 58.37 / 57.85 |
+| Cache read bypass | 31.47 / 31.52 | 32.21 / 31.79 | 42.34 / 41.47 | 42.14 / 41.09 |
+| Exact L1 cache hit | 19.55 / 19.39 | 19.54 / 19.76 | 27.25 / 26.53 | 26.77 / 26.77 |
+
+![Client median and p99 for two WAL segment sizes, showing every repetition](assets/benchmarks/wal-segments-20261029.svg)
+
+### Read-bypass tail and accounting stages
+
+| Read-bypass percentile | 16 MiB (ms) | 1 MiB (ms) |
+|---|---:|---:|
+| p99 | 42.34 / 41.47 | 42.14 / 41.09 |
+| p99.9 | 64.42 / 69.38 | 47.55 / 47.20 |
+| Maximum | 84.03 / 85.31 | 53.66 / 51.10 |
+
+| Read-bypass stage | 16 MiB mean (ms) | 1 MiB mean (ms) |
+|---|---:|---:|
+| `identity.auth` | 0.06 / 0.05 | 0.06 / 0.06 |
+| `model.resolve` | 0.05 / 0.05 | 0.05 / 0.06 |
+| `ratelimit.reserve` | 4.09 / 4.12 | 4.12 / 4.07 |
+| `guardrail.input` | 0.07 / 0.07 | 0.07 / 0.07 |
+| `router.select` | 0.47 / 0.48 | 0.48 / 0.47 |
+| `provider.attempt` | 13.61 / 13.62 | 13.92 / 13.76 |
+| `guardrail.output` | 0.03 / 0.04 | 0.04 / 0.03 |
+| `ledger.write` | 10.28 / 10.22 | 10.44 / 10.33 |
+
+Stage values are inclusive means per invocation and are not additive. The complete
+CSV preserves all measured stages, transaction components, journal operations and
+histogram bounds for all four paths.
+
+### CPU and verification
+
+JVM process CPU includes background work during each measured window; it excludes
+PostgreSQL and other services and is not total deployment CPU.
+
+| Path | 16 MiB JVM CPU (ms/request) | 1 MiB JVM CPU (ms/request) |
+|---|---:|---:|
+| Semantic-cache miss | 63.59 / 63.28 | 63.05 / 63.11 |
+| Cache read bypass | 59.03 / 59.01 | 59.39 / 59.17 |
+| Exact L1 cache hit | 9.53 / 9.21 | 9.33 / 9.39 |
+
+All **96,001 measured requests** completed with HTTP 200 (72,001 through the gateway,
+24,000 directly to the fixture), with zero measured timeout, transport failure,
+dropped launch or outstanding request. The downloadable CSV reports actual attempt
+counts and per-run latency summaries; no response was excluded. The final semantic-miss window included one
+extra scheduler-boundary request (6,001); it is included under the predeclared
+time-window population rule. Final ledger rows match successful gateway
+responses, each has the fixture's two settled budget charges, charge amounts and
+evidence match, and journal pending/held counts are zero. No container restart or
+OOM was observed; all owned run containers stopped.
+
+| Run order | WAL segment size | Semantic-miss headers |
+|---:|---|---|
+| 1 | 1 MiB | consulted=6000 |
+| 2 | 16 MiB | consulted=6000 |
+| 3 | 16 MiB | consulted=6000 |
+| 4 | 1 MiB | consulted=6001 |
+
+Semantic consultation retains the ≥99% gate. No cache-error counter or cache-timeout
+log was observed in these short runs; the accepted long-run cache observations
+remain disclosed in [release status](release-status.md#cache-timeouts).
+
+Download [client timings and attempt counts](assets/benchmarks/wal-segments-20261029.csv),
+[stage and accounting component measurements](assets/benchmarks/wal-segments-stages-20261029.csv),
+and [JVM CPU observations](assets/benchmarks/wal-segments-cpu-20261029.csv).
+
 ## Performance candidate
 
 **28 October 2026: candidate runtime `2981c99a`, compared with qualified runtime
@@ -170,11 +256,52 @@ Download the [per-run client timings and attempt counts](assets/benchmarks/perfo
 [stage/component timings with counts and histogram bounds](assets/benchmarks/performance-candidate-stages-20261028.csv),
 and [CPU observations](assets/benchmarks/performance-candidate-cpu-20261028.csv).
 
+## Storage-sensitive tail latency
+
+Cache read bypass skips cache lookup, but still performs rate-limit admission,
+provider dispatch and durable accounting. `X-Cache-Control: no-cache` also permits
+eligible background cache stores; `no-store` disables both cache reads and writes.
+Neither directive disables accounting or changes the response acknowledgement
+boundary.
+
+A separate instrumented diagnostic on runtime `2981c99a` measured 6,000 requests
+on each of three paths. All 18,000 completed with HTTP 200 and reconciled exactly.
+
+| Diagnostic path | p50 (ms) | p99 (ms) | p99.9 (ms) |
+|---|---:|---:|---:|
+| Read bypass, first window | 33.02 | 44.26 | 58.34 |
+| Read and write bypass (`no-store`) | 32.40 | 44.42 | 71.49 |
+| Read bypass, second window | 31.74 | 41.70 | 69.89 |
+
+PostgreSQL commit waits coincided with repeated response-time spikes even with
+`no-store`. Twenty commit-stall clusters began within 2.6 ms of new 16 MiB WAL-file
+creation. No measured virtual-thread pinning or long GC pause explained those
+clusters. These are temporal correlations from a JFR-instrumented diagnosis, not
+per-request causal traces or a reproduction of every earlier outlier.
+
+PostgreSQL creates and flushes WAL segments before using them. Eager initialization
+can produce a foreground I/O burst until enough files can be recycled. Disabling
+zero-fill still requires a flush and can shift allocation work into ordinary writes;
+it did not consistently improve p99 on this test rig. All runs retained database
+flush, synchronous-commit and full-page-write protections and the gateway journal
+barriers.
+
+Changing segment size is a separate storage-profile choice: PostgreSQL fixes it
+when a cluster is initialized. Existing databases do not change segment size when
+an initialization environment variable changes. Smaller segments also increase
+rotation frequency and file count; archival and replication workloads require their
+own validation. See [PostgreSQL WAL configuration](https://www.postgresql.org/docs/16/runtime-config-wal.html)
+and [cluster initialization](https://www.postgresql.org/docs/16/app-initdb.html).
+
 ## Benchmark environment
 
 - One gateway container per run, Java 21 with generational ZGC, 256–640 MiB heap
-  and a 2.5 GiB container limit. The qualified baseline image is `a294897dcb30`;
-  the candidate image is `b0c1d3a43ab3`.
+  and a 2.5 GiB container limit. The application comparison uses qualified baseline
+  image `a294897dcb30` and candidate `b0c1d3a43ab3`; the storage comparison uses
+  `b0c1d3a43ab3` in every run.
+- PostgreSQL 16.15 on an ext4 filesystem backed by a nonrotational virtual disk.
+  WAL buffers are 4 MiB; the storage comparison explicitly records 1 or 16 MiB
+  segments. These results do not characterize every storage device or topology.
 - Shared 16-vCPU Linux KVM host. Gateway affinity: eight vCPUs; load generator:
   three; stores, provider fixture and learner: four. Runs are sequential and use
   fresh stores, with no unrelated containers active during the comparison.

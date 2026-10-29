@@ -389,6 +389,11 @@ All 96,000 measured requests returned HTTP 200 with no measured timeout, transpo
 failure, dropped launch or outstanding request. Accounting and journal-drain checks
 passed. File/directory fsyncs and database durability settings were retained.
 
+A **29 October storage comparison**, keeping the same optimized runtime in every
+run, found no consistent read-bypass p99 improvement from smaller PostgreSQL WAL
+segments. No storage-profile change was adopted. The [latest matched results](docs/performance.md#wal-segment-size-comparison)
+report all repetitions, rarer tails, CPU and accounting checks.
+
 Read the [stage breakdown, validation and limitations](docs/performance.md#performance-candidate).
 **This optimized runtime has not repeated the 12-hour/24-hour qualification.** The
 accepted [reliability result](#24-hour-soak) covers the earlier `e71e5da8` runtime.

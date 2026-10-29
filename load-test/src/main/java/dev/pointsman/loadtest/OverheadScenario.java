@@ -43,6 +43,8 @@ import static dev.pointsman.loadtest.SoakScenario.log;
  *   <li><b>gateway (miss)</b>: the same requests through the FULL gateway path (auth,
  *       guardrails, cache miss+store, rate-limit admit, the same zero-delay provider,
  *       reconcile), served by a row-backed provider pointing at the instant mapping.</li>
+ *   <li><b>gateway (read bypass)</b>: skip cache reads with {@code X-Cache-Control: no-cache};
+ *       eligible asynchronous stores and embedding still run. This is not {@code no-store}.</li>
  *   <li><b>gateway (cache hit)</b>: a small fixed prompt set, pre-populated, so the cache serves
  *       every measured request: no provider hop at all: the "cached responses add ~X ms" number.</li>
  * </ol>
@@ -192,8 +194,8 @@ public final class OverheadScenario {
                 .build();
     }
 
-    /** The full path with the cache block skipped by the caller: unique prompts, no lookup, no
-     *  store, so the only difference from the miss leg is the cache's own work. */
+    /** Unique prompts with cache reads bypassed by the caller. Eligible responses still enter
+     *  the asynchronous cache-store path, including embedding; no-store disables both paths. */
     static HttpRequest gatewayNoCacheRequest(long n) {
         return withAuth(HttpRequest.newBuilder(URI.create(GATEWAY_CHAT))
                 .timeout(Duration.ofSeconds(10))
