@@ -391,7 +391,12 @@ passed. File/directory fsyncs and database durability settings were retained.
 
 A **29 October storage comparison**, keeping the same optimized runtime in every
 run, found no consistent read-bypass p99 improvement from smaller PostgreSQL WAL
-segments. No storage-profile change was adopted. The [latest matched results](docs/performance.md#wal-segment-size-comparison)
+segments. No storage-profile change was adopted. The cost was in the gateway's own
+usage journal: a **second 29 October comparison** of a candidate that fsyncs the
+journal directory four times per request instead of seven, with the same records,
+renames and recovery, lowered read-bypass p99 in both repetitions (38.21 / 38.11 ms
+against 41.66 / 41.82 ms) and medians on every gateway path. The
+[latest matched results](docs/performance.md#usage-journal-unit-fusion-comparison)
 report all repetitions, rarer tails, CPU and accounting checks.
 
 Read the [stage breakdown, validation and limitations](docs/performance.md#performance-candidate).

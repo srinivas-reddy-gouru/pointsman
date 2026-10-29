@@ -12,6 +12,118 @@ Use the path that matches your application, and keep three measurements separate
 
 For streaming, time to first token and time to completion are separate measurements. A slow reader can increase completion time without increasing time to first token. The short synchronous benchmark below measures neither streaming TTFT nor real-provider generation time.
 
+## Usage-journal unit fusion comparison
+
+**29 October 2026: candidate runtime `e6f4d43b` against the optimized runtime
+`2981c99a`, same PostgreSQL profile, model, CPU and memory in all four runs.**
+The candidate changes one thing: how often the durable usage journal fsyncs its
+directory. Each request used to force the journal directory seven times (after
+each of four record renames and after each of three unlinks). The candidate performs
+a record write and the unlink of the record it replaces as one unit with one
+directory fsync, and writes the request intent together with the first dispatch
+intent, so a request forces the directory four times. Every record is still
+written, fsynced and atomically renamed before it counts, the durable states a crash
+can leave are the states the earlier protocol could leave, and boot recovery and
+replay resolve them as before. PostgreSQL `fsync`, `synchronous_commit` and
+`full_page_writes` stayed on; no SQL, lock, transaction boundary or acknowledgement
+boundary changed.
+
+The acceptance rule was fixed before the run: both candidate read-bypass p99 values
+below both control values. **It passed**: 38.21 / 38.11 ms against 41.66 / 41.82 ms.
+Medians fell on every gateway path. Rarer tails (p99.9, maximum) moved less and
+remain storage-sensitive, as the sections below explain.
+
+Each path uses 60 seconds of discarded warmup and 120 seconds measured at 50
+requests/second against a zero-delay local provider, ordered candidate → control →
+control → candidate with fresh stores for every run. `/` separates independent
+repetitions; these are total client response times, not pooled percentiles.
+
+| Path | Control p50 (ms) | Candidate p50 (ms) | Control p99 (ms) | Candidate p99 (ms) |
+|---|---:|---:|---:|---:|
+| Direct zero-delay fixture | 1.19 / 1.25 | 1.25 / 1.24 | 1.95 / 2.01 | 2.02 / 1.93 |
+| Semantic-cache miss | 46.72 / 46.49 | 43.68 / 43.45 | 59.55 / 57.79 | 54.56 / 54.30 |
+| Cache read bypass | 31.70 / 31.86 | 28.69 / 28.45 | 41.66 / 41.82 | 38.21 / 38.11 |
+| Exact L1 cache hit | 19.77 / 19.57 | 18.64 / 18.57 | 27.52 / 26.86 | 25.84 / 26.30 |
+
+![Client median and p99 for the control and candidate runtimes, showing every repetition](assets/benchmarks/journal-units-20261029.svg)
+
+### Read-bypass tail, stages and journal units
+
+| Read-bypass percentile | Control (ms) | Candidate (ms) |
+|---|---:|---:|
+| p99 | 41.66 / 41.82 | 38.21 / 38.11 |
+| p99.9 | 70.66 / 69.76 | 66.37 / 68.29 |
+| Maximum | 93.69 / 87.74 | 81.60 / 75.33 |
+
+| Read-bypass stage | Control mean (ms) | Candidate mean (ms) |
+|---|---:|---:|
+| `identity.auth` | 0.05 / 0.06 | 0.05 / 0.05 |
+| `model.resolve` | 0.06 / 0.06 | 0.06 / 0.07 |
+| `ratelimit.reserve` | 4.14 / 4.13 | 4.26 / 4.24 |
+| `guardrail.input` | 0.07 / 0.07 | 0.07 / 0.07 |
+| `router.select` | 0.48 / 0.49 | 0.48 / 0.48 |
+| `provider.attempt` | 13.69 / 13.75 | 11.45 / 11.31 |
+| `guardrail.output` | 0.04 / 0.04 | 0.04 / 0.04 |
+| `ledger.write` | 10.28 / 10.27 | 9.25 / 9.23 |
+
+`provider.attempt` includes the request and dispatch intents written before the
+send and the settled dispatch record written after it; `ledger.write` includes the
+row's journal record, the settlement transaction and the record's removal. Both
+stages lost directory fsyncs. Stage values are inclusive means per invocation and
+are not additive.
+
+| Journal unit on cache read bypass | Control units/request | Candidate units/request | Control mean (ms) | Candidate mean (ms) |
+|---|---:|---:|---:|---:|
+| `record` | 4.00 / 4.00 | 3.00 / 3.00 | 2.86 / 2.86 | 3.58 / 3.55 |
+| `delete` | 4.00 / 4.00 | 2.00 / 2.00 | 1.33 / 1.33 | 1.40 / 1.38 |
+
+A candidate `record` unit may now write two files or write one and unlink another,
+which is why its mean is higher while there are fewer of them; one `delete` per
+request in both variants belongs to the background replay of the dispatch record,
+not to the request thread. The manifest transactions (`prepare`, `transition`,
+`settle`) were unchanged within 0.1 ms.
+
+### CPU and verification
+
+| Path | Control JVM CPU (ms/request) | Candidate JVM CPU (ms/request) |
+|---|---:|---:|
+| Semantic-cache miss | 63.17 / 62.89 | 63.83 / 62.94 |
+| Cache read bypass | 59.01 / 59.49 | 59.22 / 58.54 |
+| Exact L1 cache hit | 9.33 / 9.56 | 9.34 / 9.14 |
+
+JVM process CPU includes background work during each measured window; it excludes
+PostgreSQL and other services. No CPU change is claimed.
+
+All **96,001 measured requests** completed with HTTP 200 (72,001 through the gateway,
+24,000 directly to the fixture), with zero measured timeout, transport failure,
+dropped launch or outstanding request. The first control's semantic-miss window
+included one extra scheduler-boundary request (6,001), included under the
+predeclared time-window population rule. In every run the ledger rows equal the
+successful gateway responses and the distinct event ids, each carries the fixture's
+two settled budget charges with matching amounts and evidence, every dispatch record
+was delivered, and journal pending, held, failure and replay-failure counts are
+zero. No container restart or OOM was observed; all owned run containers stopped.
+
+| Run order | Runtime | Semantic-miss headers |
+|---:|---|---|
+| 1 | candidate `e6f4d43b` | consulted=6000 |
+| 2 | control `2981c99a` | consulted=6001 |
+| 3 | control `2981c99a` | consulted=6000 |
+| 4 | candidate `e6f4d43b` | consulted=6000 |
+
+The candidate JAR differs from the control JAR only in the usage-journal, journal
+epoch store and router classes. Before the comparison, 26 targeted test classes
+(268 tests: journal protocol and crash-state tests, settlement transaction
+atomicity, budget restore and recovery, stream settlement and the router) passed
+on the benchmark host with real PostgreSQL containers, and the four new journal
+tests pin the fused protocol and its crash states. **This short comparison does not
+transfer any 12-hour/24-hour qualification to the candidate**; a whole-stack crash
+drill and endurance run remain to be done before release.
+
+Download [client timings and attempt counts](assets/benchmarks/journal-units-20261029.csv),
+[stage, transaction and journal-unit measurements](assets/benchmarks/journal-units-stages-20261029.csv),
+and [JVM CPU observations](assets/benchmarks/journal-units-cpu-20261029.csv).
+
 ## WAL segment-size comparison
 
 **29 October 2026: same application runtime `2981c99a` in all four runs.**
@@ -185,7 +297,10 @@ Manifest transactions and journal I/O explain some of the remaining accounting c
 A record operation includes writing, file fsync, atomic rename and directory fsync.
 A delete operation includes unlink and directory fsync. A request can perform
 several operations; these per-operation means are nested observations, not extra
-stages to sum with the table above. The downloadable CSV retains their counts
+stages to sum with the table above. In this runtime a request that reaches a
+provider performs four record and three delete operations on its own thread; the
+[journal unit fusion candidate](#usage-journal-unit-fusion-comparison) performs
+three and one. The downloadable CSV retains their counts
 and journal-admission/I/O-wait observations.
 
 ### Cache execution and accounting durability
@@ -278,6 +393,12 @@ PostgreSQL commit waits coincided with repeated response-time spikes even with
 creation. No measured virtual-thread pinning or long GC pause explained those
 clusters. These are temporal correlations from a JFR-instrumented diagnosis, not
 per-request causal traces or a reproduction of every earlier outlier.
+
+The commit-stall clusters account for the responses above 50 ms, roughly 0.3% of
+requests, and not for the p99 itself: both storage experiments below moved p99.9 and
+the maximum and left p99 in place. The same diagnostic recorded about nine journal
+fsyncs of a millisecond or more per read-bypass request, which the
+[journal unit fusion comparison](#usage-journal-unit-fusion-comparison) addressed.
 
 PostgreSQL creates and flushes WAL segments before using them. Eager initialization
 can produce a foreground I/O burst until enough files can be recycled. Disabling

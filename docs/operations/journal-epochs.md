@@ -15,6 +15,13 @@ Every record follows the same order:
 3. Atomically rename it into place.
 4. Fsync the containing directory before acknowledging durability.
 
+A step that replaces one record with another - the settled dispatch record replacing its intent, the request's row
+replacing its request intent - runs as one unit: the new record is written, fsynced and renamed, the replaced
+record is unlinked, and the directory is fsynced once for both. The request intent and the first dispatch intent
+are written in one unit the same way, immediately before the send. Each step therefore fsyncs its directory once
+(four times over a request's lifecycle, where the earlier protocol fsynced seven times); what is durable before
+what is unchanged, and the states a crash can leave are the same states the two-force protocol could leave.
+
 Replay serializes with the identity's writer. It skips a busy identity without blocking unrelated work. Snapshots carry directory-incarnation objects so reusing a slot name cannot validate an old snapshot.
 
 ### Epoch lifecycle
@@ -36,6 +43,7 @@ Only one preparation and one creation operation may exist. Creating/removing sta
 |---|---|
 | Before atomic rename | Previous PRESENT record remains |
 | Directory fsync after rename | New record remains indexed for replay |
+| Between a record's rename and the unlink of the record it replaces (one unit) | Both records remain and stay indexed; boot recovery keeps the settled record and discards its intent; replay delivers it once |
 | Uncertain quarantine rename | Retain the identity for restart/reconciliation; do not report delivery |
 
 The request-side index avoids speculative probes or unlinks for nonexistent intent files.

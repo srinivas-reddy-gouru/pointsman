@@ -53,9 +53,16 @@ The candidate changes two areas:
 - **Local embedding:** explicit ONNX worker sizing and scheduling.
 - **Durable accounting:** batched settlement SQL with the existing transaction and journal boundaries.
 
-The read-bypass p99 investigation has not established a consistent fix. The tested
-WAL settings were not adopted; the PostgreSQL profile and durability barriers remain
-unchanged. See the [storage comparison](performance.md#wal-segment-size-comparison).
+The read-bypass p99 investigation found the cost in the usage journal's directory
+fsyncs, not in PostgreSQL. A further candidate, `e6f4d43b`, forces the journal
+directory once per step (four times per request instead of seven) without changing
+what is durable before what; in a matched comparison against `2981c99a` both of its
+read-bypass p99 repetitions were lower than both controls (38.21 / 38.11 ms against
+41.66 / 41.82 ms) with exact accounting. See the
+[journal unit fusion comparison](performance.md#usage-journal-unit-fusion-comparison).
+The tested WAL settings were not adopted; the PostgreSQL profile and durability
+barriers remain unchanged. See the [storage comparison](performance.md#wal-segment-size-comparison).
+**Neither candidate has repeated the 12-hour/24-hour qualification.**
 
 See [performance validation](performance.md#performance-candidate) for targeted tests and the current comparison. **The previous 12-hour and 24-hour qualification does not cover these runtime changes.**
 
