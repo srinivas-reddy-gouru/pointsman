@@ -454,7 +454,7 @@ class ModelRouterTest {
         var journal = journalMock();
         org.mockito.Mockito.doThrow(
                 new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")))
-                .when(journal).beginDispatch(any());
+                .when(journal).beginRequestAndDispatch(any(), any(), any(), any(), any());
         router.setUsageJournal(journal);
         assertThatThrownBy(() -> router.complete(request("gpt-4o-mini"), Map.of(), identifiedCapture(),
                         pipeline("gpt-4o-mini")))
@@ -480,7 +480,7 @@ class ModelRouterTest {
         retrying.complete(req, Map.of(), capture, pipeline("gpt-4o-mini"));
 
         var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
-        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        verify(journal, org.mockito.Mockito.times(2)).beginRequestAndDispatch(any(), any(), any(), any(), begun.capture());
         assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getDispatchId)
                 .as("a retried send is its own record, never folded into the first").doesNotHaveDuplicates();
         assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getSequenceNo)
@@ -514,7 +514,7 @@ class ModelRouterTest {
 
         verify(openAiProvider, never()).complete(any());
         var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
-        verify(journal, org.mockito.Mockito.times(1)).beginDispatch(begun.capture());
+        verify(journal, org.mockito.Mockito.times(1)).beginRequestAndDispatch(any(), any(), any(), any(), begun.capture());
         assertThat(begun.getValue().getProvider()).as("a breaker refusal is not a send").isEqualTo("anthropic");
     }
 
@@ -530,7 +530,7 @@ class ModelRouterTest {
         router.complete(req, Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
 
         var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
-        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        verify(journal, org.mockito.Mockito.times(2)).beginRequestAndDispatch(any(), any(), any(), any(), begun.capture());
         assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getSequenceNo)
                 .containsExactly(1, 2);
         assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getRungNo)
@@ -551,7 +551,7 @@ class ModelRouterTest {
         when(journal.enabled()).thenReturn(true);
         org.mockito.Mockito.doThrow(
                 new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")))
-                .when(journal).beginDispatch(any());
+                .when(journal).beginRequestAndDispatch(any(), any(), any(), any(), any());
         router.setUsageJournal(journal);
         var capture = identifiedCapture();
         reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), capture, pipeline("gpt-4o-mini")))
@@ -571,7 +571,7 @@ class ModelRouterTest {
         org.mockito.Mockito.doAnswer(call -> {
             assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
             return null;
-        }).when(journal).beginDispatch(any());
+        }).when(journal).beginRequestAndDispatch(any(), any(), any(), any(), any());
         org.mockito.Mockito.doAnswer(call -> {
             assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
             return null;
@@ -591,7 +591,7 @@ class ModelRouterTest {
                 .doFinally(signal -> settlementThread.complete(reactor.core.scheduler.Schedulers.isInNonBlockingThread())))
                 .expectNext(chunk).expectComplete().verify(java.time.Duration.ofSeconds(5));
         assertThat(settlementThread.get(5, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
-        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(any());
+        verify(journal, org.mockito.Mockito.times(2)).beginRequestAndDispatch(any(), any(), any(), any(), any());
         verify(journal, org.mockito.Mockito.times(1)).settleDispatch(any());   // the refused send; the serving one settles at the controller
     }
 
@@ -778,7 +778,7 @@ class ModelRouterTest {
         retrying.complete(req, Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
 
         var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
-        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        verify(journal, org.mockito.Mockito.times(2)).beginRequestAndDispatch(any(), any(), any(), any(), begun.capture());
         assertThat(carried).as("each try carries the id of the dispatch row that records it")
                 .containsExactly(begun.getAllValues().get(0).getDispatchId().toString(),
                         begun.getAllValues().get(1).getDispatchId().toString());
@@ -810,7 +810,7 @@ class ModelRouterTest {
         router.complete(request("gpt-4o-mini"), Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
 
         var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
-        verify(journal, org.mockito.Mockito.atLeast(1)).beginDispatch(begun.capture());
+        verify(journal, org.mockito.Mockito.atLeast(1)).beginRequestAndDispatch(any(), any(), any(), any(), begun.capture());
         assertThat(carried).as("on: the stream carries its dispatch id; off: neither path carries anything")
                 .containsExactly(begun.getAllValues().get(0).getDispatchId().toString(), "<absent>", "null");
     }

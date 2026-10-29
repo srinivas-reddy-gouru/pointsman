@@ -570,6 +570,144 @@ class UsageJournalTest {
         }
     }
 
+    // ── One directory force per step (29 October 2026, read-bypass p99 investigation) ─────────────────────────────
+
+    private static int gatePoints(java.util.List<String> points, String point) {
+        return (int) points.stream().filter(point::equals).count();
+    }
+
+    /** The sync path's lifecycle: request intent with its first dispatch intent (one unit), the settled dispatch
+     *  replacing its intent (one unit), the row replacing the request intent (one unit), the delivered row's removal
+     *  (one unit): four directory forces where there were seven, and the same files on disk at the end of each step. */
+    @Test void aRequestsJournalProtocolForcesItsDirectoryOncePerStep() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            var journal = ignored.journal;
+            java.util.List<String> points = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+            journal.epochGate((point, path) -> points.add(point));
+            UUID request = UUID.randomUUID();
+            UUID dispatch = UUID.randomUUID();
+            RequestIdentity identity = new RequestIdentity(request, "caller");
+            journal.beginRequestAndDispatch(TestBundles.expiringAt(null), identity, "model", "provider", dispatchIntent(dispatch, request));
+            assertThat(record(request + ".intent")).exists();
+            assertThat(record(request + "." + dispatch + ".dispatch.intent")).exists();
+            assertThat(gatePoints(points, "beforeDirectoryForce")).as("both intents, one force").isEqualTo(1);
+            journal.settleDispatch(dispatchObserved(dispatch, request));
+            assertThat(record(request + "." + dispatch + ".dispatch.json")).exists();
+            assertThat(record(request + "." + dispatch + ".dispatch.intent")).doesNotExist();
+            assertThat(gatePoints(points, "beforeDirectoryForce")).as("the settled record and its intent's unlink, one force").isEqualTo(2);
+            UsageEvent row = event(dispatch);
+            row.requestIdentity(request, "caller");
+            journal.append(row);
+            assertThat(record(request + ".json")).exists();
+            assertThat(record(request + ".intent")).doesNotExist();
+            assertThat(gatePoints(points, "beforeDirectoryForce")).as("the row and the request intent's unlink, one force").isEqualTo(3);
+            journal.delivered(request);
+            assertThat(record(request + ".json")).doesNotExist();
+            assertThat(gatePoints(points, "beforeDirectoryForce")).as("the delivered row's removal keeps its own force").isEqualTo(4);
+            assertThat(meters.get("gateway.usage.journal.io.duration").tag("op", "record").timer().count()).isEqualTo(3);
+            assertThat(meters.get("gateway.usage.journal.io.duration").tag("op", "delete").timer().count()).isEqualTo(1);
+            assertThat(journal.pending()).as("the dispatch record awaits replay; nothing else").isEqualTo(1);
+            journal.replay();
+            verify(dispatches).saveAndFlush(any());
+            assertThat(journal.pending()).isZero();
+        }
+    }
+
+    /** A failure between a record's rename and the unlink of the one it replaces leaves both files, exactly as a
+     *  crash between the two separate units used to; the index still holds both, the permit is released, boot
+     *  recovery keeps the settled record and discards the intent, and each record replays once. */
+    @Test void aFailureBetweenRenameAndUnlinkLeavesBothFilesAndBootRecoveryKeepsTheSettledOne() throws Exception {
+        UUID request = UUID.randomUUID();
+        UUID dispatch = UUID.randomUUID();
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            var journal = ignored.journal;
+            journal.beginRequestAndDispatch(TestBundles.expiringAt(null), new RequestIdentity(request, null), "model", "provider",
+                    dispatchIntent(dispatch, request));
+            journal.epochGate((point, path) -> { if (point.equals("beforeUnlink")) throw new java.io.IOException("injected before unlink"); });
+            assertThatThrownBy(() -> journal.settleDispatch(dispatchObserved(dispatch, request)))
+                    .isInstanceOf(UsageJournal.JournalUnavailableException.class);
+            assertThat(record(request + "." + dispatch + ".dispatch.json")).exists();
+            assertThat(record(request + "." + dispatch + ".dispatch.intent")).exists();
+            UsageEvent row = event(dispatch);
+            row.requestIdentity(request, null);
+            assertThatThrownBy(() -> journal.append(row)).isInstanceOf(UsageJournal.JournalUnavailableException.class);
+            assertThat(record(request + ".json")).exists();
+            assertThat(record(request + ".intent")).exists();
+            assertThat(journal.pending()).as("every file is still indexed").isEqualTo(4);
+            assertThat(journal.ioLimiter().active()).isZero();
+            assertThat(journal.ioLimiter().available()).isEqualTo(journal.ioLimiter().concurrency());
+        }
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            assertThat(record(request + ".intent")).as("boot recovery: the settled record wins").doesNotExist();
+            assertThat(record(request + "." + dispatch + ".dispatch.intent")).doesNotExist();
+            assertThat(ignored.journal.pending()).isEqualTo(2);
+            ignored.journal.replay();
+            var saved = org.mockito.ArgumentCaptor.forClass(UsageEvent.class);
+            verify(repo, times(1)).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getEventId()).isEqualTo(request);
+            assertThat(saved.getValue().getUsageProvenance()).isEqualTo("OBSERVED");
+            var settled = org.mockito.ArgumentCaptor.forClass(ProviderDispatch.class);
+            verify(dispatches, times(1)).saveAndFlush(settled.capture());
+            assertThat(settled.getValue().getOutcome()).isEqualTo(ProviderDispatch.Outcome.OBSERVED);
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    /** The fused begin writes the request intent once: a retry's send writes only its own; a full journal refuses a
+     *  NEW request before writing anything, never a live request's further sends; a dispatch under another request's
+     *  identity is refused as a programming error. */
+    @Test void beginRequestAndDispatchWritesTheRequestIntentOnceAndRefusesOnlyANewRequest() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(1))) {
+            var journal = ignored.journal;
+            UUID request = UUID.randomUUID();
+            RequestIdentity identity = new RequestIdentity(request, "caller");
+            journal.beginRequestAndDispatch(TestBundles.expiringAt(null), identity, "model", "provider", dispatchIntent(UUID.randomUUID(), request));
+            journal.beginRequestAndDispatch(TestBundles.expiringAt(null), identity, "model", "provider", dispatchIntent(UUID.randomUUID(), request));
+            assertThat(journal.pending()).as("one request intent, two dispatch intents").isEqualTo(3);
+            assertThat(meters.get("gateway.usage.journal.io.duration").tag("op", "record").timer().count()).isEqualTo(2);
+            UUID other = UUID.randomUUID();
+            assertThatThrownBy(() -> journal.beginRequestAndDispatch(TestBundles.expiringAt(null), new RequestIdentity(other, null),
+                    "model", "provider", dispatchIntent(UUID.randomUUID(), other)))
+                    .isInstanceOf(UsageJournal.JournalUnavailableException.class)
+                    .matches(e -> ((UsageJournal.JournalUnavailableException) e).admissionRefused(), "refused at admission, nothing written");
+            assertThat(journal.pending()).isEqualTo(3);
+            assertThat(record(other + ".intent")).doesNotExist();
+            assertThatThrownBy(() -> journal.beginRequestAndDispatch(TestBundles.expiringAt(null), identity, "model", "provider",
+                    dispatchIntent(UUID.randomUUID(), other)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> journal.beginRequestAndDispatch(null, identity, "model", "provider",
+                    dispatchIntent(UUID.randomUUID(), request)))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    /** A crash right after the fused begin recovers both intents: the request as its one 503 row, the send as UNKNOWN. */
+    @Test void bothIntentsOfAFusedBeginRecoverAfterACrash() throws Exception {
+        UUID request = UUID.randomUUID();
+        UUID dispatch = UUID.randomUUID();
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            ignored.journal.beginRequestAndDispatch(TestBundles.expiringAt(null), new RequestIdentity(request, "caller"),
+                    "actual-model", "provider", dispatchIntent(dispatch, request));
+            ignored.journal.replay();
+            verifyNoInteractions(repo, dispatches);   // open intents are never published
+        }
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            ignored.journal.replay();
+            var row = org.mockito.ArgumentCaptor.forClass(UsageEvent.class);
+            verify(repo).saveAndFlush(row.capture());
+            assertThat(row.getValue().getEventId()).isEqualTo(request);
+            assertThat(row.getValue().getClientRequestId()).isEqualTo("caller");
+            assertThat(row.getValue().getModel()).isEqualTo("actual-model");
+            assertThat(row.getValue().getErrorType()).isEqualTo("accounting_interrupted");
+            assertThat(row.getValue().getUsageProvenance()).isEqualTo("UNKNOWN");
+            var send = org.mockito.ArgumentCaptor.forClass(ProviderDispatch.class);
+            verify(dispatches).saveAndFlush(send.capture());
+            assertThat(send.getValue().getDispatchId()).isEqualTo(dispatch);
+            assertThat(send.getValue().getOutcome()).isEqualTo(ProviderDispatch.Outcome.UNKNOWN);
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
     private record AutoClose(UsageJournal journal) implements AutoCloseable {
         @Override public void close() throws Exception { journal.close(); }
     }

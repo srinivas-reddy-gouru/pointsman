@@ -72,15 +72,11 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired
     public void setUsageJournal(dev.pointsman.gateway.tenancy.UsageJournal journal) { usageJournal = journal; }
 
-    /** V52: the client request's own journal intent, once, before its first sync send (idempotent per request). */
-    private void beginRequestAccounting(PipelineContext pipeline, RouteCandidate candidate, RoutingOutcome.Capture capture) {
-        if (usageJournal == null || !usageJournal.enabled()) return;
-        usageJournal.beginRequest(pipeline == null ? null : pipeline.identity(), capture.requestIdentity(),
-                candidate.model(), candidate.providerName());
-    }
-
     /** V52: mint one physical send. Its id becomes the capture's attempt id, so the send that finally serves is
-     *  the one the request row names. Journaled as UNKNOWN before the send when durable accounting is on. */
+     *  the one the request row names. Journaled as UNKNOWN before the send when durable accounting is on, together
+     *  with the request's own intent when this is its first send (one fsynced unit, one directory force: the
+     *  29 October read-bypass investigation). Both are written after the breaker permitted the send, so a refused
+     *  provider costs the journal nothing - the streaming path's order, now the sync path's too. */
     private dev.pointsman.gateway.tenancy.ProviderDispatch beginDispatch(PipelineContext pipeline, RouteCandidate candidate,
                                                                          RoutingOutcome.Capture capture, int rung, int attempt,
                                                                          boolean streaming) {
@@ -101,7 +97,7 @@ public class ModelRouter {
                 candidate.providerName(), candidate.model(), capture.servedProviderCredential(), streaming,
                 java.time.Instant.now(), null, dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
                 null, null, null, null, null, "UNKNOWN");
-        usageJournal.beginDispatch(intent);
+        usageJournal.beginRequestAndDispatch(bundle, capture.requestIdentity(), candidate.model(), candidate.providerName(), intent);
         return intent;
     }
 
@@ -579,7 +575,8 @@ public class ModelRouter {
                 boolean success = false;
                 try {
                     gateTwo(candidate, pipeline);   // inv. 8 — per ATTEMPT (REQ-S9-06)
-                    beginRequestAccounting(pipeline, candidate, outcome);
+                    // V52: the request's intent is journaled with its first send's, inside resilientComplete, after
+                    // the breaker permitted the send (one fsynced unit; a refused provider writes nothing).
                     java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> servingDispatch =
                             new java.util.concurrent.atomic.AtomicReference<>();
                     ChatCompletionResponse response = resilientComplete(provider, effective, pipeline, candidate,
@@ -1000,7 +997,6 @@ public class ModelRouter {
         return Flux.defer(() -> {
                     // V52: the breaker operator below acquires permission BEFORE it subscribes here, so an open
                     // breaker never mints a dispatch. Streams have no Retry: one send per subscription.
-                    beginRequestAccounting(pipeline, attempt, outcome);
                     attemptDispatch.set(beginDispatch(pipeline, attempt, outcome, ladder.attempts(), 1, true));
                     dispatchStarted.set(true);
                     if (refusedUnsent != null) {

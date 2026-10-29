@@ -50,6 +50,21 @@ import java.util.UUID;
  * epoch creation and settlements of admitted identities are outside the admission count, and concurrent HTTP request
  * lifecycles (not settlement work that outlives a client disconnect) are bounded at ingress by
  * {@code pointsman.intake.max-in-flight}. See {@link JournalIoLimiter}.
+ *
+ * <p><b>One directory force per step (29 October 2026, read-bypass p99 investigation).</b> A request's journal
+ * protocol used to force its epoch directory seven times on the request thread: once after each of the four record
+ * renames and once after each of the three unlinks that follow them (the dispatch intent when its settled record
+ * lands, the request intent when the row lands, the row when its delivery committed). The instrumented diagnostic of
+ * 29 October measured about nine forces of a millisecond or more per read-bypass request, twelve to thirteen
+ * milliseconds of a thirty-two millisecond median, each a serial wait with its own tail. Now a step that writes a
+ * record and unlinks the one it replaces is ONE filesystem unit: the record is written, forced and renamed, the
+ * replaced name is unlinked, and the directory is forced ONCE - likewise the request intent and the first dispatch
+ * intent, written together immediately before the send ({@link #beginRequestAndDispatch}). Nothing about what is
+ * durable before what changed: every durable state a crash can leave behind after this change (no record; the new
+ * record present beside the one it replaces; the replacement complete) was reachable before it, and the one state
+ * the second force used to add - the replaced name durably gone - is the state the next unit on the directory
+ * reaches anyway. Boot recovery ({@link JournalRecovery}) and replay already resolve a settled record found beside
+ * its intent. The S2 unlink after a committed delivery keeps its own force: nothing follows it in the request.
  */
 @Component
 public class UsageJournal implements AutoCloseable {
@@ -243,10 +258,13 @@ public class UsageJournal implements AutoCloseable {
             event.journalIdentity(event.getAttemptId());
         }
         write(event, ".json", settlesAttemptIntent);
-        try {
-            deleteRecord(event.getEventId() + ".intent");
-            if (settlesAttemptIntent != null) deleteRecord(settlesAttemptIntent + ".intent");
-        } catch (IOException failure) { throw unavailable(failure); }
+        // The row replaced the request's own intent inside the write's unit (same identity, same directory, one
+        // force). A legacy attempt intent lives under ANOTHER identity and is removed as its own unit, as before.
+        if (settlesAttemptIntent != null) {
+            try {
+                deleteRecord(settlesAttemptIntent + ".intent");
+            } catch (IOException failure) { throw unavailable(failure); }
+        }
     }
 
     /** Mark a failed dispatch as uncertain. An error response is not proof of zero provider spend. */
@@ -269,12 +287,41 @@ public class UsageJournal implements AutoCloseable {
         try (var lease = store.acquire(identity.requestId().toString(), identity.requestId().toString(), false)) {
             if (lease != null && lease.present(identity.requestId() + ".intent") != null) return;
         } catch (IOException failure) { throw unavailable(failure); }
+        write(requestIntent(bundle, identity, model, provider), ".intent", null);
+    }
+
+    /** The request intent's record: a 503 {@code accounting_interrupted} row with UNKNOWN usage and zero cost, under
+     *  the request id, which boot recovery turns into the request's one row if nothing ever settles it. */
+    private static UsageEvent requestIntent(IdentityBundle bundle, RequestIdentity identity, String model, String provider) {
         UsageEvent intent = new UsageEvent(bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                 model, provider, 0, 0, 0, BigDecimal.ZERO, false, null,
                 503, "accounting_interrupted", null, null, "UPSTREAM", null, "UNKNOWN");
         intent.requestIdentity(identity.requestId(), identity.clientRequestId());
         intent.journalIdentity(identity.requestId());
-        write(intent, ".intent", null);
+        return intent;
+    }
+
+    /**
+     * The request's own intent (once, when absent) and one physical send's intent, both fsynced in ONE unit with one
+     * directory force, immediately before the send: what {@link #beginRequest} followed by {@link #beginDispatch}
+     * made durable in two units. The request intent is the first record of a NEW identity, so this is where a full or
+     * saturated journal refuses the request - before anything is written and before any provider send - exactly as
+     * {@link #beginRequest} refused it; a retry or a later rung of an admitted request finds its intent present and
+     * writes only its own send's. Throws {@link IllegalArgumentException} when the dispatch does not belong to the
+     * identity, or is not UNKNOWN.
+     */
+    public void beginRequestAndDispatch(IdentityBundle bundle, RequestIdentity identity, String model, String provider,
+                                        ProviderDispatch dispatch) {
+        if (!enabled()) return;
+        if (dispatch.getOutcome() != ProviderDispatch.Outcome.UNKNOWN)
+            throw new IllegalArgumentException("a dispatch intent is UNKNOWN until its outcome is observed");
+        if (identity == null || identity.requestId() == null || !identity.requestId().equals(dispatch.getRequestId()))
+            throw new IllegalArgumentException("a dispatch intent is journaled under its own request's identity");
+        if (bundle == null) throw new IllegalStateException("durable dispatch requires an identity bundle");
+        String requestId = identity.requestId().toString();
+        writeUnit(requestId, requestId, java.util.List.of(
+                new Pending(requestId, ".intent", requestIntent(bundle, identity, model, provider), true),
+                new Pending(dispatchBase(dispatch), DISPATCH_INTENT, dispatch, false)), java.util.List.of());
     }
 
     /** V52: one physical send is about to leave. Written and fsynced BEFORE the send, as UNKNOWN, so a crash
@@ -297,10 +344,8 @@ public class UsageJournal implements AutoCloseable {
     public void settleDispatch(ProviderDispatch settled) {
         if (!enabled()) return;
         String base = dispatchBase(settled);
-        writeRecord(settled.getRequestId().toString(), base, DISPATCH_SETTLED, settled);
-        try {
-            deleteRecord(base + DISPATCH_INTENT);
-        } catch (IOException failure) { throw unavailable(failure); }
+        writeUnit(settled.getRequestId().toString(), settled.getRequestId().toString(),
+                java.util.List.of(new Pending(base, DISPATCH_SETTLED, settled, false)), java.util.List.of(base + DISPATCH_INTENT));
     }
 
     /** {@code settlesIntent}: an attempt intent this write replaces. A full journal refuses NEW entries,
@@ -310,35 +355,71 @@ public class UsageJournal implements AutoCloseable {
         // A row settling a legacy attempt intent lives under that attempt's identity until it is replaced.
         String holder = settlesIntent != null && !holdsSlot(id) && holdsSlot(settlesIntent.toString())
                 ? settlesIntent.toString() : id;
-        writeRecord(holder, id, suffix, event);
+        // A row (".json") replaces the request's own intent in the same unit; an intent replaces nothing.
+        writeUnit(id, holder, java.util.List.of(new Pending(id, suffix, event, false)),
+                ".json".equals(suffix) ? java.util.List.of(id + ".intent") : java.util.List.of());
     }
 
     /** One fsynced, atomically renamed record file named {@code <base><suffix>}. {@code identity} is the slot the
      *  record belongs to: capacity refuses only a record whose identity holds no slot yet, so settling or adding
      *  to a request the journal already holds is never refused - the provider has been dispatched by then. */
     private void writeRecord(String identity, String base, String suffix, Object record) {
-        String fileIdentity = identityOf(base);
-        try (var lease = store.acquire(fileIdentity, identity, true)) {
-            Path destination = lease.directory().resolve(base + suffix);
-            Path temporary = lease.directory().resolve(base + ".tmp");
-            byte[] bytes = mapper.writeValueAsBytes(record);
-            // One bounded unit (JournalIoLimiter): the permit covers open, write, force, rename and the directory force,
-            // and is released only after the last of them returned or threw. The protocol inside is unchanged.
+        writeUnit(identityOf(base), identity, java.util.List.of(new Pending(base, suffix, record, false)), java.util.List.of());
+    }
+
+    /** One record of a unit: the file {@code <base><suffix>} holding {@code record}; {@code onlyIfAbsent} skips it
+     *  when the identity already holds that name (the request intent, written once per request). */
+    private record Pending(String base, String suffix, Object record, boolean onlyIfAbsent) { }
+
+    /**
+     * ONE bounded filesystem unit (JournalIoLimiter) under the lease of {@code fileIdentity}: every record of
+     * {@code records} is written to its temporary name, forced and atomically renamed into place, in order; then every
+     * name in {@code unlinks} the identity still holds is unlinked, in order; then the directory is forced ONCE. The
+     * permit covers all of it and is released only after the last step returned or threw. Every record and every
+     * unlinked name belongs to {@code fileIdentity}, so all of them live in the one directory the single force
+     * covers; {@code capacityHolder} is the slot the unit rides on (see {@link #writeRecord}).
+     *
+     * <p>Durable states a crash can leave: none of the unit; a prefix of its renames (ext4 orders a directory's
+     * metadata, so a later rename is never durable without the earlier ones, and no unlink without every rename);
+     * all of it. A failed replacement before its rename leaves the OLD index entry intact. After a rename the record
+     * is present even if a later step fails; the lease prevents replay until publication completes, and a name whose
+     * unlink did not run stays indexed, exactly as a failed separate unlink used to leave it.
+     */
+    private void writeUnit(String fileIdentity, String capacityHolder, java.util.List<Pending> records,
+                           java.util.List<String> unlinks) {
+        try (var lease = store.acquire(fileIdentity, capacityHolder, true)) {
+            java.util.List<Pending> writing = new java.util.ArrayList<>(records.size());
+            for (Pending pending : records) {
+                if (!identityOf(pending.base()).equals(fileIdentity))
+                    throw new IllegalArgumentException("record " + pending.base() + " is not " + fileIdentity + "'s");
+                if (pending.onlyIfAbsent() && lease.present(pending.base() + pending.suffix()) != null) continue;
+                writing.add(pending);
+            }
+            for (String name : unlinks) {
+                if (!identityOf(name).equals(fileIdentity))
+                    throw new IllegalArgumentException("name " + name + " is not " + fileIdentity + "'s");
+            }
+            if (writing.isEmpty() && unlinks.isEmpty()) return;
             try (var permit = lease.io(JournalIoLimiter.Kind.RECORD)) {
-                uninterruptibly(() -> {
-                    try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
-                            StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                        ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                        while (buffer.hasRemaining()) file.write(buffer);
-                        flushGate.beforeFlush(base);
-                        file.force(true);
-                    }
-                });
-                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                // A failed replacement before rename leaves the OLD index entry intact. After rename it
-                // is present even if force fails; the lease prevents replay until publication completes.
-                lease.present(base + suffix, destination);
-                store.gate.at("afterRename", destination);
+                for (Pending pending : writing) {
+                    Path destination = lease.directory().resolve(pending.base() + pending.suffix());
+                    Path temporary = lease.directory().resolve(pending.base() + ".tmp");
+                    byte[] bytes = mapper.writeValueAsBytes(pending.record());
+                    uninterruptibly(() -> {
+                        try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
+                                StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                            while (buffer.hasRemaining()) file.write(buffer);
+                            flushGate.beforeFlush(pending.base());
+                            file.force(true);
+                        }
+                    });
+                    Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    lease.present(pending.base() + pending.suffix(), destination);
+                    store.gate.at("afterRename", destination);
+                }
+                for (String name : unlinks) lease.unlink(name);
+                store.gate.at("beforeDirectoryForce", lease.directory());
                 JournalEpochStore.force(lease.directory());
             }
         } catch (IOException failure) { throw unavailable(failure); }

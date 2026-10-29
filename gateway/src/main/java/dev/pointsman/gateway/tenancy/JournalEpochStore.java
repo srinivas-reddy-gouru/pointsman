@@ -457,15 +457,22 @@ final class JournalEpochStore implements AutoCloseable {
             return limiter.acquire(kind, reserved);
         }
         void delete(String name) throws IOException {
-            Path path = present(name);
-            if (path == null) return;
+            if (present(name) == null) return;
             try (var permit = io(JournalIoLimiter.Kind.DELETE)) {
-                gate.at("beforeUnlink", path);
-                try { Files.delete(path); }
-                catch (NoSuchFileException absent) { meters.counter("gateway.usage.journal.index_repairs", "kind", "vanished").increment(); }
-                index.lock(); try { node.names.remove(name); } finally { index.unlock(); }
+                unlink(name);
+                gate.at("beforeDirectoryForce", directory());
                 force(directory()); // on error the disk name is already gone; do not restore a false PRESENT state
             }
+        }
+        /** The unlink half of {@link #delete}, for a caller that forces the directory itself, once, for a whole unit
+         *  (a record replaced together with the intent it settles). Runs under the caller's permit; never alone. */
+        void unlink(String name) throws IOException {
+            Path path = present(name);
+            if (path == null) return;
+            gate.at("beforeUnlink", path);
+            try { Files.delete(path); }
+            catch (NoSuchFileException absent) { meters.counter("gateway.usage.journal.index_repairs", "kind", "vanished").increment(); }
+            index.lock(); try { node.names.remove(name); } finally { index.unlock(); }
         }
         void move(String name, String target) throws IOException {
             Path path = present(name);

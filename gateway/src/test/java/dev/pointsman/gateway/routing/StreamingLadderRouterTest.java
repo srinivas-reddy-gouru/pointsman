@@ -164,7 +164,7 @@ class StreamingLadderRouterTest {
         StepVerifier.create(stream()).expectNext(CHUNK).verifyComplete();
 
         var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
-        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        verify(journal, org.mockito.Mockito.times(2)).beginRequestAndDispatch(any(), any(), any(), any(), begun.capture());
         assertThat(begun.getAllValues()).allMatch(dev.pointsman.gateway.tenancy.ProviderDispatch::isStreaming);
         assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getSequenceNo)
                 .containsExactly(1, 2);
