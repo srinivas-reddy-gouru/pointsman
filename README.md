@@ -455,9 +455,10 @@ Its pass is a release milestone, not an unqualified production-readiness claim.
 
 ## Documentation and contributing
 
-Prefer browsing a documentation website? The [local website builder](docs-site/README.md)
-renders these guides with sidebar navigation, search, code copying, image zoom and
-light/dark themes. It uses the same Markdown and screenshots; publication is pending.
+Read the published guides at [pointsman.dev/docs](https://pointsman.dev/docs/).
+The website is maintained separately in an owner-controlled private repository.
+Product documentation stays here in `docs/`; the website imports a reviewed,
+versioned snapshot. See [documentation maintenance](docs/authoring.md).
 
 | You want to… | Start here |
 |---|---|
