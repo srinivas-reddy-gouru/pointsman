@@ -77,3 +77,9 @@ corpus/__pycache__/
 
 # Eclipse workspace state (same class as .idea/ above).
 .metadata/
+
+# Static website build output and local Netlify project state
+.netlify/
+docs-site/.venv/
+docs-site/dist/
+docs-site/verification/

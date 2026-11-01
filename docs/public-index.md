@@ -15,7 +15,7 @@ A local walkthrough is an evaluation setup. Read [deployment](how-to/deploy.md) 
 
 ## Understand the design
 
-Start with the [architecture and request lifecycle](design/README.md), which connects the system diagram to the order of a real request. Then read the six stage designs:
+Start with the [architecture and request lifecycle](design/README.md), which connects the system diagram to the order of a real request. Explore each part of the design:
 
 - [Authentication and identity](design/authentication.md)
 - [Policy-based authorization: scopes, grants and inheritance](design/authorization.md)
