@@ -313,3 +313,27 @@ Retry options: [OpenAI Python SDK](https://github.com/openai/openai-python#retri
 [OpenAI JavaScript SDK](https://github.com/openai/openai-node/blob/main/docs/configuration.md).
 Verify other retrying layers (proxies, job runners and authentication middleware)
 as well; an SDK retry option does not disable their independent retries.
+
+### Why failed requests and spend are separate
+
+The HTTP outcome, delivery evidence, measured token usage and provider invoice
+are different facts. Pointsman records those facts separately. A pre-dispatch
+refusal costs zero; known usage from a partially consumed stream is retained.
+When the stream was possibly delivered but usage is unavailable, the existing
+D-A5 rule retains an explicitly ESTIMATED prompt-only settlement. That estimate
+is neither observed usage nor a certified provider invoice. An ambiguous send
+is never proof of delivery. The separately documented terminal UNKNOWN policy
+and synchronous-failure refund remain in force; the operator can still incur
+provider-side cost on those refunded calls.
+
+Research checked on 20 November 2026: LiteLLM documents estimated input-cost
+accounting for timeouts and cancellations after dispatch, including each billed
+retry attempt. Portkey documents token/pricing-based cost tracking, and Bifrost
+documents hierarchical budget checks and response-token cost tracking. Those public
+pages do not establish one universal refund policy across every gateway and
+provider. Pointsman therefore keeps its tested explicit policy rather than
+claiming that all failed calls are free or that all provider errors are billed.
+
+Sources: [LiteLLM failure-spend release notes](https://docs.litellm.ai/release_notes/v1.103.7/v1-103-7),
+[Portkey cost tracking](https://portkey.ai/docs/product/observability/cost-management),
+[Bifrost budgets](https://docs.getbifrost.ai/features/governance/budget-and-limits).

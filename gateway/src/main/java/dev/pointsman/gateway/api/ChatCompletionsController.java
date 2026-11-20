@@ -1736,11 +1736,11 @@ public class ChatCompletionsController {
                     // or the ladder never reached a provider at all, nothing was generated and the
                     // reservation must come back. But if a provider's stream was subscribed and
                     // then the client went away, or the stream broke before a chunk could be
-                    // decoded, the vendor began inference and bills for it - and reconciling to
-                    // zero there charged the tenant nothing for a request the vendor charged for.
+                    // decoded, the vendor may have begun inference and may bill for it. Reconciling to
+                    // zero would discard that possible cost; the estimate is not invoice evidence.
                     // Settlement finding zero and settlement being impossible are not the same
                     // outcome, and only the first is a refund. The charge is the PROMPT estimate:
-                    // certainly transmitted, conservative in the tenant's favour, and the same
+                    // based on the admitted prompt, with no generated-output estimate, and the same
                     // number the budget gate below already charges, so the three ledgers agree.
                     // D-A5, revised after review of e8a52182 (decided 2026-09-14). An error response establishes
                     // the HTTP outcome, not that nothing was generated or billed. No provider documents error

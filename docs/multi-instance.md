@@ -1,5 +1,23 @@
 # Running more than one gateway
 
+> **Release successor validation, 20 November 2026:** multi-instance gateway support
+> is now required for v1. The implementation inventory below is not a current
+> multi-replica qualification result. The former single-gateway acceptance cannot
+> establish cross-replica budget correctness or failover on this successor.
+>
+> High availability (HA) means serving through a component failure. Two gateways
+> behind a health-aware load balancer can survive one gateway process failing;
+> two containers on one host cannot survive that host or its disk failing. The
+> PostgreSQL and counter Redis services, load balancer, secrets/configuration and
+> journal recovery also need an explicit availability and durability design.
+> Give each gateway its own persistent journal and never mount one live journal
+> into two writers. A stream already assigned to a failed process cannot be
+> transparently moved to another process or blindly retried. Preserve UNKNOWN
+> outcomes and outstanding reservations until their evidence is reconciled.
+>
+> Current work validates two processes on the existing rig. It does not certify
+> independent-host failure, multi-region budgets or maximum fleet throughput.
+
 **Read this before you deploy the second instance.** It says, for every piece of state the gateway
 keeps, whether it is correct across instances, approximate, per-instance by design, or
 single-instance by invariant.
@@ -9,17 +27,39 @@ notes answer "how do I run and upgrade this one". This answers "can I run severa
 changes when I do" - a question asked once, before a topology is chosen, and then referred back to
 whenever something looks inconsistent between two instances.
 
-**Short version: the gateway is horizontally scalable. Everything that gates admission or spends
-money is shared and correct. What is per-instance is advisory, fails open, and costs efficiency
-rather than correctness. One component is single-instance by invariant and it is not on the
-request path.**
+**Supported deployment boundary:** gateway replicas share one PostgreSQL database,
+one counter Redis authority and one cache/identity Redis service, with matching secrets
+and configuration. Each replica owns a separate durable journal. The shared-state
+mechanisms below describe the code; only the cases named in the release evidence are
+qualified. A durable ledger alone does not make independent counter stores enforce
+one atomic global budget.
+
+At the first concurrent use of a new tenant budget, epoch activation may
+return `503 budget_recovering` while another request establishes the trusted
+counter generation. The shared-cap race fixture initializes that epoch before
+its measured race and includes the initialization charge in its cap check.
+Gateway readiness is not a promise that every tenant budget has finished recovery.
+A counter outage also refuses budgeted work; it does not grant an independent
+budget to each replica.
+
+Ingress failover has a health-detection interval. Requests assigned to a failed
+replica before it is removed can fail; the proxy does not replay them. The
+bounded survivor tests send new requests after the backend is marked DOWN.
+They establish routing to the survivor, not zero failed requests during a crash.
+The single load balancer and shared stores also remain failure points unless
+your production topology makes them redundant independently.
+
+Browser administrator sessions are local to a gateway. Use control-plane session
+affinity and require a fresh login after that replica fails. Bearer-authenticated API
+requests do not need that affinity. Do not describe the current browser session as
+replicated or transparently recoverable.
 
 ---
 
 ## Correct across instances
 
-These live in the shared Redis (the `counter` or `cache` endpoint) and are exact regardless of how
-many gateways you run.
+These use the shared services named below. Their guarantees depend on every replica
+using the same authority, compatible configuration and supported recovery procedure.
 
 | state | where | notes |
 |---|---|---|
@@ -45,8 +85,9 @@ document that says otherwise, this table is the one that was checked against the
 
 ## Per-instance by design
 
-Each of these was ruled individually rather than by a blanket policy. All are advisory, all fail
-open, and each costs efficiency rather than correctness.
+The routing/cache optimisations in this section are per-instance. This is not a
+claim that every local state item is advisory: administrator sessions and durable
+journals have separate recovery requirements.
 
 **Session affinity pins** (`SessionAffinity`, a `ConcurrentHashMap`). A conversation sticks to the
 provider that served its first turn, so the provider's prefix cache stays warm.
@@ -263,37 +304,99 @@ to stay refused forever.
 
 ### Multi-region
 
-**The supported shape is one Redis per region, kept in-region, with one shared Postgres.**
-
-A cross-region Redis on the request path would put a continent's latency inside the admission
-decision, which is the one place this gateway spends its overhead budget carefully.
-
-**The consequence, stated plainly: a tenant with traffic in three regions gets three times their
-configured rate limit.** Each region counts independently. If that is not acceptable, run one
-region, or configure per-region limits at a third of the global number and accept that a region
-outage costs the tenant capacity rather than shifting it.
-
-**Budgets are the exception, and stay globally correct.** Spend is enforced against the usage
-ledger in the shared Postgres, which every region writes to. So a tenant cannot spend their budget
-three times over. Rate limits are a fast local approximation; money is not.
+Independent regional counter stores are **not qualified for one shared hard budget**.
+A common PostgreSQL ledger records settled spend, but simultaneous reservations in
+independent Redis authorities cannot be assumed atomic merely because their later
+ledger writes converge. The v1 multi-instance profile uses one counter authority for
+a budget scope. Do not multiply that scope into separate regional stores and claim
+its cap is unchanged. Region partitioning, preallocated regional budgets and
+cross-region authority failover need their own design and validation.
 
 ---
 
 ## What happens when the counter store is unreachable
 
-**Rate limits fail open.** Nothing is counted anywhere - there are no instance-local rate counters
-to fall back to - and traffic is admitted. The reasoning is that a rate limit exists to protect
-providers from bursts, and refusing all traffic because the limiter is down is a worse outage than
-the burst.
+RPM and concurrency rules may fail open when their counter operation is unavailable;
+there is no exact local replacement for the shared counter. This does not grant a
+budgeted request permission to spend.
 
-**Budgets fail closed against the ledger.** The gate consults `LedgerBudgetOracle`, which sums
-`usage_events` in Postgres for the rule's own calendar period. Spend cannot run unbounded.
-`pointsman_budget_failclosed_active` counts the requests taking this path and `alert-rules.yml`
-alerts on it.
+The v1 durable profile uses `POINTSMAN_BUDGET_FAILURE_MODE=deny`. A request with an
+enforcing cost cap refuses with `503 budget_unverifiable` when the counter cannot
+reserve it atomically, without a second ledger read on that refusal path. A
+recovering or unattested balance can instead refuse `503 budget_recovering`.
+Manifest/journal preparation failures can refuse `503 accounting_unavailable`.
+None of these pre-dispatch refusals permits a provider send.
 
-**On recovery, the shared cost counter is behind by the outage's spend** and stays behind until
-its calendar period rolls. The ledger is correct throughout; the counter is the surface that gates
-admission, so this is a real gap and is tracked as reconciliation-on-recovery in
-`docs/project/design/multi-instance-and-redis.md`. See also the AOF note in
-`docs/operating-notes.md`: a Redis restart without AOF empties the counters entirely, which is the
-same divergence arriving all at once.
+`failure-mode=allow` is a different, weaker posture: the bounded ledger fallback
+cannot answer every rule and is not an atomic substitute for cross-replica
+reservations. It is outside the supported durable multi-instance profile.
+
+After a counter restart or restore, keep the recovery fence enabled and follow
+attestation/reconciliation. Do not clear outstanding reservations to make readiness
+turn green. A stopped gateway's journal remains evidence and must be drained by its
+original owner or an explicitly fenced recovery process, never two live writers.
+
+## HA deployment and evidence limits
+
+HA means high availability: another component continues serving when one fails.
+Two processes on one machine cover a gateway-process failure only. Production
+host-failure tolerance also needs separate failure domains, a redundant ingress,
+a supported PostgreSQL failover design, persistent counter Redis with tested
+recovery fencing, and recoverable private journal storage. An asynchronous store
+replica or an automatic failover setting alone is not proof of zero data loss.
+
+Health-aware ingress removes an unready replica for new requests after its detection
+interval. It cannot move an already-started stream. Do not enable automatic POST
+replay for an ambiguous upstream outcome. Client SDK retries must follow the
+`upstream_outcome_unknown` guidance in [the client API reference](reference/client-api.md).
+
+Scrape each gateway directly with a stable instance label; do not scrape a round-robin
+address and interpret alternating processes as one counter series. Intake, journal
+slots, memory, connection pools and worker queues are per process. Tenant budgets and
+shared rate limits are not multiplied by replica count. Measure capacity for the
+workload and failure headroom; the historical single-gateway 50 RPS qualification is
+not a fleet throughput benchmark.
+
+The November 20 work includes paired bounded shared-budget, key-revocation,
+streaming, cancellation and graceful-restart checks. The release report binds the
+actual image and enumerates what passed. Maximum throughput, independent-host loss,
+regional partitioning and transparent administrator-session failover are not implied.
+
+## Generate an explicit two-replica Compose deployment
+
+`scripts/render_multi_instance.py` takes a **resolved JSON Compose configuration**
+whose application and dependency images are pinned by digest. It refuses mutable
+tags, build directives, fail-open budgets, host networking and a shared bind-mounted
+journal. It writes a new private directory and never starts services or changes the
+input. The output Compose contains the input secrets: keep it mode 0600, never
+commit it or attach it to a support ticket.
+
+```sh
+docker compose -f reviewed-compose.yml config --format json > resolved-private.json
+chmod 600 resolved-private.json
+python3 scripts/render_multi_instance.py \
+  --input resolved-private.json --output multi-instance-private \
+  --proxy-image 'haproxy@sha256:<reviewed-platform-digest>'
+```
+
+Use the tested proxy digest in the release report; the placeholder above is
+intentionally refused. Render on the deployment host so absolute bind paths are
+valid. Inspect `compose.json`, `haproxy.cfg` and `prometheus.json` before deployment.
+The ingress binds loopback port 8080 by default; terminate TLS at your reviewed edge.
+It actively checks each replica's readiness and has request retries disabled.
+
+Keep the input's explicit per-process memory, intake, database-pool and journal
+limits. The tool does not double throughput claims or infer safe concurrency from
+CPU count. Ensure the shared database connection budget can accommodate both
+replicas plus recovery/admin work. Seed each new model-cache volume using the
+reviewed model-cache initialization procedure; do not mount one writable native
+cache into both replicas. Preserve each old journal before migration and drain it
+with its original owner. A second replica is not permission to discard an old
+journal.
+
+The renderer preserves monitoring and changes the gateway scrape job to two direct
+instance targets. If you use a custom authenticated Prometheus setup, merge the
+reviewed targets into that configuration rather than replacing its credentials or
+rules. Administrator paths use source affinity; deployments with a shared ingress
+source IP may concentrate admin traffic on one replica. After replica loss, log in
+again. API traffic is round-robin and independent of the browser session.

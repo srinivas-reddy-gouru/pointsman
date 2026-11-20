@@ -9,6 +9,12 @@ release evidence.
 
 ## Choose the deployment profile
 
+**Current v1 successor:** use the [multi-instance guide](../multi-instance.md)
+for two gateway replicas with private journals, shared budget authority and
+health-aware ingress. The table below describes the accounting overlays that
+feed that renderer; it is not a current single-instance release approval. Keep
+the final image pins and the release evidence together.
+
 The evaluation quickstart and qualified v1 profile use different accounting and storage settings.
 
 | Capability | Base quickstart | Qualified v1 profile |

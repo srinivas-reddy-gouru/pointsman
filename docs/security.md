@@ -2,6 +2,26 @@
 
 Pointsman holds provider credentials and processes application prompts. Its security boundary includes the gateway, administrative access, backing stores, optional external checks and the network around them. This page describes controls and their limits in the qualified source; deployment settings still matter.
 
+## Current successor remediation status
+
+The 20 November successor is not security-approved for release. The unused MCP
+SDK is absent from its JAR, and the new proxy's OpenSSL update removes the
+identified fixable findings. Gateway and learner runtimes run nonroot, read-only,
+without capabilities or privilege escalation in the reviewed profile. Those
+controls reduce exposure; they do not patch a vulnerable library.
+
+Four Spring vulnerability occurrences remain in the gateway scan. The vendor's
+compatible 6.2.20 fixes require enterprise access; the public 7.0.9 fixes require
+a separately reviewed framework migration. The application does not directly
+use the named XSLT, SSE view-fragment or WebFlux functional-server features, but
+that inventory is not a proof of universal unreachability. Learner distribution
+findings without an available fixed package also remain visible. No scanner
+ignore file or severity downgrade is used to declare the release clean.
+
+The application-image scans cover gateway, learner, dashboard and ingress proxy.
+They are not a security audit of every operator-managed database, Redis service
+or optional integration. See the [validation record](project/record/qualification-two-replica-2026-11-20.md).
+
 ## If an attacker gets the database
 
 Virtual keys are stored as `HMAC-SHA256(pepper, raw)` digests. `POINTSMAN_AUTH_PEPPER` is held outside the database. A database dump alone does not supply that pepper or the original random key. The gateway refuses startup without the required pepper, and `PepperFingerprintGuard` detects an unexpected change rather than silently invalidating every existing key. Protect and back up the pepper separately; changing it is not ordinary key rotation.

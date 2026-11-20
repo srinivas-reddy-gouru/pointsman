@@ -46,16 +46,21 @@ claimed. The sections below explain the controls, the measurements and their lim
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status - 20 November 2026:** the historical v22q candidate `55eade4c`
-completed accepted12-hour and24-hour simulated-provider qualification. Its24-hour
-closeout was verified twice. The release successor c4 includes provider-timeout,
-packaging and runtime/security fixes and has paired bounded validation. Its new
-v1 capacity workflow and release package are being completed; publication and
-new endurance remain on hold. See [current status](docs/launch-status.md) and the
-[v22q evidence](docs/project/record/qualification-v22q-2026-11-19.md).
+**Release status — 20 November 2026:** the historical v22q candidate `55eade4c`
+completed accepted 12-hour and 24-hour simulated-provider qualification. Its
+closeout was verified twice. The successor now has two green 4,153-test suites,
+two bounded two-replica validations, and two real-provider smoke passes. The v1
+capacity workflow is implemented. Residual security findings and release
+adoption remain open; publication and new endurance remain on hold. See
+[current status](docs/launch-status.md), the
+[two-replica result](docs/project/record/qualification-two-replica-2026-11-20.md)
+and the [historical v22q evidence](docs/project/record/qualification-v22q-2026-11-19.md).
 
 The supported scope is the documented [Chat Completions subset](docs/reference/compatibility.md)
-on the single-gateway [qualified configuration profile](docs/reference/qualified-profile.md).
+with durable accounting. The v1 release successor targets the
+[two-replica deployment](docs/multi-instance.md); its current validation must be
+read separately from the historical single-gateway
+[qualified configuration profile](docs/reference/qualified-profile.md).
 Routing defaults to weighted-random. Adaptive cost/balanced routing, LinTS,
 quality-guarded policies, judges/cascades and Jev remain experimental and opt-in.
 The historical verdict does not automatically qualify a modified artifact.
@@ -91,8 +96,8 @@ Choose the setup that matches what you want to try:
 
 The steps below outline the real-provider path. The linked walkthrough contains
 the complete setup and troubleshooting commands. Use the
-[deployment guide](docs/how-to/deploy.md) for the qualified single-instance v1
-profile; these quickstarts are local evaluation setups.
+[deployment guide](docs/how-to/deploy.md) and [multi-instance guide](docs/multi-instance.md)
+for the release profile; these quickstarts are local evaluation setups.
 
 ### 1. Get the project
 
@@ -419,8 +424,9 @@ The historical September twelve-hour snapshot is preserved in commit
 [`cd084707`](https://github.com/srinivas-reddy-gouru/pointsman/commit/cd08470792def595e6d5d9347d6c341aa045fdc2).
 Its pass is a release milestone, not an unqualified production-readiness claim.
 
-- Production means the tested v1 Compose profile (`docker/docker-compose.v1.yml` over
-  the base file); the quickstart is for evaluation. v1 is the initial supported
+- The release successor requires the durable v1 settings plus the reviewed
+  two-replica renderer and pinned images; the older single-gateway Compose result
+  is historical evidence. The quickstart is for evaluation. v1 is the initial supported
   installation: no supported published predecessor was identified, so no upgrade into
   v1 is supported, and there is no in-place
   downgrade. Recovery is restoring a verified backup ([deployment](docs/how-to/deploy.md)).

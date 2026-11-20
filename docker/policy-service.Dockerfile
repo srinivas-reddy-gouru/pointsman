@@ -14,6 +14,13 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 RUN adduser --system --no-create-home pointsman \
     && mkdir /data && chown pointsman /data
+# Refresh vendor security packages before final hardening; record resolved versions in the release SBOM.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+# Application containers never need setuid/setgid helpers. Remove privilege bits
+# from regular runtime files, retaining package records and runtime libraries.
+# This reduces local privilege escalation paths; it does not patch OS CVEs.
+RUN find /usr /bin /sbin -xdev -type f -perm /6000 -exec chmod a-s {} +
 USER pointsman
 
 # The bandit's sqlite state lives on a volume: /app is read-only to the service user, and

@@ -66,6 +66,13 @@ RUN case "${TARGETARCH:-$(uname -m)}" in amd64|x86_64) ;; *) echo "Release runti
     && mv /tmp/pointsman-jre /opt/java/openjdk \
     && rm /tmp/pointsman-jre.tar.gz
 ENV JAVA_VERSION=jdk-21.0.13.1+2
+# Refresh vendor security packages before final hardening; record resolved versions in the release SBOM.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+# Application containers never need setuid/setgid helpers. Remove privilege bits
+# from regular runtime files, retaining package records and runtime libraries.
+# This reduces local privilege escalation paths; it does not patch OS CVEs.
+RUN find /usr /bin /sbin -xdev -type f -perm /6000 -exec chmod a-s {} +
 USER pointsman
 
 COPY --from=build /workspace/target/*.jar app.jar
