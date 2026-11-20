@@ -1,0 +1,310 @@
+# Prometheus alerting rules — routing/pipeline invariants (S8, REQ-S8-02).
+#
+# These fire on metrics the gateway already emits; no new instrumentation. The evaluation cadence is
+# prometheus.yml's global evaluation_interval (15s).
+groups:
+  - name: gateway-invariants
+    rules:
+      # REQ-S8-02 — Gate-2 routing invariant breach. The gateway emits Micrometer counter
+      # `gateway.invariant_breach` (Prometheus: gateway_invariant_breach_total) and returns 500 whenever a
+      # candidate that is out-of-set / RETIRED / incapable reaches dispatch (inv. 8). This must NEVER
+      # happen in a correct build — a single occurrence is page-worthy. Correlate with the gateway ERROR
+      # log marker "GATE 2 FIRED" for the offending candidate + requested model.
+      - alert: GatewayInvariantBreach
+        expr: increase(gateway_invariant_breach_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: routing
+        annotations:
+          summary: "Gate-2 routing invariant breach on {{ $labels.instance }}"
+          description: >
+            gateway_invariant_breach_total increased in the last 5m — a routing bug produced an
+            out-of-set/RETIRED/incapable deployment that reached dispatch (the request was refused with
+            500). Grep the gateway ERROR log for "GATE 2 FIRED" to find the candidate and requested model.
+          runbook: "docs/project/design/request-pipeline-design.md#stage-8"
+
+      # The launch board's degraded-mode visibility: budget admission running on the lagging
+      # ledger (counter store unreachable) opens a check-then-act overshoot window. The counter
+      # already fires per degraded admit; this makes it an alert, not just a queryable series.
+      - alert: BudgetFailClosedActive
+        expr: increase(pointsman_budget_failclosed_active_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Budget admission is in fail-closed (ledger) mode"
+          description: "The counter store is unreachable: rate limits fail open and budget falls back to the usage ledger. Under pointsman.budget.failure-mode=deny (the default) a cap the ledger cannot read refuses the request with 503 budget_unverifiable; under allow it is skipped and admitted. Either way an answerable cap is a read of committed history, not a reservation, so concurrent requests at its boundary can overshoot. Restore Redis; see the counterStore health component."
+
+  # gateway-availability-rules:begin (rendered from alert-policy.env by scripts/render-alert-rules.sh; do not edit by hand)
+  # Gateway scrape-target availability (docs/operating-notes.md#gateway-target-alerts). RENDERED from
+  # alert-policy.env by scripts/render-alert-rules.sh - edit GATEWAY_TARGET_DOWN_FOR there, not this block.
+  # Independent of every optional feature: a gateway with Jev OFF (the v1 default) is covered.
+  #
+  # Three populations are kept apart on purpose:
+  #   - an expected target that FAILS: Prometheus still knows it and records up == 0 -> GatewayTargetDown,
+  #     per instance;
+  #   - an expected job whose targets DISAPPEAR: removed from service discovery or the scrape config, or lost
+  #     by Prometheus, so there is no up series to compare -> GatewayTargetAbsent, for the whole job;
+  #   - an optional component that is not deployed (Jev, the learner, tracing): never a page from this group,
+  #     which reads job="gateway" and nothing else.
+  # DEPLOYMENT ASSUMPTION: this file is for a Prometheus whose job "gateway" is expected
+  # (docker/grafana/prometheus.yml). On a Prometheus that scrapes no gateway, GatewayTargetAbsent fires by
+  # design. Neither rule can see the loss of this Prometheus itself: that needs an external dead-man's switch.
+  - name: gateway-availability
+    rules:
+      # Critical, not warning: when this scrape fails, every other gateway alert for the instance (journal,
+      # budget, invariant, Jev) is blind - so this must be at least as loud as the most severe of them.
+      # On a Jev-enabled instance JevTargetDown fires beside it as the warning-level context alert.
+      - alert: GatewayTargetDown
+        expr: up{job="gateway"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: gateway
+        annotations:
+          summary: "Gateway target {{ $labels.instance }} is down"
+          description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+          runbook: "docs/operating-notes.md#gateway-target-alerts"
+
+      # The job has NO target at all. Whole-job by construction: with several gateway targets, one leaving
+      # discovery is indistinguishable from an intentional scale-down or a replaced pod, so it is not paged
+      # here (a deployment with a fixed fleet size adds its own count rule).
+      - alert: GatewayTargetAbsent
+        expr: absent(up{job="gateway"})
+        for: 5m
+        labels:
+          severity: critical
+          component: gateway
+        annotations:
+          summary: "No gateway scrape target exists"
+          description: "Prometheus has had no up series for job gateway for GATEWAY_TARGET_DOWN_FOR: every expected gateway target was removed from service discovery or the scrape configuration, or Prometheus lost them. No gateway alert in this file can fire while this holds. This rule file assumes a Prometheus whose job gateway is expected; on one that scrapes no gateway this alert fires by design."
+          runbook: "docs/operating-notes.md#gateway-target-alerts"
+  # gateway-availability-rules:end
+
+  # jev-rules:begin (rendered from alert-policy.env by scripts/render-alert-rules.sh; do not edit by hand)
+  # Optional Jev task routing (docs/how-to/jev-routing.md). RENDERED from alert-policy.env by
+  # scripts/render-alert-rules.sh - edit the policy, not this block. Three populations are kept
+  # apart on purpose: an intentional skip (tools declared, tenant not opted in, input over the
+  # limit), a valid abstention (unknown or low-confidence answer) and a hint are NEVER numerators
+  # here - only a dependency failure or this process's own admission refusal is. Each of those
+  # falls back to the first eligible candidate, so none is a request failure; these rules say the
+  # feature is not doing its job, which is a different page from "requests are failing".
+  #
+  # Every expression aggregates BY INSTANCE. Summing the fleet let one healthy replica with a
+  # thousand calls dilute another replica's thirty failures in thirty calls to under three percent.
+  - name: jev-classifier
+    rules:
+      # The dependency is not answering usably on this instance: timeouts, connection failures,
+      # upstream 4xx/5xx, invalid bodies - over that instance's ADMITTED attempts, gated on a
+      # minimum volume. Hint-only traffic makes no attempts and cannot fire this.
+      - alert: JevDependencyFailing
+        expr: >
+          (sum by (instance) (increase(pointsman_jev_invocations_total{outcome="failed"}[10m]))
+            / clamp_min(sum by (instance) (increase(pointsman_jev_calls_total[10m])), 1)) > 0.5
+          and on (instance) sum by (instance) (increase(pointsman_jev_calls_total[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+          component: routing
+        annotations:
+          summary: "Jev classifier failing on {{ $labels.instance }}"
+          description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
+          runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+
+      # This instance is refusing its own attempts: bulkhead, rolling RPM, lifetime cap or an open
+      # breaker - over the invocations that REACHED admission (every outcome but "skipped": a skip
+      # is decided by the protocol before admission and could never have been refused, so counting
+      # it in the denominator let an image-heavy workload hide an exhausted lifetime cap).
+      - alert: JevAdmissionRefusing
+        expr: >
+          (sum by (instance) (increase(pointsman_jev_invocations_total{outcome="refused"}[10m]))
+            / clamp_min(sum by (instance) (increase(pointsman_jev_invocations_total{outcome!="skipped"}[10m])), 1)) > 0.5
+          and on (instance) sum by (instance) (increase(pointsman_jev_invocations_total{outcome!="skipped"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+          component: routing
+        annotations:
+          summary: "Jev admission refusing most classifications on {{ $labels.instance }}"
+          description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
+          runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+
+      # The gateway target is not being scraped, on an instance that had Jev enabled within the
+      # last hour. Every Jev series from it is UNOBSERVABLE, which is not health. A stale enabled
+      # gauge cannot say this itself - once the scrape is gone the gauge is gone too - but a range
+      # vector still sees its last samples, which is what scopes this to Jev deployments: a gateway
+      # that never enabled Jev has its own target-down alerting to answer for, not this rule. After
+      # an hour of absence this rule stops speaking for the instance.
+      - alert: JevTargetDown
+        expr: up{job="gateway"} == 0 and on (instance) max_over_time(pointsman_jev_enabled[1h]) == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: routing
+        annotations:
+          summary: "Gateway target {{ $labels.instance }} is not being scraped"
+          description: "Prometheus cannot reach this gateway instance, so no Jev (or other) series from it is current. Absence of a series here is unobservability, not quiet operation. Check the target and network before reading any Jev panel for this instance."
+          runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+      # Instrumentation inconsistent UNDER KNOWN DEMAND: this instance recorded decisions whose
+      # reason implies the classifier was invoked (classified_*, no_task_match, or any classifier
+      # skip/refusal/failure/abstention) and yet counted no invocation. Demand is read from the
+      # decisions themselves, never inferred from enablement: an enabled instance that simply has
+      # no jev traffic is IDLE (a dashboard state), not broken. Every reason the strategy emits
+      # WITHOUT a call is excluded - the hint_* family (hint_<task>, hint_no_task_match), the
+      # pre-strategy skips and the strategy's own refusals.
+      - alert: JevInstrumentationInconsistent
+        expr: >
+          sum by (instance) (increase(pointsman_jev_decisions_total{reason!~"hint_.*|disabled|tenant_not_allowed|single_model|invalid_hint|tools_declared|assessment_failed|selection_error"}[10m])) > 0
+          unless on (instance) sum by (instance) (increase(pointsman_jev_invocations_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: routing
+        annotations:
+          summary: "Jev decisions without invocations on {{ $labels.instance }}"
+          description: "This instance recorded routing decisions that can only come from a classifier call, but counted no classifier invocation in the same window. Either the invocation counter is not being exported or the two series are being scraped differently. The decisions themselves are sound; their telemetry is not."
+          runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+  # jev-rules:end
+
+  - name: journal-epochs
+    rules:
+      - alert: JournalEpochPressure
+        expr: sum without (state) (gateway_usage_journal_epochs) >= on(instance, job) (gateway_usage_journal_retained_limit / 2)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Retained journal epochs exceed half the configured ring"
+          description: "Inspect held settlements, database delivery and cleanup failures before admission is exhausted."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalEpochAdmissionRefused
+        expr: increase(gateway_usage_journal_admission_refused_total{reason!~"capacity|io_saturated"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Journal directory admission is refusing new identities"
+          description: "Existing accounting must continue to settle; inspect ring exhaustion, creation timeout or filesystem errors."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalIoSaturated
+        expr: increase(gateway_usage_journal_admission_refused_total{reason="io_saturated"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Journal storage is too slow for the arrival rate; new requests are being refused"
+          description: "Journal I/O units are waiting beyond journal-io-admission-waiting, so new request identities get 503 accounting_unavailable before any provider send. Accepted settlements continue. Inspect the journal volume's latency (io pressure, device write latency) and gateway_usage_journal_io_duration_seconds."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalQuarantineEvidence
+        expr: gateway_usage_journal_quarantine_records != 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Journal quarantine has unresolved or unreadable evidence"
+          description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
+          runbook: "docs/operations/journal-epochs.md"
+      - alert: JournalVolumeLowSpace
+        expr: gateway_usage_journal_volume_usable_bytes < 1073741824
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
+          description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
+          runbook: "docs/operations/journal-epochs.md"
+
+  # Step 3, B4 (P5): budget recovery evidence. Each fires on a gauge that stays up until the condition is RESOLVED
+  # (attested, archived, applied), never on a timer; each names the action in docs/operating-notes.md.
+  - name: budget-recovery
+    rules:
+      - alert: BudgetTagFenced
+        expr: pointsman_budget_tags_not_trusted != 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Budget tags are fenced or recovering: their budgeted requests refuse 503 budget_recovering"
+          description: "Read GET /admin/budget/trust and each tag's /evidence report, then attest the balance (exact with the evidence, or the cap). -1 means the trust rows could not be read."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetReconcilePreserved
+        expr: pointsman_budget_reconcile_preserved > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Owed budget adjustments were PRESERVED instead of applied"
+          description: "A settled request's counter adjustment could not be applied (too late, unknown counter, older generation); the tag's counter is not provably complete. Review the evidence report and attest the tag."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetReservationUnresolved
+        expr: pointsman_budget_reservation_unresolved > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Budget reservations stayed unresolved for 15 minutes"
+          description: "Reservations whose request outcome cannot be established (a lost reserve reply, or a request in flight when a gateway process died) stay held and are marked reserve_unresolved; nothing is refunded automatically. The evidence report lists them; they count until an attestation supersedes their generation."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetStoreChecksFailing
+        expr: pointsman_budget_store_checks_failing != 0 or pointsman_budget_store_checks_stale != 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The budget counter store checks are failing or have stopped running"
+          description: "The fence's ACL and noeviction checks failed, or no check ran for three intervals. Budget correctness depends on them; fix the counter store configuration."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: BudgetEvidenceHeld
+        expr: gateway_usage_journal_held > 0 or pointsman_budget_evidence_archived_unincluded != 0 or pointsman_budget_evidence_archive_problems != 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Settlement evidence exists that no attestation covers, or the evidence archive cannot be trusted"
+          description: "Held journal records (or archived ones whose inclusion a database restore lost) are the only evidence of their spend: list them (GET /admin/budget/held), attest each tag including them, then archive live ones. Archive problems (corrupt or conflicting files in the journal's a/) refuse every attestation until reviewed. Never delete the journal or its archive. -1 means the archive could not be read."
+          runbook: "docs/operating-notes.md#budget-recovery"
+      - alert: RetentionRetainingUnresolved
+        expr: max without (table) (gateway_retention_retained_unresolved) > 0 or pointsman_budget_manifest_retention_unresolved_past_horizon > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Retention is keeping rows past their horizon because a reservation is unresolved"
+          description: "Billing or manifest rows past retention are kept because they still describe an unresolved hold. Resolve the reservation; retention then removes them on its next run."
+          runbook: "docs/operating-notes.md#budget-recovery"
+
+  # gateway-memory-rules:begin (rendered from alert-policy.env by scripts/render-alert-rules.sh; do not edit by hand)
+  # The gateway container's memory as the KERNEL accounts it (docs/operating-notes.md#gateway-memory-alerts). RENDERED from
+  # alert-policy.env by scripts/render-alert-rules.sh - edit GATEWAY_MEMORY_* there, not this block.
+  # Source: the gateway's own cgroup v2 files (CgroupMemoryMetrics): working set = memory.current - inactive_file, a
+  # working-set ESTIMATE that still includes active file cache and reclaimable slab - at or above the v1 resource policy's
+  # footprint (anonymous + shared + unreclaimable kernel memory), so this warns early, never late, and can fire on memory
+  # the kernel could still reclaim. The 0.80 reuses the policy's percentage as an operational warning; it does not
+  # implement or replace the frozen qualification policy. NOT the JVM heap: the heap misses direct buffers, native and
+  # kernel memory.
+  # Missing data is not healthy: an unreadable cgroup, a container with no memory limit, or a gateway that exports no
+  # series at all while its scrape succeeds is GatewayMemoryUnobservable, never a quiet zero.
+  - name: gateway-memory
+    rules:
+      - alert: GatewayMemoryPressure
+        expr: (gateway_cgroup_memory_working_set_bytes{job="gateway"} / gateway_cgroup_memory_limit_bytes{job="gateway"}) > 0.80 and on(instance, job) gateway_cgroup_memory_limit_set{job="gateway"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: gateway
+        annotations:
+          summary: "Gateway {{ $labels.instance }} memory working set above GATEWAY_MEMORY_RATIO of its limit"
+          description: "The gateway container's working-set estimate (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. It includes active file cache and reclaimable slab, so it reads at or above the unreclaimable footprint: an early warning, not proof of an imminent OOM. Read memory.stat (anon, shmem, slab_unreclaimable, slab_reclaimable, active_file) to see what is held, then the request mix, in-flight load, journal backlog and cache tiers; the JVM heap alone does not explain it."
+          runbook: "docs/operating-notes.md#gateway-memory-alerts"
+      - alert: GatewayMemoryUnobservable
+        expr: (gateway_cgroup_memory_readable{job="gateway"} == 0) or (gateway_cgroup_memory_limit_set{job="gateway"} == 0) or (up{job="gateway"} == 1 unless on(instance, job) gateway_cgroup_memory_readable{job="gateway"})
+        for: 10m
+        labels:
+          severity: warning
+          component: gateway
+        annotations:
+          summary: "Gateway {{ $labels.instance }} container memory is not observable"
+          description: "For GATEWAY_MEMORY_UNOBSERVABLE_FOR the gateway's container memory could not be judged: its cgroup v2 memory files are unreadable (not a cgroup v2 container, or a different mount: pointsman.observability.cgroup-memory.path), the container has no memory limit, or the scrape succeeds without the series (the reader is disabled). GatewayMemoryPressure cannot fire while this holds."
+          runbook: "docs/operating-notes.md#gateway-memory-alerts"
+  # gateway-memory-rules:end

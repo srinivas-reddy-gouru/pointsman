@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Guardrails — the request's flow</title>
+<style>
+  :root{
+    --ground:#ffffff; --surface:#fafbfc; --hairline:#e9ebf0; --hairline-2:#dfe2ea;
+    --ink:#0a0a0a; --ink-soft:#565a68; --ink-faint:#9297a6;
+    --blue:#3565f0; --blue-deep:#2b55d9; --blue-wash:#eef3fe; --blue-soft:#c3d6ff;
+    --sans:'Inter',system-ui,-apple-system,sans-serif;
+    --mono:ui-monospace,'SF Mono',Menlo,monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:14px;
+       -webkit-font-smoothing:antialiased}
+  .mono{font-family:var(--mono)}
+
+  .app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+  .side{border-right:1px solid var(--hairline);padding:20px 12px;background:#fff}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:15px;padding:0 10px 18px}
+  .brand .mark{width:22px;height:22px;border-radius:7px;border:2px solid var(--blue);
+    display:inline-flex;align-items:center;justify-content:center}
+  .brand .mark::after{content:'';width:6px;height:6px;border-radius:2px;background:var(--blue)}
+  .nav-sec{font-size:10.5px;letter-spacing:.09em;color:var(--ink-faint);font-weight:600;
+    padding:14px 10px 6px;text-transform:uppercase}
+  .nav-item{padding:7px 10px;border-radius:8px;color:var(--ink-soft);font-size:13.5px}
+  .nav-item.active{background:var(--blue-wash);color:var(--blue-deep);font-weight:550;
+    box-shadow:0 0 0 1px rgb(53 101 240/.10)}
+
+  .main{position:relative;padding:26px 40px 100px}
+  .main::before{content:'';position:absolute;inset:0 0 auto 0;height:2px;
+    background:linear-gradient(90deg,#74c7ff2e,#5fe3c02e 45%,#a177ff2e)}
+  .head-wrap{max-width:640px;margin:0 auto}
+  h1{font-size:21px;font-weight:650;letter-spacing:-.01em;text-align:center}
+  .sub{color:var(--ink-soft);font-size:13.5px;margin-top:8px;line-height:1.55;text-align:center}
+  .sub b{font-weight:600;color:var(--ink)}
+
+  .chainbar{display:flex;gap:20px;align-items:center;justify-content:center;margin:20px auto 0;
+    padding:11px 18px;border:1px solid var(--hairline);border-radius:12px;background:var(--surface);
+    font-size:12.5px;color:var(--ink-soft);width:fit-content}
+  .chainbar b{font-family:var(--mono);color:var(--ink);font-weight:560}
+  .chainbar .cfg{font-size:11px;color:var(--ink-faint);
+    border:1px solid var(--hairline);border-radius:16px;padding:3px 10px;background:#fff}
+  .lamp{width:8px;height:8px;border-radius:50%;background:var(--blue);display:inline-block;margin-right:7px}
+  .legend{display:flex;gap:20px;font-size:12px;color:var(--ink-soft);margin:12px auto 0;
+    align-items:center;justify-content:center;width:fit-content}
+  .legend .lg{display:inline-flex;align-items:center;gap:7px}
+  .swatch{width:16px;height:16px;border-radius:5px}
+  .swatch.enforce{background:var(--blue)}
+  .swatch.monitor{background:#fff;border:1.5px solid var(--blue)}
+  .swatch.off{background:#fff;border:1.5px dashed var(--hairline-2)}
+
+  /* ── the centered flow column ── */
+  .flow{display:flex;flex-direction:column;align-items:center;margin-top:34px}
+  /* connector: a clean thread from one card to the next, no arrowhead */
+  .link{width:2px;height:24px;background:linear-gradient(180deg,var(--blue-soft),var(--blue-soft));
+    border-radius:2px}
+  .link.skip{background:repeating-linear-gradient(180deg,var(--hairline-2) 0 3px,transparent 3px 8px)}
+  .link.big{height:38px}
+
+  /* ── phase markers (arrives / model / returns) — distinct from gate cards ── */
+  .phase-label{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;font-weight:650;
+    color:var(--ink-faint);margin:6px 0}
+
+  .moment{width:440px;border-radius:16px;text-align:center;padding:16px 22px;
+    background:var(--blue-wash);border:1px solid #dbe6fd}
+  .moment .t{font-weight:680;font-size:14px;color:var(--blue-deep)}
+  .moment small{display:block;color:var(--ink-soft);font-size:11.5px;margin-top:3px}
+
+  /* the model call is the biggest moment — a light 3D slab */
+  .scene{perspective:1100px}
+  .model{width:470px;border-radius:18px;padding:20px 26px;text-align:center;
+    transform-style:preserve-3d;transform:rotateX(3deg);
+    background:linear-gradient(120deg,#f0f6ff,#eef3fe);border:1px solid #dbe6fd;
+    box-shadow:0 2px 4px rgb(20 24 60/.05),0 24px 44px -20px rgb(60 90 210/.4)}
+  .model::after{content:'';position:absolute}
+  .model .t{font-weight:700;font-size:15px}
+  .model .d{font-size:12px;color:var(--ink-soft);margin-top:5px;line-height:1.55;max-width:400px;margin-left:auto;margin-right:auto}
+
+  /* ═══ 3D gate card ═══ */
+  .card{position:relative;width:440px;border-radius:14px;
+    transform-style:preserve-3d;transform:rotateX(3deg);
+    transition:transform .35s cubic-bezier(.16,1,.3,1), box-shadow .35s;
+    box-shadow:0 1px 1px rgb(20 24 60/.04),0 7px 12px -6px rgb(40 50 120/.18),
+               0 20px 30px -14px rgb(40 50 120/.24),0 40px 56px -30px rgb(40 50 120/.22)}
+  .card:hover{transform:rotateX(0deg) translateY(-4px);
+    box-shadow:0 1px 1px rgb(20 24 60/.04),0 12px 18px -6px rgb(40 50 120/.22),
+               0 28px 42px -16px rgb(40 50 120/.28),0 56px 76px -34px rgb(40 50 120/.24)}
+  .card::after{content:'';position:absolute;inset:0;border-radius:14px;transform:translateZ(-12px);
+    background:linear-gradient(180deg,#eaedf3,#dde1ea);z-index:-1}
+  .face{position:relative;border-radius:14px;background:#fff;border:1px solid var(--hairline);
+    padding:16px 22px 15px;overflow:hidden}
+  .face::after{content:'';position:absolute;inset:0 0 auto 0;height:34%;pointer-events:none;
+    background:linear-gradient(180deg,rgb(255 255 255/.6),transparent);border-radius:14px 14px 0 0}
+
+  .row1{display:flex;align-items:center;gap:9px;position:relative;z-index:1}
+  /* a small status dot carries the enforce/monitor read — no side bar */
+  .status{width:8px;height:8px;border-radius:50%;flex:none}
+  .card.enforce .status{background:var(--blue)}
+  .card.monitor .status{background:#fff;box-shadow:inset 0 0 0 1.5px var(--blue)}
+  .name{font-family:var(--mono);font-size:13px;font-weight:650}
+  .cfg-i{margin-left:auto;font-size:10px;color:var(--ink-faint)}
+  .tag{font-size:10px;font-weight:620;border-radius:16px;padding:2.5px 9px;letter-spacing:.02em}
+  .tag.enforce{background:var(--blue);color:#fff}
+  .tag.monitor{background:#fff;color:var(--blue-deep);border:1px solid var(--blue-soft)}
+  .tag.off{background:#f2f3f6;color:var(--ink-faint);font-weight:550}
+  .guard{font-size:13px;color:var(--ink);margin-top:10px;line-height:1.45;position:relative;z-index:1}
+  .guard b{font-weight:600}
+  .guard::before{content:'guards against';display:block;font-size:9.5px;letter-spacing:.09em;
+    text-transform:uppercase;color:var(--ink-faint);font-weight:650;margin-bottom:3px}
+  .meta{font-family:var(--mono);font-size:11px;color:var(--ink-faint);margin-top:8px;position:relative;z-index:1}
+  .act{font-size:11.5px;margin-top:9px;padding-top:8px;border-top:1px solid var(--hairline);
+    color:var(--ink-soft);position:relative;z-index:1}
+  .act b{color:var(--blue-deep);font-weight:640}
+
+  .card.ghost{transform:rotateX(2deg) scale(.965);opacity:.56;
+    box-shadow:0 6px 16px -12px rgb(40 50 120/.18)}
+  .card.ghost::after{background:#eef0f4}
+  .card.ghost .face{border-style:dashed;background:rgb(255 255 255/.9)}
+  .card.ghost .status{background:var(--hairline-2);box-shadow:none}
+  .card.ghost .name{color:var(--ink-soft)}
+  .card.ghost .guard::before{content:'would guard against'}
+  .skip{position:absolute;top:-9px;right:16px;z-index:3;font-size:9.5px;font-weight:650;
+    color:var(--ink-faint);background:#fff;border:1px dashed var(--hairline-2);border-radius:12px;padding:2px 9px}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="mark"></span> Gateway</div>
+    <div class="nav-sec">Connect</div>
+    <div class="nav-item">Providers</div><div class="nav-item">Models</div>
+    <div class="nav-item">API keys</div><div class="nav-item">Import</div>
+    <div class="nav-sec">Control</div>
+    <div class="nav-item">Routing</div>
+    <div class="nav-item active">Guardrails</div>
+    <div class="nav-item">Budgets & limits</div>
+    <div class="nav-item">Cache</div>
+    <div class="nav-sec">Observe</div>
+    <div class="nav-item">Overview</div><div class="nav-item">Analytics</div><div class="nav-item">Requests</div>
+  </aside>
+
+  <main class="main">
+    <div class="head-wrap">
+      <h1>Guardrails</h1>
+      <div class="sub">One request, flowing top to bottom through the chain. <b>enforce</b> gates can
+        stop it; <b>monitor</b> gates watch and log, never block; a <b>disabled</b> gate steps aside and
+        the flow routes past it. All of this is gateway config today — a restart changes it, this page
+        tells the truth about it.</div>
+      <div class="chainbar">
+        <span><span class="lamp"></span>chain <b>on</b></span>
+        <span>override <b>off</b></span>
+        <span>audit <b>1.0</b></span>
+        <span class="cfg">set in gateway config</span>
+      </div>
+      <div class="legend">
+        <span class="lg"><span class="swatch enforce"></span>enforce — can block</span>
+        <span class="lg"><span class="swatch monitor"></span>monitor — logs only</span>
+        <span class="lg"><span class="swatch off"></span>disabled — stepped aside</span>
+      </div>
+    </div>
+
+    <div class="flow">
+
+      <!-- REQUEST ARRIVES -->
+      <div class="moment"><div class="t">Request arrives</div>
+        <small>authenticated · resolved — the chain begins</small></div>
+
+      <div class="phase-label">Before the model</div>
+      <div class="link"></div>
+
+      <div class="scene"><div class="card enforce"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">allowed-models</span>
+          <span class="tag enforce">enforce</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">A request asking for a <b>model you never approved</b>.</div>
+        <div class="meta">models: [] — empty allows all</div>
+        <div class="act">on violation: <b>blocked</b></div></div></div></div>
+      <div class="link"></div>
+
+      <div class="scene"><div class="card enforce"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">blocked-pattern</span>
+          <span class="tag enforce">enforce</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">A prompt containing <b>phrases you've banned</b>.</div>
+        <div class="meta">patterns: []</div>
+        <div class="act">on violation: <b>blocked</b></div></div></div></div>
+      <div class="link"></div>
+
+      <div class="scene"><div class="card enforce"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">secrets</span>
+          <span class="tag enforce">enforce</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">Someone <b>pasting an API key or token</b> into a prompt.</div>
+        <div class="meta">built-in token shapes</div>
+        <div class="act">on violation: <b>blocked</b></div></div></div></div>
+      <div class="link skip"></div>
+
+      <!-- disabled: flow routes past it (dashed link above and below) -->
+      <div class="scene"><div class="card ghost enforce"><span class="skip">skipped</span><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">pii</span>
+          <span class="tag off">disabled</span><span class="tag monitor">monitor</span></div>
+        <div class="guard"><b>Emails, SSNs, card numbers</b> riding in prompts.</div>
+        <div class="meta">EMAIL·SSN·CREDIT_CARD · redact</div></div></div></div>
+      <div class="link skip"></div>
+
+      <div class="scene"><div class="card monitor"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">prompt-injection-heuristic</span>
+          <span class="tag monitor">monitor</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">A prompt trying to <b>hijack the model's instructions</b>.</div>
+        <div class="meta">rule-based tells · heuristic</div>
+        <div class="act">on match: <b>logged &amp; counted</b> — flow continues</div></div></div></div>
+      <div class="link"></div>
+
+      <div class="scene"><div class="card enforce"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">max-messages</span>
+          <span class="tag enforce">enforce</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">A conversation that <b>grows without end</b>.</div>
+        <div class="meta">max: 200</div>
+        <div class="act">on violation: <b>blocked</b></div></div></div></div>
+
+      <div class="link big"></div>
+      <!-- THE MODEL CALL -->
+      <div class="scene"><div class="model"><div class="t">The model call</div>
+        <div class="d">Routing picks inside the key's allow-set · the fallback ladder stands by ·
+          the response returns through the gates below.</div></div></div>
+      <div class="link big"></div>
+
+      <div class="phase-label">After the model</div>
+      <div class="link" style="height:8px"></div>
+
+      <!-- disabled -->
+      <div class="scene"><div class="card ghost enforce"><span class="skip">skipped</span><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">response-pii</span>
+          <span class="tag off">disabled</span><span class="tag monitor">monitor</span></div>
+        <div class="guard">The model <b>echoing personal data</b> back out.</div>
+        <div class="meta">EMAIL·SSN·CREDIT_CARD</div></div></div></div>
+      <div class="link skip"></div>
+
+      <div class="scene"><div class="card enforce"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">response-blocked-pattern</span>
+          <span class="tag enforce">enforce</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">A response containing <b>phrases you've banned</b>.</div>
+        <div class="meta">patterns: []</div>
+        <div class="act">on violation: <b>response blocked</b></div></div></div></div>
+      <div class="link"></div>
+
+      <div class="scene"><div class="card enforce"><div class="face">
+        <div class="row1"><span class="status"></span><span class="name">max-response-tokens</span>
+          <span class="tag enforce">enforce</span><span class="cfg-i">gateway config</span></div>
+        <div class="guard">A request asking for an <b>enormous response</b>.</div>
+        <div class="meta">max: 32768 · 0 = uncapped</div>
+        <div class="act">on violation: <b>blocked</b></div></div></div></div>
+
+      <div class="link big"></div>
+      <!-- RESPONSE RETURNS -->
+      <div class="moment"><div class="t">Response returns</div>
+        <small>verdicts sampled to the audit log · counted in metrics</small></div>
+
+    </div>
+  </main>
+</div>
+</body>
+</html>

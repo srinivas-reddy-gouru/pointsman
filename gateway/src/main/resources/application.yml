@@ -1,0 +1,783 @@
+# ---------------------------------------------------------------------------
+# Reading this file
+#
+# Defaults live in Java: at the @Value site, or on the @ConfigurationProperties
+# type that binds the key. Lines here that restate a Java default are redundant
+# by design. This file is the operator-facing enumeration of what can be set,
+# and a key with no line here is a key nobody can discover.
+#
+# Two things worth knowing before tidying it.
+#
+# 1. Deleting a restatement is safe only while the two copies agree, and it did
+#    not used to be safe at all. The admin dashboard read each displayed value
+#    as env.getProperty(key, type, its-own-default), which was a THIRD copy;
+#    eight of the twelve had drifted, and seven of those displayed correctly
+#    only because a line in this file happened to set the key. Deleting one
+#    would have started the page lying, with no test to catch it. The display
+#    now reads the bean the behaviour reads and declares no default of its own,
+#    pinned by ControlEffectiveDefaultsTest, so that trap is gone.
+#
+# 2. Adding a line here that disagrees with the Java default silently wins, and
+#    that is not hypothetical: the cache verifier flip shipped switched off
+#    because a test pinned the new bean default while this file still carried
+#    the old value where nothing tested it. Change a default in Java and here,
+#    or in neither.
+# ---------------------------------------------------------------------------
+spring:
+  # Q10.09 (batch 55): the Boot-built HTTP clients (code-backed providers, the learner client) do not follow redirects.
+  # The hand-built provider clients never did; a 3xx from an upstream is an answer, not an instruction to go elsewhere.
+  http:
+    client:
+      redirects: dont-follow
+    reactiveclient:
+      redirects: dont-follow
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  application:
+    name: pointsman
+  threads:
+    virtual:
+      enabled: true   # Java 21 virtual threads — makes blocking provider HTTP calls cheap
+
+  config:
+    import: "classpath:routing.yml"   # provider routing rules — edit without touching Java
+
+  # ── Redis auto-config excluded by design ──────────────────────────────────
+  # The gateway wires explicit, two-instance Lettuce factories (cache + counter) in RedisConfig rather
+  # than the single auto-configured connection — the rate limiter needs Redis (counter instance) before
+  # the semantic cache does. The exclusions stay; the explicit beans replace them.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:pointsman}
+    username: ${POSTGRES_USER:postgres}
+    password: ${POSTGRES_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      # Authentication and budget proof both need Postgres on a cache miss. Hikari defaults to
+      # 30 seconds, which turns an unavailable database into a client-side timeout before the
+      # ApiKeyAuthFilter can return its explicit retryable 503. Keep that failure bounded and
+      # expose it as an operator setting rather than a hidden library default.
+      connection-timeout: ${POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS:2000}
+      maximum-pool-size: 20
+      # ONCE A CONNECTION WAS HELD, NOTHING BOUNDED A DATABASE CALL. The dependency-outage drill
+      # (2026-09-14) paused and blackholed PostgreSQL: a request already reading from a pooled
+      # connection hung past its client's 30-second cap, because pgjdbc's socketTimeout defaults to
+      # 0 (wait forever) and no statement_timeout was set. Three bounds, all operator settings:
+      #  - statement_timeout (server side, MILLISECONDS): a slow or lock-blocked statement is
+      #    cancelled and returns an error classified as database unavailability;
+      #  - socketTimeout (client side, SECONDS - pgjdbc's unit): a server that stops answering at
+      #    all (paused, partitioned) cannot hold a request forever. Keep it above the statement
+      #    timeout, so a live server's cancel arrives before the socket gives up;
+      #  - connectTimeout (SECONDS): opening a connection to an unreachable host.
+      # They bound EVERY statement on this pool, background jobs included (retention batches, the
+      # budget rollup, admin analytics). Flyway is exempt: it migrates through its own connection
+      # (spring.flyway below), because a migration rewriting a large table must not be cut off.
+      data-source-properties:
+        options: "-c statement_timeout=${POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS:10000}"
+        socketTimeout: ${POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS:15}
+        connectTimeout: ${POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS:5}
+
+  jpa:
+    hibernate:
+      # validate: Hibernate checks the mappings against the Flyway-managed schema at boot and refuses
+      # to start on any disagreement. Flyway (V1 identity + V2 usage_events) owns the schema; Hibernate
+      # never mutates it. (The H2 test profile overrides to create-drop with Flyway off.)
+      ddl-auto: validate
+    properties:
+      hibernate:
+        type:
+          # Map java.time.Instant → SQL TIMESTAMP WITH TIME ZONE (timestamptz) so the JPA entities
+          # agree with the hand-written V1 migration (TIMESTAMPTZ columns). Without this, Hibernate's
+          # default Instant DDL is `timestamp` (no tz) and ddl-auto: validate would fail at cutover.
+          preferred_instant_jdbc_type: TIMESTAMP_WITH_TIMEZONE
+    open-in-view: false
+
+  # Flyway owns the schema: V1__identity.sql (organizations/apps/users/api_keys/admin_accounts)
+  # + V2__usage_events.sql, validated by ddl-auto: validate above at every boot.
+  flyway:
+    enabled: true
+    # Migrations use their OWN connection, outside the pool's statement and socket timeouts above:
+    # V51 rewrites usage_events and builds a unique index, work that scales with the ledger and must
+    # not be cut off part-way. Same database, same credentials - setting url is what makes Spring
+    # Boot build a separate connection for Flyway instead of borrowing from the pool.
+    url: ${spring.datasource.url}
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
+
+  ai:
+    # Disable Spring AI's built-in retry — we use Resilience4j for all retry/circuit-breaker
+    # logic. Without this, Spring AI retries internally AND Resilience4j retries on top,
+    # causing 60+ second waits before the client gets any error response.
+    retry:
+      max-attempts: 1
+    chat:
+      observations:
+        # Pinned FALSE deliberately — do not flip these. Spring AI's own content handlers log the
+        # FULL prompt/completion with no length cap. The governed knob is
+        # pointsman.observability.otel.capture-content, which logs the same content trace-correlated
+        # but BYTE-CAPPED (see OtelTracingConfig). One flag, one capped path, for all signals.
+        log-prompt: false
+        log-completion: false
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:}
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+
+server:
+  # Graceful: stop accepting, let in-flight requests finish (bounded by spring.lifecycle.timeout-per-shutdown-phase),
+  # then close the context - whose last lifecycle phase waits for stream settlements still running
+  # (StreamSettlementExecutor). An accepted request's accounting either completes or, past the bound, stays on
+  # disk as an intent that boot recovery settles.
+  shutdown: graceful
+  port: 8080
+  tomcat:
+    # TCP connection backlog, separate from the admitted /v1 request limit. Tomcat closes
+    # HTTP/1.1 connections after 503; a backlog of 100 caused SYN retries on 200-connection
+    # bursts. Override with SERVER_TOMCAT_ACCEPTCOUNT; the OS may cap the requested backlog.
+    accept-count: 1024
+    threads:
+      max: 200
+  servlet:
+    session:
+      cookie:
+        # Only the control-plane login (/admin/auth/login) ever creates a session (chain 1,
+        # IF_REQUIRED); the data plane is STATELESS. HttpOnly keeps the session id out of JS
+        # entirely; SameSite=Strict means browsers never attach it cross-site — the first line
+        # of CSRF defence (the X-XSRF-TOKEN check on session-riding requests is the second).
+        http-only: true
+        same-site: strict
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # SECURITY: these endpoints MUST be network-restricted or authenticated in production.
+        # /actuator/prometheus exposes operational metrics (LiteLLM shipped its equivalent
+        # unauthenticated — CVE-2024-6825 era finding, CVSS 6.5); /actuator/env (writable here for
+        # runtime cache-threshold retuning) and /actuator/refresh can CHANGE runtime config. Bind
+        # the management port to an internal interface, put it behind the admin auth proxy, or
+        # firewall it — never expose it on the data-plane ingress.
+        include: health,info,prometheus,metrics,refresh,env
+  endpoint:
+    health:
+      show-details: always
+      # ── Liveness and readiness answer DIFFERENT questions and must not share a check ──
+      # Liveness = "restart this process?" - it must NEVER depend on a downstream dependency,
+      # or a database blip restarts every instance at once and a recoverable outage becomes an
+      # unrecoverable one. Readiness = "send it traffic?" - it SHOULD depend on what makes
+      # serving impossible: the DB (auth fails closed without it). Degradations that still
+      # serve (policy service gone -> weighted-random routing; the COUNTER STORE dead -> rate
+      # fails open and budget enforces estimate-only via the ledger, with a check-then-act
+      # overshoot window; an open provider breaker -> the fallback chain) are deliberately NOT
+      # in readiness: every instance degrades equally, so unreadiness would remove capacity
+      # and help nobody. They stay visible on the aggregate as DEGRADED / CIRCUIT_OPEN (HTTP
+      # 200). The store ruling was CORRECTED in the launch-board slice: the health slice
+      # first marked a dead store unready, but the code serves through it on the ledger.
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
+      status:
+        order: DOWN,OUT_OF_SERVICE,CIRCUIT_OPEN,CIRCUIT_HALF_OPEN,DEGRADED,UNKNOWN,UP
+        # The map REPLACES Boot's defaults, so the 503s are restated - dropping them silently
+        # turns "unready" into HTTP 200, which is this slice's failure mode in miniature.
+        http-mapping:
+          DOWN: 503
+          OUT_OF_SERVICE: 503
+          DEGRADED: 200
+          CIRCUIT_OPEN: 200
+          CIRCUIT_HALF_OPEN: 200
+    env:
+      post:
+        enabled: true   # allow POST /actuator/env to set pointsman.cache.modalities.*.threshold live
+  prometheus:
+    metrics:
+      export:
+        enabled: true   # Boot 3 property name (management.metrics.export.* was the Boot 2 spelling)
+
+  # ── O-5 golden signals: histogram distributions + exemplars ──────────────────
+  # percentiles-histogram publishes bucket series (…_bucket) — the RED "duration" as a real histogram,
+  # AND the attachment point exemplars need. With a Tracer present, Boot's PrometheusExemplarsAutoConfiguration
+  # auto-bridges the span context (no hand-wiring), so each bucket carries a trace_id → the metric→trace
+  # click-through. NOTE: exemplars render ONLY in the OpenMetrics scrape (Accept: application/openmetrics-text),
+  # not the legacy Prometheus text format. Buckets stay bounded — the URI tag is templated, no identifiers.
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true      # request latency (RED duration) — exemplar to the slow trace
+        gateway.stream.ttft: true       # streaming first-token SLO — exemplar to the slow-start trace
+
+  # ── Tracing (the P1 trace layer — docs/project/design/observability-model.md) ─────────────
+  # Boot's tracing autoconfig owns the pipeline; we configure, never hand-build: async
+  # BatchSpanProcessor (span creation stays in-memory on the hot path; durability happens on the
+  # batch thread — never SimpleSpanProcessor in main code), W3C traceparent propagation (an inbound
+  # traceparent nests our tree inside the caller's trace; absent ⇒ we are the root), and the OTLP
+  # exporter. management.tracing.enabled mirrors pointsman.observability.otel.enabled: OFF removes
+  # every exporter and all propagation (no OTLP connection, ever). Boot 3.5 deliberately keeps the
+  # Tracer machinery alive when disabled, so the gateway's own seams take the pointsman flag DIRECTLY
+  # (GatewayTracing): off means null-checks at every seam, not sampled-out spans.
+  tracing:
+    enabled: ${pointsman.observability.otel.enabled}
+    sampling:
+      # Parent-based head sampling. 1.0 for dev/demo (every trace visible). Production either
+      # lowers this (e.g. 0.1) or keeps 1.0 and tail-samples at the OTel collector — the collector
+      # (docker compose --profile tracing) is also the operator's redaction/multi-backend fan-out.
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+    # ── OTLP LOGS (the third signal; OtlpLogExportConfig attaches the logback bridge) ──
+    # Same collector, same absence story as tracing: collector-absent degrades to a bounded
+    # per-batch WARN, never blocks (BatchLogRecordProcessor drops on overflow). The export is
+    # gated by pointsman.observability.otel.enabled — OFF (the test profile) means the appender is
+    # never attached and this endpoint is never dialed. Console logging is untouched.
+    logging:
+      endpoint: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
+  opentelemetry:
+    resource-attributes:
+      # The GenAI semantic conventions are DEVELOPMENT status upstream — we pin and declare what
+      # we emit instead of chasing latest: the gen_ai.* attribute set as implemented by Spring AI
+      # 1.1.0, whose shape matches opentelemetry-semconv 1.32.0 (the classpath pin). When gen_ai
+      # stabilizes, migration is governed by OTEL_SEMCONV_STABILITY_OPT_IN (docs/project/design/observability-model.md).
+      pointsman.semconv.gen_ai: "spring-ai-1.1.0 (shape: opentelemetry-semconv 1.32.0, Development)"
+
+logging:
+  pattern:
+    # traceId/spanId are populated by the Micrometer tracing bridge's MDC listener when tracing is
+    # on (blank when off) — every log line is deep-linkable to its trace; X-Request-ID stays the
+    # human-friendly correlation id alongside.
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{requestId}] [%X{tenantId}] [%X{traceId}/%X{spanId}] %logger{36} - %msg%n"
+  level:
+    dev.pointsman.gateway: INFO
+    org.springframework.ai: INFO
+
+# Policy service configuration
+pointsman:
+  # Where an ADMIN-SET destination may point (registry provider base_url, external guardrail URLs): EgressPolicy,
+  # docs/security.md#outbound-destinations. Link-local/metadata refused; loopback/private/CGNAT only when listed here
+  # (host names, IP literals or CIDRs, comma-separated) - the explicit, reviewed way to reach a self-hosted provider.
+  # Application-level only: not egress isolation (DNS can change after the check); the network is the guarantee.
+  egress:
+    enforce: true
+    allowed-private: ""
+    allow-link-local: false
+  policy:
+    base-url: ${POLICY_SERVICE_URL:http://localhost:8081}
+    timeout-ms: 50
+    circuit-breaker:
+      failure-rate-threshold: 50
+      wait-duration-in-open-state: 10s
+
+  # ── Redis (explicit two-instance Lettuce; see RedisConfig) ──
+  # Both default to the same localhost:6379 — one Redis serves dev/single-node. Point the counter node
+  # at a second host for the F3 memory-isolation hardening (config only). enabled=false (test profile)
+  # means no Redis is required for the fast suite.
+  redis:
+    enabled: true
+    # MODE IS DECLARED PER ENDPOINT, never auto-detected from the shape of the host list.
+    # Guessing would mean an operator who typos a seed list gets standalone behaviour against a
+    # cluster - which works perfectly until a key moves to another shard, then fails as sporadic
+    # MOVED errors that look like anything but a misconfiguration. A declared mode can be wrong
+    # loudly; a guessed one is wrong quietly, and this codebase has spent the week removing
+    # exactly that. An unrecognised value refuses at startup rather than defaulting.
+    #
+    # For cluster, list seeds in `nodes` - Lettuce discovers the rest of the topology from any
+    # reachable member, so two or three seeds are enough:
+    #   mode: cluster
+    #   nodes: "redis-1:6379,redis-2:6379,redis-3:6379"
+    #
+    # THE SHIPPED COMPOSE STACK CANNOT DEMONSTRATE THIS. It runs redis/redis-stack:latest, a
+    # single-node distribution that does not run cluster mode at all. An operator wanting cluster
+    # runs their own Redis 8, which bundles the query engine the L2 cache needs. That is a real
+    # constraint and it is stated here rather than left to be discovered.
+    #
+    # AND ON A PARTIAL CLUSTER: with a shard down, FT.SEARCH answers "Could not send query to
+    # cluster" rather than returning partial results - it refuses instead of lying, which is the
+    # good failure. But it means the L2 tier's fail-open wrapper is load-bearing on cluster and not
+    # only during a full outage. With cluster-require-full-coverage at its default of yes a lost
+    # shard takes the cluster down anyway, so this is consistent; set that to no and you get a
+    # cluster that serves some keys and an L2 tier that serves none.
+    cache:
+      host: ${REDIS_CACHE_HOST:localhost}
+      port: ${REDIS_CACHE_PORT:6379}
+      password: ${REDIS_CACHE_PASSWORD:}
+      # REINSTATED, once the thing that made it unsafe was fixed rather than worked around.
+      #
+      # The first attempt at this number took the gateway down at boot: this endpoint also
+      # backs two long-lived pub/sub listener containers, a subscription's startup is nothing
+      # like a request-path GET, and RedisMessageListenerContainer failing to start fails the
+      # whole Spring context. The budget did not create that - a Redis restart overlapping a
+      # gateway restart always would have - it just made it reproducible.
+      #
+      # RedisSubscriptionSupervisor now starts those subscriptions in the background and
+      # retries with jitter, so an unreachable Redis degrades the gateway (caches hold stale
+      # entries until TTL) instead of stopping it. M-BOOT-WITHOUT-REDIS pins that, and it runs
+      # with THIS number in force rather than by relaxing it.
+      command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
+      mode: ${REDIS_CACHE_MODE:standalone}
+      nodes: ${REDIS_CACHE_NODES:}
+    counter:
+      host: ${REDIS_COUNTER_HOST:localhost}
+      port: ${REDIS_COUNTER_PORT:6379}
+      password: ${REDIS_COUNTER_PASSWORD:}
+      # The reserve script is single-digit milliseconds against a healthy Redis. 1000 ms, not the
+      # cache's 250: v1 qualification (26 Sep 2026) saw the counter store stop answering for about
+      # 280 ms once in a 12-hour run; at 250 ms that timed out, opened the breaker and refused ten
+      # seconds of capped traffic. A sub-second stall is now ridden through; a hanging store is still
+      # bounded at one second (CounterStallToleranceTest pins both sides).
+      command-timeout-ms: ${REDIS_COUNTER_COMMAND_TIMEOUT_MS:1000}
+      mode: ${REDIS_COUNTER_MODE:standalone}
+      nodes: ${REDIS_COUNTER_NODES:}
+    pool:
+      max-active: 16
+      max-idle: 8
+      min-idle: 0
+      max-wait-ms: 100
+
+  providers:
+    openai-fallback-model: gpt-4o-mini
+    anthropic-fallback-model: claude-haiku-4-5
+    ollama-fallback-model: llama3.2
+
+  # ── Per-model token pricing (USD per 1,000 tokens) ──
+  # SEED ONLY: RegistrySeed copies these rates into the models table when it seeds a model row.
+  # At runtime every cost (UsageEvent, budgets, the cost strategy, the reward) is priced from the
+  # models-table rates (RegistrySnapshot.cost), so edit a rate through the registry, not here.
+  # A model with no entry is seeded with no rate and costs 0 (usage still recorded, no budget
+  # impact). The values below are illustrative starting points. Local Ollama models are free (omitted).
+  pricing:
+    models:
+      gpt-4o-mini:       { input-per-1k: 0.00015, output-per-1k: 0.0006 }
+      gpt-4o:            { input-per-1k: 0.0025,  output-per-1k: 0.01 }
+      claude-haiku-4-5:  { input-per-1k: 0.001,   output-per-1k: 0.005 }
+      claude-sonnet-4-6: { input-per-1k: 0.003,   output-per-1k: 0.015 }
+
+  # ── Budget affordability (S4) ──
+  # The per-attempt budget reserve estimates each candidate's cost as its token estimate × its price. An
+  # image/tool request has hard-to-predict tokens, so its pre-call ESTIMATE is inflated by this multiplier
+  # (reserve conservatively; the reconcile refunds the difference against the REAL cost). 1.0 disables it.
+  budget:
+    image-estimate-multiplier: 1.5
+
+  # ── Auth & virtual keys (Week 4) ──
+  # Control-plane admins are real accounts in the `admin_accounts` table (bcrypt; the `users` table
+  # is the identity hierarchy's user entity, not the admin login). Virtual keys authenticate
+  # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).
+  auth:
+    # The key-hash pepper (the HMAC-SHA256 key mixed into every stored key hash). REQUIRED:
+    # the gateway REFUSES TO START without it (ApiKeyFactory names this property), because keys
+    # hashed without a pepper can never verify once one is configured. CHANGING the pepper after
+    # keys exist voids EVERY key ever issued - hashes stored under the old pepper cannot verify
+    # under a new one. That is by design (a database dump alone must not verify guesses offline)
+    # and there is deliberately no rotation machinery in v0.1: treat this value like the database
+    # password - set once, back up, never casually change.
+    pepper: ${POINTSMAN_AUTH_PEPPER:}
+    # The environment segment minted into every key (pointsman_<env>_...). A key presented to a
+    # gateway of a DIFFERENT environment is refused outright with a message naming both sides.
+    # Declared, never defaulted: blank refuses startup (KeyFormat), so a deployment that omits
+    # the variable cannot mint test-marked keys by accident. Tests set it in application-test.yml.
+    key-environment: ${POINTSMAN_KEY_ENVIRONMENT:}
+    # How often a busy key's last_used_at is written: once per window, per instance - NOT per
+    # request (a hot row for a fact nobody needs to the second). The stored value lags true
+    # last use by up to one window; it answers "which keys has nobody touched in months",
+    # never "when was the last request". Idle keys are SURFACED, never expired.
+    last-used-window: PT1H
+    # Require a valid API key on every /v1/** request. Default true (secure). When true a request
+    # with no key gets 401; when false it proceeds anonymously as the "_anon" tenant (handy for a local
+    # no-auth trial — the test profile sets this false). A present-but-invalid key is ALWAYS 401.
+    require-virtual-key: true
+    # The shared "default key" used for keyless traffic when require-virtual-key=false (the Kong
+    # anonymous-consumer pattern): every unauthenticated request acts as this one identity, so budgets,
+    # rate limits, model allow-list, and usage recording all apply through the normal per-key path.
+    # All fields optional (absent = no limit). Ignored when require-virtual-key=true.
+    # default-key:
+    #   budget-usd: 200
+    #   # budget-reset was removed in V21 — the engine budget window is global (pointsman.ratelimit.budget-window-millis)
+    #   rate-limit-rpm: 600
+    #   rate-limit-tpm: 200000
+    #   allowed-models: []          # empty = all models
+    # First-run admin. Seeded by BootstrapAdminSeeder ONLY when the users table is empty, so a fresh
+    # deployment isn't locked out of its own admin API. Once any account exists this is ignored — it
+    # never overwrites. Credentials come from the environment (invariant #5); never commit them.
+    # Leave both blank (the default) in dev/test: no admin is seeded and a warning is logged.
+    bootstrap:
+      username: ${POINTSMAN_ADMIN_USERNAME:}
+      password: ${POINTSMAN_ADMIN_PASSWORD:}
+
+  # ── Resolution + lifecycle policy (Pipeline Spine ① — docs/project/design/request-pipeline-design.md §5) ──
+  # Every knob has a stated failure mode it exists for. Per-key overrides of all three live on
+  # the api_keys row (nullable = these globals apply).
+  resolution:
+    # What an UNRESOLVABLE name becomes (REQ-S3-06). fallback-to-allowed (default): collapse into
+    # the blank flow — availability by removing a special case, never 400 while E(r) has a member.
+    # resolve-only: the ladder runs but unresolvable ⇒ 400. reject: only exact ids accepted.
+    unknown-model: fallback-to-allowed
+    # Evident intent OUTSIDE the key's allowed set (REQ-S3-05). reject (default): 403
+    # model_not_allowed — the permission signal is preserved. substitute (explicit opt-in):
+    # trade the signal for availability via the fallback flow (disclosed as `substituted`).
+    on-denied: reject
+    # What a request that names NO model gets (16 Oct 2026). route (default, fail safe): the blank flow - the key's
+    # default model (or, when the key has none, its tenant's: V65), the semantic group match, the smart-routing tier (when smart-routing-enabled and tiers are set),
+    # then the cheapest allowed model; disclosed in X-Model-Resolution. refuse (fail fast): 400 model_required, nothing
+    # served or billed. An unknown value refuses the boot. A key may override it (the key policy's omitted_model).
+    omitted-model: route
+  lifecycle:
+    # A RETIRED allow-list entry resolves through its one-hop registry successor edge (the Azure
+    # auto-upgrade precedent: the admin contracted for a capability class; the provider destroyed
+    # the name). Strict-literal admins flip it off per key. Allow-list rows are NEVER mutated.
+    successor-inherits-allowlist: true
+
+  # ── Fallback ladder (slice ② S9 — docs/project/record/pipeline-requirements.md Stage 9) ──
+  # Rungs, in order, every rung ⊂ E(r) ∩ healthy: same-deployment retry (rung 0 = the
+  # resilience4j.retry instances BELOW — one retry mechanism, not two) → same model, other
+  # deployment → same family → same tier → one tier UP → one tier DOWN → structured 503.
+  # Per-key overrides (fallback_mode / route_preference) live on the api_keys row (V12).
+  fallback:
+    # Total attempt budget, COUNTING the primary (rung-0 same-deployment retries happen inside
+    # one attempt via resilience4j and do not consume ladder attempts).
+    max-attempts: 5
+    # Rung 4: quality-preserving escalation before the cheaper rung-5 downgrade.
+    allow-tier-up: true
+    # Rung 5: the last resort before the 503.
+    allow-tier-down: true
+    # REQ-S9-05: a stream that produced NO chunk within this window is a Transient failure —
+    # the ladder still applies. After the first chunk: no model switch, ever (mid-stream
+    # failures arrive in-band as an SSE error event).
+    stream-first-chunk-timeout-ms: 10000
+
+  # ── Streaming (SSE) response timeouts ──
+  streaming:
+    # Total wall-clock budget for a streaming response (the SseEmitter ceiling) — absolute, not per-chunk.
+    sse-timeout-ms: 300000            # 5 minutes
+    # Mid-stream IDLE timeout (NG-1, hardening 2b): AFTER the first chunk commits, if no chunk arrives
+    # within this window the stream is a stall, not pacing — terminate it through the in-band SSE error
+    # path (partial usage reconciled, serving arm penalized), instead of holding the socket open until
+    # sse-timeout-ms fires. Resets on each chunk; well under the total. 0 disables. Pre-first-byte is the
+    # fallback ladder's boundary (fallback.stream-first-chunk-timeout-ms above), never this.
+    stream-idle-timeout-ms: 45000     # 45 seconds
+
+  # ── Observability: OTel-GenAI tracing (docs/project/design/observability-model.md) ──
+  observability:
+    otel:
+      # Master switch for the whole trace layer (mirrored into management.tracing.enabled above —
+      # one flag, checked in one place). Default ON: the traced gateway is the launch posture. The
+      # TEST profile turns it off (zero external services), and the overhead benchmark's "off" arm
+      # flips exactly this flag.
+      enabled: true
+      # ONE flag for prompt/completion content on ALL signals. Default FALSE: traces and logs carry
+      # ids, token counts, models, costs — never content (the ProviderCallLogger rule, and the
+      # upstream OTel GenAI default). When true, prompt/completion content is logged
+      # trace-correlated and BYTE-CAPPED at capture-content-max-bytes (Spring AI's own log-prompt /
+      # log-completion are pinned false above because their handlers have no cap).
+      capture-content: false
+      capture-content-max-bytes: 2048
+
+  # ── Dynamic model registry (docs/project/design/dynamic-model-registry-design.md) ──
+  # Models/pricing/aliases/routing-patterns are DB rows (V6) served from an in-memory snapshot and
+  # propagated via the registry.changed channel. The yaml model config (pricing, catalog, aliases,
+  # routing rules, provider fallbacks) is SEED-ONLY once the registry has rows.
+  # reconcile-interval-ms: the missed-message backstop — each instance compares the single
+  # registry_version row against its snapshot and reloads on mismatch (bounds staleness at one
+  # interval when a pub/sub message is lost). Redis-gated off with the rest.
+  registry:
+    reconcile-interval-ms: 60000
+
+  # ── Intake backpressure (the global in-flight ceiling; see IntakeBackpressureFilter) ──
+  # Offered load beyond capacity is SHED as an immediate 503 (Retry-After: 1, code=overloaded)
+  # instead of accumulating in-flight virtual threads until the heap dies (the load-test autopsy).
+  # Sizing: max-in-flight × provider latency ≈ sustainable RPS per instance. Distinct from the
+  # per-key concurrency dimension — this is the process-protecting front door, before auth.
+  intake:
+    max-in-flight: 256
+
+  # ── Guardrails (see docs/guardrails.md) ──
+  # Plug-and-play request/response rule chain. Each rule is auto-discovered (implements Guardrail).
+  # Per-rule: enabled (default true) + mode (enforce | monitor — monitor logs/flags but never blocks).
+  # v0.1 rules are rule-based (regex/checksum/limits); ML/external guardrails are additive in v0.2.
+  guardrails:
+    enabled: true
+    # Per-request X-Guardrails header (skip list / "none"). Off by default because it BYPASSES safety
+    # controls - only enable behind auth / a trusted network, where the caller is trusted to set it.
+    allow-request-override: false
+    # Durable guardrail evidence (guardrail_events): fraction of decisions recorded. Blocks are rare
+    # and high-value → default records every one; sample down for high-volume monitor flags/redactions.
+    audit-sample-rate: 1.0
+    rules:
+      # ── input ──
+      # allowed-models was RETIRED (V29): model access is the identity allow-set's job — decided
+      # at resolve time, before budget, unskippable. Two mechanisms for one policy confused both.
+      max-messages:        { enabled: true, mode: enforce, max: 200 }
+      blocked-pattern:     { enabled: true, mode: enforce, patterns: [] }        # operator regexes (ReDoS-guarded)
+      secrets:             { enabled: true, mode: enforce }                      # API keys / JWT / private keys
+      prompt-injection-heuristic: { enabled: true, mode: monitor }              # best-effort, not a classifier
+      # PII is opt-in + shadow-first (regex has false positives). action: redact | block.
+      pii:                 { enabled: false, mode: monitor, action: redact, types: [EMAIL, SSN, CREDIT_CARD] }
+      # ── output ──
+      max-response-tokens:      { enabled: true, mode: enforce, max: 32768 }
+      response-blocked-pattern: { enabled: true, mode: enforce, patterns: [] }   # operator regexes (ReDoS-guarded)
+      response-pii:             { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
+
+  # ── Two-tier semantic cache (see docs/semantic-cache.md) ──
+  # L2 backend and text embedder are swappable behind the VectorIndex / ContentEmbedder seams.
+  #   vector-backend: redis (SHIPPED, set below) | memory. The CODE's fallback when the key is absent
+  #             is memory (CacheBackendConfig, matchIfMissing; the test profile also sets it); what ships is
+  #             redis, and redis is the faster one: the in-memory index is a brute-force cosine scan
+  #             (InMemoryVectorIndex) and measured 10 ms slower at miss p50 (docs/benchmarks.md).
+  #   embedder: unset/auto (DEFAULT) → try MiniLM (semantic, all-MiniLM-L6-v2 ONNX; first boot
+  #             downloads ~90 MB from the Spring AI GitHub repo into
+  #             ${java.io.tmpdir}/spring-ai-onnx-generative), FALL BACK to lexical hashing if the
+  #             model can't load — loudly: boot WARN + gauge gateway.cache.embedder.semantic=0.
+  #           | minilm  → forced; a load failure fails the boot (actionable error)
+  #           | hashing → forced lexical (false-positive-prone; boot WARN outside a test profile)
+  #             gauge=1 requires a passed readiness probe (one real embed); a warming/unproven
+  #             model means L2 lookups MISS — never lexical hits, never blocking.
+  #   require-semantic: true → auto-detect load failure becomes a hard boot failure (regulated
+  #             deployments that would rather not start than silently degrade). Default false.
+  #   minilm.model-uri / minilm.tokenizer-uri: pre-provisioned artifacts for offline images
+  #             (file:/classpath: resources are used as-is — no network).
+  cache:
+    enabled: true
+    vector-backend: redis              # memory | redis  (L2 vector store)
+    embedder: auto                     # auto (MiniLM, loud hashing fallback) | minilm | hashing
+    minilm:
+      # Spin only during active inference; park workers when the last inference returns.
+      # Set allow-spinning=false for fully blocking workers, including during inference.
+      allow-spinning: true
+      force-spinning-stop: true
+      intra-op-threads: 0              # 0 = min(4, half JVM CPUs), at least 1; positive = explicit size
+      # Bound optional native token counting; exceeding either limit bypasses L2 only.
+      max-check-characters: 16384       # UTF-16 code units, before native allocation
+      max-concurrent-window-checks: 2  # per embedder; busy checks bypass without waiting
+    model-key: exact                    # exact | family
+    version: v1                         # key salt — bump to invalidate everything
+    # False-positive observability: this fraction of cache hits is durably sampled to
+    # cache_hit_samples for offline grading (scores/ids only — content stays out unless
+    # debug-sample-content is explicitly flipped on for a debugging window).
+    debug-sample-rate: 0.02
+    debug-sample-content: false
+    min-prompt-chars: 20
+    allow-nondeterministic-semantic: false   # legacy flag; superseded by temperature-mode (true ⇒ full)
+
+    # How the cache treats temperature > 0 (non-deterministic sampling). Hot-reloadable via
+    # POST /actuator/env (pointsman.cache.temperature-mode) and overridable per request with the
+    # X-Cache-Temperature-Mode header. See docs/semantic-cache.md §3.4 / docs/project/research/semantic-cache-audit.md.
+    #   exact-only    → default. Exact (L1) repeats still hit at any temperature; the semantic (L2)
+    #                   paraphrase layer is skipped for temperature > 0 (conservative).
+    #   full          → cache temperature > 0 in both tiers like temperature = 0 (LiteLLM-style).
+    #   probabilistic → GPTCache-style: a temperature-scaled fraction of reads bypass the cache and
+    #                   recompute, restoring variety (0% at temp≤0, ~22% at 0.8, 100% at temp≥2).
+    temperature-mode: exact-only
+
+    # How multi-turn conversation context is handled for L2 (what gets embedded + how prior turns scope
+    # the match). Hot-reloadable via POST /actuator/env; overridable per request with X-Cache-Context-Mode.
+    # See docs/semantic-cache.md §3.5 for the full pros/cons + memory/latency table.
+    #   exact-prefix  → default. Embed the latest user turn; pin prior turns EXACTLY in the scope.
+    #                   Correct & free; cross-session multi-turn needs byte-identical history.
+    #   last-turn     → embed latest user turn, IGNORE prior turns (GPTCache last_content). Free;
+    #                   risks context-loss false hits (same final words, different conversation).
+    #   recent-window → embed latest user turn, scope by the last N prior turns (context.recent-window-turns).
+    #                   Free middle ground.
+    #   summarize     → embed a model SUMMARY of the whole conversation (policy-service, GPTCache
+    #                   SummarizationContextProcess, default facebook/bart-large-cnn). Fuzzy multi-turn.
+    #                   +~1.6 GB RAM in policy-service, +0.5–2 s/request (CPU). Falls back to exact-prefix.
+    #   selective     → embed a model-COMPRESSED conversation (policy-service, GPTCache
+    #                   SelectiveContextProcess, selective_context lib). Fuzzy. +~0.5 GB, +0.1–0.5 s/request.
+    context-mode: exact-prefix
+    context:
+      recent-window-turns: 4     # N for recent-window
+      timeout-ms: 2000           # max wait for the policy-service to condense (summarize/selective)
+
+    # Refresh-on-hit (sliding TTL): when true, serving an entry re-extends its TTL so frequently
+    # asked questions stay warm and one-offs age out on schedule. L1 uses expire-after-access; L2
+    # re-applies the TTL to the matched vector + response body on each hit. The slide is bounded by
+    # max-age-hours below (SemanticCache.capRefresh) - for volatile content prefer a shorter
+    # l2.ttl-hours (or per-route TTL).
+    refresh-on-hit: true
+
+    # Streaming-response caching. On a stream:true MISS the provider stream is forwarded to the client
+    # AND accumulated, then stored on clean completion; on a HIT the stored answer is re-emitted as
+    # proper chat.completion.chunk SSE events (the cache key ignores `stream`, so a non-streamed answer
+    # serves a streamed request and vice-versa).
+    streaming:
+      enabled: true            # cache streaming responses (set false to passthrough, no caching)
+      replay: single           # single (whole answer in one chunk, instant) | paced (word-by-word, cosmetic)
+      pace-delay-ms: 8         # inter-chunk delay for paced mode (ignored for single)
+
+    # Absolute max-age cap for refresh-on-hit: an L2 entry can be kept warm by repeated hits only up to
+    # this many hours past its first write, then it expires and is recomputed — bounds the staleness of
+    # a perpetually-hot entry. 0 disables the cap (unbounded sliding TTL).
+    max-age-hours: 168         # 7 days
+
+    # L2 hit verification (false-positive guard applied AFTER the cosine threshold):
+    #   lexical - THE DEFAULT (since the 128-token wrong-answer fix): also require word-overlap
+    #             (Jaccard) between query and the cached question - below the embedder's window
+    #             two prompts can still share enough text to clear cosine while asking different
+    #             questions. Stores the query text in the index.
+    #   none    - threshold only; an explicit operator opt-out.
+    # Deliberately NOT written out here: the default lives in ONE place (the bean condition),
+    # and an explicit value in the shipped config would silently pin whatever was current when
+    # it was written - which is exactly how the old "none" default survived its own retirement.
+    verification-min-overlap: 0.4       # Jaccard floor for lexical mode
+
+    # Redis L2 eviction (only used when vector-backend=redis). Entries already carry per-key TTL;
+    # these add memory-pressure eviction, applied best-effort via CONFIG SET at startup (a managed
+    # Redis may ignore them). Run the cache on its OWN Redis and prefer setting eviction on that server:
+    # allkeys-lru or allkeys-lfu (volatile-* never evicts a cache hash whose expiry command failed).
+    # Never give a Redis that also holds budget counters an eviction policy - the budget fence requires
+    # noeviction there. l2.store-checks verifies the cache Redis. Blank = leave the server's policy untouched.
+    redis-maxmemory: ""                 # e.g. 512mb
+    redis-maxmemory-policy: ""          # e.g. volatile-lru | allkeys-lfu | allkeys-lru
+
+    # Single-flight (stampede protection): concurrent IDENTICAL deterministic misses are coalesced so
+    # only one calls the provider and the rest share its result. Applies to the non-streaming path.
+    single-flight:
+      enabled: true
+      follower-timeout-ms: 60000        # max a follower waits for the leader before computing itself
+    # Per-model L2 TTL overrides (hours). Models not listed use l2.ttl-hours. The adaptive-TTL
+    # knob: cache volatile models briefly and stable ones longer.
+    model-ttl-hours: {}                 # e.g. { gpt-4o: 1, claude-haiku-4-5: 48 }
+    l1:
+      # Entry-equivalent AND estimated-byte bounds; see docs/reference/operational-limits.md.
+      # Effective budget=min(max-weight-bytes, max-size * min-entry-weight-bytes).
+      # Weight defaults live in CacheProperties.L1 and may be overridden with POINTSMAN_CACHE_L1_*.
+      max-size: 10000
+      ttl-minutes: 15
+    l2:
+      ttl-hours: 24
+      warn-threshold: 0.85
+      # The bound on the Redis tier (vector-backend=redis; L2WriteAdmission). The 15 September soak grew the index to
+      # 2.3 million documents and 12 GB and its Redis ran out of CPU. New L2 writes stop while the index holds
+      # max-documents or more (counted as gateway.cache.store.skipped{reason=full}); expiry and eviction reopen them.
+      # Checked every size-check-ms and rechecked when a queued write runs; an open decision older than three checks
+      # closes writes. A SOFT threshold: writes admitted since the last check, including writes queued on other
+      # replicas, can still land, so the cache Redis's maxmemory is the hard bound. 200,000 documents was about 1 GB in
+      # that soak.
+      max-documents: 200000
+      size-check-ms: 10000
+      # report | enforce: the cache Redis must have maxmemory and an allkeys-* eviction policy (health detail and
+      # gateway.cache.l2.store_checks_failing). enforce also stops L2 writes while that fails; requests are served.
+      store-checks: report
+      # Both readings this gate depends on are Redis commands, and either can fail to arrive. The 20 September six-hour run
+      # closed writes 136 times on one replica, every one a command timeout, none of them because the store was full,
+      # and not one store-check closure reporting an actual misconfiguration. A reading that failed to ARRIVE is not a
+      # reading that came back bad, so a bounded run of them is tolerated rather than paid for at every timeout.
+      # Bounded so the gate still closes when it should: the count is tolerated only while the last count READ sits
+      # below 90 percent of max-documents, and the configuration only while the last configuration READ passed. Zero
+      # closes writes on the first unreadable sample, as before. This is the gate's reaction, not the cause: steady
+      # timeouts mean the cache store is overloaded or distant. (The one expensive reading that provoked this, a
+      # document count run as a full query over a tombstoned index, is fixed at its source in RedisVectorIndex.)
+      size-unknown-tolerance: 3
+    modalities:
+      text:
+        enabled: true
+        threshold: 0.92
+        # Read nowhere today: CacheProperties binds this field but nothing consumes it. The text
+        # embedder is selected by pointsman.cache.embedder (auto | minilm | hosted | hashing).
+        embedder: hashing-text-v1
+
+# ── Resilience4j — per-provider circuit breaker + retry ───────────────────────
+resilience4j:
+  circuitbreaker:
+    # THE DEFAULT CONFIG EXISTS FOR THE ROW-BACKED PROVIDERS. Only the three code-backed vendors
+    # are named below; every provider onboarded as a registry row gets a DYNAMICALLY created
+    # breaker, which inherits THIS config - and used to inherit the library default instead
+    # (minimum-number-of-calls 100, 60s wait, and critically NO automatic open-to-half-open
+    # transition). Without the automatic transition an OPEN breaker on a provider with a healthy
+    # sibling never receives the call that would half-open it, because HealthFilter excludes OPEN
+    # candidates: permanent exclusion until restart. Observed live: kimi OPEN for 9+ hours with
+    # zero failures in the preceding 90 minutes, every request served by the fallback tail - and
+    # for a bandit run the arm is INVISIBLE (no sample, no reward, posterior frozen), which reads
+    # as under-exploration on the belief surface. The timer re-admits the probe instead.
+    configs:
+      default:
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
+    instances:
+      openai:
+        register-health-indicator: true
+        # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
+        # report CIRCUIT_OPEN (aggregate-visible, HTTP 200) instead of DOWN.
+        allow-health-indicator-to-fail: false
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
+      anthropic:
+        register-health-indicator: true
+        # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
+        # report CIRCUIT_OPEN (aggregate-visible, HTTP 200) instead of DOWN.
+        allow-health-indicator-to-fail: false
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
+      ollama:
+        register-health-indicator: true
+        # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
+        # report CIRCUIT_OPEN (aggregate-visible, HTTP 200) instead of DOWN.
+        allow-health-indicator-to-fail: false
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
+  retry:
+    # THE DEFAULT CONFIG EXISTS FOR THE ROW-BACKED PROVIDERS, exactly as the breaker's does above.
+    # Only the three code-backed vendors are named below; a provider onboarded as a registry row
+    # gets a dynamically created Retry, which inherits THIS config - and used to inherit the
+    # library default: three attempts at EVERY exception, so a 429 was retried twice more on the
+    # same key before the cooldown was written, and a caller's own 400 was retried too. Observed
+    # live: three consecutive 429s per request on one member. The named vendors retry only
+    # connection faults; the default now says the same thing.
+    configs:
+      default:
+        max-attempts: 2
+        wait-duration: 500ms
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.reactive.function.client.WebClientRequestException
+    instances:
+      openai:
+        max-attempts: 2
+        wait-duration: 500ms
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.reactive.function.client.WebClientRequestException
+      anthropic:
+        max-attempts: 2
+        wait-duration: 500ms
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.reactive.function.client.WebClientRequestException
+      ollama:
+        max-attempts: 2
+        wait-duration: 1s
+        retry-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException

@@ -1,0 +1,91 @@
+# Test profile overrides (activated by @ActiveProfiles("test")).
+#
+# Goal: every @SpringBootTest context must start with ZERO external services — no Postgres, no
+# Redis, no model download, no real API keys — so the suite runs identically on a developer laptop
+# and on CI (GitHub Actions runs `./mvnw verify` with no service containers).
+
+spring:
+  # In-memory H2 instead of Postgres. The JPA starter is on the classpath and ddl-auto opens a
+  # connection at startup, so without this the context fails wherever Postgres isn't running (CI).
+  datasource:
+    # UNIQUE PER CONTEXT (${random.uuid}): a fixed shared name let any later context boot wipe an
+    # earlier context's tables (create-drop on the same H2), killing DB-touching tests depending
+    # on suite order — bit DecisionLogIntegrationTest, DynamicProviderOnboardingTest, and (on
+    # CI's different ordering) AdminLoginThrottleIntegrationTest. Per-context names end the
+    # whole failure class; contexts never legitimately shared data across boots anyway.
+    url: jdbc:h2:mem:pointsman-${random.uuid};DB_CLOSE_DELAY=-1;MODE=PostgreSQL
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    database-platform: org.hibernate.dialect.H2Dialect
+  # The migrations are Postgres SQL (gen_random_uuid, JSONB, TEXT[], TIMESTAMPTZ) — the H2 fast suite
+  # runs Hibernate create-drop instead. FlywayValidateBootTest proves the real thing on Postgres.
+  flyway:
+    enabled: false
+
+  # Spring AI's OpenAiApi/AnthropicApi factory beans refuse to instantiate with a blank key, even
+  # though tests never make real calls (WireMock stands in and base-url is overridden per-test).
+  ai:
+    openai:
+      api-key: test-key
+    anthropic:
+      api-key: test-key
+
+pointsman:
+  # Test providers are WireMock on this machine: loopback is listed explicitly, exactly as a deployment would list a
+  # self-hosted provider. EgressPolicyTest proves the default refuses it.
+  egress:
+    allowed-private: "localhost,127.0.0.1,::1"
+    # review 56 F1 / review 57 F4: the suites' fake vendor hosts (*.example) get a deterministic documentation address
+    # from a TEST-ONLY Resolver bean (testsupport/DocumentationFixtureResolver, @Profile("test")) - not a property, so
+    # the shipped gateway has no setting that selects a synthetic address decision
+  # The spend-rollup @Scheduled job is idle in the fast suite: a 1h interval (with matching initial delay)
+  # means it never fires mid-test, so the H2 contexts (which have no budget_rollup table) never hit it.
+  # BudgetRollupServiceTest runs on a real Postgres and drives rebuild() directly.
+  rollup:
+    interval-ms: 3600000
+  auth:
+    # Every Spring test context needs A pepper (the factory refuses to start without one) - the
+    # value is meaningless in tests, only its presence and stability within a run matter.
+    pepper: test-pepper-not-a-secret
+    # And every context needs a key ENVIRONMENT: the format refuses to start without one, so a
+    # deployment that omits it cannot silently mint test-marked keys. 'test' here is what the
+    # code used to assume when the property was absent; now it has to be said.
+    key-environment: test
+    # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
+    # opt back into enforcement with @SpringBootTest(properties = "pointsman.auth.require-virtual-key=true").
+    require-virtual-key: false
+  # No Redis in the fast suite — the explicit Lettuce factories (RedisConfig) and the pub/sub
+  # listeners (IdentityInvalidationListener, RegistryChangedListener) are guarded off, so a full
+  # @SpringBootTest context boots with ZERO external Redis. This line MUST live here: `classpath:`
+  # resolves application-test.yml to the FIRST match only, so this test-classpath copy shadows the
+  # one in main/resources entirely — a value omitted here silently falls through to the base
+  # application.yml (pointsman.redis.enabled: true), which is exactly the CI break this fixes.
+  # Redis-backed correctness tests opt in via Testcontainers + their own LettuceConnectionFactory.
+  redis:
+    enabled: false
+  cache:
+    # OFF by default in the fast suite: a silently-on cache serves identical prompts from L1 and
+    # BYPASSES the path under test (routing, rate-limit admit, provider call, reconcile, bandit
+    # decision) — the test passes while testing the cache instead of what it claims. Tests that
+    # are genuinely ABOUT the cache opt in with @WithSemanticCache (one line, see
+    # dev.pointsman.gateway.cache.WithSemanticCache). Production/default behavior is untouched — the
+    # base application.yml keeps the cache ON.
+    enabled: false
+    # Pin the dependency-free backends so opted-in tests never need a Redis container or the
+    # MiniLM model, regardless of what the app's application.yml selects for local/production.
+    vector-backend: memory   # InMemoryVectorIndex — no Redis
+    embedder: hashing        # HashingTextEmbedder — no model download
+  observability:
+    otel:
+      # OFF by default in the fast suite (ZERO external services): otel-on means Boot autoconfigures
+      # the OTLP exporter, whose batch thread would try localhost:4318 from every context. Mirrored
+      # into management.tracing.enabled by the base yaml, so otel-off contexts have NO Tracer and NO
+      # exporter bean — the same absence production gets from the one flag. Tests that are genuinely
+      # ABOUT tracing opt in with @WithOtelTracing (in-memory exporter, no OTLP; see
+      # dev.pointsman.gateway.observability.WithOtelTracing). Production/default behavior is untouched —
+      # the base application.yml keeps tracing ON.
+      enabled: false

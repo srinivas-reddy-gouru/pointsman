@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1220" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <!--
+    Pointsman, C4 level 2 (containers). DERIVED FROM CODE, labels audited against HEAD on 2026-09-02; the
+    same facts as docs/architecture.svg at a different zoom, and that file's header comment names the
+    source files for every label. The layout is a fixed grid (every element is aligned to the element
+    it connects to); every label is a plain <text> element - edit it here, re-audit against code first.
+  -->
+<defs>
+<marker id="mIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4f46e5"/></marker>
+<marker id="mViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed"/></marker>
+<marker id="mTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0d9488"/></marker>
+<marker id="mBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/></marker>
+<marker id="mRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#dc2626"/></marker>
+<marker id="mAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#d97706"/></marker>
+<marker id="mPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#db2777"/></marker>
+<marker id="mSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker>
+<filter id="shadow" x="-5%" y="-5%" width="110%" height="115%"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/></filter>
+<pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#e2e8f0"/></pattern>
+</defs>
+<rect width="1600" height="1220" fill="#f8fafc"/><rect width="1600" height="1220" fill="url(#dots)"/>
+<text x="48" y="60" font-size="28" fill="#0f172a" font-weight="700">Pointsman: containers</text>
+<text x="48" y="86" font-size="15" fill="#64748b">C4 level 2. The deployable units, what runs between them, and which one is on the request path.</text>
+<text x="48" y="108" font-size="12.5" fill="#94a3b8">Derived from code, not from design documents. Level 3, the gateway's components, is docs/architecture.svg.</text>
+<line x1="1200" y1="52" x2="1240" y2="52" stroke="#4f46e5" stroke-width="2.2" stroke-linecap="round"/>
+<text x="1250" y="56" font-size="12.5" fill="#475569">on the request path, synchronous</text>
+<line x1="1200" y1="74" x2="1240" y2="74" stroke="#7c3aed" stroke-width="2.2" stroke-dasharray="6,5" stroke-linecap="round"/>
+<text x="1250" y="78" font-size="12.5" fill="#475569">background: polled or async, never on the path</text>
+<line x1="1200" y1="96" x2="1240" y2="96" stroke="#d97706" stroke-width="2.2" stroke-dasharray="2,4" stroke-linecap="round"/>
+<text x="1250" y="100" font-size="12.5" fill="#475569">pull: a scrape</text>
+<rect x="700" y="140" width="240" height="130" rx="12" fill="#ffffff" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u1"><rect x="700" y="140" width="240" height="130" rx="12"/></clipPath>
+<rect x="700" y="140" width="240" height="6" fill="#475569" clip-path="url(#u1)"/>
+<text x="820.0" y="174" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Your applications</text>
+<text x="820.0" y="193" font-size="12" fill="#64748b" text-anchor="middle">[External system]</text>
+<text x="820.0" y="219" font-size="13" fill="#475569" text-anchor="middle">any OpenAI SDK or client,</text>
+<text x="820.0" y="237" font-size="13" fill="#475569" text-anchor="middle">with a virtual key</text>
+<rect x="1000" y="140" width="240" height="130" rx="12" fill="#ffffff" stroke="#0d9488" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u2"><rect x="1000" y="140" width="240" height="130" rx="12"/></clipPath>
+<rect x="1000" y="140" width="240" height="6" fill="#0d9488" clip-path="url(#u2)"/>
+<text x="1120.0" y="174" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Model providers</text>
+<text x="1120.0" y="193" font-size="12" fill="#64748b" text-anchor="middle">[External system]</text>
+<text x="1120.0" y="219" font-size="13" fill="#475569" text-anchor="middle">OpenAI, Anthropic, Ollama native;</text>
+<text x="1120.0" y="237" font-size="13" fill="#475569" text-anchor="middle">any OpenAI-compatible endpoint</text>
+<rect x="300" y="340" width="1000" height="840" rx="18" fill="#ffffff" fill-opacity="0.55" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8,6"/>
+<text x="324" y="370" font-size="15" font-weight="700" fill="#0f172a">Pointsman<tspan dx="8" font-size="12" font-weight="400" fill="#64748b">[Software System]</tspan></text>
+<rect x="60" y="450" width="200" height="170" rx="12" fill="#ffffff" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u3"><rect x="60" y="450" width="200" height="170" rx="12"/></clipPath>
+<rect x="60" y="450" width="200" height="6" fill="#475569" clip-path="url(#u3)"/>
+<circle cx="160.0" cy="452" r="20" fill="#475569" stroke="#ffffff" stroke-width="3"/>
+<circle cx="160.0" cy="445" r="7" fill="#ffffff"/>
+<path d="M 149.0 464 a 11 9 0 0 1 22 0 z" fill="#ffffff"/>
+<text x="160.0" y="506" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Operator</text>
+<text x="160.0" y="525" font-size="12" fill="#64748b" text-anchor="middle">[Person]</text>
+<text x="160.0" y="551" font-size="13" fill="#475569" text-anchor="middle">onboards, issues keys,</text>
+<text x="160.0" y="569" font-size="13" fill="#475569" text-anchor="middle">sets limits, watches</text>
+<rect x="1360" y="460" width="200" height="120" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u4"><rect x="1360" y="460" width="200" height="120" rx="12"/></clipPath>
+<rect x="1360" y="460" width="200" height="6" fill="#d97706" clip-path="url(#u4)"/>
+<text x="1460.0" y="494" font-size="15" fill="#0f172a" font-weight="700" text-anchor="middle">Prometheus + Grafana</text>
+<text x="1460.0" y="513" font-size="12" fill="#64748b" text-anchor="middle">[External system]</text>
+<text x="1460.0" y="539" font-size="13" fill="#475569" text-anchor="middle">optional; dashboards</text>
+<text x="1460.0" y="557" font-size="13" fill="#475569" text-anchor="middle">and alert rules</text>
+<rect x="330" y="420" width="180" height="220" rx="12" fill="#ffffff" stroke="#db2777" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u5"><rect x="330" y="420" width="180" height="220" rx="12"/></clipPath>
+<rect x="330" y="420" width="180" height="6" fill="#db2777" clip-path="url(#u5)"/>
+<text x="420.0" y="454" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Dashboard</text>
+<text x="420.0" y="473" font-size="12" fill="#64748b" text-anchor="middle">[Container: React 19, nginx]</text>
+<text x="420.0" y="499" font-size="12.5" fill="#475569" text-anchor="middle">providers, keys, limits,</text>
+<text x="420.0" y="517" font-size="12.5" fill="#475569" text-anchor="middle">guardrails, observe pages,</text>
+<text x="420.0" y="535" font-size="12.5" fill="#475569" text-anchor="middle">per-arm posteriors</text>
+<text x="420.0" y="562" font-size="12.5" fill="#db2777" font-weight="600" text-anchor="middle">served on :3001</text>
+<rect x="600" y="400" width="320" height="240" rx="12" fill="#ffffff" stroke="#4f46e5" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u6"><rect x="600" y="400" width="320" height="240" rx="12"/></clipPath>
+<rect x="600" y="400" width="320" height="6" fill="#4f46e5" clip-path="url(#u6)"/>
+<text x="760.0" y="434" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Gateway</text>
+<text x="760.0" y="453" font-size="12" fill="#64748b" text-anchor="middle">[Container: Spring Boot 3.5, Java 21]</text>
+<text x="760.0" y="479" font-size="12.5" fill="#475569" text-anchor="middle">the only process on the request path:</text>
+<text x="760.0" y="497" font-size="12.5" fill="#475569" text-anchor="middle">identity, guardrails, limits, cache,</text>
+<text x="760.0" y="515" font-size="12.5" fill="#475569" text-anchor="middle">router, adapters, streaming; the admin API</text>
+<text x="760.0" y="542" font-size="12.5" fill="#4f46e5" font-weight="600" text-anchor="middle">virtual threads; :8080</text>
+<rect x="520" y="760" width="220" height="220" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u7"><rect x="520" y="760" width="220" height="220" rx="12"/></clipPath>
+<rect x="520" y="760" width="220" height="6" fill="#2563eb" clip-path="url(#u7)"/>
+<g stroke="#2563eb" stroke-width="1.5" fill="#eff6ff"><path d="M 535 783 v 16 a 11 4 0 0 0 22 0 v -16"/><ellipse cx="546" cy="783" rx="11" ry="4"/></g>
+<text x="630.0" y="794" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Postgres</text>
+<text x="630.0" y="813" font-size="12" fill="#64748b" text-anchor="middle">[Container: Postgres 16]</text>
+<text x="630.0" y="839" font-size="12.5" fill="#475569" text-anchor="middle">durable truth: tenants, keys,</text>
+<text x="630.0" y="857" font-size="12.5" fill="#475569" text-anchor="middle">scopes, limit rules, registry,</text>
+<text x="630.0" y="875" font-size="12.5" fill="#475569" text-anchor="middle">usage ledger, decision log</text>
+<text x="630.0" y="902" font-size="12.5" fill="#2563eb" font-weight="600" text-anchor="middle">budgets enforce from here</text>
+<text x="630.0" y="920" font-size="12.5" fill="#2563eb" font-weight="600" text-anchor="middle">when Redis is down</text>
+<rect x="780" y="760" width="220" height="220" rx="12" fill="#ffffff" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u8"><rect x="780" y="760" width="220" height="220" rx="12"/></clipPath>
+<rect x="780" y="760" width="220" height="6" fill="#dc2626" clip-path="url(#u8)"/>
+<g stroke="#dc2626" stroke-width="1.5" fill="#fef2f2"><path d="M 795 783 v 16 a 11 4 0 0 0 22 0 v -16"/><ellipse cx="806" cy="783" rx="11" ry="4"/></g>
+<text x="890.0" y="794" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Redis Stack</text>
+<text x="890.0" y="813" font-size="12" fill="#64748b" text-anchor="middle">[Container: RediSearch, Lua]</text>
+<text x="890.0" y="839" font-size="12.5" fill="#475569" text-anchor="middle">fast state: L2 vector cache,</text>
+<text x="890.0" y="857" font-size="12.5" fill="#475569" text-anchor="middle">limit counters, provider</text>
+<text x="890.0" y="875" font-size="12.5" fill="#475569" text-anchor="middle">cooldowns, invalidation pub/sub</text>
+<text x="890.0" y="902" font-size="12.5" fill="#dc2626" font-weight="600" text-anchor="middle">every path fails open or</text>
+<text x="890.0" y="920" font-size="12.5" fill="#dc2626" font-weight="600" text-anchor="middle">degrades; never an outage</text>
+<rect x="1060" y="760" width="210" height="220" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u9"><rect x="1060" y="760" width="210" height="220" rx="12"/></clipPath>
+<rect x="1060" y="760" width="210" height="6" fill="#7c3aed" clip-path="url(#u9)"/>
+<text x="1165.0" y="794" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Policy service</text>
+<text x="1165.0" y="813" font-size="12" fill="#64748b" text-anchor="middle">[Container: Python 3.12, FastAPI]</text>
+<text x="1165.0" y="839" font-size="12.5" fill="#475569" text-anchor="middle">the learner: Thompson</text>
+<text x="1165.0" y="857" font-size="12.5" fill="#475569" text-anchor="middle">posteriors per tenant and</text>
+<text x="1165.0" y="875" font-size="12.5" fill="#475569" text-anchor="middle">task type; :8081, one worker</text>
+<text x="1165.0" y="902" font-size="12.5" fill="#7c3aed" font-weight="600" text-anchor="middle">off the request path:</text>
+<text x="1165.0" y="920" font-size="12.5" fill="#7c3aed" font-weight="600" text-anchor="middle">kill it, routing continues</text>
+<rect x="1060" y="1040" width="210" height="110" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5" filter="url(#shadow)"/>
+<clipPath id="u10"><rect x="1060" y="1040" width="210" height="110" rx="12"/></clipPath>
+<rect x="1060" y="1040" width="210" height="6" fill="#7c3aed" clip-path="url(#u10)"/>
+<g stroke="#7c3aed" stroke-width="1.5" fill="#f5f3ff"><path d="M 1075 1063 v 16 a 11 4 0 0 0 22 0 v -16"/><ellipse cx="1086" cy="1063" rx="11" ry="4"/></g>
+<text x="1165.0" y="1074" font-size="15" fill="#0f172a" font-weight="700" text-anchor="middle">Learner store</text>
+<text x="1165.0" y="1093" font-size="12" fill="#64748b" text-anchor="middle">[Container: SQLite]</text>
+<text x="1165.0" y="1119" font-size="12.5" fill="#475569" text-anchor="middle">posteriors survive a restart</text>
+<path d="M 820 270 L 820 396" stroke="#4f46e5" stroke-width="2.4" fill="none" marker-end="url(#mIndigo)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="830" y="304" font-size="12" fill="#4f46e5" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">POST /v1/chat/completions</text>
+<text x="830" y="320" font-size="12" fill="#64748b" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">[HTTPS; SSE streams back]</text>
+<path d="M 924 470 L 1120 470 L 1120 274" stroke="#0d9488" stroke-width="2.4" fill="none" marker-end="url(#mTeal)" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#mTeal)"/>
+<text x="1020" y="446" font-size="12" fill="#0d9488" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">request out; SSE streams back</text>
+<text x="1020" y="460" font-size="12" fill="#64748b" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">[HTTPS]</text>
+<path d="M 1356 520 L 924 520" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#mAmber)" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2,4"/>
+<text x="1140" y="508" font-size="12" fill="#d97706" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">scrapes /actuator/prometheus [pull]</text>
+<path d="M 260 530 L 326 530" stroke="#475569" stroke-width="2" fill="none" marker-end="url(#mSlate)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="293" y="518" font-size="12" fill="#475569" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">uses</text>
+<text x="293" y="546" font-size="11.5" fill="#64748b" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">[browser]</text>
+<path d="M 510 530 L 596 530" stroke="#db2777" stroke-width="2" fill="none" marker-end="url(#mPink)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="553" y="518" font-size="12" fill="#db2777" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">/admin/*</text>
+<text x="553" y="546" font-size="11.5" fill="#64748b" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">[session, CSRF]</text>
+<path d="M 660 640 L 660 756" stroke="#2563eb" stroke-width="2.4" fill="none" marker-end="url(#mBlue)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="668" y="702" font-size="12" fill="#2563eb" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">JDBC, virtual threads</text>
+<path d="M 880 640 L 880 756" stroke="#dc2626" stroke-width="2.4" fill="none" marker-end="url(#mRed)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="888" y="702" font-size="12" fill="#dc2626" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">Lettuce, 250ms command budget</text>
+<path d="M 1150 756 L 1150 590 L 924 590" stroke="#7c3aed" stroke-width="2.2" fill="none" marker-end="url(#mViolet)" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6,5"/>
+<text x="1037" y="566" font-size="12" fill="#7c3aed" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">GET /policy/parameters</text>
+<text x="1037" y="580" font-size="12" fill="#7c3aed" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">polled every 10s</text>
+<path d="M 920 610 L 1180 610 L 1180 756" stroke="#7c3aed" stroke-width="2.2" fill="none" marker-end="url(#mViolet)" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6,5"/>
+<text x="1050" y="628" font-size="12" fill="#7c3aed" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">POST /policy/reward</text>
+<text x="1050" y="642" font-size="12" fill="#7c3aed" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">async, off the caller's clock</text>
+<path d="M 1165 980 L 1165 1036" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#mViolet)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1173" y="1012" font-size="12" fill="#7c3aed" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">persists [file]</text>
+</svg>

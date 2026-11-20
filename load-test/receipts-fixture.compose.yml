@@ -1,0 +1,32 @@
+# Receipts fixture override, VERSION 4 (16 September 2026). For fault runs that require provider receipts; not the default.
+#
+# Why a fourth fixture: version 3 made fault runs fail their recovery gates, and the cause is in WireMock, not the
+# gateway. Thread dumps of the fixture taken during recovery (evidence/fixture-mechanism-*) show request threads in
+#
+#   StubRequestHandler.beforeResponseSent -> AbstractRequestJournal.requestReceived -> removeOldEntries
+#     -> Stream.count() over InMemoryRequestJournalStore's whole ConcurrentLinkedDeque
+#
+# i.e. a BOUNDED journal counts every retained entry on every request, before the response is sent. The cost grows
+# with the journal, and run-fault.sh pins the fixture to one CPU, so at the recovery rate the fixture saturated and
+# requests queued unread in its own socket buffers while the gateway shed load.
+#
+# removeOldEntries only counts when a maximum is configured, so this version keeps the journal and sets NO bound.
+# The memory cost is the reason both older fixtures refuse a journal for soaks, and it still applies: this fixture is
+# for fault runs of a few minutes (about 100,000 requests), never for a soak. The capture fails if the admin API
+# returns fewer receipts than the fixture reports holding, so an oversized journal cannot pass silently.
+#
+# Capacity, measured WITHOUT a gateway before any gateway run relied on it (evidence/fixture-capacity-journal-*,
+# prediction recorded first; one container, fixture pinned to one CPU, 300 s at 200 rps then 300 s at 400 rps):
+#   v3  200 rps PASS p99 763 ms; 400 rps FAIL - 9,990 of 120,001 answered, p50 8,855 ms
+#   v4  200 rps PASS p99 632 ms; 400 rps PASS p99 634 ms, 180,001 journalled requests
+#   v2  control, PASS at both rates
+#
+# Versions 2 and 3 stay byte-identical so every result measured against them remains comparable. Before any gateway
+# run relies on this version, run-fixture-capacity.sh must show it sustains the fault run's rate for at least as
+# many requests as the run sends; the reconciler is given FIXTURE_JOURNAL_ENTRIES=0 (no cap) with it.
+services:
+  wiremock:
+    command:
+      - "--async-response-enabled=true"
+      - "--async-response-threads=64"
+      - "--container-threads=128"

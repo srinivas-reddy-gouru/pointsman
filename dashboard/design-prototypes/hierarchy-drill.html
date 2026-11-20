@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gateway · Hierarchy management (Slice 1a prototype)</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+  :root{
+    /* real shipped tokens (src/index.css @theme) */
+    --ground:#ffffff; --surface:#fafbfc; --hairline:#e9ebf0;
+    --ink:#0a0a0a; --ink-soft:#5a5e6e; --ink-faint:#8f93a3;
+    --primary:#3565f0; --primary-deep:#2b55d9; --primary-wash:#eef3fe; --blue-soft:#a9c3fb;
+    --ok:#17b389; --warn:#e8a13c; --danger:#e5484d;
+    --radius-card:1rem; --radius-control:.625rem;
+    --font-sans:"Geist","Inter",system-ui,-apple-system,sans-serif;
+    --font-mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
+    --shadow-card:0 1px 2px rgb(20 24 60 / .04), 0 12px 32px -16px rgb(40 50 120 / .16);
+    --shadow-pop:0 2px 4px rgb(20 24 60 / .05), 0 20px 48px -20px rgb(40 50 120 / .28);
+    --ease-out:cubic-bezier(.16,1,.3,1);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:var(--font-sans);color:var(--ink);background:var(--ground);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+  .mono{font-family:var(--font-mono)}
+  button{font-family:inherit;cursor:pointer}
+  input{font-family:inherit}
+
+  /* shell */
+  .app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
+  .rail{border-right:1px solid var(--hairline);padding:20px 14px;position:sticky;top:0;height:100vh;background:var(--ground)}
+  .brand{display:flex;align-items:center;gap:9px;padding:6px 8px 18px;font-weight:600;font-size:15px}
+  .brand .mark{width:22px;height:22px;border-radius:7px;border:1.5px solid var(--primary);display:flex;align-items:center;justify-content:center}
+  .brand .mark::after{content:"";width:9px;height:9px;border-radius:50%;background:var(--primary)}
+  .sec{font-size:10.5px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-faint);padding:14px 8px 6px}
+  .navi{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:10px;color:var(--ink-soft);font-size:13.5px;text-decoration:none}
+  .navi.on{background:var(--primary-wash);color:var(--primary-deep);font-weight:500}
+  .navi .dot{width:15px;height:15px;opacity:.7}
+
+  .topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 30px;border-bottom:1px solid var(--hairline)}
+  .who{display:flex;align-items:center;gap:10px;font-size:13px}
+  .avatar{width:30px;height:30px;border-radius:9px;background:var(--primary-wash);color:var(--primary-deep);display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px}
+  .roleswitch{display:flex;gap:2px;padding:3px;border:1px solid var(--hairline);border-radius:11px;background:var(--surface)}
+  .roleswitch button{border:0;background:transparent;color:var(--ink-soft);font-size:12px;font-weight:500;padding:5px 11px;border-radius:8px}
+  .roleswitch button.on{background:var(--ground);color:var(--ink);box-shadow:var(--shadow-card)}
+
+  .main{padding:26px 30px 60px;max-width:1180px}
+
+  /* breadcrumbs */
+  .crumbs{display:flex;align-items:center;gap:7px;font-size:12.5px;margin-bottom:14px;flex-wrap:wrap}
+  .crumbs a{color:var(--primary-deep);text-decoration:none;cursor:pointer;padding:2px 4px;border-radius:6px}
+  .crumbs a:hover{background:var(--primary-wash)}
+  .crumbs .sep{color:var(--ink-faint);opacity:.6}
+  .crumbs .cur{color:var(--ink);font-weight:500;padding:2px 4px}
+  .crumbs .root-lock{font-size:10px;color:var(--ink-faint);border:1px dashed var(--hairline);border-radius:20px;padding:1px 8px;margin-left:2px}
+  .crumbs .ghost{color:var(--ink-faint);opacity:.5;padding:2px 4px}
+
+  /* header */
+  .head{display:flex;align-items:flex-end;justify-content:space-between;position:relative;margin-bottom:18px}
+  .head .wash{position:absolute;inset:-30px -40px auto;height:120px;z-index:-1;background:
+     radial-gradient(60% 120% at 12% 0%, rgba(53,101,240,.07), transparent 70%),
+     radial-gradient(50% 120% at 60% 0%, rgba(89,211,221,.05), transparent 70%);
+     filter:blur(6px);pointer-events:none}
+  h1{font-size:23px;font-weight:600;letter-spacing:-.01em;margin:0}
+  .sub{margin:5px 0 0;font-size:13.5px;color:var(--ink-soft)}
+  .btn{display:inline-flex;align-items:center;gap:7px;background:var(--primary);color:#fff;border:0;font-size:13px;font-weight:500;padding:9px 14px;border-radius:var(--radius-control);box-shadow:var(--shadow-card)}
+  .btn:hover{background:var(--primary-deep)}
+  .btn.ghost{background:transparent;color:var(--ink-soft);box-shadow:none;padding:6px 9px}
+  .btn.ghost:hover{background:var(--surface);color:var(--ink)}
+  .btn.sm{padding:5px 10px;font-size:12px}
+
+  /* toolbar */
+  .toolbar{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+  .searchwrap{position:relative;flex:1;max-width:340px}
+  .searchwrap svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--ink-faint)}
+  .search{width:100%;height:36px;border:1px solid var(--hairline);border-radius:var(--radius-control);background:var(--ground);padding:0 12px 0 34px;font-size:13px;color:var(--ink)}
+  .search:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgba(53,101,240,.12)}
+  .count{margin-left:auto;font-size:12px;color:var(--ink-faint)}
+  .scalechip{font-size:10.5px;color:var(--ink-faint);border:1px solid var(--hairline);background:var(--surface);border-radius:20px;padding:3px 9px;display:inline-flex;gap:6px;align-items:center}
+  .scalechip::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+
+  /* table */
+  .tablewrap{border:1px solid var(--hairline);border-radius:var(--radius-card);overflow:hidden;position:relative}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  thead tr{background:var(--surface);border-bottom:1px solid var(--hairline)}
+  th{text-align:left;font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);padding:10px 16px;white-space:nowrap}
+  th.sortable{cursor:pointer;user-select:none}
+  th.sortable:hover{color:var(--ink-soft)}
+  th .caret{opacity:.9;margin-left:5px;font-size:10px}
+  th.num,td.num{text-align:right}
+  tbody tr{border-top:1px solid var(--hairline);transition:background .12s var(--ease-out)}
+  tbody tr:first-child{border-top:0}
+  tbody tr.clickable{cursor:pointer}
+  tbody tr.clickable:hover{background:rgba(250,251,252,.9)}
+  td{padding:12px 16px;vertical-align:middle;color:var(--ink)}
+  .nm{font-weight:500}
+  .id{font-family:var(--font-mono);font-size:11px;color:var(--ink-faint);margin-top:2px}
+  .muted{color:var(--ink-soft)}
+  .num.data{font-family:var(--font-mono);color:var(--ink-soft)}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:500;padding:2px 9px;border-radius:20px}
+  .chip.active{background:rgba(23,179,137,.1);color:#0c7a5c}
+  .chip.active::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  .chip.suspended{background:rgba(232,161,60,.12);color:#9a6516}
+  .chip.suspended::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--warn)}
+  .chip.neutral{background:var(--surface);color:var(--ink-soft);border:1px solid var(--hairline)}
+  .chip.primary{background:var(--primary-wash);color:var(--primary-deep)}
+  .drill{color:var(--ink-faint);opacity:0}
+  tr:hover .drill{opacity:1}
+  .rowacts{display:flex;gap:4px;justify-content:flex-end}
+
+  /* pager */
+  .pager{display:flex;align-items:center;justify-content:space-between;padding:11px 16px;border-top:1px solid var(--hairline);background:var(--ground)}
+  .pager .pg{display:flex;align-items:center;gap:12px}
+  .pbtn{border:1px solid var(--hairline);background:var(--ground);color:var(--ink);font-size:12px;font-weight:500;padding:6px 12px;border-radius:9px}
+  .pbtn:disabled{color:var(--ink-faint);opacity:.5;cursor:default}
+  .pbtn:not(:disabled):hover{border-color:var(--primary);color:var(--primary-deep)}
+  .pgnum{font-family:var(--font-mono);font-size:12px;color:var(--ink-soft)}
+
+  /* empty */
+  .empty{padding:70px 24px;text-align:center;background:
+     radial-gradient(60% 120% at 50% 0%, rgba(53,101,240,.05), transparent 70%)}
+  .empty h3{font-size:19px;font-weight:600;margin:0 0 6px}
+  .empty p{font-size:13.5px;color:var(--ink-soft);max-width:380px;margin:0 auto 18px;line-height:1.55}
+
+  /* loading dim (keepPreviousData feel) */
+  .dim{opacity:.55;pointer-events:none;transition:opacity .12s}
+  .shimmer{position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.5),transparent);background-size:200% 100%;animation:sh 1s linear infinite;pointer-events:none}
+  @keyframes sh{0%{background-position:200% 0}100%{background-position:-200% 0}}
+
+  .note{margin-top:16px;font-size:12px;color:var(--ink-faint);display:flex;gap:8px;align-items:flex-start;max-width:760px;line-height:1.5}
+  .note b{color:var(--ink-soft);font-weight:600}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const {useState, useMemo, useEffect} = React;
+
+/* ── deterministic mock data (enough rows to page at every level) ── */
+function rng(seed){let s=seed;return()=>{s=(s*1103515245+12345)&0x7fffffff;return s/0x7fffffff}}
+const short = (id)=>id.slice(0,8);
+const NAMES = ["Acme","Northwind","Globex","Initech","Umbrella","Hooli","Stark","Wayne","Cyberdyne","Wonka","Soylent","Tyrell","Aperture","Massive Dynamic","Vehement","Pied Piper","Gringotts","Duff","Oscorp","Vandelay","Bluth","Prestige","Sterling Cooper","Dunder Mifflin","Los Pollos","Nakatomi","Weyland","Abstergo","Rekall","Sirius Cybernetics","Zorg","Encom","Blue Sun","Rich Industries","Monarch","Spectre","Kramerica","Combine","Multiverse","Chronologic","Innotech","Fabrikam","Contoso"];
+const rid = (r)=>{const h="0123456789abcdef";let o="";for(let i=0;i<32;i++)o+=h[Math.floor(r()*16)];return o.slice(0,8)+"-"+o.slice(8,12)+"-"+o.slice(12,16)+"-"+o.slice(16,20)+"-"+o.slice(20)};
+const daysAgo = (n)=>{const d=new Date(Date.now()-n*864e5);return d.toISOString().slice(0,10)};
+
+const R = rng(7);
+const ORGS = NAMES.map((n,i)=>{
+  const apps = Math.floor(R()*40)+ (i<3?18:1);
+  const users = apps*(Math.floor(R()*30)+5);
+  const keys = users + Math.floor(R()*apps*4);
+  return {id:rid(R), name:n, status: R()<.12?"suspended":"active", apps, users, keys, created:daysAgo(Math.floor(R()*680)+3)};
+});
+const APPCACHE={}, KEYCACHE={};
+function appsFor(org){
+  if(APPCACHE[org.id]) return APPCACHE[org.id];
+  const r=rng(org.name.length*97+org.apps);
+  const kinds=["Billing Service","Web Frontend","Mobile iOS","Mobile Android","Batch ETL","Support Bot","Analytics","Internal Tools","Search API","Recommender","Checkout","Notifications","Data Pipeline","Admin Panel","Playground"];
+  return APPCACHE[org.id]=Array.from({length:org.apps},(_,i)=>{
+    const users=Math.floor(r()*40)+2, keys=users+Math.floor(r()*10);
+    return {id:rid(r), name:(kinds[i%kinds.length])+(i>=kinds.length?" "+(Math.floor(i/kinds.length)+1):""), status:r()<.1?"suspended":"active", users, keys, created:daysAgo(Math.floor(r()*400)+2)};
+  });
+}
+const MODELS=["gpt-4o-mini","claude-haiku-4-5","gpt-4o","llama-3.1-70b"];
+function keysFor(app){
+  if(KEYCACHE[app.id]) return KEYCACHE[app.id];
+  const r=rng(app.name.length*131+app.keys);
+  return KEYCACHE[app.id]=Array.from({length:app.keys},(_,i)=>{
+    const h="0123456789abcdef";let x="";for(let j=0;j<10;j++)x+=h[Math.floor(r()*16)];
+    const all=r()<.4;
+    return {id:"k"+i, prefix:"sk-illg-"+x, label:["prod","staging","ci","service","edge"][i%5]+(i>4?"-"+i:""),
+      models: all?null:MODELS.slice(0,Math.floor(r()*3)+1),
+      budget: r()<.5?null:Math.floor(r()*900)+100, rpm:r()<.6?null:Math.floor(r()*400)+50, tpm:r()<.6?null:(Math.floor(r()*40)+5)*1000,
+      expires: r()<.7?null:daysAgo(-(Math.floor(r()*120)+10))};
+  });
+}
+
+/* ── level definitions ── */
+const PAGE=10;
+function Chip({status}){return <span className={"chip "+status}>{status}</span>}
+
+function App(){
+  const [role,setRole]=useState("ADMIN");
+  // drill path: array of {level, org?, app?}. Root depends on role.
+  const roots = {
+    ADMIN:      [{level:"orgs"}],
+    TENANT_ADMIN:[{level:"apps", org:ORGS[0]}],            // Acme — no roster above
+    WORKSPACE_ADMIN:[{level:"keys", org:ORGS[0], app:appsFor(ORGS[0])[0]}],
+  };
+  const [path,setPath]=useState(roots.ADMIN);
+  const cur = path[path.length-1];
+
+  function pickRole(r){ setRole(r); setPath(roots[r]); }
+  function drill(next){ setPath(p=>[...p, next]); }
+  function toCrumb(i){ setPath(p=>p.slice(0,i+1)); }
+
+  return (
+    <div className="app">
+      <aside className="rail">
+        <div className="brand"><span className="mark"></span> Gateway</div>
+        <div className="sec">Connect</div>
+        <a className="navi"><span className="dot">🔌</span> API keys</a>
+        <div className="sec">Observe</div>
+        <a className="navi"><span className="dot">📈</span> Analytics</a>
+        <a className="navi"><span className="dot">🔭</span> Requests</a>
+        <div className="sec">Admin</div>
+        <a className="navi on"><span className="dot">🏢</span> {role==="ADMIN"?"Organizations":role==="TENANT_ADMIN"?"Apps":"Keys"}</a>
+        <a className="navi"><span className="dot">👥</span> Accounts</a>
+        <a className="navi"><span className="dot">🛡️</span> Audit log</a>
+      </aside>
+
+      <div>
+        <div className="topbar">
+          <div style={{fontSize:12,color:"var(--ink-faint)"}}>
+            Preview as role → root changes (never navigate above your root)
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:16}}>
+            <div className="roleswitch">
+              {["ADMIN","TENANT_ADMIN","WORKSPACE_ADMIN"].map(r=>(
+                <button key={r} className={role===r?"on":""} onClick={()=>pickRole(r)}>{r.replace("_"," ").toLowerCase()}</button>
+              ))}
+            </div>
+            <div className="who">
+              <span className="avatar">{role==="ADMIN"?"OP":role==="TENANT_ADMIN"?"AC":"BS"}</span>
+              <div>
+                <div style={{fontWeight:500}}>{role==="ADMIN"?"operator":role==="TENANT_ADMIN"?"acme-admin":"billing-admin"}</div>
+                <div style={{fontSize:11,color:"var(--ink-faint)"}}>{role.replace("_"," ").toLowerCase()}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="main">
+          <Breadcrumbs path={path} role={role} onCrumb={toCrumb} />
+          <Level key={path.map(p=>p.level+(p.org?.id||"")+(p.app?.id||"")).join(">")}
+                 node={cur} role={role} onDrill={drill} />
+          <div className="note">
+            <b>Slice 1a</b><span>drills Organizations → Apps → <b>Keys</b> (reused). The <b>Users</b> tier slots between Apps and Keys in Slice 1b — <span className="crumbs"><span className="ghost">Apps ›&nbsp;Users&nbsp;› Keys</span></span>. Every list here is server-paginated, searchable, and sorted server-side; the counts are illustrative.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Breadcrumbs({path, role, onCrumb}){
+  // root-locked: TENANT_ADMIN/WORKSPACE_ADMIN cannot go above their root
+  const rootLabel = role==="ADMIN"?"Organizations":null;
+  return (
+    <div className="crumbs">
+      {path.map((p,i)=>{
+        const last = i===path.length-1;
+        const label = p.level==="orgs" ? "Organizations"
+          : p.level==="apps" ? (i===0 ? p.org.name : p.org.name)
+          : p.app ? p.app.name : "Keys";
+        // for role-scoped roots, the first crumb is the locked root
+        const isRoot = i===0;
+        const text = p.level==="orgs" ? "Organizations"
+          : p.level==="apps" ? p.org.name
+          : p.app.name;
+        return (
+          <React.Fragment key={i}>
+            {i>0 && <span className="sep">›</span>}
+            {last
+              ? <span className="cur">{text}{p.level!=="keys" && ""}</span>
+              : <a onClick={()=>onCrumb(i)}>{text}</a>}
+            {isRoot && role!=="ADMIN" && last===false && <span className="root-lock">your root</span>}
+            {isRoot && role!=="ADMIN" && last && <span className="root-lock">your root</span>}
+          </React.Fragment>
+        );
+      })}
+      {/* the sub-label of what we're viewing */}
+      {path[path.length-1].level!=="orgs" &&
+        <><span className="sep">›</span><span className="cur">{path[path.length-1].level==="apps"?"Apps":"Keys"}</span></>}
+    </div>
+  );
+}
+
+function Level({node, role, onDrill}){
+  const [q,setQ]=useState("");
+  const [page,setPage]=useState(0);
+  const [sort,setSort]=useState({col:"name",dir:"asc"});
+  const [loading,setLoading]=useState(false);
+
+  // simulate the server round-trip (keepPreviousData: table dims, doesn't unmount)
+  useEffect(()=>{ setLoading(true); const t=setTimeout(()=>setLoading(false),220); return ()=>clearTimeout(t); },[q,page,sort,node]);
+
+  const cfg = LEVELS[node.level];
+  const all = cfg.data(node);
+  const filtered = useMemo(()=>{
+    const s=q.trim().toLowerCase();
+    let rows = s? all.filter(r=>cfg.search(r).toLowerCase().includes(s)) : all.slice();
+    rows.sort((a,b)=>{const av=cfg.sortVal(a,sort.col),bv=cfg.sortVal(b,sort.col);
+      const c = av<bv?-1:av>bv?1:0; return sort.dir==="asc"?c:-c;});
+    return rows;
+  },[all,q,sort,cfg]);
+  const total=filtered.length, pages=Math.ceil(total/PAGE)||1;
+  const pg=Math.min(page,pages-1);
+  const rows=filtered.slice(pg*PAGE,pg*PAGE+PAGE);
+
+  function hdr(col,label,cls){
+    const on=sort.col===col;
+    return <th className={"sortable "+(cls||"")} onClick={()=>{setSort(s=>({col,dir:on&&s.dir==="asc"?"desc":"asc"}));setPage(0);}}>
+      {label}{on && <span className="caret">{sort.dir==="asc"?"▲":"▼"}</span>}</th>;
+  }
+
+  return (
+    <div>
+      <div className="head">
+        <div className="wash"></div>
+        <div>
+          <h1>{cfg.title(node)}</h1>
+          <p className="sub">{cfg.sub(node,role)}</p>
+        </div>
+        {cfg.canCreate(role) && <button className="btn">＋ {cfg.newLabel}</button>}
+      </div>
+
+      <div className="toolbar">
+        <div className="searchwrap">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
+          <input className="search" placeholder={cfg.searchPh} value={q} onChange={e=>{setQ(e.target.value);setPage(0);}} />
+        </div>
+        <span className="scalechip">server-paginated · index-backed</span>
+        <span className="count">{total===0?"0":`${pg*PAGE+1}–${Math.min(pg*PAGE+PAGE,total)}`} of {total.toLocaleString()}</span>
+      </div>
+
+      <div className="tablewrap">
+        {loading && <div className="shimmer"></div>}
+        {total===0
+          ? <Empty cfg={cfg} node={node} q={q} role={role} />
+          : <div className={loading?"dim":""}>
+              <table>
+                <thead><tr>{cfg.headers(hdr)}</tr></thead>
+                <tbody>
+                  {rows.map(r=>(
+                    <tr key={r.id} className={cfg.drillable?"clickable":""}
+                        onClick={cfg.drillable?()=>onDrill(cfg.drillTo(node,r)):undefined}>
+                      {cfg.row(r,node)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {pages>1 &&
+                <div className="pager">
+                  <span className="pgnum">{total.toLocaleString()} total</span>
+                  <div className="pg">
+                    <button className="pbtn" disabled={pg===0} onClick={()=>setPage(pg-1)}>← Prev</button>
+                    <span className="pgnum">page {pg+1} / {pages}</span>
+                    <button className="pbtn" disabled={pg>=pages-1} onClick={()=>setPage(pg+1)}>Next →</button>
+                  </div>
+                </div>}
+            </div>}
+      </div>
+    </div>
+  );
+}
+
+function Empty({cfg,node,q,role}){
+  if(q) return <div className="empty"><h3>No matches</h3><p>Nothing here matches “{q}”. Server-side search ran across all {cfg.plural} — try a different name or id.</p></div>;
+  return <div className="empty">
+    <h3>{cfg.emptyTitle(node)}</h3><p>{cfg.emptyBody(node)}</p>
+    {cfg.canCreate(role) && <button className="btn" style={{margin:"0 auto"}}>＋ {cfg.newLabel}</button>}
+  </div>;
+}
+
+/* ── per-level config: columns, search, sort, drill target, copy ── */
+const LEVELS = {
+  orgs:{
+    plural:"organizations", drillable:true, newLabel:"New organization", searchPh:"Search organizations by name or id…",
+    title:()=> "Organizations",
+    sub:(n,role)=> "Every tenant on this gateway. Drill in to manage its apps and keys.",
+    canCreate:(role)=> role==="ADMIN",
+    data:()=>ORGS, search:(r)=>r.name+" "+r.id,
+    sortVal:(r,c)=> c==="name"?r.name.toLowerCase(): c==="apps"?r.apps: c==="users"?r.users: c==="keys"?r.keys: c==="created"?r.created: r.name,
+    headers:(h)=> [h("name","Organization"), <th key="id">ID</th>, h("apps","Apps","num"), h("users","Users","num"), h("keys","Keys","num"), h("created","Created"), <th key="s">Status</th>, <th key="x"></th>],
+    row:(r)=> [
+      <td key="n"><div className="nm">{r.name}</div><div className="id">{r.id}</div></td>,
+      <td key="id" className="muted"><span className="mono" style={{fontSize:11}}>{r.id.slice(0,8)}…</span></td>,
+      <td key="a" className="num data">{r.apps.toLocaleString()}</td>,
+      <td key="u" className="num data">{r.users.toLocaleString()}</td>,
+      <td key="k" className="num data">{r.keys.toLocaleString()}</td>,
+      <td key="c" className="muted" style={{fontSize:12.5}}>{r.created}</td>,
+      <td key="s"><Chip status={r.status}/></td>,
+      <td key="x" className="num"><span className="drill">›</span></td>,
+    ],
+    drillTo:(n,r)=> ({level:"apps", org:r}),
+    emptyTitle:()=> "No organizations yet",
+    emptyBody:()=> "An organization is a tenant boundary — apps, users, and keys live under it. Create the first to begin.",
+  },
+  apps:{
+    plural:"apps", drillable:true, newLabel:"New app", searchPh:"Search apps by name or id…",
+    title:(n)=> "Apps",
+    sub:(n,role)=> <>Apps under <b style={{color:"var(--ink)"}}>{n.org.name}</b>. Each app groups the users and keys of one product surface.</>,
+    canCreate:(role)=> role==="ADMIN"||role==="TENANT_ADMIN",
+    data:(n)=>appsFor(n.org), search:(r)=>r.name+" "+r.id,
+    sortVal:(r,c)=> c==="name"?r.name.toLowerCase(): c==="users"?r.users: c==="keys"?r.keys: c==="created"?r.created: r.name,
+    headers:(h)=> [h("name","App"), <th key="id">ID</th>, <th key="u" className="num" style={{opacity:.55}}>Users*</th>, h("keys","Keys","num"), h("created","Created"), <th key="s">Status</th>, <th key="x"></th>],
+    row:(r)=> [
+      <td key="n"><div className="nm">{r.name}</div><div className="id">{r.id}</div></td>,
+      <td key="id" className="muted"><span className="mono" style={{fontSize:11}}>{r.id.slice(0,8)}…</span></td>,
+      <td key="u" className="num data" style={{opacity:.55}}>{r.users}</td>,
+      <td key="k" className="num data">{r.keys}</td>,
+      <td key="c" className="muted" style={{fontSize:12.5}}>{r.created}</td>,
+      <td key="s"><Chip status={r.status}/></td>,
+      <td key="x" className="num"><span className="drill">›</span></td>,
+    ],
+    drillTo:(n,r)=> ({level:"keys", org:n.org, app:r}),
+    emptyTitle:(n)=> "No apps yet",
+    emptyBody:(n)=> "An app is a product surface within this org — a website, a mobile client, a batch job. Create one to scope its keys.",
+  },
+  keys:{
+    plural:"keys", drillable:false, newLabel:"Create key", searchPh:"Search keys by prefix or label…",
+    title:(n)=> "API keys",
+    sub:(n,role)=> <>Keys under <b style={{color:"var(--ink)"}}>{n.app.name}</b> — reused from the existing Keys page (issue, rotate, revoke, reveal-once).</>,
+    canCreate:()=> true,
+    data:(n)=>keysFor(n.app), search:(r)=>r.prefix+" "+(r.label||""),
+    sortVal:(r,c)=> c==="key"?r.prefix: c==="budget"?(r.budget||0): c==="expires"?(r.expires||"9999"): r.prefix,
+    headers:(h)=> [h("key","Key"), <th key="m">Models</th>, h("budget","Budget","num"), <th key="r" className="num">RPM / TPM</th>, h("expires","Expires"), <th key="x"></th>],
+    row:(r)=> [
+      <td key="k"><div className="nm mono" style={{fontSize:12.5}}>{r.prefix}…</div>{r.label&&<div className="id">{r.label}</div>}</td>,
+      <td key="m">{r.models? <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>{r.models.map(m=><span key={m} className="chip neutral mono" style={{fontSize:10}}>{m}</span>)}</div> : <span className="chip primary">all models</span>}</td>,
+      <td key="b" className="num data">{r.budget!=null?`$${r.budget}`:"—"}</td>,
+      <td key="r" className="num data">{r.rpm??"—"} / {r.tpm?r.tpm.toLocaleString():"—"}</td>,
+      <td key="e" className="muted" style={{fontSize:12.5}}>{r.expires||"never"}</td>,
+      <td key="x" className="num"><div className="rowacts">
+        <button className="btn ghost sm" onClick={e=>e.stopPropagation()}>Test</button>
+        <button className="btn ghost sm" onClick={e=>e.stopPropagation()}>Rotate</button>
+        <button className="btn ghost sm" style={{color:"var(--danger)"}} onClick={e=>e.stopPropagation()}>Revoke</button>
+      </div></td>,
+    ],
+    drillTo:()=>null,
+    emptyTitle:()=> "No keys yet",
+    emptyBody:()=> "A virtual key is how this app reaches the gateway — scoped to models, budget, and rate limits. Create one to start.",
+  },
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>

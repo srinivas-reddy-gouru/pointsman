@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UX-4 param editor (prototype)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --fill:#f5f6f8; --fill-2:#eef0f3; --primary:#3565f0; --primary-tint:#eef2fe; --primary-ink:#2348c9;
+    --text:#171a20; --text-2:#5b6270; --text-3:#9aa1ac; --border:#e6e8ec;
+    --warn-fg:#8a5300; --warn-bg:#fbf0dc; --warn-line:#e8c98f;
+    --danger-fg:#791f1f; --danger-bg:#fcebeb; --danger-line:#e9b4b4;
+    --lock:#4a3a9c; --lock-bg:#f2f0fb; --ok:#12855f; --radius:8px;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:#fff;color:var(--text);font-family:'Geist',system-ui,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .wrap{max-width:680px;margin:0 auto;padding:34px 24px 80px;}
+  h1{font-size:19px;font-weight:500;margin:0;}
+  .lede{font-size:12.5px;color:var(--text-2);margin-top:5px;}
+  .fine{font-size:11.5px;color:var(--text-3);}
+
+  .row{display:flex;align-items:center;gap:12px;padding:11px 4px;border-bottom:1px solid var(--border);}
+  .rname{flex:1;font-size:13.5px;font-weight:500;display:flex;align-items:center;gap:7px;}
+  .tag{font-size:9.5px;padding:1px 6px;border-radius:5px;background:var(--lock-bg);color:var(--lock);font-weight:400;}
+  .act{font-size:12.5px;color:var(--warn-fg);white-space:nowrap;}
+  .seg-state{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;}
+  .seg-state span{font-size:10px;padding:3px 10px;color:var(--text-3);background:#fff;}
+  .seg-state .on{background:var(--warn-bg);color:var(--warn-fg);font-weight:500;}
+
+  .detail{border:1px solid var(--border);border-left:3px solid var(--warn-line);border-radius:10px;padding:15px 17px;margin:9px 0 22px;}
+  .detail h4{font-size:13.5px;font-weight:500;margin:0;}
+  .meta{font-size:11.5px;color:var(--text-3);margin-top:2px;}
+  .teach{font-size:12.5px;color:var(--text-2);margin-top:8px;}
+
+  .ptitle{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--text-3);margin:16px 0 2px;}
+  .p{display:grid;grid-template-columns:150px 1fr;gap:12px;padding:9px 0;border-top:1px solid var(--border);align-items:start;}
+  .p:first-of-type{border-top:none;}
+  .pname{font-family:'Geist Mono',monospace;font-size:12px;color:var(--text-2);padding-top:5px;}
+  .pctl{display:flex;flex-direction:column;gap:5px;}
+  .phelp{font-size:11px;color:var(--text-3);line-height:1.5;}
+  .saved{font-size:10.5px;color:var(--ok);}
+
+  input[type=number],input[type=text]{font:inherit;font-family:'Geist Mono',monospace;font-size:12.5px;border:1px solid var(--border);border-radius:var(--radius);padding:5px 9px;}
+  input[type=number]{width:112px;}
+  input[type=text]{width:100%;max-width:330px;}
+  input.bad{border-color:var(--danger-line);background:#fffafa;}
+  .seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;width:fit-content;}
+  .seg button{font:inherit;font-size:11.5px;padding:4px 12px;border:0;background:#fff;color:var(--text-2);cursor:pointer;border-left:1px solid var(--border);}
+  .seg button:first-child{border-left:0;}
+  .seg button[aria-pressed=true]{background:var(--primary);color:#fff;}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+  .chip{font-size:11px;padding:3px 9px;border-radius:var(--radius);background:var(--primary-tint);color:var(--primary-ink);display:inline-flex;gap:7px;align-items:center;}
+  .chip button{all:unset;cursor:pointer;opacity:.55;font-family:'Geist Mono',monospace;}
+  .chip.off{background:var(--fill);color:var(--text-3);}
+  .sw{width:34px;height:19px;border-radius:99px;background:var(--fill-2);position:relative;cursor:pointer;border:0;}
+  .sw[aria-checked=true]{background:var(--primary);}
+  .sw i{position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:left .15s;}
+  .sw[aria-checked=true] i{left:17px;}
+
+  .badge{font-size:9.5px;padding:1px 7px;border-radius:5px;background:var(--lock-bg);color:var(--lock);}
+  .badge.risk{background:var(--warn-bg);color:var(--warn-fg);}
+  .ro{font-family:'Geist Mono',monospace;font-size:12px;color:var(--text-3);padding-top:5px;}
+  .err{background:var(--danger-bg);border-radius:var(--radius);padding:7px 10px;font-size:11.5px;color:var(--danger-fg);line-height:1.5;}
+  .unruled{font-size:11px;color:var(--warn-fg);}
+  .secret{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+  .secret .state{font-size:11.5px;color:var(--text-2);}
+  .secret .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:5px;}
+  .bootnote{margin-top:10px;background:var(--fill);border-radius:var(--radius);padding:9px 12px;font-size:11.5px;color:var(--text-2);line-height:1.55;}
+  .foot{font-size:11.5px;color:var(--text-3);margin-top:22px;line-height:1.7;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Guardrails: a check's settings</h1>
+  <p class="lede">The calm page's detail panel, now with real controls. Every control below is drawn from what the server says the setting is: its shape, its allowed values, and whether it can be changed at all.</p>
+
+  <div class="row">
+    <span class="rname">azure-content-safety <span class="tag">external</span></span>
+    <span class="act">12 flags, 7d</span>
+    <span class="seg-state"><span>Off</span><span class="on">Mon</span><span>Enf</span></span>
+  </div>
+
+  <div class="detail">
+    <h4>azure-content-safety</h4>
+    <div class="meta">monitoring, input and output stages, order 160, external, evidence since 18 Jul</div>
+    <p class="teach">Sends prompt and response text to Azure's Content Safety service for category scoring, and (when enabled) its Prompt Shield jailbreak detector.</p>
+
+    <div class="ptitle">Settings</div>
+
+    <div class="p">
+      <div class="pname">timeout-ms</div>
+      <div class="pctl">
+        <div><input type="number" value="3000" id="t1"><span class="saved" id="s1"></span></div>
+        <div class="phelp">How long to wait for Azure before the check counts as unable to run. 1 to 30000.</div>
+      </div>
+    </div>
+
+    <div class="p">
+      <div class="pname">severity-threshold</div>
+      <div class="pctl">
+        <div class="seg" role="group">
+          <button aria-pressed="false">0</button><button aria-pressed="false">2</button>
+          <button aria-pressed="true">4</button><button aria-pressed="false">6</button>
+        </div>
+        <div class="phelp">Flag content at or above this Azure severity level.</div>
+        <div class="unruled">Global only. How this behaves per tenant has not been decided yet.</div>
+      </div>
+    </div>
+
+    <div class="p">
+      <div class="pname">categories</div>
+      <div class="pctl">
+        <div class="chips">
+          <span class="chip">Hate <button>x</button></span>
+          <span class="chip">SelfHarm <button>x</button></span>
+          <span class="chip">Sexual <button>x</button></span>
+          <span class="chip">Violence <button>x</button></span>
+        </div>
+        <div class="phelp">Only these four exist, and the editor offers no others, so a typo cannot reach the server.</div>
+        <div class="unruled">Global only. Per tenant behavior not yet decided.</div>
+      </div>
+    </div>
+
+    <div class="p">
+      <div class="pname">prompt-shield</div>
+      <div class="pctl">
+        <div><button class="sw" role="switch" aria-checked="true" id="sw1"><i></i></button></div>
+        <div class="phelp">Also run Azure's jailbreak detector on the user's prompt.</div>
+      </div>
+    </div>
+
+    <div class="p">
+      <div class="pname">url</div>
+      <div class="pctl">
+        <div><input type="text" value="https://contoso.cognitiveservices.azure.com" class="bad" id="u1"> <span class="badge risk">outbound</span></div>
+        <div class="err" id="e1"><b>Not saved.</b> The server rejected this: <span class="mono">url must use https</span>. The previous value is still in effect.</div>
+        <div class="phelp">Where this check's requests go. Changing it points your traffic somewhere new.</div>
+      </div>
+    </div>
+
+    <div class="p">
+      <div class="pname">api-key</div>
+      <div class="pctl">
+        <div class="secret">
+          <span class="state"><span class="dot"></span>set</span>
+          <input type="text" placeholder="enter a new key to replace it">
+          <span class="badge">write-only</span>
+        </div>
+        <div class="phelp">Never shown here, in logs, or in the audit trail. You can tell whether one is set, and you can replace it.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row">
+    <span class="rname">regex-replace</span>
+    <span class="act" style="color:var(--text-2)">off</span>
+    <span class="seg-state"><span class="on" style="background:var(--fill-2);color:var(--text)">Off</span><span>Mon</span><span>Enf</span></span>
+  </div>
+
+  <div class="detail" style="border-left-color:var(--border)">
+    <h4>regex-replace</h4>
+    <div class="meta">off, input stage, order 180, in-process, no flags yet in this window</div>
+    <p class="teach">Rewrites matching text in the prompt before it reaches the model, replacing each match with a fixed string.</p>
+
+    <div class="ptitle">Settings</div>
+
+    <div class="p">
+      <div class="pname">pattern</div>
+      <div class="pctl">
+        <div><span class="ro">\b\d{16}\b</span> <span class="badge">restart required</span></div>
+        <div class="phelp">Compiled once when the gateway starts, so it is not editable here.</div>
+      </div>
+    </div>
+
+    <div class="p">
+      <div class="pname">replacement</div>
+      <div class="pctl">
+        <div><span class="ro">[MASKED]</span> <span class="badge">restart required</span></div>
+      </div>
+    </div>
+
+    <div class="bootnote">These two are read where the gateway boots, not on each request, so the server refuses a change here rather than storing one that would never take effect. Set them in gateway config and restart.</div>
+  </div>
+
+  <p class="foot">
+    Every control above is generated from the server's own description of the setting: shape, allowed values, and whether it is changeable. A check added tomorrow gets its editor without anyone touching this page.
+    Values are saved when you leave a field. The server validates, and this page shows exactly what it says.
+    Credentials are write-only everywhere. The server never sends one back, so there is nothing here to leak.
+  </p>
+</div>
+
+<script>
+  var t=document.getElementById('t1'),s=document.getElementById('s1');
+  t.addEventListener('blur',function(){s.textContent='Saved';setTimeout(function(){s.textContent='';},1600);});
+  document.querySelectorAll('.seg button').forEach(function(b){b.addEventListener('click',function(){
+    b.parentElement.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed','false');});
+    b.setAttribute('aria-pressed','true');});});
+  var sw=document.getElementById('sw1');
+  sw.addEventListener('click',function(){sw.setAttribute('aria-checked',sw.getAttribute('aria-checked')==='true'?'false':'true');});
+  document.querySelectorAll('.chip button').forEach(function(b){b.addEventListener('click',function(){
+    b.parentElement.classList.toggle('off');});});
+  document.getElementById('u1').addEventListener('input',function(){
+    this.classList.remove('bad');document.getElementById('e1').style.display='none';});
+</script>
+</body>
+</html>

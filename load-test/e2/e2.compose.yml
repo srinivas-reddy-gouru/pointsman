@@ -1,0 +1,55 @@
+# E-2 overlay on docker/docker-compose.yml (E2-INTEGRATION-DRYRUN-PLAN rev 2): the REAL gateway, quality-guarded routing
+# ON, every upstream a deterministic fake. Disposable project; gateway on 127.0.0.1:${E2_GW_PORT} only, the fake's witness
+# log on 127.0.0.1:${E2_FAKE_PORT}; own subnet and volumes. No real provider credential exists in this deployment: the
+# code-backed vendor keys are dummies nothing routes to, and the one registry provider (e2-fake) points at the fake.
+#
+# Groups: qg-dry (epochs Q/M, policy P) and qg-base (epoch N, the no-qualified profile), both quality-guarded over the
+# three fake models. Judge, auxiliary account, cascade, audit and Jev are OFF; one upstream attempt per request (the
+# fallback ceiling and Resilience4j retry both 1), which the runner's single_attempt_smoke envelope check verifies.
+services:
+  e2-fake:
+    image: ${E2_PY_IMAGE:?python image already on the host}
+    entrypoint: ["python", "/e2/e2-fake-provider.py", "/e2/fixture.json", "9100", "1500", "0.0.0.0"]
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - ${E2_DIR:?e2 dir}:/e2:ro
+    ports:
+      - "127.0.0.1:${E2_FAKE_PORT:?fake port}:9100"
+  gateway:
+    depends_on:
+      - e2-fake
+    environment:
+      OPENAI_API_KEY: sk-e2-dummy-not-a-credential
+      ANTHROPIC_API_KEY: sk-e2-dummy-not-a-credential
+      DEEPSEEK_API_KEY: ""
+      XAI_API_KEY: ""
+      MOONSHOT_API_KEY: ""
+      GROQ_API_KEY: ""
+      GEMINI_API_KEY: ""
+      E2_FAKE_KEY: e2-fake-not-a-credential
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: "false"
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
+      POINTSMAN_FALLBACK_MAX_ATTEMPTS: "1"
+      POINTSMAN_JEV_ENABLED: "false"
+      POINTSMAN_QUALITY_ENABLED: "true"
+      POINTSMAN_QUALITY_JUDGE_ENABLED: "false"
+      POINTSMAN_QUALITY_AUX_ENABLED: "false"
+      POINTSMAN_QUALITY_CASCADE_ENABLED: "false"
+      POINTSMAN_QUALITY_AUDIT_ENABLED: "false"
+      SPRING_APPLICATION_JSON: >-
+        {"resilience4j":{"retry":{"configs":{"default":{"max-attempts":1}}}},
+         "pointsman":{"routing":{"groups":{
+           "qg-dry":{"strategy":"quality-guarded","candidates":[
+             {"provider":"e2-fake","model":"fake-base"},{"provider":"e2-fake","model":"fake-cheap"},
+             {"provider":"e2-fake","model":"fake-strong"}]},
+           "qg-base":{"strategy":"quality-guarded","candidates":[
+             {"provider":"e2-fake","model":"fake-base"},{"provider":"e2-fake","model":"fake-cheap"},
+             {"provider":"e2-fake","model":"fake-strong"}]}}}}}
+    ports: !override
+      - "127.0.0.1:${E2_GW_PORT:?gateway port}:8080"
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${E2_SUBNET:?subnet}

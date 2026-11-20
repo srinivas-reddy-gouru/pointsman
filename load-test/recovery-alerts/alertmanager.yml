@@ -1,0 +1,12 @@
+# Every alert to the drill's local recording sink, resolved notifications included. No other receiver exists.
+route:
+  receiver: local-sink
+  group_by: ['alertname']
+  group_wait: 1s
+  group_interval: 5s
+  repeat_interval: 1h
+receivers:
+  - name: local-sink
+    webhook_configs:
+      - url: 'http://alert-sink:9099/'
+        send_resolved: true

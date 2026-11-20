@@ -1,0 +1,24 @@
+# Fault fixture override, VERSION 3 (16 September 2026). Used ONLY by run-fault.sh.
+#
+# Why a third fixture rather than a change to version 2: the reconciliation needs to answer "which physical
+# attempts did the provider actually receive?", and that answer can only come from the provider side. Both
+# existing fixtures run --no-request-journal for a recorded reason - journalling ~80,000 requests would become its
+# own memory soak - and that reason holds for a four-hour soak at 200 rps (2.88 million requests). It does NOT hold
+# for a fault run: warmup, steady, fault and recovery together are about eight minutes, roughly 90,000 requests,
+# and the journal is bounded below that anyway.
+#
+# Version 2 is left byte-identical so every soak already measured against it stays comparable. The clean mixed soak
+# keeps receipts OFF, and the reconciliation reports provider receipts as "not captured by this fixture" there
+# rather than silently omitting the category.
+#
+# The bound is deliberate and small: WireMock discards the oldest entries beyond it, so the journal cannot grow
+# without limit even if a run overruns. A truncated journal is visible as a count below the attempts made, which
+# the reconciliation reports rather than treating as missing receipts.
+services:
+  wiremock:
+    command:
+      - "--max-request-journal-entries"
+      - "${FIXTURE_JOURNAL_ENTRIES:-150000}"
+      - "--async-response-enabled=true"
+      - "--async-response-threads=64"
+      - "--container-threads=128"

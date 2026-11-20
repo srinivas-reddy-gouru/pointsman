@@ -1,0 +1,762 @@
+# promtool unit tests for the Jev alert group (scripts/alert-rules-test.sh runs them in the
+# prom/prometheus image). These evaluate the REAL expressions - label matching, `for` behaviour,
+# counter resets, staleness - which a string assertion over the YAML cannot. Series are per
+# instance because the rules are per instance: the whole point of the pair of replicas below is
+# that a healthy one must not hide a broken one.
+rule_files:
+  - alert-rules.yml
+evaluation_interval: 15s
+
+tests:
+  # 1. No traffic at all: an enabled, scraped, idle instance fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevDependencyFailing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevAdmissionRefusing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevTargetDown, exp_alerts: [] }
+
+  # 2. Hints only: decisions climb with hint_* reasons, no invocation ever happens. Quiet - a hint
+  #    is not demand for the classifier and not a failure.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="hint_code"}'
+        values: '0+5x40'
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="tenant_not_allowed"}'
+        values: '0+2x40'
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevDependencyFailing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevAdmissionRefusing, exp_alerts: [] }
+      - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+
+  # 2b. A hint whose ranking names nothing eligible ends as hint_no_task_match - still no
+  #     invocation, still not demand. (The classified path's no_task_match IS demand: case 6.)
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="hint_no_task_match"}'
+        values: '0+4x40'
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="single_model"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+
+  # 3. One healthy replica (a: 100 calls/min, no failures) beside one broken replica (b: every call
+  #    fails, 3/min so ~30 in the window). Fleet-summed this was under 3% and silent; per instance,
+  #    b fires and a does not.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_calls_total{instance="a",job="gateway"}'
+        values: '0+100x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="classified",reason="classified"}'
+        values: '0+100x40'
+      - series: 'pointsman_jev_calls_total{instance="b",job="gateway"}'
+        values: '0+3x40'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="failed",reason="timeout"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JevDependencyFailing
+        exp_alerts:
+          - exp_labels: { alertname: JevDependencyFailing, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev classifier failing on b"
+              description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+      - { eval_time: 20m, alertname: JevAdmissionRefusing, exp_alerts: [] }
+      - { eval_time: 20m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+
+  # 4. Admission exhaustion on one replica only: b refuses everything it is asked; a classifies.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="classified",reason="classified"}'
+        values: '0+50x40'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="refused",reason="call_limit"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JevAdmissionRefusing
+        exp_alerts:
+          - exp_labels: { alertname: JevAdmissionRefusing, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev admission refusing most classifications on b"
+              description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+      - { eval_time: 20m, alertname: JevDependencyFailing, exp_alerts: [] }
+
+  # 4b. (S1) An exhausted lifetime cap on an image-heavy workload: 3 refusals and 9 skips a minute,
+  #     never an admitted call. Over ALL invocations that is 25% and silent; over the invocations
+  #     that reached admission it is 100% - and fires. Skips alone stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="refused",reason="call_limit"}'
+        values: '0+3x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="skipped",reason="unsupported_context"}'
+        values: '0+9x40'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="skipped",reason="unsupported_context"}'
+        values: '0+9x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: JevAdmissionRefusing
+        exp_alerts:
+          - exp_labels: { alertname: JevAdmissionRefusing, instance: a, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev admission refusing most classifications on a"
+              description: "Most Jev invocations on this instance were refused by its own bounds (reason capacity, rate_limit, call_limit or circuit_open). An exhausted lifetime cap stays exhausted until restart by design; a circuit that stays open follows JevDependencyFailing. Those requests were routed to the first eligible candidate."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+
+  # 5. Below the volume floor a total failure stays a dashboard signal, not a page: 1 call/min is
+  #    ~10 in the window, under the 20-event minimum.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_calls_total{instance="a",job="gateway"}'
+        values: '0+1x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="failed",reason="connect_failed"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: JevDependencyFailing, exp_alerts: [] }
+
+  # 6. Missing instrumentation under known demand: b records classified decisions but no invocation;
+  #    a records both. Only b fires, and only after the `for` period.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_decisions_total{instance="a",job="gateway",reason="classified_code"}'
+        values: '0+2x40'
+      - series: 'pointsman_jev_invocations_total{instance="a",job="gateway",outcome="classified",reason="classified"}'
+        values: '0+2x40'
+      - series: 'pointsman_jev_decisions_total{instance="b",job="gateway",reason="classified_code"}'
+        values: '0+2x40'
+    alert_rule_test:
+      - { eval_time: 5m, alertname: JevInstrumentationInconsistent, exp_alerts: [] }
+      - eval_time: 25m
+        alertname: JevInstrumentationInconsistent
+        exp_alerts:
+          - exp_labels: { alertname: JevInstrumentationInconsistent, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev decisions without invocations on b"
+              description: "This instance recorded routing decisions that can only come from a classifier call, but counted no classifier invocation in the same window. Either the invocation counter is not being exported or the two series are being scraped differently. The decisions themselves are sound; their telemetry is not."
+              runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+  # 7. Scrape loss: target a goes down at 10m with Jev enabled; its gauge goes stale with it, so
+  #    only `up` plus the gauge's last hour can say so - JevTargetDown fires for a. Instance b stays
+  #    up; instance c is ALSO down but never enabled Jev (S2): not this rule's business, quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="b",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="c",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x10 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale'
+    alert_rule_test:
+      - { eval_time: 12m, alertname: JevTargetDown, exp_alerts: [] }
+      - eval_time: 20m
+        alertname: JevTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: JevTargetDown, instance: a, job: gateway, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Gateway target a is not being scraped"
+              description: "Prometheus cannot reach this gateway instance, so no Jev (or other) series from it is current. Absence of a series here is unobservability, not quiet operation. Check the target and network before reading any Jev panel for this instance."
+              runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+  # 8. Counter reset and recovery: b fails every call for 12 minutes (with a process restart
+  #    resetting both counters at 8m), then answers healthily. The alert fires while the failures
+  #    are in the window and CLEARS once they fall out of it.
+  - interval: 1m
+    input_series:
+      - series: 'pointsman_jev_calls_total{instance="b",job="gateway"}'
+        values: '0+3x8 0+3x4 12+3x28'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="failed",reason="upstream_error"}'
+        values: '0+3x8 0+3x4 12x28'
+      - series: 'pointsman_jev_invocations_total{instance="b",job="gateway",outcome="classified",reason="classified"}'
+        values: '0x12 0+3x28'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: JevDependencyFailing
+        exp_alerts:
+          - exp_labels: { alertname: JevDependencyFailing, instance: b, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Jev classifier failing on b"
+              description: "Most admitted Jev attempts on this instance failed in the alert window (timeout, connect, upstream status, invalid body). Those requests were routed to the first eligible candidate; classification is not being applied here. Read the reason breakdown on the Jev dashboard and the provider status; credentials and endpoint are operator configuration, never logged."
+              runbook: "docs/how-to/jev-routing.md#explicit-bounds-and-accounting"
+      - { eval_time: 35m, alertname: JevDependencyFailing, exp_alerts: [] }
+
+  # 9. Journal I/O saturation (bounded-journal round, 28 Sep 2026) is a storage-latency warning of its own:
+  #    io_saturated refusals fire JournalIoSaturated and NOT the ring-exhaustion critical alert; a
+  #    ring_exhausted refusal still fires JournalEpochAdmissionRefused and not JournalIoSaturated.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_journal_admission_refused_total{instance="a",job="gateway",reason="io_saturated"}'
+        values: '0 0 5 9 9 9 9 9 9 9 9'
+      - series: 'gateway_usage_journal_admission_refused_total{instance="b",job="gateway",reason="ring_exhausted"}'
+        values: '0 0 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JournalIoSaturated
+        exp_alerts:
+          - exp_labels: { alertname: JournalIoSaturated, instance: a, job: gateway, reason: io_saturated, severity: warning }
+            exp_annotations:
+              summary: "Journal storage is too slow for the arrival rate; new requests are being refused"
+              description: "Journal I/O units are waiting beyond journal-io-admission-waiting, so new request identities get 503 accounting_unavailable before any provider send. Accepted settlements continue. Inspect the journal volume's latency (io pressure, device write latency) and gateway_usage_journal_io_duration_seconds."
+              runbook: "docs/operations/journal-epochs.md"
+      - eval_time: 3m
+        alertname: JournalEpochAdmissionRefused
+        exp_alerts:
+          - exp_labels: { alertname: JournalEpochAdmissionRefused, instance: b, job: gateway, reason: ring_exhausted, severity: critical }
+            exp_annotations:
+              summary: "Journal directory admission is refusing new identities"
+              description: "Existing accounting must continue to settle; inspect ring exhaustion, creation timeout or filesystem errors."
+              runbook: "docs/operations/journal-epochs.md"
+      - { eval_time: 10m, alertname: JournalIoSaturated, exp_alerts: [] }
+
+  # 10. Journal quarantine (7 Oct 2026, prompt 34 J8): one unreadable record fires the critical alert at once; an
+  #     UNREADABLE inventory (-1) fires too (unavailable is not empty); zero is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_journal_quarantine_records{instance="a",job="gateway"}'
+        values: '0 0 1 1 1'
+      - series: 'gateway_usage_journal_quarantine_records{instance="b",job="gateway"}'
+        values: '0 0 -1 -1 -1'
+      - series: 'gateway_usage_journal_quarantine_records{instance="c",job="gateway"}'
+        values: '0 0 0 0 0'
+    alert_rule_test:
+      - { eval_time: 1m, alertname: JournalQuarantineEvidence, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: JournalQuarantineEvidence
+        exp_alerts:
+          - exp_labels: { alertname: JournalQuarantineEvidence, instance: a, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "Journal quarantine has unresolved or unreadable evidence"
+              description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
+              runbook: "docs/operations/journal-epochs.md"
+          - exp_labels: { alertname: JournalQuarantineEvidence, instance: b, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "Journal quarantine has unresolved or unreadable evidence"
+              description: "Preserve the volume and reconcile its evidence; an empty pending queue does not mean quarantine is resolved."
+              runbook: "docs/operations/journal-epochs.md"
+
+  # 11. Journal volume free space (7 Oct 2026): below 1 GiB for 5 minutes fires; an unreadable file store (-1) fires;
+  #     a volume with room is quiet; a dip shorter than 5 minutes is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="a",job="gateway"}'
+        values: '5e9 5e9 5e8x10'
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="b",job="gateway"}'
+        values: '5e9 5e9 -1x10'
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="c",job="gateway"}'
+        values: '5e10x12'
+      - series: 'gateway_usage_journal_volume_usable_bytes{instance="d",job="gateway"}'
+        values: '5e9 5e9 5e8 5e8 5e9x8'
+    alert_rule_test:
+      - { eval_time: 4m, alertname: JournalVolumeLowSpace, exp_alerts: [] }
+      - eval_time: 9m
+        alertname: JournalVolumeLowSpace
+        exp_alerts:
+          - exp_labels: { alertname: JournalVolumeLowSpace, instance: a, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
+              description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
+              runbook: "docs/operations/journal-epochs.md"
+          - exp_labels: { alertname: JournalVolumeLowSpace, instance: b, job: gateway, severity: critical }
+            exp_annotations:
+              summary: "The usage journal volume has less than 1 GiB usable (or its free space cannot be read)"
+              description: "Journal records, epoch slots and quarantine live on this volume; when it fills, new request identities are refused 503 accounting_unavailable. Grow the volume or move quarantine evidence off it through the documented procedure - never delete accounting evidence to relieve pressure. -1 means the file store is unreadable."
+              runbook: "docs/operations/journal-epochs.md"
+
+  # 12-19. Step 3, B4 (P5): the budget recovery alerts. Each fires on its gauge and RESOLVES when the gauge returns to
+  #     zero (attested, archived, applied); a healthy instance stays quiet; for-durations are honoured.
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_tags_not_trusted{instance="a",job="gateway"}
+      values: 0 0 2 2 2 1 0 0 0 0
+    - series: pointsman_budget_tags_not_trusted{instance="b",job="gateway"}
+      values: '0x9'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetTagFenced
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetTagFenced
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetTagFenced
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations: &id002
+          summary: 'Budget tags are fenced or recovering: their budgeted requests refuse 503 budget_recovering'
+          description: Read GET /admin/budget/trust and each tag's /evidence report, then attest the balance (exact with the evidence, or the cap). -1 means the trust rows could not be read.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 8m
+      alertname: BudgetTagFenced
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_reconcile_preserved{instance="a",job="gateway"}
+      values: 0 0 3 3 3 0 0 0 0 0
+    - series: pointsman_budget_reconcile_preserved{instance="b",job="gateway"}
+      values: '0x9'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetReconcilePreserved
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetReconcilePreserved
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetReconcilePreserved
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations:
+          summary: Owed budget adjustments were PRESERVED instead of applied
+          description: A settled request's counter adjustment could not be applied (too late, unknown counter, older generation); the tag's counter is not provably complete. Review the evidence report and attest the tag.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 7m
+      alertname: BudgetReconcilePreserved
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: gateway_usage_journal_held{instance="a",job="gateway"}
+      values: 0 0 1 1 1 0 0 0 0 0
+    - series: gateway_usage_journal_held{instance="b",job="gateway"}
+      values: '0x9'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetEvidenceHeld
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetEvidenceHeld
+          instance: a
+          job: gateway
+          severity: critical
+        exp_annotations: &id001
+          summary: Settlement evidence exists that no attestation covers, or the evidence archive cannot be trusted
+          description: 'Held journal records (or archived ones whose inclusion a database restore lost) are the only evidence of their spend: list them (GET /admin/budget/held), attest each tag including them, then archive live ones. Archive problems (corrupt or conflicting files in the journal''s a/) refuse every attestation until reviewed. Never delete the journal or its archive. -1 means the archive
+            could not be read.'
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 7m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_evidence_archived_unincluded{instance="a",job="gateway"}
+      values: 0 0 1 1 0 0
+    - series: pointsman_budget_evidence_archive_problems{instance="b",job="gateway"}
+      values: 0 0 -1 -1 0 0
+    - series: gateway_usage_journal_held{instance="c",job="gateway"}
+      values: '0x5'
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: BudgetEvidenceHeld
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetEvidenceHeld
+          instance: a
+          job: gateway
+          severity: critical
+        exp_annotations: *id001
+      - exp_labels:
+          alertname: BudgetEvidenceHeld
+          instance: b
+          job: gateway
+          severity: critical
+        exp_annotations: *id001
+    - eval_time: 5m
+      alertname: BudgetEvidenceHeld
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_tags_not_trusted{instance="a",job="gateway"}
+      values: -1x5
+    alert_rule_test:
+    - eval_time: 2m
+      alertname: BudgetTagFenced
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetTagFenced
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations: *id002
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_reservation_unresolved{instance="a",job="gateway"}
+      values: 0 1x25 0x5
+    - series: pointsman_budget_reservation_unresolved{instance="b",job="gateway"}
+      values: 0 1x5 0x25
+    alert_rule_test:
+    - eval_time: 10m
+      alertname: BudgetReservationUnresolved
+      exp_alerts: []
+    - eval_time: 20m
+      alertname: BudgetReservationUnresolved
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetReservationUnresolved
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations:
+          summary: Budget reservations stayed unresolved for 15 minutes
+          description: Reservations whose request outcome cannot be established (a lost reserve reply, or a request in flight when a gateway process died) stay held and are marked reserve_unresolved; nothing is refunded automatically. The evidence report lists them; they count until an attestation supersedes their generation.
+          runbook: docs/operating-notes.md#budget-recovery
+    - eval_time: 29m
+      alertname: BudgetReservationUnresolved
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: pointsman_budget_store_checks_failing{instance="a",job="gateway"}
+      values: 0 1x10 0x5
+    - series: pointsman_budget_store_checks_stale{instance="a",job="gateway"}
+      values: '0x16'
+    - series: pointsman_budget_store_checks_failing{instance="b",job="gateway"}
+      values: '0x16'
+    - series: pointsman_budget_store_checks_stale{instance="b",job="gateway"}
+      values: 0 0 1x10 0x4
+    - series: pointsman_budget_store_checks_failing{instance="c",job="gateway"}
+      values: 0 1 1 0x13
+    - series: pointsman_budget_store_checks_stale{instance="c",job="gateway"}
+      values: '0x16'
+    alert_rule_test:
+    - eval_time: 3m
+      alertname: BudgetStoreChecksFailing
+      exp_alerts: []
+    - eval_time: 9m
+      alertname: BudgetStoreChecksFailing
+      exp_alerts:
+      - exp_labels:
+          alertname: BudgetStoreChecksFailing
+          instance: a
+          job: gateway
+          severity: critical
+        exp_annotations: &id003
+          summary: The budget counter store checks are failing or have stopped running
+          description: The fence's ACL and noeviction checks failed, or no check ran for three intervals. Budget correctness depends on them; fix the counter store configuration.
+          runbook: docs/operating-notes.md#budget-recovery
+      - exp_labels:
+          alertname: BudgetStoreChecksFailing
+          instance: b
+          job: gateway
+          severity: critical
+        exp_annotations: *id003
+    - eval_time: 15m
+      alertname: BudgetStoreChecksFailing
+      exp_alerts: []
+  - interval: 1m
+    input_series:
+    - series: gateway_retention_retained_unresolved{instance="a",job="gateway",table="usage_events"}
+      values: 0 0 4 4 0 0
+    - series: gateway_retention_retained_unresolved{instance="a",job="gateway",table="provider_dispatches"}
+      values: '0x5'
+    - series: pointsman_budget_manifest_retention_unresolved_past_horizon{instance="b",job="gateway"}
+      values: 0 0 2 2 0 0
+    alert_rule_test:
+    - eval_time: 1m
+      alertname: RetentionRetainingUnresolved
+      exp_alerts: []
+    - eval_time: 3m
+      alertname: RetentionRetainingUnresolved
+      exp_alerts:
+      - exp_labels:
+          alertname: RetentionRetainingUnresolved
+          instance: a
+          job: gateway
+          severity: warning
+        exp_annotations: &id004
+          summary: Retention is keeping rows past their horizon because a reservation is unresolved
+          description: Billing or manifest rows past retention are kept because they still describe an unresolved hold. Resolve the reservation; retention then removes them on its next run.
+          runbook: docs/operating-notes.md#budget-recovery
+      - exp_labels:
+          alertname: RetentionRetainingUnresolved
+          instance: b
+          job: gateway
+          severity: warning
+        exp_annotations: *id004
+    - eval_time: 5m
+      alertname: RetentionRetainingUnresolved
+      exp_alerts: []
+
+  # 20-26. Gateway target availability (9 Oct 2026, owner decision): a target-down alert that does NOT depend on Jev. The
+  #     live probe stopped a Jev-OFF gateway and nothing fired; JevTargetDown is scoped to Jev deployments by design.
+  #     Three populations are kept apart: an expected target that FAILS (up == 0: GatewayTargetDown), an expected job
+  #     whose targets DISAPPEAR (no up series at all: GatewayTargetAbsent) and an optional component that is not
+  #     deployed or not a gateway (policy-service, tracing, Jev): never a page from this group. Timings assume the
+  #     shipped GATEWAY_TARGET_DOWN_FOR=5m.
+  #
+  # 20. Jev OFF (no pointsman_jev_enabled series anywhere): a goes down at 11m. Pending for 5m, so quiet at 15m45s
+  #     (4m45s down) and firing at 16m15s; b stays up and never fires; JevTargetDown stays quiet (not its business).
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="b",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 15m45s, alertname: GatewayTargetDown, exp_alerts: [] }
+      - eval_time: 16m15s
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetDown, instance: a, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target a is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - { eval_time: 30m, alertname: JevTargetDown, exp_alerts: [] }
+      - { eval_time: 30m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 21. Healthy: every expected target up, nothing in this group fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 30m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 22. A blip shorter than the duration: down 11m-15m (four minutes), then up. Never fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x3 1x25'
+    alert_rule_test:
+      - { eval_time: 14m45s, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 20m, alertname: GatewayTargetDown, exp_alerts: [] }
+
+  # 23. Recovery: down 11m-21m, so firing at 18m; up again from 21m, so resolved at 22m.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x9 1x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetDown, instance: a, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target a is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - { eval_time: 22m, alertname: GatewayTargetDown, exp_alerts: [] }
+
+  # 24. A Jev-enabled instance (a) and a Jev-off instance (c) both go down at 11m. GatewayTargetDown fires for BOTH -
+  #     availability does not depend on a feature flag - and JevTargetDown fires for a alone, as the context alert that
+  #     says the Jev panels for a are unobservable. Both firing for a is by design (see docs/operating-notes.md).
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="c",job="gateway"}'
+        values: '1x10 0x30'
+      - series: 'pointsman_jev_enabled{instance="a",job="gateway"}'
+        values: '1x10 stale'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetDown, instance: a, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target a is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+          - exp_labels: { alertname: GatewayTargetDown, instance: c, job: gateway, severity: critical, component: gateway }
+            exp_annotations:
+              summary: "Gateway target c is down"
+              description: "Prometheus has failed to scrape this expected gateway target (up == 0) for GATEWAY_TARGET_DOWN_FOR. Either the gateway is not serving or Prometheus cannot reach it; in both cases every other gateway alert for this instance (journal, budget, invariant, Jev) is blind, because it reads series this scrape no longer delivers. Check the process or container and the network path from Prometheus before trusting any panel for this instance."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - eval_time: 20m
+        alertname: JevTargetDown
+        exp_alerts:
+          - exp_labels: { alertname: JevTargetDown, instance: a, job: gateway, severity: warning, component: routing }
+            exp_annotations:
+              summary: "Gateway target a is not being scraped"
+              description: "Prometheus cannot reach this gateway instance, so no Jev (or other) series from it is current. Absence of a series here is unobservability, not quiet operation. Check the target and network before reading any Jev panel for this instance."
+              runbook: "docs/how-to/jev-routing.md#metrics-reasons-and-what-they-count"
+
+  # 25. Disappearance: the only expected gateway target leaves service discovery at 6m (stale marker, then no samples),
+  #     comes back at 16m. up == 0 can never say this - there is no up series to compare - so GatewayTargetDown stays
+  #     quiet and GatewayTargetAbsent fires after its 5m, then resolves when the target returns.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x5 stale _x9 1x10'
+    alert_rule_test:
+      - { eval_time: 10m45s, alertname: GatewayTargetAbsent, exp_alerts: [] }
+      - eval_time: 12m
+        alertname: GatewayTargetAbsent
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetAbsent, job: gateway, severity: critical, component: gateway }
+            exp_annotations: &gateway-target-absent
+              summary: "No gateway scrape target exists"
+              description: "Prometheus has had no up series for job gateway for GATEWAY_TARGET_DOWN_FOR: every expected gateway target was removed from service discovery or the scrape configuration, or Prometheus lost them. No gateway alert in this file can fire while this holds. This rule file assumes a Prometheus whose job gateway is expected; on one that scrapes no gateway this alert fires by design."
+              runbook: "docs/operating-notes.md#gateway-target-alerts"
+      - { eval_time: 12m, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 17m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 25b. Prometheus has never had a gateway target (lost it at restart, or a misconfigured job name): fires at 5m.
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="policy-service:8081",job="policy-service"}'
+        values: '1x20'
+    alert_rule_test:
+      - { eval_time: 4m45s, alertname: GatewayTargetAbsent, exp_alerts: [] }
+      - eval_time: 6m
+        alertname: GatewayTargetAbsent
+        exp_alerts:
+          - exp_labels: { alertname: GatewayTargetAbsent, job: gateway, severity: critical, component: gateway }
+            exp_annotations: *gateway-target-absent
+
+  # 26. Optional components are not gateway targets: the learner (policy-service) down, a tracing target down, and no Jev
+  #     series at all - with the gateway itself up, this group is quiet. And the documented boundary: with TWO expected
+  #     gateway targets, one leaving discovery (c) is indistinguishable from an intentional scale-down, so neither rule
+  #     fires for it while another gateway target remains (a fixed fleet size is a deployment's own rule to add).
+  - interval: 1m
+    input_series:
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="c",job="gateway"}'
+        values: '1x5 stale'
+      - series: 'up{instance="policy-service:8081",job="policy-service"}'
+        values: '1x10 0x30'
+      - series: 'up{instance="tempo:3200",job="tempo"}'
+        values: '0x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: GatewayTargetDown, exp_alerts: [] }
+      - { eval_time: 30m, alertname: GatewayTargetAbsent, exp_alerts: [] }
+
+  # 27-31. Gateway container memory (batch 55, Phase D): the cgroup v2 working set against the container limit, shipped
+  #     GATEWAY_MEMORY_RATIO=0.80, GATEWAY_MEMORY_FOR=5m, GATEWAY_MEMORY_UNOBSERVABLE_FOR=10m. Limit 2.5 GiB = 2684354560.
+  #
+  # 27. Above the ratio from 11m (0.85 x limit = 2281701376): pending until 16m, firing at 16m15s; the healthy replica b
+  #     (0.60) never fires; nothing is unobservable.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_cgroup_memory_working_set_bytes{instance="a",job="gateway"}'
+        values: '1610612736x10 2281701376x30'
+      - series: 'gateway_cgroup_memory_limit_bytes{instance="a",job="gateway"}'
+        values: '2684354560x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_readable{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_working_set_bytes{instance="b",job="gateway"}'
+        values: '1610612736x40'
+      - series: 'gateway_cgroup_memory_limit_bytes{instance="b",job="gateway"}'
+        values: '2684354560x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="b",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_readable{instance="b",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="b",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 15m45s, alertname: GatewayMemoryPressure, exp_alerts: [] }
+      - eval_time: 16m15s
+        alertname: GatewayMemoryPressure
+        exp_alerts:
+          - exp_labels: { alertname: GatewayMemoryPressure, instance: a, job: gateway, severity: warning, component: gateway }
+            exp_annotations:
+              summary: "Gateway a memory working set above GATEWAY_MEMORY_RATIO of its limit"
+              description: "The gateway container's working-set estimate (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. It includes active file cache and reclaimable slab, so it reads at or above the unreclaimable footprint: an early warning, not proof of an imminent OOM. Read memory.stat (anon, shmem, slab_unreclaimable, slab_reclaimable, active_file) to see what is held, then the request mix, in-flight load, journal backlog and cache tiers; the JVM heap alone does not explain it."
+              runbook: "docs/operating-notes.md#gateway-memory-alerts"
+      - { eval_time: 30m, alertname: GatewayMemoryUnobservable, exp_alerts: [] }
+
+  # 28. Just under the ratio (0.79) for the whole run, and a blip above it shorter than 5m: never fires; and a pressure
+  #     reading with NO limit set never pages as pressure (that state is GatewayMemoryUnobservable's).
+  - interval: 1m
+    input_series:
+      - series: 'gateway_cgroup_memory_working_set_bytes{instance="a",job="gateway"}'
+        values: '2120640102x10 2281701376x3 2120640102x27'
+      - series: 'gateway_cgroup_memory_limit_bytes{instance="a",job="gateway"}'
+        values: '2684354560x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_readable{instance="a",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_working_set_bytes{instance="n",job="gateway"}'
+        values: '2281701376x40'
+      - series: 'gateway_cgroup_memory_limit_bytes{instance="n",job="gateway"}'
+        values: '2684354560x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="n",job="gateway"}'
+        values: '0x40'
+    alert_rule_test:
+      - { eval_time: 30m, alertname: GatewayMemoryPressure, exp_alerts: [] }
+
+  # 29. Resolution: above the ratio 11m-21m (firing at 18m), back under from 21m: no alert at 23m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_cgroup_memory_working_set_bytes{instance="a",job="gateway"}'
+        values: '1610612736x10 2281701376x9 1610612736x20'
+      - series: 'gateway_cgroup_memory_limit_bytes{instance="a",job="gateway"}'
+        values: '2684354560x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="a",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: GatewayMemoryPressure
+        exp_alerts:
+          - exp_labels: { alertname: GatewayMemoryPressure, instance: a, job: gateway, severity: warning, component: gateway }
+            exp_annotations:
+              summary: "Gateway a memory working set above GATEWAY_MEMORY_RATIO of its limit"
+              description: "The gateway container's working-set estimate (cgroup memory.current minus inactive_file) has been above GATEWAY_MEMORY_RATIO of its memory limit for GATEWAY_MEMORY_FOR. It includes active file cache and reclaimable slab, so it reads at or above the unreclaimable footprint: an early warning, not proof of an imminent OOM. Read memory.stat (anon, shmem, slab_unreclaimable, slab_reclaimable, active_file) to see what is held, then the request mix, in-flight load, journal backlog and cache tiers; the JVM heap alone does not explain it."
+              runbook: "docs/operating-notes.md#gateway-memory-alerts"
+      - { eval_time: 23m, alertname: GatewayMemoryPressure, exp_alerts: [] }
+
+  # 30. Unobservable, three ways - unreadable files (u), no limit (n), and a scrape that delivers no memory series (d):
+  #     each fires after 10m; the observable instance (o) never does. Missing data is never a quiet zero.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_cgroup_memory_readable{instance="u",job="gateway"}'
+        values: '0x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="u",job="gateway"}'
+        values: '0x40'
+      - series: 'gateway_cgroup_memory_readable{instance="n",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="n",job="gateway"}'
+        values: '0x40'
+      - series: 'up{instance="d",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_readable{instance="o",job="gateway"}'
+        values: '1x40'
+      - series: 'gateway_cgroup_memory_limit_set{instance="o",job="gateway"}'
+        values: '1x40'
+      - series: 'up{instance="o",job="gateway"}'
+        values: '1x40'
+    alert_rule_test:
+      - { eval_time: 9m45s, alertname: GatewayMemoryUnobservable, exp_alerts: [] }
+      - eval_time: 10m15s
+        alertname: GatewayMemoryUnobservable
+        exp_alerts:
+          - exp_labels: { alertname: GatewayMemoryUnobservable, instance: u, job: gateway, severity: warning, component: gateway }
+            exp_annotations:
+              summary: "Gateway u container memory is not observable"
+              description: "For GATEWAY_MEMORY_UNOBSERVABLE_FOR the gateway's container memory could not be judged: its cgroup v2 memory files are unreadable (not a cgroup v2 container, or a different mount: pointsman.observability.cgroup-memory.path), the container has no memory limit, or the scrape succeeds without the series (the reader is disabled). GatewayMemoryPressure cannot fire while this holds."
+              runbook: "docs/operating-notes.md#gateway-memory-alerts"
+          - exp_labels: { alertname: GatewayMemoryUnobservable, instance: n, job: gateway, severity: warning, component: gateway }
+            exp_annotations:
+              summary: "Gateway n container memory is not observable"
+              description: "For GATEWAY_MEMORY_UNOBSERVABLE_FOR the gateway's container memory could not be judged: its cgroup v2 memory files are unreadable (not a cgroup v2 container, or a different mount: pointsman.observability.cgroup-memory.path), the container has no memory limit, or the scrape succeeds without the series (the reader is disabled). GatewayMemoryPressure cannot fire while this holds."
+              runbook: "docs/operating-notes.md#gateway-memory-alerts"
+          - exp_labels: { alertname: GatewayMemoryUnobservable, instance: d, job: gateway, severity: warning, component: gateway }
+            exp_annotations:
+              summary: "Gateway d container memory is not observable"
+              description: "For GATEWAY_MEMORY_UNOBSERVABLE_FOR the gateway's container memory could not be judged: its cgroup v2 memory files are unreadable (not a cgroup v2 container, or a different mount: pointsman.observability.cgroup-memory.path), the container has no memory limit, or the scrape succeeds without the series (the reader is disabled). GatewayMemoryPressure cannot fire while this holds."
+              runbook: "docs/operating-notes.md#gateway-memory-alerts"

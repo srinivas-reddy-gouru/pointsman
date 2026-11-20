@@ -1,0 +1,13 @@
+# Overlay for the Step 4 probes stacked on journal-recovery.compose.yml + docker-compose.v1.yml (9 Oct 2026): undo the
+# two journal-drill settings that are not the v1 release profile - POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES=100 (back to the
+# shipped 10000 of docker-compose.yml) and POINTSMAN_BANDIT_ENABLED=false (v1 runs the learner beans) - and size the
+# fixture's threads as the shutdown drill does so the fake provider never queues the gateway's calls.
+services:
+  gateway:
+    environment:
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "10000"
+      POINTSMAN_BANDIT_ENABLED: "true"
+      # the probes' registry rows point at the fake provider on the compose network: listed, as a self-hosted one would be
+      POINTSMAN_EGRESS_ALLOWED_PRIVATE: wiremock
+  wiremock:
+    command: ["--container-threads", "600", "--async-response-enabled", "true", "--async-response-threads", "400"]

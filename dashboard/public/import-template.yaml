@@ -1,0 +1,65 @@
+# ─── Pointsman · registry import template ─────────────────────
+# The canonical config shape (docs/config-import-design.md §3.1): the admin
+# API's own wire fields, in one file. Upload it on Connect › Import — you get
+# a reviewable PLAN (create / update / unchanged / error) before anything
+# applies. Imports are all-or-nothing, and they NEVER delete.
+#
+# Secrets are references, always: credential_ref: env:YOUR_VAR — never a key.
+
+providers:
+  # a code-backed adapter (openai / anthropic / ollama): no base_url needed
+  - name: openai
+    adapter_type: openai
+    enabled: true
+
+  # any OpenAI-compatible vendor: base_url + an env credential reference
+  - name: deepseek
+    adapter_type: openai_compatible
+    base_url: https://api.deepseek.com/v1
+    credential_ref: env:DEEPSEEK_API_KEY
+    # quirks use the closed set; values are lowercase enum names
+    quirks:
+      maxTokensField: max_tokens
+    timeout_ms: 60000
+    enabled: true
+
+models:
+  - provider_name: openai
+    model_id: gpt-4o
+    aliases: [gpt4o]
+    input_per1k: 0.005        # USD per 1k tokens; 0 = deliberately free
+    output_per1k: 0.015
+    # Prompt-cache rates. OMITTING these is not the same as declaring 0: with no rate
+    # declared the gateway bills cached tokens at the FULL INPUT RATE. That overstates
+    # cost, so budgets stay safe - but the router then cannot tell a model serving most
+    # of its tokens from cache apart from one serving none, and loses a cost signal.
+    # Note the spelling: per1k on the wire, per_1k in the database column.
+    cache_read_per1k: 0.0005
+    cache_write_per1k: 0.00625
+    context_window: 128000
+    max_output: 16384
+    capabilities:
+      input: [TEXT, IMAGE]
+      features: [TOOLS, JSON_MODE]
+    enabled: true
+
+  - provider_name: openai
+    model_id: gpt-4o-mini
+    input_per1k: 0.0006
+    output_per1k: 0.0024
+    fallback_model: gpt-4o    # may name a model in THIS file or the registry
+    enabled: true
+
+  - provider_name: deepseek
+    model_id: deepseek-chat
+    input_per1k: 0.0002
+    output_per1k: 0.0011
+    tags: [economy]
+    enabled: true
+
+  - provider_name: deepseek
+    model_id: deepseek-reasoner
+    input_per1k: 0.0004
+    output_per1k: 0.0022
+    # lifecycle is optional (defaults ACTIVE); DEPRECATED requires retirement_date
+    enabled: true

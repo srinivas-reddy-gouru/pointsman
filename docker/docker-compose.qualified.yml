@@ -1,0 +1,14 @@
+# Apply AFTER docker-compose.yml and docker-compose.v1.yml.
+# Measured configuration of candidate 55eade4c; not universal hardware sizing.
+# Pin the release image separately; this profile does not select an unverified image.
+services:
+  gateway:
+    environment:
+      POINTSMAN_BUDGET_MANIFEST_PREPARE_DEADLINE_MS: "2000"
+      POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS: "2000"
+      POINTSMAN_INTAKE_MAX_IN_FLIGHT: "384"
+      POINTSMAN_USAGE_JOURNAL_ADMISSION_MAX_WAITERS: "256"
+      POINTSMAN_USAGE_JOURNAL_ADMISSION_WAIT_MS: "6000"
+      POINTSMAN_USAGE_JOURNAL_IO_CONCURRENCY: "48"
+      POINTSMAN_USAGE_REFUSAL_EVIDENCE_ENABLED: "true"
+      REDIS_COUNTER_COMMAND_TIMEOUT_MS: "1000"

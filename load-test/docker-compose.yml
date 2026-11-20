@@ -1,0 +1,42 @@
+# Load-test infrastructure. The two gateway instances run as LOCAL JVMs (run-gateways.sh) so heap
+# and GC are directly observable; only the stateful deps and the fake provider live in Docker.
+#
+# THIS IS A LAB FIXTURE, NOT A TEMPLATE (September 2026 review, F05). Everything here is
+# throwaway: the Postgres data lives in tmpfs and is destroyed with the container, the credentials
+# are postgres/postgres, and the WireMock accepts any stub anyone posts to it. The ports below are
+# bound to loopback by default. An independent generator reaches the gateway through its
+# explicitly configured ingress; it does not need the database or fake-provider admin port.
+# LOAD_TEST_BIND_IP can select a trusted private interface for a deliberate split-host lab.
+# Postgres and Redis sit on dedicated ports (5434, 6380) so a soak can never reach
+# the dev stack's data; the WireMock shares 8089 with the dev stack's demo arms, which holds no
+# data but does mean the two cannot run at once. Run it on a host you control and do not copy this file's port shapes into
+# docker/docker-compose.yml, which is the one an operator actually deploys.
+services:
+  postgres:
+    image: postgres:16
+    ports: ["${LOAD_TEST_BIND_IP:-127.0.0.1}:5434:5432"]                  # 5434: the dev stack owns 5433 — never soak into the dev DB
+    environment:
+      POSTGRES_DB: pointsman
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    tmpfs: [/var/lib/postgresql/data]     # throwaway — every run starts clean
+
+  redis:
+    # Redis STACK, not plain redis: the semantic cache's vector index needs RediSearch (the same
+    # posture as the dev stack). Plain redis:7 made every FT.* call fail - and worse, wedge.
+    # The SERVER-ONLY variant on purpose: it is redis-stack without the RedisInsight UI, and a
+    # benchmark host running two gateway JVMs has no use for a UI on 8001. PINNED to the same
+    # release the gateway ships (docker/docker-compose.yml: 7.4.0-v8 = Redis 7.4.7, RediSearch
+    # 2.10.20), by this image's OWN digest - the two images share a release, not a digest. A
+    # benchmark against an unpinned RediSearch measures the dependency and reads as the gateway;
+    # this harness has retracted one contaminated figure already. Bump = tag AND digest together,
+    # in step with the gateway's.
+    image: redis/redis-stack-server:7.4.0-v8@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
+    ports: ["${LOAD_TEST_BIND_IP:-127.0.0.1}:6380:6379"]           # 6380: the dev stack owns 6379
+
+  wiremock:
+    image: wiremock/wiremock:3.9.1
+    ports: ["${LOAD_TEST_BIND_IP:-127.0.0.1}:8089:8080"]
+    volumes:
+      - ./wiremock:/home/wiremock:ro
+    command: ["--no-request-journal"]     # journaling ~80k requests would be its own memory soak

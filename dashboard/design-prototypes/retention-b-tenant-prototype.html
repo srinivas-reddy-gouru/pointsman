@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data retention (tenant) — prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --fill:#f5f6f8; --fill-2:#eef0f3; --primary:#3565f0; --primary-tint:#eef2fe; --primary-ink:#2348c9;
+    --text:#171a20; --text-2:#5b6270; --text-3:#9aa1ac; --border:#e6e8ec;
+    --warn-fg:#8a5300; --warn-bg:#fbf0dc; --warn-line:#e8c98f;
+    --danger-fg:#791f1f; --danger-bg:#fcebeb; --danger-line:#e9b4b4;
+    --lock:#4a3a9c; --lock-bg:#f2f0fb; --radius:8px;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:#fff;color:var(--text);font-family:'Geist',system-ui,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .wrap{max-width:660px;margin:0 auto;padding:36px 24px 80px;}
+  h1{font-size:20px;font-weight:500;margin:0;}
+  .scope{font-size:13px;color:var(--text-2);margin-top:4px;}
+  .fine{font-size:11.5px;color:var(--text-3);}
+
+  .control{border:1px solid var(--border);border-radius:12px;padding:16px 18px;margin-top:20px;}
+  .clabel{font-size:13.5px;font-weight:500;}
+  .cwhy{font-size:12.5px;color:var(--text-2);margin-top:3px;line-height:1.6;}
+  .crow{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap;}
+  input[type=number]{font:inherit;font-family:'Geist Mono',monospace;font-size:13px;width:104px;border:1px solid var(--border);border-radius:var(--radius);padding:7px 10px;}
+  input.bad{border-color:var(--danger-line);background:#fffafa;}
+  .unit{font-size:13px;color:var(--text-2);}
+  .btn{font:inherit;font-size:12.5px;padding:7px 16px;border-radius:var(--radius);border:1px solid var(--primary);background:var(--primary);color:#fff;cursor:pointer;}
+  .floor{font-size:11.5px;color:var(--text-3);margin-top:7px;}
+  .err{display:none;margin-top:10px;background:var(--danger-bg);border-radius:var(--radius);padding:9px 12px;font-size:12.5px;color:var(--danger-fg);line-height:1.55;}
+  body.err .err{display:block;}
+
+  .sect-t{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--text-3);margin:26px 2px 6px;}
+  .eff{border:1px solid var(--border);border-radius:12px;overflow:hidden;}
+  .er{display:grid;grid-template-columns:1fr 96px;gap:10px;padding:11px 14px;border-top:1px solid var(--border);align-items:center;}
+  .er:first-child{border-top:none;}
+  .ename{font-size:13px;}
+  .esub{font-size:11.5px;color:var(--text-3);margin-top:1px;line-height:1.5;}
+  .eval{font-family:'Geist Mono',monospace;font-size:13px;text-align:right;}
+  .capped .eval{color:var(--warn-fg);}
+  .capnote{grid-column:1/-1;margin-top:6px;background:var(--warn-bg);border-radius:var(--radius);padding:8px 11px;font-size:12px;color:var(--warn-fg);line-height:1.55;}
+  .lockrow .ename{color:var(--text-2);}
+  .lock{font-size:9.5px;padding:1px 7px;border-radius:5px;background:var(--lock-bg);color:var(--lock);margin-left:6px;vertical-align:1px;}
+  .foot{font-size:12px;color:var(--text-2);margin-top:14px;line-height:1.6;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Data retention</h1>
+  <div class="scope">Scope: your organization · what's kept, for how long, and who decides</div>
+
+  <div class="control">
+    <div class="clabel">How long we keep your operational records</div>
+    <p class="cwhy">Your request history and spend rollups. Longer means richer dashboards; shorter means less of your data sitting here. This is the one window you control.</p>
+    <div class="crow">
+      <input type="number" id="days" value="365" min="1"><span class="unit">days</span>
+      <button class="btn" id="save">Save</button>
+      <span class="fine" id="hint">currently 365 days</span>
+    </div>
+    <div class="floor">Between 30 and 3650 days — below 30 the dashboards you rely on would have nothing to show; above 3650 is more of your data than the operator holds.</div>
+    <div class="err" id="err"><b>Not saved.</b> 14 days is below the 30-day minimum, so nothing was changed — your retention is still 365 days. Enter 30 or more.</div>
+  </div>
+
+  <div class="sect-t">What that means, record by record</div>
+  <div class="eff">
+    <div class="er">
+      <div><div class="ename">Spend rollups</div><div class="esub">what your budget dashboards read</div></div>
+      <div class="eval" id="v-budget">365 days</div>
+    </div>
+    <div class="er capped">
+      <div><div class="ename">Routing decisions</div><div class="esub">which model was chosen, and why — read by the learning views</div></div>
+      <div class="eval" id="v-decision">30 days</div>
+      <div class="capnote" id="capnote">Your provider caps this one at <b>30 days</b> for everyone, so it stays at 30 even though you've set 365. Effective, not configured — we show you what's actually kept.</div>
+    </div>
+  </div>
+
+  <div class="sect-t">Set by your provider — you can't change these</div>
+  <div class="eff">
+    <div class="er lockrow">
+      <div><div class="ename">Billing &amp; usage records <span class="lock">operator</span></div><div class="esub">the record behind your invoices — kept long by policy, not preference</div></div>
+      <div class="eval">730 days</div>
+    </div>
+    <div class="er lockrow">
+      <div><div class="ename">Guardrail evidence — blocks &amp; redactions <span class="lock">operator</span></div><div class="esub">every request blocked and every piece of personal data masked; the compliance trail ("show me every redaction last month")</div></div>
+      <div class="eval">365 days</div>
+    </div>
+    <div class="er lockrow">
+      <div><div class="ename">Guardrail monitor flags <span class="lock">operator</span></div><div class="esub">monitor-mode observations — the evidence behind rollout decisions</div></div>
+      <div class="eval">90 days</div>
+    </div>
+    <div class="er lockrow">
+      <div><div class="ename">Guardrail check failures <span class="lock">operator</span></div><div class="esub">times a safety check couldn't run (degraded) — read by the health page</div></div>
+      <div class="eval">90 days</div>
+    </div>
+  </div>
+
+  <p class="foot">Guardrail records are the operator's safety trail about traffic on this gateway, so their windows aren't tenant-settable — shortening them would erase evidence about your own blocked and flagged requests. They're listed here so you know exactly what exists and for how long.</p>
+  <p class="fine" style="margin-top:14px;">Deletion runs nightly; a record may outlive its window by up to a day before the sweep reaches it.</p>
+</div>
+<script>
+  // APPROVED DELTA (build contract): in the built page every effective value comes from
+  // GET /admin/organizations/{id}/retention/effective — the FE NEVER recomputes the cap.
+  // The min() below exists only so this static demo animates; it is not the design.
+  var d=document.getElementById('days'),b=document.getElementById('save'),h=document.getElementById('hint');
+  b.addEventListener('click',function(){
+    var n=parseInt(d.value,10);
+    if(isNaN(n)||n<30){document.body.classList.add('err');d.classList.add('bad');return;}
+    document.body.classList.remove('err');d.classList.remove('bad');
+    h.textContent='currently '+n+' days';
+    document.getElementById('v-budget').textContent=n+' days';
+    var eff=Math.min(n,30);
+    document.getElementById('v-decision').textContent=eff+' days';
+    document.getElementById('capnote').style.display = n>30 ? 'block' : 'none';
+  });
+</script>
+</body>
+</html>

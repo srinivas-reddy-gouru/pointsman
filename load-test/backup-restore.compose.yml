@@ -1,0 +1,36 @@
+# Disposable, named project override for run-backup-restore.sh. It keeps the normal Compose
+# topology and adds a local WireMock provider. The data volumes are selectable so a restore lands
+# in a FRESH volume while the source volume stays untouched for comparison.
+services:
+  postgres:
+    volumes:
+      - "${RESTORE_PG_VOLUME:-postgres_data}:/var/lib/postgresql/data"
+  redis-stack:
+    volumes:
+      - "${RESTORE_REDIS_VOLUME:-redis_data}:/data"
+  # The disposable drill supplies its own settings; it must neither require nor import
+  # an operator's docker/.env (which can contain real provider/admin credentials).
+  policy-service:
+    env_file: !reset []
+  gateway:
+    env_file: !reset []
+    environment:
+      OPENAI_BASE_URL: http://wiremock:8080
+      OPENAI_API_KEY: sk-backup-restore-dummy
+      ANTHROPIC_API_KEY: sk-backup-restore-dummy
+      POINTSMAN_BANDIT_ENABLED: "false"
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: "false"
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "100"
+      POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS: "250"
+      # batch 45 (P1): the restore procedure's declaration; empty before the backup, set by the drill for each restore
+      POINTSMAN_BUDGET_RECOVERY_RESTORE_ID: "${POINTSMAN_BUDGET_RECOVERY_RESTORE_ID:-}"
+  wiremock:
+    image: wiremock/wiremock:3.9.1
+    ports:
+      - "127.0.0.1:${RESTORE_WIREMOCK_PORT:-28190}:8080"
+
+volumes:
+  postgres_restored_a:
+  postgres_restored_b:
+  redis_fresh:

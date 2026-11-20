@@ -1,0 +1,31 @@
+{
+  "sourceRoot": "/absolute/path/to/reviewed/pointsman",
+  "reviewer": "REPLACE_WITH_REVIEWER",
+  "maxSpend": 0,
+  "gatewayImage": "REPLACE_WITH_LOCAL_SHA256_IMAGE_ID",
+  "policyImage": "REPLACE_WITH_LOCAL_SHA256_IMAGE_ID",
+  "jarSha256": "REPLACE_WITH_SHA256",
+  "javaSha256": "REPLACE_WITH_SHA256",
+  "javaVersion": "REPLACE_WITH_VERIFIED_JAVA_VERSION",
+  "modelCacheVolume": "REPLACE_WITH_RETAINED_MODEL_CACHE_VOLUME",
+  "rate": 8,
+  "overloadMultiple": 16,
+  "measuredSeconds": 120,
+  "subnets": [
+    "10.252.40.0/24",
+    "10.252.41.0/24"
+  ],
+  "criteria": {
+    "minDurationSeconds": 120,
+    "offeredTolerance": 0.02,
+    "syncP99Ms": 8000,
+    "streamFirstTokenP99Ms": 8000,
+    "streamCompletionP99Ms": 15000,
+    "maxMemoryBytes": 3221225472,
+    "minDiskBytes": 69793218560,
+    "maxQueueGrowthPerSecond": 0,
+    "headroomFraction": 0.2
+  },
+  "minFreeBytes": 69793218560,
+  "lock": "/var/lock/pointsman-fault.lock"
+}

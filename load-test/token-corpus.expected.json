@@ -1,0 +1,107 @@
+{
+ "cases": {
+  "code-go-tabs": {
+   "admission_tokens": 1313,
+   "sha256": "0cc956a02d6cdb04ab327d5061b13a3980f2af1466a35a4694ca42e8dcc01602",
+   "tools_excluded": false
+  },
+  "code-java": {
+   "admission_tokens": 1535,
+   "sha256": "29d4fafda83ddfeb273363e090df3cb8d2677e2241f3e59a8b4abc3c92d874d2",
+   "tools_excluded": false
+  },
+  "code-js-minified": {
+   "admission_tokens": 2425,
+   "sha256": "3679b596822077899e9dc6da424fdbd60ff099f0a93c6f78346627c547bbe8a8",
+   "tools_excluded": false
+  },
+  "code-python": {
+   "admission_tokens": 1997,
+   "sha256": "def6b2d27c6872b0ab85d2f5f91fb0ab35b99ae15c5abafd0a3cc766a98b15c7",
+   "tools_excluded": false
+  },
+  "code-rust": {
+   "admission_tokens": 1512,
+   "sha256": "e9bc130c2f7442a7a01db35982ba5ec30a07b3a4d2e370baf4ce9b0d4c1d9b7f",
+   "tools_excluded": false
+  },
+  "history-60-turns": {
+   "admission_tokens": 4983,
+   "sha256": "6bdbcb25d821c145546581d06441b232416915ac93199b91c4a19cb72d27ef3e",
+   "tools_excluded": false
+  },
+  "history-over-window": {
+   "admission_tokens": 10229,
+   "sha256": "5c93c0db0d1313727f949f2bf5c800fe8d7517db7bbcfda0b85a15756db18299",
+   "tools_excluded": false
+  },
+  "json-deep": {
+   "admission_tokens": 992,
+   "sha256": "41829315d684cd28f02462b992767620fc72cf03b654785e1096d3d3864cc671",
+   "tools_excluded": false
+  },
+  "json-in-string": {
+   "admission_tokens": 2065,
+   "sha256": "a3e1ac3324326826341c05018d2d010289bda4196f50c8de9fbaee673b557859",
+   "tools_excluded": false
+  },
+  "json-minified": {
+   "admission_tokens": 3210,
+   "sha256": "0c3da074ec9ecc321d235f56babc359e196cb358fa1fb172b0d2fefd1597d147",
+   "tools_excluded": false
+  },
+  "json-pretty": {
+   "admission_tokens": 3176,
+   "sha256": "18596aa8b7fbd2310bc7ade5c3f7cb45a1b3c616c2a0798527b5faabc96dddd5",
+   "tools_excluded": false
+  },
+  "mixed-script-code": {
+   "admission_tokens": 1314,
+   "sha256": "2e3291cb003ed68163ba7a01feedf0fb02f8597464736c8894dfdffe94fa9d96",
+   "tools_excluded": false
+  },
+  "near-window": {
+   "admission_tokens": 8123,
+   "sha256": "fae94d10bf44b00ee9c74fbb61234d7cec3d2ace260f47143e2cf248883356e7",
+   "tools_excluded": false
+  },
+  "nonlatin-arabic": {
+   "admission_tokens": 1178,
+   "sha256": "cb6092bfa60d02880a2d386c5c87f82e0e3ac160269dcf316a39e8cdfaca6ca8",
+   "tools_excluded": false
+  },
+  "nonlatin-cjk": {
+   "admission_tokens": 1249,
+   "sha256": "972869135dbb1e5f92c0038a819aa7e8f9d357b3e67236373ee989ffb74c51c4",
+   "tools_excluded": false
+  },
+  "nonlatin-combining": {
+   "admission_tokens": 1408,
+   "sha256": "bcfdada5bdf1c91cefa310d6cfbbf3ab0ed867cecd4d8ac57b30ceb8d3227f40",
+   "tools_excluded": false
+  },
+  "nonlatin-devanagari": {
+   "admission_tokens": 1312,
+   "sha256": "8cae988bc0185a2672e12bb9e3c423706237ce691a34e1ef4e681188b36377c1",
+   "tools_excluded": false
+  },
+  "nonlatin-emoji": {
+   "admission_tokens": 1442,
+   "sha256": "8657b1e62a37b69ea732a92026b53059850e3c2e47364158106a801012ec1a13",
+   "tools_excluded": false
+  },
+  "tool-call-history": {
+   "admission_tokens": 239,
+   "sha256": "3aa086263453737f28d52f21b71d77ab14227e571343652b54b0e9e3deaaf113",
+   "tools_excluded": true
+  }
+ },
+ "encoding": "cl100k_base",
+ "formula": "3 + sum(3 + role + content + name + tool_call_id + tool_call name/arguments); tools excluded",
+ "library": "jtokkit 1.1.0 countTokensOrdinary",
+ "units": {
+  "u5": 5,
+  "u6": 6
+ },
+ "version": 1
+}

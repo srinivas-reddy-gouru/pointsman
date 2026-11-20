@@ -1,0 +1,1 @@
+user default on nopass sanitize-payload ~* &* +@all -flushall -flushdb -swapdb -restore -debug -config|set

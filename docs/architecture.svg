@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1720" viewBox="0 0 1440 1720" role="img" aria-labelledby="title desc">
+<title id="title">Pointsman: Gateway request flow</title>
+<desc id="desc">Code-verified architecture. Read the adjacent architecture guide for descriptions, source links and limitations.</desc>
+<rect width="1440" height="100%" fill="#ffffff"/>
+<defs>
+<marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#315cd4"/></marker>
+<marker id="teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#087c76"/></marker>
+<marker id="muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#54647a"/></marker>
+</defs><g font-family="Arial, Helvetica, sans-serif">
+<rect x="80" y="190" width="920" height="1130" rx="20" fill="#fafcff" stroke="#d4ddea" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="104" y="225" font-size="20" font-weight="700" fill="#17243a">Pointsman Gateway  /  Java 21 + Spring Boot</text>
+<path d="M660,364 L660,392" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M660,496 L660,524" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M660,628 L660,656" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M660,760 L660,788" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="672" y="761" width="53.2" height="26" rx="4" fill="#ffffff"/>
+<text x="680" y="780" font-size="17" fill="#315cd4">MISS</text>
+<path d="M660,892 L660,920" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M660,1024 L660,1052" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M660,1156 L660,1184" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M360,708 L280,708 L280,1100 L360,1100" fill="none" stroke="#087c76" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#teal)"/>
+<rect x="102" y="946" width="99.7" height="26" rx="4" fill="#ffffff"/>
+<text x="110" y="965" font-size="17" fill="#087c76">Cache hit</text>
+<path d="M960,947 L1090,947" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="996" y="914" width="53.2" height="26" rx="4" fill="#ffffff"/>
+<text x="1004" y="933" font-size="17" fill="#315cd4">Call</text>
+<path d="M1090,992 L960,992" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="996" y="999" width="62.5" height="26" rx="4" fill="#ffffff"/>
+<text x="1004" y="1018" font-size="17" fill="#315cd4">Reply</text>
+<path d="M430,1465 L545,1465" fill="none" stroke="#087c76" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#teal)" stroke-dasharray="7 6"/>
+<rect x="449" y="1429" width="53.2" height="26" rx="4" fill="#ffffff"/>
+<text x="457" y="1448" font-size="17" fill="#087c76">POST</text>
+<path d="M895,1465 L1010,1465" fill="none" stroke="#087c76" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#teal)" stroke-dasharray="7 6"/>
+<rect x="895" y="1429" width="109.0" height="26" rx="4" fill="#ffffff"/>
+<text x="903" y="1448" font-size="17" fill="#087c76">GET result</text>
+<text x="64" y="56" font-size="16" fill="#315cd4" font-weight="700">POINTSMAN / ARCHITECTURE</text>
+<text x="64" y="110" font-size="40" fill="#17243a" font-weight="700">Inside the gateway</text>
+<text x="64" y="148" font-size="19" fill="#54647a" font-weight="400">Chat Completions: admission, cache, routing, delivery and settlement.</text>
+<rect x="360" y="260" width="600" height="104" rx="14" fill="#eff4ff" stroke="#aac0f0" stroke-width="1.5"/>
+<text x="382" y="294" font-size="23" font-weight="700" fill="#17243a">01   Protect the front door</text>
+<text x="382" y="322" font-size="18" fill="#54647a">Request ID · intake / body bounds</text>
+<text x="382" y="347" font-size="18" fill="#54647a">Virtual-key authentication</text>
+<rect x="360" y="392" width="600" height="104" rx="14" fill="#ffffff" stroke="#d4ddea" stroke-width="1.5"/>
+<text x="382" y="426" font-size="23" font-weight="700" fill="#17243a">02   Resolve and reserve</text>
+<text x="382" y="454" font-size="18" fill="#54647a">Scope + model access · capabilities / context · output cap</text>
+<text x="382" y="479" font-size="18" fill="#54647a">Rate / token / spend reservation · concurrency · budget gate</text>
+<rect x="360" y="524" width="600" height="104" rx="14" fill="#ffffff" stroke="#d4ddea" stroke-width="1.5"/>
+<text x="382" y="558" font-size="23" font-weight="700" fill="#17243a">03   Apply input guardrails</text>
+<text x="382" y="586" font-size="18" fill="#54647a">Validate, block or redact under the effective policy</text>
+<rect x="360" y="656" width="600" height="104" rx="14" fill="#ffffff" stroke="#d4ddea" stroke-width="1.5"/>
+<text x="382" y="690" font-size="23" font-weight="700" fill="#17243a">04   Look for an eligible cached response</text>
+<text x="382" y="718" font-size="18" fill="#54647a">Tenant + request contract · L1 exact → L2 semantic</text>
+<rect x="360" y="788" width="600" height="104" rx="14" fill="#ffffff" stroke="#d4ddea" stroke-width="1.5"/>
+<text x="382" y="822" font-size="23" font-weight="700" fill="#17243a">05   Route a cache miss</text>
+<text x="382" y="850" font-size="18" fill="#54647a">Select from admitted candidates · local policy snapshot</text>
+<text x="382" y="875" font-size="18" fill="#54647a">Fallback / retries remain subject to provider and budget gates</text>
+<rect x="360" y="920" width="600" height="104" rx="14" fill="#ffffff" stroke="#d4ddea" stroke-width="1.5"/>
+<text x="382" y="954" font-size="23" font-weight="700" fill="#17243a">06   Execute through a provider adapter</text>
+<text x="382" y="982" font-size="18" fill="#54647a">OpenAI / compatible · Anthropic · Ollama</text>
+<rect x="360" y="1052" width="600" height="104" rx="14" fill="#ffffff" stroke="#d4ddea" stroke-width="1.5"/>
+<text x="382" y="1086" font-size="23" font-weight="700" fill="#17243a">07   Handle the response</text>
+<text x="382" y="1114" font-size="18" fill="#54647a">JSON: output rules · SSE: cache replay, buffered or live</text>
+<text x="382" y="1139" font-size="18" fill="#54647a">Cache hits recheck output rules before delivery</text>
+<rect x="360" y="1184" width="600" height="104" rx="14" fill="#eff4ff" stroke="#aac0f0" stroke-width="1.5"/>
+<text x="382" y="1218" font-size="23" font-weight="700" fill="#17243a">08   Settle the request lifecycle</text>
+<text x="382" y="1246" font-size="18" fill="#54647a">Reconcile usage and reservations · release permits</text>
+<text x="382" y="1271" font-size="18" fill="#54647a">Record usage / decision evidence · report eligible rewards</text>
+<text x="108" y="1000" font-size="17" fill="#087c76" font-weight="400">Skips routing</text>
+<text x="108" y="1025" font-size="17" fill="#087c76" font-weight="400">and provider calls</text>
+<text x="112" y="300" font-size="16" fill="#315cd4" font-weight="700">REQUEST</text>
+<text x="112" y="325" font-size="17" fill="#54647a" font-weight="400">POST /v1/</text>
+<text x="112" y="350" font-size="17" fill="#54647a" font-weight="400">chat/completions</text>
+<rect x="1090" y="920" width="290" height="104" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="1112" y="954" font-size="23" font-weight="700" fill="#17243a">Model providers</text>
+<text x="1112" y="982" font-size="18" fill="#54647a">JSON or SSE response</text>
+<text x="1100" y="1058" font-size="17" fill="#54647a" font-weight="400">HTTP(S), per provider</text>
+<rect x="1060" y="524" width="340" height="250" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="1082" y="558" font-size="23" font-weight="700" fill="#17243a">Streaming is a branch</text>
+<text x="1082" y="586" font-size="18" fill="#54647a">Cache hit: guarded replay.</text>
+<text x="1082" y="611" font-size="18" fill="#54647a">Enforcing output rules:</text>
+<text x="1082" y="636" font-size="18" fill="#54647a">complete, guard, then replay.</text>
+<text x="1082" y="661" font-size="18" fill="#54647a">Live path: deliver chunks;</text>
+<text x="1082" y="686" font-size="18" fill="#54647a">settle on terminal lifecycle.</text>
+<text x="1082" y="711" font-size="18" fill="#54647a">No full-output rule pass</text>
+<text x="1082" y="736" font-size="18" fill="#54647a">on the unbuffered live path.</text>
+<rect x="1060" y="1184" width="340" height="130" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="1082" y="1218" font-size="23" font-weight="700" fill="#17243a">Refusals and failures</text>
+<text x="1082" y="1246" font-size="18" fill="#54647a">Stop at the failing stage.</text>
+<text x="1082" y="1271" font-size="18" fill="#54647a">Refund unused reservations;</text>
+<text x="1082" y="1296" font-size="18" fill="#54647a">preserve completed spend.</text>
+<text x="80" y="1374" font-size="20" fill="#087c76" font-weight="700">BACKGROUND LEARNING  /  no learner HTTP call to select a model</text>
+<rect x="80" y="1410" width="350" height="110" rx="14" fill="#edf8f5" stroke="#9ccfc4" stroke-width="1.5"/>
+<text x="102" y="1444" font-size="23" font-weight="700" fill="#17243a">Reward reporting</text>
+<text x="102" y="1472" font-size="18" fill="#54647a">Observed outcomes + eligible</text>
+<text x="102" y="1497" font-size="18" fill="#54647a">application quality feedback</text>
+<rect x="545" y="1410" width="350" height="110" rx="14" fill="#edf8f5" stroke="#9ccfc4" stroke-width="1.5"/>
+<text x="567" y="1444" font-size="23" font-weight="700" fill="#17243a">Policy service</text>
+<text x="567" y="1472" font-size="18" fill="#54647a">Python / FastAPI · updates</text>
+<text x="567" y="1497" font-size="18" fill="#54647a">Thompson / LinTS parameters</text>
+<rect x="1010" y="1410" width="350" height="110" rx="14" fill="#edf8f5" stroke="#9ccfc4" stroke-width="1.5"/>
+<text x="1032" y="1444" font-size="23" font-weight="700" fill="#17243a">Local policy snapshot</text>
+<text x="1032" y="1472" font-size="18" fill="#54647a">Gateway polls parameters;</text>
+<text x="1032" y="1497" font-size="18" fill="#54647a">the router samples locally</text>
+<text x="80" y="1585" font-size="18" fill="#54647a" font-weight="400">Solid arrows: logical request / response flow. Teal bypass: cache hit.</text>
+<text x="80" y="1615" font-size="18" fill="#54647a" font-weight="400">Dashed arrows: background exchange; each HTTP request still has its own response.</text>
+<text x="80" y="1665" font-size="17" fill="#54647a" font-weight="400">Logical stages, not a timing trace. Live streaming overlaps execution, delivery and accounting.</text>
+</g></svg>

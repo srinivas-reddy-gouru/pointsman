@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 790" role="img" aria-labelledby="title desc"><title id="title">Two authorization decisions, two defaults</title><desc id="desc">Administrators authenticate then use scoped grants inside the gateway. Application keys authenticate then use the fixed policy path by default or opt into stored scope ancestry. PostgreSQL supplies authority; the Python learner is separate.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8" fill="#6366a4"/></marker></defs><style>text{font-family:Arial,sans-serif;fill:#20263d}.title{font-size:27px;font-weight:700}.heading{font-size:18px;font-weight:700}.body{font-size:16px}.small{font-size:15px;fill:#56627b}.edge{fill:none;stroke:#6366a4;stroke-width:2;marker-end:url(#arrow)}</style><rect width="100%" height="100%" rx="18" fill="#f7f8fc"/>
+<text x="32" y="46" class="title">Two authorization decisions, two defaults</text>
+<text x="32" y="76" class="small">Control plane · who may manage this target?</text>
+<rect x="32" y="100" width="270" height="120" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="50" y="129" class="heading">Admin authentication</text>
+<text x="50" y="156" class="body">Session or HTTP Basic</text>
+<text x="50" y="179" class="body">Account → principal</text>
+<rect x="350" y="100" width="330" height="120" rx="10" fill="#eef0ff" stroke="#d4d8e5"/>
+<text x="368" y="129" class="heading">Scoped grant decision</text>
+<text x="368" y="156" class="body">Principal + grants + target path</text>
+<text x="368" y="179" class="body">Strongest role ≥ required role</text>
+<rect x="728" y="100" width="280" height="120" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="746" y="129" class="heading">Administrative operation</text>
+<text x="746" y="156" class="body">Allow or deny at the target</text>
+<text x="746" y="179" class="body">Native scope APIs use core</text>
+<path class="edge" d="M302 160H343"/>
+<path class="edge" d="M680 160H721"/>
+<rect x="350" y="245" width="658" height="93" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="368" y="274" class="heading">Default: AUTHZ_CORE_DECIDES = true</text>
+<text x="368" y="301" class="body">Existing gates retain a counted legacy fallback on missing data or errors.</text>
+<path class="edge" d="M515 220V238"/>
+<text x="32" y="387" class="small">Data plane · what may this key use?</text>
+<rect x="32" y="412" width="270" height="146" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="50" y="441" class="heading">Virtual-key authentication</text>
+<text x="50" y="468" class="body">Key digest / active identity</text>
+<text x="50" y="491" class="body">Parents, expiry and scope home</text>
+<text x="50" y="514" class="body">One request identity bundle</text>
+<rect x="350" y="412" width="330" height="111" rx="10" fill="#eef0ff" stroke="#d4d8e5"/>
+<text x="368" y="441" class="heading">Default: fixed policy path</text>
+<text x="368" y="468" class="body">DATAPATH_TREE_ENABLED = false</text>
+<text x="368" y="491" class="body">Organization / app / user / key</text>
+<rect x="350" y="554" width="330" height="111" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="368" y="583" class="heading">Opt-in: stored scope path</text>
+<text x="368" y="610" class="body">DATAPATH_TREE_ENABLED = true</text>
+<text x="368" y="633" class="body">Home + ancestors + subjects</text>
+<rect x="728" y="467" width="280" height="166" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="746" y="496" class="heading">Request admission</text>
+<text x="746" y="523" class="body">Compose allowed models</text>
+<text x="746" y="546" class="body">Apply registry constraints</text>
+<text x="746" y="569" class="body">Enforce limits / reservations</text>
+<text x="746" y="592" class="body">Then route or refuse</text>
+<path class="edge" d="M302 460H343"/>
+<path class="edge" d="M302 520H325V609H343"/>
+<path class="edge" d="M680 468H704V504H721"/>
+<path class="edge" d="M680 609H704V575H721"/>
+<rect x="32" y="698" width="976" height="65" rx="10" fill="#fff" stroke="#d4d8e5"/>
+<text x="50" y="727" class="heading">Durable authority: PostgreSQL · cached paths and policy snapshots serve requests</text>
+<text x="50" y="748" class="small">Scope/grant decisions stay in Java. The Python policy service learns routing parameters only.</text>
+</svg>

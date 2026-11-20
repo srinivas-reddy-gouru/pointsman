@@ -1,0 +1,36 @@
+# Disposable, named project override for run-journal-recovery.sh. It keeps the normal Compose
+# topology and adds only a local WireMock provider plus loopback test ports.
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${JOURNAL_POSTGRES_PORT:-25436}:5432"
+    environment:
+      POSTGRES_USER: postgres
+  redis-stack:
+    ports:
+      - "127.0.0.1:${JOURNAL_REDIS_PORT:-26382}:6379"
+  gateway:
+    ports:
+      - "127.0.0.1:${JOURNAL_GATEWAY_PORT:-28083}:8080"
+    environment:
+      OPENAI_BASE_URL: http://wiremock:8080
+      OPENAI_API_KEY: sk-journal-recovery-dummy
+      ANTHROPIC_API_KEY: sk-journal-recovery-dummy
+      POSTGRES_USER: postgres
+      POINTSMAN_BANDIT_ENABLED: "false"
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: "false"
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "100"
+      POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS: "250"
+      # Slice S6 (DRILL_MANIFEST=true): the reservation manifest, the applier and transaction-first, so the crash
+      # boundary and the boot replay are judged on OWED operations as well as on rows.
+      POINTSMAN_BUDGET_MANIFEST_ENABLED: "${DRILL_MANIFEST:-false}"
+      POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED: "${DRILL_MANIFEST:-false}"
+      POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST: "${DRILL_MANIFEST:-false}"
+      POINTSMAN_BUDGET_RECONCILE_RETRY_INTERVAL_MS: "250"
+  wiremock:
+    image: wiremock/wiremock:3.9.1
+    ports:
+      - "127.0.0.1:${JOURNAL_WIREMOCK_PORT:-28090}:8080"
+    volumes:
+      - "${JOURNAL_WIREMOCK_DIR:?set by run-journal-recovery.sh}:/home/wiremock:ro"

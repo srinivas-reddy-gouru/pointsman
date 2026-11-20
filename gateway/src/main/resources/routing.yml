@@ -1,0 +1,257 @@
+# -- Routing configuration (imported by application.yml: spring.config.import) ----------------
+#
+# What this file holds now:
+#   pointsman.models.aliases   requested model id -> canonical id, applied before routing.
+#   pointsman.routing.groups   MODEL GROUPS: a logical model name that resolves to several
+#                              candidate deployments ({ provider, model, weight }). Per group:
+#                              `strategy` (the closed set on the marker lines below,
+#                              default-strategy when omitted), an optional `when:` SpEL
+#                              condition evaluated per request (no match = the group is skipped),
+#                              an optional `description` that semantic routing embeds to pick a
+#                              group for a blank-model request (SemanticGroupRouter),
+#                              `downgrade-to` to chain groups into ordered tiers, and the
+#                              `session-affinity` / `learned-weights` flags.
+#   pointsman.routing.*        default-strategy, the 429 cooldown and its ceiling, the
+#                              deprecated-model penalty, and the smart-routing tier names
+#                              (default-tier / balanced-tier / quality-tier).
+#
+# What decides the provider for a CONCRETE model: its registry row (ModelRouter.concreteRoute
+# reads the row's provider column). There is no provider-by-name-pattern routing: the old
+# first-match regex `rules:` block that used to close this file is RETIRED and, since 2026-09-05,
+# gone (RegistrySeed still logs one warning and ignores it if a deployment's own copy carries
+# one) - and V41 dropped the per-model routing_patterns column. The classes an earlier header named here (StaticRulesRouter,
+# AdaptiveRouter) do not exist; the adaptive path is the `bandit` / `lints` strategy on a group,
+# flag-gated on pointsman.bandit.enabled.
+#
+# To add a provider or a model: create the registry rows (admin API or the import door). The
+# only edit here is optional - put the new deployment in a group.
+# ---------------------------------------------------------------------------------------------
+
+pointsman:
+  # ── Model aliases ──────────────────────────────────────────────────────────
+  #
+  # Resolved BEFORE routing — lets callers use deprecated or common short-form
+  # model IDs without hitting a 404 from the provider.
+  #
+  # Format:  "requested-name": "canonical-name"
+  #
+  # Add entries here when a provider deprecates or renames a model.
+  # Arbitrary typos (e.g. "claude-haiku-4-5-6") that do NOT appear in this map
+  # are handled by the intra-provider fallback in ModelRouter: the gateway retries
+  # on the same provider with its configured fallback model before cascading.
+  # ─────────────────────────────────────────────────────────────────────────────
+  models:
+    aliases:
+      # Anthropic deprecated API IDs → current equivalents
+      "claude-3-haiku-20240307":     "claude-haiku-4-5"
+      "claude-3-5-haiku-20241022":   "claude-haiku-4-5"
+      "claude-3-sonnet-20240229":    "claude-sonnet-4-5"
+      "claude-3-5-sonnet-20241022":  "claude-sonnet-4-5"
+      "claude-3-opus-20240229":      "claude-opus-4-5"
+      # Short-form aliases
+      "claude-haiku":                "claude-haiku-4-5"
+      "claude-sonnet":               "claude-sonnet-4-5"
+      "claude-opus":                 "claude-opus-4-5"
+      # OpenAI deprecated / common aliases
+      "gpt-4":                       "gpt-4o"
+      "gpt-4-turbo":                 "gpt-4o"
+
+  # ── Model catalog (metadata for capability-correct routing at scale) ────────
+  # Tag each model once; the constraint filter reads modality/params/context, tier
+  # downgrade reads tier, the cost strategy reads cost-per-1k. Absent modality =
+  # "unspecified" (never wrongly filtered). All fields optional. See docs/project/design/routing-model.md §R3.5.
+  # catalog:
+  #   models:
+  #     gpt-4o-mini:
+  #       provider: openai
+  #       family: gpt-4o
+  #       tier: economy
+  #       cost-per-1k: 0.0004
+  #       modality: [text, image]
+  #       context: 128000
+  #       params: [tools, json]   # LIVE: this DECLARES Feature.TOOLS and Feature.JSON_MODE.
+  #                               # CapabilityVector.parse reads `params` as of the commit that
+  #                               # closed the seed gap, so a yaml-catalogued model can claim tool
+  #                               # support. It MATTERS now: a request carrying a tools array
+  #                               # requires Feature.TOOLS, and a model that does not declare it
+  #                               # is excluded with no_capable_model_allowed. A DB row written
+  #                               # through the admin API with capabilities {"features":["tools"]}
+  #                               # is the other way to declare it. See docs/project/record/tools-t1-registry-audit.md.
+  #       tags: [fast]
+  #     llama3.3:
+  #       provider: ollama
+  #       tier: economy
+  #       modality: [text]          # text-only → filtered out of image requests
+  #       context: 128000
+
+  # Optional external classification; no client is created unless enabled.
+  # See docs/how-to/jev-routing.md for data export, costs, limits and mappings.
+  jev:
+    enabled: ${POINTSMAN_JEV_ENABLED:false}
+    endpoint: ${POINTSMAN_JEV_ENDPOINT:https://api.typesafe.ai/v1/systemone}
+    model: ${POINTSMAN_JEV_MODEL:jev-1.13.0}
+    api-key: ${POINTSMAN_JEV_API_KEY:}
+    timeout-ms: ${POINTSMAN_JEV_TIMEOUT_MS:750}
+    connect-timeout-ms: ${POINTSMAN_JEV_CONNECT_TIMEOUT_MS:250}
+    max-concurrent: ${POINTSMAN_JEV_MAX_CONCURRENT:4}
+    requests-per-minute: ${POINTSMAN_JEV_REQUESTS_PER_MINUTE:600}
+    max-calls-per-process: ${POINTSMAN_JEV_MAX_CALLS_PER_PROCESS:10000}
+    breaker-failures: ${POINTSMAN_JEV_BREAKER_FAILURES:5}
+    breaker-open-ms: ${POINTSMAN_JEV_BREAKER_OPEN_MS:10000}
+    max-input-characters: ${POINTSMAN_JEV_MAX_INPUT_CHARACTERS:8000}
+    max-messages: ${POINTSMAN_JEV_MAX_MESSAGES:32}
+    max-request-bytes: ${POINTSMAN_JEV_MAX_REQUEST_BYTES:16384}
+    max-response-bytes: ${POINTSMAN_JEV_MAX_RESPONSE_BYTES:16384}
+    minimum-confidence: ${POINTSMAN_JEV_MINIMUM_CONFIDENCE:0.8}
+    probability-tolerance: ${POINTSMAN_JEV_PROBABILITY_TOLERANCE:0.000001}
+    allowed-tenants: ${POINTSMAN_JEV_ALLOWED_TENANTS:}
+    task-models: {} # Operator-supplied ordered model IDs per task, in an additional YAML file.
+
+  routing:
+    # Provider used when no rule matches the requested model name
+    default-provider: openai
+
+    # ── Model groups (the strategy ladder) ────────────────────────────────────
+    # A model GROUP is a logical model name that resolves to several candidate
+    # deployments; the configured `strategy` chooses between them PER REQUEST.
+    # A request whose model is NOT a group keeps the provider-by-rules routing
+    # below, unchanged — groups are purely additive.
+    #
+    # `default-strategy` applies when a group omits `strategy`. Every legal name appears on a
+    # marked line below, and a test parses those lines and walks them against the registry's closed
+    # vocabulary (RoutingStrategies) - this list and that set are the same fact, and used not to
+    # be: four names here resolved to nothing, and an unknown name silently became weighted-random.
+    # An unknown name now REFUSES AT BOOT and names the legal set.
+    # (The marker token appears ONLY on the data lines, so the test parses names and not prose.)
+    #
+    #   strategy-names: priority | weighted-random | round-robin | random
+    #                                                             (deterministic / stochastic)
+    #   strategy-names: latency | cost | least-busy | usage
+    #                                                             (metric-aware; latency, cost and
+    #                                                             usage are aliases of the bean
+    #                                                             names latency-based, cost-based
+    #                                                             and rate-limit-aware)
+    #   strategy-names: jev
+    #     (external task classification; explicit tenant opt-in, off by default)
+    #   strategy-names: bandit | lints
+    #                                                             (adaptive - the wedge, opt-in.
+    #                                                             FLAG-GATED on
+    #                                                             pointsman.bandit.enabled: with
+    #                                                             the flag off these are still
+    #                                                             LEGAL config and degrade to the
+    #                                                             default, they are not typos.
+    #                                                             `lints` is Linear Thompson
+    #                                                             Sampling; it was advertised as
+    #                                                             `linucb`, which is a different
+    #                                                             algorithm and never existed here)
+    # Health filtering applies to every group: a candidate whose provider breaker is OPEN is dropped
+    # from selection until it recovers. The bandit is NEVER forced: the default is weighted-random.
+    default-strategy: weighted-random
+
+    # ── Per-deployment 429 cooldown (REQ-S7-03) ────────────────────────────────
+    # After a 429 from a deployment (provider:model), stop routing to it for this window, then let it
+    # back in automatically. Primary store is Redis — one 429 pauses that deployment across ALL instances.
+    # When Redis is down the cooldown falls back to instance-local state; cooldown-jitter-ms then spreads
+    # each replica's LOCAL recovery across a jittered range (capped at the window) so replicas don't
+    # re-probe a still-rate-limited deployment in lockstep (NEW-2 hardening). Jitter is local-only — the
+    # Redis path is the shared coordinator and needs none. Set jitter to 0 to disable.
+    cooldown-seconds: 5
+    cooldown-jitter-ms: 2000
+
+    # ── Deprecated-model selection penalty (S7, REQ-S7-02) ─────────────────────
+    # A DEPRECATED deployment is DEPRIORITIZED (never excluded) at bandit selection: its sampled
+    # score is multiplied by this factor (Thompson: θ×w; LinTS: score+ln(w)). It is a SELECTION
+    # weight, NEVER a reward term (REQ-S7-01) — un-deprecating a model reverses it instantly, with no
+    # re-learning. 1.0 disables it; a sole deprecated+affordable+capable model still serves (RT-1).
+    deprecated-weight-penalty: 0.5
+    # ── Smart routing (blank-model path) ──────────────────────────────────────
+    #
+    # When smart-routing-enabled is true and the caller provides no model, the gateway:
+    #   1. Profiles the request (token estimate, message count, images, system prompt).
+    #   2. Infers a RoutingMode (COST / BALANCED / QUALITY) from the profile.
+    #   3. Caller can override via:  X-Routing-Mode: cost | balanced | quality
+    #   4. Routes to the tier configured for that mode (cascading fallback to cheaper tiers).
+    #
+    # Mode → tier mapping (configure all three for full coverage; missing tiers fall back):
+    #   COST     → default-tier    (cheapest; unknown models also enter here)
+    #   BALANCED → balanced-tier   (falls back to default-tier if absent)
+    #   QUALITY  → quality-tier    (falls back to balanced-tier → default-tier if absent)
+    #
+    # Mode inference thresholds:
+    #   QUALITY:  hasImages OR tokens ≥ 2000 OR messages ≥ 6
+    #   BALANCED: tokens ≥ 500  OR messages ≥ 3 OR hasSystemPrompt
+    #   COST:     everything else (short, simple, single-turn)
+    #
+    # The bandit (Step 6) will replace the inference thresholds with learned routing.
+    # ──────────────────────────────────────────────────────────────────────────
+    smart-routing-enabled: false     # set to true to enable blank-model smart routing
+    # default-tier: economy          # COST mode tier (also used for unknown model entry)
+    # balanced-tier: chat-smart      # BALANCED mode tier
+    # quality-tier: frontier         # QUALITY mode tier
+    # ── Session affinity (per group) ──────────────────────────────────────────
+    #
+    # session-affinity: true keeps a multi-turn conversation on the provider it is already talking
+    # to, so the PROVIDER's prompt cache can hit. Every major vendor bills a cached prefix at a
+    # fraction of input (the registry models this: cache-read-per-1k / cache-write-per-1k), but the
+    # cache only pays when consecutive turns reach the same provider. Without affinity a
+    # conversation re-rolls its provider every turn and the prefix is cold every time.
+    #
+    # It is a WRAPPER, not a strategy: it decides whether the strategy below runs at all, so it
+    # composes with every rung - affinity + bandit, affinity + latency, affinity + cost. It never
+    # appears in `strategy:`.
+    #
+    # What breaks a pin, in order of certainty:
+    #   - the pinned provider is not a candidate any more (cooled, breaker open, capability- or
+    #     window-filtered, over its model-keyed rule). Affinity YIELDS. Non-negotiable: affinity
+    #     reads the ALREADY-FILTERED candidate set and can never resurrect an excluded provider.
+    #   - the pin is older than 5 minutes of inactivity. That is the provider cache's own expiry;
+    #     past it the pin points at a cold prefix and buys nothing.
+    #   - nothing else. A pinned conversation does NOT move to an arm the strategy would now prefer.
+    #     Cost, stated plainly: a bandit that has learned a better arm will not use it for a pinned
+    #     conversation until the pin lapses. That is the trade this feature is.
+    #
+    # Identification, in order: X-Session-Id when the caller sends one, else the conversation's
+    # OPENING user turn plus its system prompt (both tenant-scoped). A single-turn request has
+    # neither a prior turn nor a pin, so it falls straight through to the strategy - the common
+    # case, deliberately not an error path.
+    #
+    # A pinned request does not teach the bandit: the sampler never ran, so there is no sampled arm
+    # and no reward to correlate. See docs/project/process/findings.md.
+    #
+    # groups:
+    #   chat-smart:                      # callers send model: "chat-smart"
+    #     strategy: weighted-random      # <- switch to "bandit" to opt into adaptive routing
+    #     session-affinity: true         # <- and keep each conversation on one provider
+    #     candidates:
+    #       - { provider: openai,    model: gpt-4o-mini,      weight: 7 }
+    #       - { provider: anthropic, model: claude-haiku-4-5, weight: 3 }
+    #
+    #   # Ordered tiers: when a group has no AVAILABLE candidate (none capable of the request, or all
+    #   # over budget), the request downgrades to `downgrade-to`. The group name is the tier name, so a
+    #   # catalogued model's `tier:` maps straight to a group. Last tier without downgrade-to → 4xx.
+    #   frontier:
+    #     strategy: latency
+    #     downgrade-to: balanced
+    #     candidates: [ { provider: openai, model: gpt-5.5 }, { provider: anthropic, model: opus-4.8 } ]
+    #   balanced:
+    #     strategy: cost
+    #     downgrade-to: economy
+    #     candidates: [ { provider: openai, model: gpt-4o-mini }, { provider: anthropic, model: claude-haiku-4-5 } ]
+    #   economy:
+    #     strategy: cost
+    #     candidates: [ { provider: ollama, model: llama3.3 } ]
+    # A bandit group may choose what it optimises: objective: balanced (default; the learner's blended reward) or
+    # objective: cost (lowest observed cost per completed call; in-process, no learner traffic). For example:
+    #   cost-aware:
+    #     strategy: bandit
+    #     objective: cost
+    #     candidates: [ { provider: openai, model: gpt-4o-mini }, { provider: deepseek, model: deepseek-chat } ]
+    groups:
+      test-arena:
+        strategy: bandit
+        candidates:
+          - { provider: openai,    model: gpt-4o-mini }
+          - { provider: deepseek,  model: deepseek-chat }
+          - { provider: kimi,      model: kimi-k2.6 }
+          - { provider: grok,      model: grok-4.3 }
+          - { provider: anthropic, model: claude-sonnet-4-5 }

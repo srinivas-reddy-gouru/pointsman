@@ -1,0 +1,13 @@
+# Overlay for run-shutdown-drill.sh on top of journal-recovery.compose.yml: a SHORT graceful-drain phase so that streams
+# longer than it are ended by the server stop (the settlement-during-closure path), and the settlement wait declared.
+services:
+  gateway:
+    stop_grace_period: 120s
+    environment:
+      SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: "${DRILL_DRAIN_TIMEOUT:-8s}"
+      POINTSMAN_STREAMING_SETTLEMENT_SHUTDOWN_WAIT_MS: "${DRILL_SETTLEMENT_WAIT_MS:-30000}"
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "1000"
+  wiremock:
+    # Forty responses are held open at once (dribbling streams, delayed syncs): the default container pool queued the
+    # rest at the fixture and the premise check failed at 31 of 40. Threads sized above the drill's concurrency.
+    command: ["--container-threads", "200", "--async-response-enabled", "true", "--async-response-threads", "100"]

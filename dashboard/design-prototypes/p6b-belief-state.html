@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P6b — belief state (prototype)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ground:#ffffff; --card:#ffffff; --fill:#f5f6f8; --fill-2:#eef0f3;
+    --primary:#3565f0; --primary-tint:#eef2fe; --primary-ink:#2348c9;
+    --text:#171a20; --text-2:#5b6270; --text-3:#9aa1ac;
+    --border:#e6e8ec;
+    --success:#12855f;
+    --radius:8px;
+    --sonnet:#2563c9; --opus:#7c4dcc; --haiku:#0e8060; --gpt:#c2571f;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--ground);color:var(--text);font-family:'Geist',system-ui,-apple-system,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .wrap{max-width:760px;margin:0 auto;padding:32px 24px 80px;}
+  h1{font-size:20px;font-weight:500;margin:0;}
+  .sub{font-size:13px;color:var(--text-3);}
+  .scope{font-size:13px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;margin-top:4px;}
+  .live{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;background:var(--fill);border-radius:var(--radius);padding:11px 14px;margin-top:16px;font-size:12.5px;color:var(--text-2);}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--success);display:inline-block;}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:15px 16px;margin-top:14px;}
+  .chd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:3px 9px;border-radius:var(--radius);}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:4px;}
+  .lg{display:inline-flex;align-items:center;gap:7px;font-size:12px;}
+  .swatch{width:14px;border-radius:2px;display:inline-block;}
+  .fav{font-size:10.5px;padding:1px 7px;border-radius:var(--radius);background:var(--primary-tint);color:var(--primary-ink);}
+  .info{display:flex;align-items:flex-start;gap:8px;border-radius:var(--radius);padding:11px 14px;margin-top:10px;}
+  .info p{font-size:12px;margin:0;line-height:1.6;}
+  .link-btn{all:unset;cursor:pointer;font-size:12.5px;color:var(--primary-ink);display:inline-flex;align-items:center;gap:5px;margin-top:16px;}
+  .nullbox{background:var(--fill);border-radius:12px;padding:24px 20px;text-align:center;margin-top:10px;}
+  .nullbox h3{font-size:15px;font-weight:500;margin:8px 0 4px;}
+  .nullbox p{font-size:12.5px;color:var(--text-2);max-width:460px;margin:0 auto;line-height:1.6;}
+  code{font-family:'Geist Mono',monospace;font-size:.92em;}
+  em{font-style:italic;}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">
+      <h1>Belief state</h1>
+      <span class="sub mono">registry.current() · in-memory</span>
+    </div>
+    <div class="scope"><span aria-hidden="true">&#128274;</span> Scope: org 7f3a…c21 · what the router believes per workload</div>
+  </div>
+
+  <div class="live">
+    <span style="display:inline-flex;align-items:center;gap:7px;"><span class="dot"></span>learning live</span>
+    <span><code>params_version</code> 412</span>
+    <span>last fetched 3s ago</span>
+    <span style="color:var(--text-3);">polls every 10s</span>
+  </div>
+
+  <div id="cards"></div>
+
+  <div class="info" style="background:var(--fill);">
+    <span style="color:var(--text-3);" aria-hidden="true">&#128247;</span>
+    <p style="color:var(--text-2);">This is the belief <em>right now</em> — a single snapshot from the in-memory registry, not a history. How each curve got here isn't stored; charting the trajectory over time would need new time-series capture.</p>
+  </div>
+
+  <div class="info" style="background:#f2f0fb;">
+    <span style="color:var(--opus);" aria-hidden="true">&#9651;</span>
+    <p style="color:#4a3a9c;">2 sampling keys route via LinTS (contextual). Their state isn't a single Beta per arm — it's a linear model per arm — so it renders differently and isn't shown in this Beta view.</p>
+  </div>
+
+  <button class="link-btn" id="nullBtn"><span aria-hidden="true">&#128065;</span> Preview the not-yet-fetched state</button>
+  <div class="nullbox" id="nullBox" hidden>
+    <div style="font-size:22px;color:var(--text-3);" aria-hidden="true">&#9729;</div>
+    <h3>Learning hasn't arrived yet</h3>
+    <p>The parameters registry is empty — <code>current()</code> is null until the first successful poll of the policy service. No belief has been fetched, so there's nothing to draw. This is distinct from every arm sitting at a flat prior.</p>
+  </div>
+</div>
+
+<script>
+(function(){
+  var ARM={'claude-sonnet-4-6':'var(--sonnet)','claude-opus-4-8':'var(--opus)','claude-haiku-4-5':'var(--haiku)','gpt-4o':'var(--gpt)'};
+  var KEYS=[
+    {task:'code',sk:'7f3a…c21:code',state:'converged',arms:[
+      {arm:'claude-sonnet-4-6',a:31,b:8},{arm:'claude-opus-4-8',a:16,b:10},{arm:'claude-haiku-4-5',a:9,b:15},{arm:'gpt-4o',a:7,b:13}]},
+    {task:'chat',sk:'7f3a…c21:chat',state:'narrowing',arms:[
+      {arm:'claude-opus-4-8',a:20,b:9},{arm:'claude-sonnet-4-6',a:23,b:12},{arm:'claude-haiku-4-5',a:12,b:13}]},
+    {task:'summarize',sk:'7f3a…c21:summarize',state:'exploring',arms:[
+      {arm:'claude-sonnet-4-6',a:4,b:3},{arm:'claude-opus-4-8',a:3,b:3},{arm:'claude-haiku-4-5',a:3,b:4}]}
+  ];
+  var SM={
+    converged:{label:'converged',bg:'#e6f4ee',fg:'var(--haiku)'},
+    narrowing:{label:'narrowing',bg:'var(--primary-tint)',fg:'var(--primary-ink)'},
+    exploring:{label:'still exploring',bg:'#fbf0dc',fg:'#8a5300'}
+  };
+
+  function mean(a,b){return a/(a+b);}
+  function dens(a,b,N){var xs=[],max=0;for(var i=0;i<=N;i++){var x=i/N,xe=Math.min(Math.max(x,1e-4),1-1e-4);var d=Math.pow(xe,a-1)*Math.pow(1-xe,b-1);xs.push(d);if(d>max)max=d;}return {xs:xs,max:(max<=0?1:max)};}
+
+  function overlay(item){
+    var W=680,H=170,padL=10,padR=10,top=16,base=126,plotW=W-padL-padR,N=64;
+    var sorted=item.arms.slice().sort(function(p,q){return mean(q.a,q.b)-mean(p.a,p.b);});
+    var leader=sorted[0].arm;
+    var s='<svg width="100%" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Overlaid belief distributions for '+item.task+'">';
+    s+='<line x1="'+padL+'" y1="'+base+'" x2="'+(W-padR)+'" y2="'+base+'" stroke="#d6d9df" stroke-width="1"/>';
+    [0,0.25,0.5,0.75,1].forEach(function(t){var x=padL+t*plotW;
+      s+='<line x1="'+x+'" y1="'+top+'" x2="'+x+'" y2="'+base+'" stroke="#edeef1" stroke-width="1"/>';
+      s+='<text x="'+x+'" y="'+(base+16)+'" text-anchor="middle" font-family="Geist Mono, monospace" font-size="10" fill="#9aa1ac">'+t.toFixed(2)+'</text>';});
+    s+='<text x="'+(padL+plotW/2)+'" y="'+(H-4)+'" text-anchor="middle" font-size="10" fill="#9aa1ac">believed reward (success probability)</text>';
+    item.arms.forEach(function(p){
+      var ld=(p.arm===leader),col=ARM[p.arm]||'#888',ds=dens(p.a,p.b,N),pts=[];
+      for(var j=0;j<=N;j++){var px=padL+(j/N)*plotW,py=base-(ds.xs[j]/ds.max)*(base-top);pts.push(px.toFixed(1)+','+py.toFixed(1));}
+      var path='M'+pts.join(' L');
+      if(ld)s+='<path d="'+path+' L'+(W-padR)+','+base+' L'+padL+','+base+' Z" fill="'+col+'" opacity="0.10"/>';
+      s+='<path d="'+path+'" fill="none" stroke="'+col+'" stroke-width="'+(ld?2.2:1.3)+'" opacity="'+(ld?1:0.7)+'"/>';
+      var mx=padL+mean(p.a,p.b)*plotW;
+      s+='<line x1="'+mx.toFixed(1)+'" y1="'+base+'" x2="'+mx.toFixed(1)+'" y2="'+(base+5)+'" stroke="'+col+'" stroke-width="'+(ld?2:1.3)+'"/>';
+    });
+    return {svg:s+'</svg>',sorted:sorted,leader:leader};
+  }
+
+  function legend(sorted,leader){
+    return '<div class="legend">'+sorted.map(function(p){
+      var ld=(p.arm===leader),col=ARM[p.arm]||'#888',m=mean(p.a,p.b);
+      return '<span class="lg"><span class="swatch" style="height:'+(ld?4:2)+'px;background:'+col+';"></span>'
+        +'<span class="mono" style="color:'+(ld?'var(--text)':'var(--text-2)')+';">'+p.arm+'</span>'
+        +'<span class="mono" style="color:var(--text-3);">β('+p.a+','+p.b+')</span>'
+        +'<span class="mono" style="color:'+(ld?col:'var(--text-3)')+';">μ '+m.toFixed(2)+'</span>'
+        +(ld?'<span class="fav">current favorite</span>':'')+'</span>';
+    }).join('')+'</div>';
+  }
+
+  document.getElementById('cards').innerHTML=KEYS.map(function(item){
+    var ov=overlay(item),sm=SM[item.state];
+    return '<div class="card"><div class="chd">'
+      +'<div style="display:flex;align-items:baseline;gap:10px;"><span style="font-size:14px;font-weight:500;">'+item.task+'</span>'
+      +'<span class="mono" style="font-size:11px;color:var(--text-3);">'+item.sk+'</span></div>'
+      +'<span class="chip" style="background:'+sm.bg+';color:'+sm.fg+';">'+sm.label+'</span></div>'
+      +ov.svg+legend(ov.sorted,ov.leader)+'</div>';
+  }).join('');
+
+  var nb=document.getElementById('nullBtn'),bx=document.getElementById('nullBox'),cards=document.getElementById('cards');
+  nb.addEventListener('click',function(){
+    var hidden=bx.hasAttribute('hidden');
+    if(hidden){bx.removeAttribute('hidden');cards.style.opacity='0.32';nb.innerHTML='<span aria-hidden="true">&#128065;</span> Hide the not-yet-fetched state';}
+    else{bx.setAttribute('hidden','');cards.style.opacity='1';nb.innerHTML='<span aria-hidden="true">&#128065;</span> Preview the not-yet-fetched state';}
+  });
+})();
+</script>
+</body>
+</html>

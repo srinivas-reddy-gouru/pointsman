@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GR-7 — guardrail health (prototype)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ground:#ffffff; --card:#ffffff; --fill:#f5f6f8; --fill-2:#eef0f3;
+    --primary:#3565f0; --primary-tint:#eef2fe; --primary-ink:#2348c9;
+    --text:#171a20; --text-2:#5b6270; --text-3:#9aa1ac;
+    --border:#e6e8ec;
+    --success:#12855f; --success-bg:#e6f4ee;
+    --open-fg:#8a5300; --open-bg:#fbf0dc; --open-line:#e8c98f;   /* failed OPEN — the hazard: amber */
+    --closed-fg:#2348c9; --closed-bg:#eef2fe;                    /* failed CLOSED — safe but costly: blue */
+    --danger-fg:#791f1f; --danger-bg:#fcebeb;
+    --radius:8px;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--ground);color:var(--text);font-family:'Geist',system-ui,-apple-system,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .wrap{max-width:760px;margin:0 auto;padding:32px 24px 80px;}
+  h1{font-size:20px;font-weight:500;margin:0;}
+  .sub{font-size:13px;color:var(--text-3);}
+  .scope{font-size:13px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;margin-top:4px;}
+  .strip{display:flex;flex-wrap:wrap;gap:8px 18px;background:var(--fill);border-radius:var(--radius);padding:11px 14px;margin-top:16px;font-size:12.5px;color:var(--text-2);}
+  .note{display:flex;align-items:flex-start;gap:8px;border-radius:var(--radius);padding:11px 14px;margin-top:12px;background:var(--fill);}
+  .note p{font-size:12px;margin:0;line-height:1.6;color:var(--text-2);}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-top:14px;}
+  .chd{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+  .rname{font-size:14px;font-weight:500;}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;border-radius:var(--radius);white-space:nowrap;}
+  .chip.enforce{background:var(--primary-tint);color:var(--primary-ink);}
+  .chip.monitor{background:var(--fill-2);color:var(--text-2);}
+  .chip.external{background:#f2f0fb;color:#4a3a9c;}
+  .chip.healthy{background:var(--success-bg);color:var(--success);}
+  .chip.override{background:var(--danger-bg);color:var(--danger-fg);}
+  .deg{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}
+  .degbox{flex:1;min-width:190px;border-radius:var(--radius);padding:9px 12px;font-size:12px;}
+  .degbox .n{font-size:17px;font-weight:500;font-family:'Geist Mono',monospace;}
+  .degbox .lbl{margin-top:1px;}
+  .degbox .meaning{font-size:11px;opacity:.85;margin-top:3px;line-height:1.45;}
+  .open{background:var(--open-bg);color:var(--open-fg);border:1px solid var(--open-line);}
+  .closed{background:var(--closed-bg);color:var(--closed-fg);}
+  .lat{margin-top:11px;}
+  .latrow{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--text-2);}
+  .bar{flex:1;height:8px;background:var(--fill-2);border-radius:4px;position:relative;overflow:hidden;}
+  .bar .fill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;}
+  .bar .p99{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text-2);}
+  .lathead{font-size:11px;color:var(--text-3);margin-bottom:4px;display:flex;justify-content:space-between;gap:8px;}
+  .spark{display:flex;align-items:flex-end;gap:2px;height:26px;margin-top:10px;}
+  .spark .b{width:9px;border-radius:2px 2px 0 0;background:var(--fill-2);}
+  .spark .b.o{background:var(--open-line);}
+  .spark .b.c{background:#b9c8f5;}
+  .sparklbl{font-size:10.5px;color:var(--text-3);margin-top:3px;}
+  .sectlabel{font-size:11px;color:var(--text-3);letter-spacing:.03em;text-transform:uppercase;margin:22px 2px 6px;}
+  .empty{background:var(--fill);border-radius:12px;padding:20px;text-align:center;margin-top:10px;}
+  .empty h3{font-size:14px;font-weight:500;margin:6px 0 3px;}
+  .empty p{font-size:12.5px;color:var(--text-2);max-width:480px;margin:0 auto;line-height:1.6;}
+  .link-btn{all:unset;cursor:pointer;font-size:12.5px;color:var(--primary-ink);display:inline-flex;align-items:center;gap:5px;margin-top:14px;}
+  code{font-family:'Geist Mono',monospace;font-size:.92em;}
+  em{font-style:italic;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">
+    <h1>Guardrail health</h1>
+    <span class="sub mono">GET /admin/ops/guardrails/health · last 24h</span>
+  </div>
+  <div class="scope"><span aria-hidden="true">&#128274;</span> Scope: global (operator) · which safety checks are degraded, in which direction, and how much headroom remains</div>
+
+  <div class="strip">
+    <span><b>14</b> rules enabled &nbsp;<span class="sub">(9 enforce · 5 monitor)</span></span>
+    <span><b>4</b> external</span>
+    <span><b>31</b> degradation events in window</span>
+    <span class="sub">counts are exact (audit-backed), not sampled</span>
+  </div>
+
+  <div class="note">
+    <span aria-hidden="true">&#9432;</span>
+    <p><b>Open and closed are different incidents.</b> <em>Failed open</em> means traffic proceeded <em>unchecked</em> — the silent hazard this page exists to make loud. <em>Failed closed</em> means requests were blocked with <code>guardrail_unavailable</code> — safe, visible to callers, and costly. The tag <code>failed=open|closed</code> is the disambiguator; this page never sums the two into one number.</p>
+  </div>
+
+  <div class="sectlabel">Degraded in window</div>
+
+  <!-- Case 1: external ENFORCE rule failing CLOSED — availability incident, safety held -->
+  <div class="card">
+    <div class="chd">
+      <span class="rname">pii <span class="sub mono">presidio engine</span></span>
+      <div class="chips"><span class="chip enforce">enforce</span><span class="chip external">external</span></div>
+    </div>
+    <div class="deg">
+      <div class="degbox closed"><div class="n">19</div><div class="lbl">failed <b>closed</b></div>
+        <div class="meaning">requests blocked with <code>guardrail_unavailable</code> — safety held; callers saw a retryable 503</div></div>
+      <div class="degbox open" style="opacity:.45;"><div class="n">0</div><div class="lbl">failed open</div>
+        <div class="meaning">no unchecked pass-throughs</div></div>
+    </div>
+    <div class="lat">
+      <div class="lathead"><span>call latency vs timeout budget (<span class="mono">timeout-ms 3000</span>)</span><span class="mono">p50 2 310 · p99 2 950</span></div>
+      <div class="latrow"><div class="bar"><div class="fill" style="width:77%;background:var(--open-line);"></div><div class="p99" style="left:98%;"></div></div><span class="mono" style="color:var(--open-fg);">2% headroom</span></div>
+      <div class="sparklbl" style="margin-top:5px;color:var(--open-fg);">p99 is inside 2% of the budget — the storm predictor: raise the budget, scale the analyzer, or expect <em>failed closed</em> to climb</div>
+    </div>
+    <div class="spark" aria-hidden="true">
+      <div class="b" style="height:4px;"></div><div class="b" style="height:4px;"></div><div class="b c" style="height:8px;"></div><div class="b" style="height:4px;"></div><div class="b c" style="height:12px;"></div><div class="b c" style="height:16px;"></div><div class="b c" style="height:22px;"></div><div class="b c" style="height:26px;"></div>
+    </div>
+    <div class="sparklbl">degradation events per 3h bucket — rising with latency: correlated, not coincidence</div>
+  </div>
+
+  <!-- Case 2: MONITOR rule failing OPEN — the shadow-data gap -->
+  <div class="card">
+    <div class="chd">
+      <span class="rname">openai-moderation</span>
+      <div class="chips"><span class="chip monitor">monitor</span><span class="chip external">external</span></div>
+    </div>
+    <div class="deg">
+      <div class="degbox open"><div class="n">9</div><div class="lbl">failed <b>open</b></div>
+        <div class="meaning">traffic proceeded unchecked — and since this rule is in MONITOR for false-positive measurement, those 9 requests are <em>missing from your shadow data</em>: the rollout metric is blind exactly where the vendor was down</div></div>
+      <div class="degbox closed" style="opacity:.45;"><div class="n">0</div><div class="lbl">failed closed</div><div class="meaning">monitor never blocks</div></div>
+    </div>
+    <div class="lat">
+      <div class="lathead"><span>call latency vs timeout budget (<span class="mono">timeout-ms 3000</span>)</span><span class="mono">p50 240 · p99 610</span></div>
+      <div class="latrow"><div class="bar"><div class="fill" style="width:8%;background:#b9c8f5;"></div><div class="p99" style="left:20%;"></div></div><span class="mono" style="color:var(--text-2);">80% headroom</span></div>
+    </div>
+    <div class="spark" aria-hidden="true">
+      <div class="b o" style="height:18px;"></div><div class="b o" style="height:14px;"></div><div class="b" style="height:4px;"></div><div class="b" style="height:4px;"></div><div class="b" style="height:4px;"></div><div class="b" style="height:4px;"></div><div class="b" style="height:4px;"></div><div class="b" style="height:4px;"></div>
+    </div>
+    <div class="sparklbl">a vendor outage early in the window, recovered — the gap in shadow data is permanent for those buckets</div>
+  </div>
+
+  <!-- Case 3: ENFORCE rule with the fail-open override ACTIVE — an exercised risk acceptance -->
+  <div class="card">
+    <div class="chd">
+      <span class="rname">webhook</span>
+      <div class="chips"><span class="chip enforce">enforce</span><span class="chip external">external</span><span class="chip override">&#9888; fail-open override ACTIVE</span></div>
+    </div>
+    <div class="deg">
+      <div class="degbox open"><div class="n">3</div><div class="lbl">failed <b>open</b> <span class="sub">(by override)</span></div>
+        <div class="meaning">this ENFORCE rule passed traffic unchecked 3 times because <code>fail_open_on_error=true</code> — the risk acceptance you configured, <em>exercised</em>. This is the receipt.</div></div>
+      <div class="degbox closed" style="opacity:.45;"><div class="n">0</div><div class="lbl">failed closed</div><div class="meaning">the override redirects every failure open</div></div>
+    </div>
+  </div>
+
+  <div class="sectlabel">Healthy</div>
+  <div class="card">
+    <div class="chd">
+      <span class="rname">blocked-pattern <span class="sub">· secrets · contains · json-schema · 7 more</span></span>
+      <div class="chips"><span class="chip healthy">no degradation in window</span></div>
+    </div>
+    <p style="font-size:12px;color:var(--text-2);margin:8px 0 0;">In-process rules can still degrade (a throwing rule is a degradation) — zero here is an observation over the window, not a structural guarantee. External rules with clean windows also list here, with their latency headroom kept visible.</p>
+  </div>
+
+  <button class="link-btn" id="emptyBtn"><span aria-hidden="true">&#128065;</span> Preview the two empty states</button>
+  <div id="empties" hidden>
+    <div class="empty">
+      <div style="font-size:20px;color:var(--success);" aria-hidden="true">&#10003;</div>
+      <h3>No degradation in this window</h3>
+      <p>Every enabled guardrail ran every time it was asked to. This is the good silence — distinct from the one below, and latency headroom stays visible so "healthy" never hides "about to storm."</p>
+    </div>
+    <div class="empty">
+      <div style="font-size:20px;color:var(--text-3);" aria-hidden="true">&#8709;</div>
+      <h3>Nothing here can degrade yet</h3>
+      <p>No external checks are configured and no in-process rule has ever thrown. There is nothing to watch — which is different from "watched and found clean." Enable an external check and this page becomes its health surface.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  var b=document.getElementById('emptyBtn'),e=document.getElementById('empties');
+  b.addEventListener('click',function(){
+    var h=e.hasAttribute('hidden');
+    if(h){e.removeAttribute('hidden');b.innerHTML='<span aria-hidden="true">&#128065;</span> Hide the empty states';}
+    else{e.setAttribute('hidden','');b.innerHTML='<span aria-hidden="true">&#128065;</span> Preview the two empty states';}
+  });
+</script>
+</body>
+</html>

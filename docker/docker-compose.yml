@@ -1,0 +1,415 @@
+name: pointsman
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pointsman}
+      POSTGRES_USER: ${POSTGRES_USER:-pointsman}
+      # A SAMPLE, and a knob: set POSTGRES_PASSWORD in docker/.env before this stack sits
+      # anywhere with an address other people can reach. The gateway reads the same variable
+      # below, so the two cannot drift apart.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pointsman}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # NOT PUBLISHED (September 2026 review, F05). This database holds every tenant, key hash,
+    # budget and usage row, and the password three lines up is a SAMPLE that the quick start
+    # tells you to keep. An unqualified "5432:5432" publishes on every host address, so on any
+    # machine whose ports are reachable - a cloud VM, a shared office network, a laptop on
+    # hotel wifi - that sample password is the whole authentication story. The gateway reaches
+    # it over the compose network as postgres:5432, which needs no host publish.
+    #
+    # To reach it from the host (psql, a GUI, a migration you are debugging), add the dev
+    # overlay, which republishes it on 127.0.0.1 only:
+    #   docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+    # POINTSMAN_PG_HOST_PORT still chooses the host port there.
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      # First run initialises the cluster on an empty volume, which every later run skips.
+      # 25s of retries was thin for that one boot and nothing else needed it. Not measured
+      # here - wiping a working data volume to time initdb is not worth the evidence.
+      start_period: 60s
+
+  redis-stack:
+    # Pinned by ruling (2026-09-02): the semantic cache is built on RediSearch's vector commands,
+    # so a major bump on the far side of a pull would change cache behaviour with no commit here
+    # to point at. 7.4.0-v8 = Redis 7.4.7 + RediSearch 2.10.20, the image every cache proof ran
+    # on. A bump is a deliberate commit: change the tag AND the digest together.
+    image: redis/redis-stack:7.4.0-v8@sha256:5d5154123426693540ea6c1d9e638eae2bf2024879c839db6fcfdd7717e817c7
+    restart: unless-stopped
+    environment:
+      REDIS_ARGS: "--save 60 1 --loglevel warning"
+    volumes:
+      - redis_data:/data
+    # NOT PUBLISHED, and this one matters most (September 2026 review, F05). Redis holds the
+    # semantic cache AND the rate-limit and budget counters. Every limit this gateway enforces
+    # is enforced in Java against these keys, so a client that can reach Redis directly does
+    # not need to defeat the Java controls - it can reset a counter, read another tenant's
+    # cached answers, or delete the lot. REDIS_ARGS above sets no --requirepass, so reaching
+    # the port IS the authentication. RedisInsight (8001) is a full admin UI over the same
+    # data with no login at all.
+    #
+    # A non-root gateway container does not help here: the exposure is the port, not the
+    # process. See docs/security.md, "What the stack publishes".
+    #
+    # For redis-cli or RedisInsight from the host, add the dev overlay (127.0.0.1 only):
+    #   docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      # Module load (RediSearch, RedisJSON, RedisGears) measured at about 1s. Generous
+      # because a start_period costs nothing when the probe passes early.
+      start_period: 30s
+
+  policy-service:
+    build:
+      context: ..
+      dockerfile: docker/policy-service.Dockerfile
+    restart: unless-stopped
+    # The learner's operator knobs (BANDIT_*) come from ITS OWN file, learner.env, which
+    # learner.env.example documents. Not .env: the learner is unauthenticated and network
+    # placement is its whole boundary, so it must not hold the gateway's provider keys and
+    # admin credentials (a shared file was tried on 2026-09-02 and handed it every one).
+    # Two things are deliberately not in that file: the state path, tied to the volume this
+    # stack mounts, and the worker count, which is not a knob: the Dockerfile pins
+    # --workers 1 and the service REFUSES to start with WEB_CONCURRENCY above one
+    # (invariant 7). DATABASE_URL used to be set here; the learner never read it (the store
+    # is SQLite at BANDIT_DB_PATH), removed 2026-09-02.
+    env_file:
+      - path: learner.env
+        required: false
+    environment:
+      BANDIT_DB_PATH: /data/bandit_state.db
+    volumes:
+      - policy_data:/data
+    # NOT PUBLISHED TO THE HOST BY DEFAULT. The learner has NO AUTHENTICATION: anyone who can
+    # reach it can POST /policy/reward with an arbitrary (tenant, task_type, arm, reward) and move
+    # any tenant's posterior directly.
+    #
+    # That bypasses the feedback ownership check entirely, because THE OWNERSHIP CHECK IS A
+    # GATEWAY CONTROL, NOT A LEARNER CONTROL. The gateway refuses a rating from any key other than
+    # the one that made the decision (RewardReporter.reportFeedback), and it builds the reward's
+    # tenant from its own server-side decision memo, never from caller input. None of that exists
+    # one process away: the learner trusts whatever calls it.
+    #
+    # The gateway reaches it over the compose network as http://policy-service:8081, which needs
+    # no host publish. Uncomment ONLY for local debugging, and only on a machine where 8081 is not
+    # reachable by anything you do not trust. See docs/security.md.
+    # ports:
+    #   - "${POINTSMAN_POLICY_HOST_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # python:slim carries no curl - the old check could never pass, so nothing that
+      # depended on "policy healthy" ever started. Checked with the runtime it has.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # Measured: 13s from restart to healthy, of which about 10s is one probe interval -
+      # the process itself is up in roughly 3s. The margin is for a loaded host.
+      start_period: 60s
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/gateway.Dockerfile
+    restart: unless-stopped
+    # Bound the container so the image's MaxRAMPercentage heap sizing uses an explicit
+    # memory budget rather than the whole host. Override through docker/.env.
+    # The historical five-minute 2-GiB profile completed with exact accounting and no
+    # OOM, but reached its cgroup limit and triggered reclaim. It establishes neither
+    # spare capacity nor a long-run memory bound. Changing the limit also changes heap
+    # ergonomics; qualify the chosen limit with the intended workload and embedder.
+    # Evidence: docs/project/record/resource-validation-2026-09-14.md.
+    mem_limit: ${POINTSMAN_GATEWAY_MEMORY_LIMIT:-2g}
+    # THE DOOR. Everything in docker/.env reaches the container, which is what
+    # makes docker/.env.example an actual configuration interface rather than a
+    # list of names. Before this line, compose read .env only to interpolate
+    # ${VAR} into the entries below, so setting any other key there did nothing
+    # at all - and there was no way for an operator to tell.
+    #
+    # required: false so a fresh checkout still runs `docker compose up` with no
+    # .env file. The two settings that genuinely cannot be defaulted (the pepper
+    # and the key environment) still refuse below, by name, with a message.
+    #
+    # Entries under `environment:` win over env_file. Use interpolation for operator
+    # settings so docker/.env remains effective when supplied with --env-file. The
+    # defaults address the bundled services; custom endpoints do not remove those services.
+    #
+    # policy-service has its OWN env_file (learner.env) since 2026-09-02, never
+    # this one: this file carries the provider keys. An env file was withheld
+    # from the learner deliberately before that, to keep WEB_CONCURRENCY=1
+    # (invariant 7) out of reach of a file - which cost its other ten knobs
+    # their operator surface. The refusal in the learner's startup now protects
+    # the invariant better than the omission did, so the omission was reversed
+    # as a decision.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Admin-set provider/guardrail destinations (EgressPolicy, docs/security.md#outbound-destinations): the evaluation
+      # stack lists its demo arms; nothing else private is reachable through the registry.
+      POINTSMAN_EGRESS_ALLOWED_PRIVATE: ${POINTSMAN_EGRESS_ALLOWED_PRIVATE:-demo-arms}
+      # Model names that resolve to nothing the key may use FAIL CLOSED (400 model_unresolvable) in every shipped
+      # profile; the industry norm (OpenAI 404, LiteLLM 400, OpenRouter 404, Bedrock 403/404). Operators who want the
+      # availability-first behaviour opt in globally (fallback-to-allowed) or per key (PUT /admin/keys/{id}/policy).
+      POINTSMAN_RESOLUTION_UNKNOWN_MODEL: ${POINTSMAN_RESOLUTION_UNKNOWN_MODEL:-resolve-only}
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: ${POINTSMAN_USAGE_JOURNAL_DIRECTORY:-}
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: ${POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES:-10000}
+      POINTSMAN_USAGE_JOURNAL_EPOCH_IDENTITIES: ${POINTSMAN_USAGE_JOURNAL_EPOCH_IDENTITIES:-1024}
+      POINTSMAN_USAGE_JOURNAL_MAX_RETAINED_EPOCHS: ${POINTSMAN_USAGE_JOURNAL_MAX_RETAINED_EPOCHS:-32}
+      POINTSMAN_USAGE_JOURNAL_EPOCH_MAX_AGE_MS: ${POINTSMAN_USAGE_JOURNAL_EPOCH_MAX_AGE_MS:-60000}
+      POINTSMAN_USAGE_JOURNAL_EPOCH_CREATE_WAIT_MS: ${POINTSMAN_USAGE_JOURNAL_EPOCH_CREATE_WAIT_MS:-250}
+      POINTSMAN_USAGE_JOURNAL_NAME_BUDGET_BYTES: ${POINTSMAN_USAGE_JOURNAL_NAME_BUDGET_BYTES:-268435456}
+      # The two the image must NEVER carry and compose must never invent:
+      # - the pepper: required, stable across restarts, treat like the database password.
+      #   Missing -> compose refuses HERE with this message, before any container starts.
+      # - the key environment: DECLARED, not defaulted. A quiet default of 'test' would mint
+      #   test-marked keys in production; a quiet 'live' would do the reverse in staging.
+      POINTSMAN_AUTH_PEPPER: ${POINTSMAN_AUTH_PEPPER:?set the key-hash pepper (stable across restarts - a changed pepper voids every key)}
+      POINTSMAN_KEY_ENVIRONMENT: ${POINTSMAN_KEY_ENVIRONMENT:?declare the key environment deliberately - 'live' or 'test'}
+      # Bootstrap admin: optional; seeds ONLY into an empty admin table (first boot).
+      POINTSMAN_ADMIN_USERNAME: ${POINTSMAN_ADMIN_USERNAME:-}
+      POINTSMAN_ADMIN_PASSWORD: ${POINTSMAN_ADMIN_PASSWORD:-}
+      # Provider keys: absent -> the gateway REFUSES TO START naming the missing key (Spring AI
+      # builds clients at boot). Placeholders suffice for control-plane-only runs; see .env.example.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Row-vendor keys: registry provider rows reference these by name (credential_ref
+      # env:NAME - scripts/onboard-providers.sh and friends). Absent is fine until a request
+      # routes to that row; without the pass-through a fresh checkout cannot reach the vendor
+      # at all, which is a silent 401 shaped like a provider outage.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}   # bundled service uses its in-network port
+      POSTGRES_DB: ${POSTGRES_DB:-pointsman}
+      POSTGRES_USER: ${POSTGRES_USER:-pointsman}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pointsman}
+      POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS: ${POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS:-2000}
+      POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS: ${POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS:-10000}
+      POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS: ${POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS:-15}
+      POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS: ${POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS:-5}
+      # TWO connections by design (cache + counters, splittable to two hosts for memory
+      # isolation) - the old compose's REDIS_HOST matched nothing and the gateway dialed
+      # localhost; found by running the image.
+      REDIS_CACHE_HOST: ${REDIS_CACHE_HOST:-redis-stack}
+      REDIS_COUNTER_HOST: ${REDIS_COUNTER_HOST:-redis-stack}
+      # Tracing exports default OFF here: without the collector (the opt-in tracing profile)
+      # the exporter dials an absent localhost:4318 and fills the logs with export errors -
+      # a fresh install's first docker logs should not read as broken. Set true alongside
+      # --profile tracing.
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: ${POINTSMAN_OTEL_ENABLED:-false}
+      # The bandit is ON in this stack - outcome-learning routing is the product's thesis and
+      # the learner is right here in the compose. (The bare-jar default stays off: a gateway
+      # without a learner beside it should not pretend to learn.) The three knobs below carry
+      # their product defaults; the learning demo overrides them for its fixture and SAYS SO
+      # in its output.
+      POINTSMAN_BANDIT_ENABLED: ${POINTSMAN_BANDIT_ENABLED:-true}
+      # Pass-through for ad-hoc boot config (the learning demo injects its routing group here;
+      # empty is a no-op). Anything set this way is boot-scoped and leaves on the next re-up.
+      SPRING_APPLICATION_JSON: ${SPRING_APPLICATION_JSON:-}
+      POINTSMAN_BANDIT_PARAMS_POLL_MS: ${POINTSMAN_BANDIT_PARAMS_POLL_MS:-10000}
+      POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS: ${POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS:-2000}
+      POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT: ${POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT:-5}
+      POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE: ${POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE:-0.3}
+      POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE_BY_TASK: ${POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE_BY_TASK:-}
+      POINTSMAN_BANDIT_EXPLORATION_FLOOR: ${POINTSMAN_BANDIT_EXPLORATION_FLOOR:-0.05}
+      POLICY_SERVICE_URL: ${POLICY_SERVICE_URL:-http://policy-service:8081}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      POINTSMAN_BANDIT_COMPOSITION_ACTIVE: ${POINTSMAN_BANDIT_COMPOSITION_ACTIVE:-additive}
+      # The allow-set shadow (tree composition counted beside the four-level chain; counts only,
+      # never decides). Off by default per the Arc D overhead gate; a shadow WINDOW turns it on.
+      POINTSMAN_SHADOW_ALLOW_ENABLED: ${POINTSMAN_SHADOW_ALLOW_ENABLED:-false}
+      # The data-path flip: whether the credential's STORED tree path decides limits and
+      # allow-sets on live traffic. Off by default per the flags-off ruling; demo windows and
+      # the eventual flip turn it on. Without this passthrough the flag could only reach the
+      # container via SPRING_APPLICATION_JSON, which is how the first deep-key demo silently
+      # ran its flag-on scene flag-off.
+      POINTSMAN_DATAPATH_TREE_ENABLED: ${POINTSMAN_DATAPATH_TREE_ENABLED:-false}
+    ports:
+      # ONE PORT BY DEFAULT, a range on request. The default was 8080-8081, which let Docker
+      # bind the gateway to 8081 whenever 8080 was taken - and 8081 is the port docs/security.md
+      # tells a reader the LEARNER must not be reachable on. Someone verifying that precondition
+      # would probe 8081, get a 200 from the gateway, and reasonably conclude the boundary was
+      # broken. A documented control that a reasonable check appears to falsify is worse than an
+      # undocumented one, so the default no longer overlaps.
+      #
+      # Scaling keeps the capability it was written for - the variable takes a range:
+      #   POINTSMAN_GATEWAY_HOST_PORTS=8080-8089 docker compose up --scale gateway=2
+      # Counters, cache invalidation and session state are Redis-shared by design, and that is
+      # where multi-instance correctness becomes testable.
+      - "${POINTSMAN_GATEWAY_HOST_PORTS:-8080}:8080"
+    volumes:
+      # Enable /data/usage for one instance. Replicas require SEPARATE stable persistent volumes.
+      - usage_journal:/data/usage
+      # DJL's native runtime (PyTorch engine + tokenizers, a few hundred MB of shared
+      # objects), which really is pinned here across restarts and rebuilds.
+      #
+      # It does NOT hold the embedding model. spring-ai-transformers caches model.onnx and
+      # tokenizer.json under ${java.io.tmpdir}/spring-ai-onnx-generative, which is inside
+      # the container, so every `up --build` re-fetches about 87MB from GitHub - measured
+      # at roughly 7s on a fast link, and a hard failure on an air-gapped host. This
+      # comment used to claim the volume prevented that; it never did.
+      #
+      # The remedy CacheBackendConfig documents is to bake both files into the image and
+      # point pointsman.cache.minilm.model-uri / .tokenizer-uri at file: resources, which
+      # skips the network entirely. TransformersEmbeddingModel also exposes
+      # setResourceCacheDirectory, which would let the cache live in this volume - a
+      # smaller change, and not one to make in a commit about healthcheck timings.
+      - model_cache:/home/pointsman/.djl.ai
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-stack:
+        condition: service_healthy
+      policy-service:
+        # STARTED, not HEALTHY (September 2026 review, R11). The gateway does not need the
+        # learner to serve: with no parameters it routes from uniform priors and says so
+        # (invariant 1, decision provenance "uniform_prior"). Requiring health here meant a
+        # learner that was down, slow, or merely slow to pass its probe stopped the gateway
+        # from starting at all - the same mistake the health slice already ruled against for
+        # liveness, where depending on a dependency turns one blip into a fleet-wide restart.
+        # The ORDERING stays, so the learner still comes up first when it can.
+        condition: service_started
+    healthcheck:
+      # READINESS, deliberately - "is this instance able to serve?" gates depends_on and the
+      # operator's docker ps view. Liveness (/actuator/health/liveness) is for restart
+      # decisions and never depends on a downstream dependency; an orchestrator that restarts
+      # on failed checks must point at liveness, or a database blip restarts every instance.
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      # MEASURED on this host, four boots: 40s on an idle machine (embedding-model
+      # download included), and 152s, 162s and 195s while a docker build or the test
+      # estate was competing for CPU. Same image, same work, 5x apart.
+      #
+      # That spread IS the bug. The budget without a start_period was interval x retries
+      # = 100s, which the idle boot clears easily and the loaded boot does not - and the
+      # command that fails is `up -d --build`, where the image build has just saturated
+      # the machine seconds earlier. So the loaded number is the normal case for a new
+      # user, not the pathological one, and sizing to the idle number produces a failure
+      # that looks intermittent and unlucky rather than reproducible.
+      #
+      # What actually happened: compose marked the gateway unhealthy at 100s and exited
+      # non-zero while the container went on to finish booting and serve fine. Nothing
+      # was broken. The stack was healthy and compose was impatient. It is still the
+      # first thing a new user sees on a project they have spent five minutes on.
+      #
+      # 240s, and the retry budget stacks on top: 240 + 100 = 340s before unhealthy,
+      # 1.7x the slowest observation, with room for the 44 Flyway migrations a genuinely
+      # empty database adds. The headroom is free - Docker marks the container healthy
+      # the moment a probe passes, whenever that falls inside the window, so a fast host
+      # still goes green in 40s.
+      start_period: 240s
+
+  # The Gateway UI: static bundle behind nginx, same-origin /admin/** proxy to
+  # the gateway (the SameSite=Strict session cookie requires one origin).
+  dashboard:
+    build:
+      context: ..
+      dockerfile: docker/dashboard.Dockerfile
+    ports:
+      - "3001:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./grafana/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./grafana/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro   # S8 REQ-S8-02 invariant alerts
+    # NOT PUBLISHED (F05). Prometheus has no authentication of its own and its query API will
+    # answer anyone who asks: request volumes, model names, error rates, latency distributions
+    # and the retention window behind them. (Not per-tenant: no meter in the gateway carries a
+    # tenant tag today. The gateway's own /actuator/prometheus is public by design and carries
+    # the same series without the query API or the history.) It
+    # scrapes the gateway over the compose network and Grafana reads it the same way, so
+    # nothing in the stack needs a host port. The dev overlay republishes it on 127.0.0.1.
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    # NOT PUBLISHED (F05). GF_SECURITY_ADMIN_PASSWORD above is the literal string "admin", and
+    # a Grafana reachable on every interface with admin/admin is a data-plane console for
+    # whoever finds it. The dev overlay republishes it on 127.0.0.1, where admin/admin is a
+    # convenience rather than a door. Change that password before you publish this anywhere.
+    depends_on:
+      - prometheus
+
+  # ── Tracing backend (OPT-IN: docker compose --profile tracing up) ───────────
+  # Default `docker compose up` stays lean (abort signal #5 — a broken launch-day compose is
+  # unrecoverable); traces are additive. The gateway exports OTLP to the COLLECTOR, never to a
+  # backend directly: the collector is the operator's control point — redact attributes, tail-
+  # sample, and fan out to any backend(s) (Tempo here; swap/add Jaeger, Datadog, vendor OTLP)
+  # by editing otel/otel-collector.yml, no gateway change. View traces in Grafana → Explore →
+  # Tempo (auto-provisioned datasource), or straight from a usage_events.trace_id.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    profiles: [tracing]
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./otel/otel-collector.yml:/etc/otelcol/config.yml:ro
+    # Loopback-bound (F05): the gateway exports to the collector over the compose network, so
+    # these host ports exist only for a local client you run yourself. An OTLP receiver open to
+    # the network accepts spans from anyone, which is a way to poison what your traces say.
+    ports:
+      - "127.0.0.1:4318:4318"   # OTLP/HTTP — the gateway's management.otlp.tracing.endpoint
+      - "127.0.0.1:4317:4317"   # OTLP/gRPC
+    depends_on:
+      - tempo
+
+  tempo:
+    image: grafana/tempo:latest
+    profiles: [tracing]
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./otel/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo_data:/var/tempo
+    ports:
+      # Loopback-bound (F05); Grafana reads Tempo over the compose network, not through this.
+      - "127.0.0.1:3200:3200"   # Tempo query API (the Grafana datasource target)
+
+  # The learning demo's stub providers (scripts/demo-learning.sh): three OpenAI-shaped arms
+  # with deliberately designed latency and answer profiles. Opt-in via --profile demo; the
+  # mappings live in scripts/demo/wiremock/.
+  demo-arms:
+    image: wiremock/wiremock:3.9.1
+    profiles: ["demo"]
+    volumes:
+      - ../scripts/demo/wiremock:/home/wiremock
+    ports:
+      # Loopback-bound (F05). scripts/overhead-harness.sh dials localhost:8089, which this
+      # still serves; what it no longer does is offer an unauthenticated, fully programmable
+      # HTTP stub to the rest of the network.
+      - "127.0.0.1:${POINTSMAN_DEMO_ARMS_HOST_PORT:-8089}:8080"
+
+volumes:
+  usage_journal:
+  model_cache:
+  policy_data:
+  postgres_data:
+  redis_data:
+  grafana_data:
+  tempo_data:

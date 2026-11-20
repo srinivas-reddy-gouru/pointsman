@@ -1,0 +1,41 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/b/v1/chat/completions"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "id": "chatcmpl-load",
+      "object": "chat.completion",
+      "created": 1700000000,
+      "model": "gpt-load",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "A steady answer for the soak harness to chew on."
+          },
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 25,
+        "completion_tokens": 50,
+        "total_tokens": 75
+      }
+    },
+    "delayDistribution": {
+      "type": "lognormal",
+      "median": 250,
+      "sigma": 0.4
+    }
+  },
+  "metadata": {
+    "comment": "adaptive endurance packet (17 Oct 2026): the SAME stub as chat-completions.json under the /b prefix - provider openai-b, the second deployment of the one model; nothing else differs"
+  }
+}
