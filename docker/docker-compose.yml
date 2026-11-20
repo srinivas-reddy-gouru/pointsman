@@ -2,7 +2,10 @@ name: pointsman
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pointsman-postgres:local
+    build:
+      context: ..
+      dockerfile: docker/postgres.Dockerfile
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-pointsman}

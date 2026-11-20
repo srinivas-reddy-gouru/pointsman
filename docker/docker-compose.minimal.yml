@@ -8,7 +8,10 @@ name: pointsman-minimal
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pointsman-postgres:local
+    build:
+      context: ..
+      dockerfile: docker/postgres.Dockerfile
     environment:
       POSTGRES_DB: pointsman
       POSTGRES_USER: pointsman
