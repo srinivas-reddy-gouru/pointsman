@@ -37,7 +37,6 @@ services:
   redis-stack:
     ports:
       - "127.0.0.1:${POINTSMAN_REDIS_HOST_PORT:-6379}:6379"           # Redis
-      - "127.0.0.1:${POINTSMAN_REDISINSIGHT_HOST_PORT:-8001}:8001"    # RedisInsight (no login)
 
   prometheus:
     ports:
@@ -46,3 +45,30 @@ services:
   grafana:
     ports:
       - "127.0.0.1:${POINTSMAN_GRAFANA_HOST_PORT:-3000}:3000"         # admin / admin
+
+  redisinsight:
+    image: pointsman-redisinsight:local
+    build:
+      context: ./redisinsight
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${POINTSMAN_REDISINSIGHT_HOST_PORT:-8001}:5540"
+    volumes:
+      - redisinsight_data:/data
+    environment:
+      RI_REDIS_HOST: redis-stack
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: Pointsman cache
+      RI_ANALYTICS_START_EVENTS: "false"
+    depends_on:
+      redis-stack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5540/api/health/').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Admin tool with no application login. Keep loopback-only; never expose publicly.
+
+volumes:
+  redisinsight_data:

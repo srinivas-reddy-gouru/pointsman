@@ -22,6 +22,15 @@ class RecipeTest(unittest.TestCase):
   self.assertIn(str(r/'generator.py'),h)
   for k,v in p['files'].items():self.assertEqual(m.sha(r/k),v)
   self.assertEqual(json.loads((r/'profile.json').read_text())['networks']['default']['internal'],False)
+ def test_support_stores_use_current_builds_and_frozen_ids(self):
+  r=self.prepare();b=json.loads((r/'BINDING.json').read_text());profile=json.loads((r/'profile.json').read_text())
+  self.assertEqual(set(b['supportImages']),{'pointsman-postgres:local','pointsman-redis-cache:local','pointsman-redis-counter:local','wiremock/wiremock:3.9.1','nginx:1.27-alpine'})
+  for service,tag in {'postgres':'pointsman-postgres:local','redis-stack':'pointsman-redis-cache:local','redis-counter':'pointsman-redis-counter:local','wiremock':'wiremock/wiremock:3.9.1'}.items():
+   self.assertEqual(profile['services'][service],{'image':b['supportImages'][tag],'pull_policy':'never'})
+ def test_changed_support_tag_refused_before_run(self):
+  r=self.prepare();b=json.loads((r/'BINDING.json').read_text())
+  with patch.object(m,'output',return_value='sha256:'+'0'*64):
+   with self.assertRaisesRegex(AssertionError,'support image changed'):m.inputs(b)
  def test_generator_sibling_judge_shipped_and_pinned(self):
   r=self.prepare();p=json.loads((r/'PLAN.json').read_text());judge=r/'ingress-verdict.py'
   self.assertEqual(judge.read_bytes(),(ROOT/'load-test/ingress-verdict.py').read_bytes())

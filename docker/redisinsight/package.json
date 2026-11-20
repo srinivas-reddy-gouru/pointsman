@@ -1,0 +1,11 @@
+{
+  "name": "pointsman-redisinsight-runtime-remediation",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@babel/runtime": "7.26.10",
+    "qs": "6.16.1",
+    "glob": "14.0.6",
+    "minimatch": "11.0.9"
+  }
+}

@@ -38,22 +38,22 @@ services:
       start_period: 60s
 
   redis-stack:
-    # Pinned by ruling (2026-09-02): the semantic cache is built on RediSearch's vector commands,
-    # so a major bump on the far side of a pull would change cache behaviour with no commit here
-    # to point at. 7.4.0-v8 = Redis 7.4.7 + RediSearch 2.10.20, the image every cache proof ran
-    # on. A bump is a deliberate commit: change the tag AND the digest together.
-    image: redis/redis-stack:7.4.0-v8@sha256:5d5154123426693540ea6c1d9e638eae2bf2024879c839db6fcfdd7717e817c7
+    # Redis 8 includes the Search/JSON modules; RedisInsight is a separate dev-only service.
+    # Image and upgrade evidence: docs/security/redis-runtime.md.
+    image: pointsman-redis-cache:local
+    build:
+      context: ..
+      dockerfile: docker/redis-cache.Dockerfile
     restart: unless-stopped
-    environment:
-      REDIS_ARGS: "--save 60 1 --loglevel warning"
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
     volumes:
       - redis_data:/data
     # NOT PUBLISHED, and this one matters most (September 2026 review, F05). Redis holds the
     # semantic cache AND the rate-limit and budget counters. Every limit this gateway enforces
     # is enforced in Java against these keys, so a client that can reach Redis directly does
     # not need to defeat the Java controls - it can reset a counter, read another tenant's
-    # cached answers, or delete the lot. REDIS_ARGS above sets no --requirepass, so reaching
-    # the port IS the authentication. RedisInsight (8001) is a full admin UI over the same
+    # cached answers, or delete the lot. The command above sets no --requirepass, so reaching
+    # the port IS the authentication. The separate developer RedisInsight service (host port 8001) is a full admin UI over the same
     # data with no login at all.
     #
     # A non-root gateway container does not help here: the exposure is the port, not the
@@ -66,7 +66,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-      # Module load (RediSearch, RedisJSON, RedisGears) measured at about 1s. Generous
+      # Module load (Search, JSON, TimeSeries, Bloom) measured at about 1s. Generous
       # because a start_period costs nothing when the probe passes early.
       start_period: 30s
 

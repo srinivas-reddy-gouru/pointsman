@@ -51,7 +51,7 @@ def prepare(binding_file,out):
     assert set(b['criteria'])==set(limits)|{'minDurationSeconds'}
     for key,(lo,hi) in limits.items(): assert type(b['criteria'][key]) in (int,float) and lo<=b['criteria'][key]<=hi,key
     assert b['minFreeBytes']>=b['criteria']['minDiskBytes']
-    support=['postgres:16-alpine','redis/redis-stack:7.4.0-v8@sha256:5d5154123426693540ea6c1d9e638eae2bf2024879c839db6fcfdd7717e817c7','redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a','wiremock/wiremock:3.9.1','nginx:1.27-alpine']
+    support=['pointsman-postgres:local','pointsman-redis-cache:local','pointsman-redis-counter:local','wiremock/wiremock:3.9.1','nginx:1.27-alpine']
     b['supportImages']={tag:output(['docker','image','inspect','--format','{{.Id}}',tag]) for tag in support}
     # Pin source helpers, configs and the prepared oracle. The latter must be built BEFORE traffic.
     inputs={}
@@ -114,7 +114,8 @@ check config.max_in_flight_shipped_default "$MAX_IN_FLIGHT" "$(awk '/^  intake:/
     (out/'generator.py').write_text(generator);compile(generator,str(out/'generator.py'),'exec')
     # The generator executes its sibling judge. Ship and pin that transitive tool.
     (out/'ingress-verdict.py').write_bytes((root/'load-test/ingress-verdict.py').read_bytes())
-    write(out/'profile.json',{'services':{'gateway':{'image':b['gatewayImage'],'pull_policy':'never','environment':{**settings,'JDK_JAVA_OPTIONS':'-XX:+PrintFlagsFinal'}},'policy-service':{'image':b['policyImage'],'pull_policy':'never'}},'networks':{'default':{'internal':False}}})
+    support_services={service:{'image':b['supportImages'][tag],'pull_policy':'never'} for service,tag in {'postgres':'pointsman-postgres:local','redis-stack':'pointsman-redis-cache:local','redis-counter':'pointsman-redis-counter:local','wiremock':'wiremock/wiremock:3.9.1'}.items()}
+    write(out/'profile.json',{'services':{**support_services,'gateway':{'image':b['gatewayImage'],'pull_policy':'never','environment':{**settings,'JDK_JAVA_OPTIONS':'-XX:+PrintFlagsFinal'}},'policy-service':{'image':b['policyImage'],'pull_policy':'never'}},'networks':{'default':{'internal':False}}})
     (out/'loopback.py').write_bytes(P(__file__).read_bytes())
     for mode in ('runner','verifier','stopper'):
         (out/(mode+'.py')).write_text('from loopback import entry\nentry('+repr(mode)+')\n')

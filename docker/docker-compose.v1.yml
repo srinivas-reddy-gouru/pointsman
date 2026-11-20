@@ -36,10 +36,12 @@
 # what the base file publishes; redis-counter has no host port.
 services:
   redis-counter:
-    # Same Redis 7.4.7 engine as the cache image, without RedisInsight. Pinned by digest.
-    image: redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
+    # Durable counters use the official Redis 7.4 nonroot entrypoint.
+    image: pointsman-redis-counter:local
+    build:
+      context: ..
+      dockerfile: docker/redis-counter.Dockerfile
     restart: unless-stopped
-    entrypoint: ["/usr/bin/redis-server"]
     command:
       - --dir
       - /data
@@ -70,9 +72,8 @@ services:
       retries: 10
 
   redis-stack:
-    environment:
-      # Cache only: bounded and evicting. Size maxmemory for max-documents at your TTL and miss rate.
-      REDIS_ARGS: "--save 60 1 --loglevel warning --maxmemory ${POINTSMAN_CACHE_REDIS_MAXMEMORY:-3gb} --maxmemory-policy allkeys-lru"
+    # Cache only: bounded and evicting; preserve the release memory and eviction policy.
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning", "--maxmemory", "${POINTSMAN_CACHE_REDIS_MAXMEMORY:-3gb}", "--maxmemory-policy", "allkeys-lru"]
 
   gateway:
     # These values DEFINE the v1 profile, so they are set here rather than interpolated: a copied

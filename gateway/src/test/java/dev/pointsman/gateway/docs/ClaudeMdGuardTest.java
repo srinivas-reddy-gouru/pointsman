@@ -95,7 +95,7 @@ class ClaudeMdGuardTest {
         // ...and an untracked or empty directory cannot appear as content.
         assertThat(tree).doesNotContain("examples/python-openai-client", "examples/langchain-integration",
                 "dashboard/src/api/", "policy_service/reward/");
-        assertThat(generateVersions()).contains("Spring Boot", "Spring AI", "react", "Python (learner)", "redis-stack");
+        assertThat(generateVersions()).contains("Spring Boot", "Spring AI", "react", "Python (learner)", "pointsman-redis-cache");
     }
 
     // ---- generation ---------------------------------------------------------------------------
