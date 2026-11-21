@@ -1,0 +1,15 @@
+{
+  "source_commit": "b9425f263115f328bc3bd4e65b825101b499f144",
+  "source_sha256": "bde3fb2b409ce02d7b8fe96be190753cdaf5bdf963e1aa4f64ccf32d4f69fb3b",
+  "version": "0.165.0",
+  "go_version": "1.27.4",
+  "go_sdk_sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+  "builder_module": "go.opentelemetry.io/collector/cmd/builder@v0.165.0",
+  "obi_version": "v0.15.2",
+  "obi_filename": "obi-v0.15.2-source-generated.tar.gz",
+  "obi_sha256": "d3cbec602e3ab7b357d2f4a57b29e502365f9098808418e8b4d96dec8fa9281f",
+  "crypto": "v0.59.0",
+  "base": "otel/opentelemetry-collector-contrib@sha256:bda8c1d727effc2f937d2a3470ea3f9ee189b8dd96d2385a2475b0b6f16ec3f8",
+  "binary_sha256": "d69bbc31f794566fcfe735287a7c7d997ffcf4f0bb766981d07ff72f547a4043",
+  "components_sha256": "26a72c4b129db2d8507d9d655003ad9e55ac7727badb8b9f1d536e40d44421b6"
+}

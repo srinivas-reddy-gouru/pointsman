@@ -1,0 +1,212 @@
+[
+  {
+    "id": "cloudwatch",
+    "version": "12.11.3",
+    "sha256": "c2f69273ee3087faa2b9b37132a6ede7d623e3f947bb04ce43eced62efc9328c",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/cloudwatch/versions/12.11.3/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 26211927,
+    "binary": "cloudwatch/gpx_grafana_cloudwatch_datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "elasticsearch",
+    "version": "12.9.7",
+    "sha256": "d523df768b7f63fe4d09d326ef328991d675209135f2a445128dcf56b578332e",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/elasticsearch/versions/12.9.7/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 13888760,
+    "binary": "elasticsearch/gpx_grafana_elasticsearch_datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "grafana-postgresql-datasource",
+    "version": "13.0.7",
+    "sha256": "bc722fc194073390ac5fbf8a4b2470963ea6fb49b0ac5c9e45fa603679cd11b8",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/grafana-postgresql-datasource/versions/13.0.7/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 12144468,
+    "binary": "grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "grafana-pyroscope-datasource",
+    "version": "13.0.10",
+    "sha256": "2574c8be13d61d0efa4087ea2e213c7346ba8874462b0481dabcd3fa1c1f7ea7",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/grafana-pyroscope-datasource/versions/13.0.10/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 11252498,
+    "binary": "grafana-pyroscope-datasource/gpx_grafana-pyroscope-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "influxdb",
+    "version": "13.2.0",
+    "sha256": "aabcddc0b1fe476215c576e49359cb8d98e621fa80864cd9bdce0e9ce4361c86",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/influxdb/versions/13.2.0/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 12145124,
+    "binary": "influxdb/gpx_grafana_influxdb_datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "jaeger",
+    "version": "13.0.8",
+    "sha256": "367fe8a9af8ccf3f8ce78bbab0434253734a23cea9c0ed27de88590d679f5cb3",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/jaeger/versions/13.0.8/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 10145024,
+    "binary": "jaeger/gpx_grafana-jaeger-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "loki",
+    "version": "13.2.5",
+    "sha256": "982cfb81977352db65404cec671952453454643bd9a6c883041c38be519a74ea",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/loki/versions/13.2.5/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 14985297,
+    "binary": "loki/gpx_grafana-loki-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "mssql",
+    "version": "13.0.10",
+    "sha256": "90583f5df7b975f927dbaf85115344a2aceab04053446ba897239515023ea2ed",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/mssql/versions/13.0.10/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 12651568,
+    "binary": "mssql/gpx_grafana-mssql-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "mysql",
+    "version": "v13.1.6",
+    "sha256": "e828c2b3956a4aee029c7d60ddb95dfcfe9fac5745a8e88a18988e4221a1b216",
+    "trusted_archive_digest": true,
+    "source": "https://github.com/grafana/grafana-mysql-datasource/releases/download/v13.1.6/mysql-13.1.6.linux_amd64.zip",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 11216167,
+    "binary": "mysql/gpx_grafana-mysql-datasource_linux_amd64",
+    "distribution": "official_release_pending_signature_verification"
+  },
+  {
+    "id": "opentsdb",
+    "version": "13.0.8",
+    "sha256": "78b1f53d721927de8e382b103615f480a1e5a36105ad9a3d11eb88cf25d89505",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/opentsdb/versions/13.0.8/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 9982275,
+    "binary": "opentsdb/gpx_grafana-opentsdb-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "prometheus",
+    "version": "13.2.7",
+    "sha256": "0a7c1dd9d94905724eec811ad2d9852de231c65c08f813989e779994ac2efd28",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/prometheus/versions/13.2.7/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 17248805,
+    "binary": "prometheus/gpx_grafana-prometheus-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "stackdriver",
+    "version": "12.6.7",
+    "sha256": "4f2bab0b9dbdbf7484d2907dee0c211010fa6050f5b6a53ec7e0a712c80791c9",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/stackdriver/versions/12.6.7/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 11254683,
+    "binary": "stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "tempo",
+    "version": "13.4.2",
+    "sha256": "2717de75a5b6a1a27d79603e3eedd728a5d824be4411cf81af0fe3fcc7a779b2",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/tempo/versions/13.4.2/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 14362862,
+    "binary": "tempo/gpx_grafana-tempo-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  },
+  {
+    "id": "zipkin",
+    "version": "12.4.13",
+    "sha256": "8afe9ef6cf93fb511706d4c3bc62da71de398e096f895cc71a29bb49c753fcdf",
+    "trusted_archive_digest": true,
+    "source": "https://grafana.com/api/plugins/zipkin/versions/12.4.13/download?os=linux&arch=amd64",
+    "signature_present": true,
+    "signature_verified": false,
+    "version_strings_not_authoritative": [
+      "go1.27.3"
+    ],
+    "bytes": 10018517,
+    "binary": "zipkin/gpx_grafana-zipkin-datasource_linux_amd64",
+    "distribution": "signed_catalog"
+  }
+]

@@ -1,16 +1,14 @@
-# Grafana Tempo — dev/demo trace store for the compose "tracing" profile.
-# Single binary, local storage, 48h retention: enough to click through every demo trace,
-# deliberately NOT a production config (no replication, no object storage).
+# Tempo 3 monolithic demo storage; fresh/same-version restore validated.
+# Back up and validate a separate data copy before upgrading an existing Tempo 2 store.
+# See docs/how-to/deploy.md and the upstream Tempo 3 migration guide.
 server:
   http_listen_port: 3200
-
 distributor:
   receivers:
     otlp:
       protocols:
         grpc:
           endpoint: 0.0.0.0:4317
-
 storage:
   trace:
     backend: local
@@ -18,7 +16,10 @@ storage:
       path: /var/tempo/traces
     wal:
       path: /var/tempo/wal
-
-compactor:
-  compaction:
-    block_retention: 48h
+overrides:
+  defaults:
+    compaction:
+      compaction_disabled: false
+      block_retention: 48h
+usage_report:
+  reporting_enabled: false

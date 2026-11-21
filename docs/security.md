@@ -10,17 +10,27 @@ identified fixable findings. Gateway and learner runtimes run nonroot, read-only
 without capabilities or privilege escalation in the reviewed profile. Those
 controls reduce exposure; they do not patch a vulnerable library.
 
-Four Spring vulnerability occurrences remain in the gateway scan. The vendor's
-compatible 6.2.20 fixes require enterprise access; the public 7.0.9 fixes require
-a separately reviewed framework migration. The application does not directly
-use the named XSLT, SSE view-fragment or WebFlux functional-server features, but
-that inventory is not a proof of universal unreachability. Learner distribution
-findings without an available fixed package also remain visible. No scanner
-ignore file or severity downgrade is used to declare the release clean.
+The replacement UBI 10 gateway image has zero reported operating-system findings
+in two scans covering 155 packages. The exact application JAR is unchanged. Two
+fresh 168-check runs prove native tokenization and ONNX embedding, streaming,
+durable accounting and recovery across two replicas. This is bounded runtime
+evidence, not a new endurance or host/storage-HA claim.
 
-The application-image scans cover gateway, learner, dashboard and ingress proxy.
-They are not a security audit of every operator-managed database, Redis service
-or optional integration. See the [validation record](project/record/qualification-two-replica-2026-11-20.md).
+Four raw Spring vulnerability occurrences remain visible. The compatible 6.2.20
+fixes require enterprise access; public 7.0.9 fixes require a separate framework
+migration. Two fresh runtime inventories and complete application-class checks
+found none of the required XSLT views, SSE view fragments or WebFlux functional
+routes. The resulting not-affected assessment applies only to this exact JAR and
+verified configuration; extensions or route/view/configuration changes invalidate
+it. Spring 6.2.19 itself is not patched. No scanner ignore file or severity downgrade
+is used to declare the release clean.
+
+Learner and Redis replacements have paired clean scan results. PostgreSQL and
+RedisInsight retain their explicit, narrowly supported dispositions. Monitoring
+remediation and final combined packaging are still in progress. The release is
+not approved merely because one image has passed. See the
+[runtime remediation record](project/record/runtime-remediation-2026-11-20.md)
+and the [two-replica validation record](project/record/qualification-two-replica-2026-11-20.md).
 
 ## If an attacker gets the database
 
@@ -79,6 +89,12 @@ These checks do **not** provide network egress isolation. Clients do not pin a c
 First-boot dependencies can also connect out: the gateway may download DJL native libraries and bundled RedisInsight can fetch content. `OPT_OUT_TRACKING=true` disables DJL telemetry in the gateway image. See [startup dependencies](how-to/deploy.md#capacity-and-observability).
 
 Use deployment-level egress rules for the destinations the process may reach, while retaining required DNS and service access. An `internal: true` Docker network plus HTTP proxy variables is not a supported universal egress-proxy configuration for these clients.
+
+## Monitoring dependency boundary
+
+The monitoring rebuilds preserve the full collector distribution, Grafana's signed plugins and the existing metrics/trace interfaces. Their source versions, dependency locks and output hashes are pinned. The [runtime remediation record](project/record/runtime-remediation-2026-11-20.md) describes the replacements and their paired validation; the [monitoring security assessment](project/record/monitoring-security-assessment-2026-11-20.md) retains the scanner findings and their exact scope.
+
+The shipped Grafana configuration leaves **Grafana's own internal/plugin tracing disabled**. Five findings in the signed Loki and Influx plugins become relevant when that tracing is enabled. Do not enable it or add auto-instrumentation under the current assessment; use patched signed plugins and revalidate first. This does not disable Pointsman request tracing through the collector and Tempo. Installing different plugins or changing these settings also invalidates the corresponding assessment. No unsigned-plugin exception is required.
 
 ## What this does NOT protect against
 

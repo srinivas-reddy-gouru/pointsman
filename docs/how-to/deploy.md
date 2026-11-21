@@ -266,3 +266,9 @@ Start with traffic you can inspect, define rollback criteria, and test recovery
 from provider and store outages. For replicas, read [multi-instance operation](../multi-instance.md)
 first. If enabling learning, use a bounded workload and meaningful feedback;
 [the learning guide](turn-on-outcome-learning.md) explains cold-start exploration.
+
+## Updating the optional tracing backend
+
+The local tracing profile uses pinned Tempo 3.1.1 and the full OpenTelemetry Collector Contrib distribution. It retains a two-second batch timer, a 512-span batch trigger and 48-hour trace retention. The backend remains a single-process local demo store; it is not a replicated production storage service.
+
+Before upgrading an existing Tempo 2 installation, stop ingestion, preserve its image/configuration and take a verified backup of its trace volume. Test the new configuration and historical trace queries against a separate copy first. The upstream [Tempo 3 migration guide](https://grafana.com/docs/tempo/latest/set-up-for-tracing/setup-tempo/migrate-to-3/) documents the monolithic upgrade and warns that there is no in-place downgrade. Rollback requires the preserved old configuration, image and pre-upgrade data. Do not point an older binary at a store already modified by Tempo 3. Pointsman's paired validation covers fresh stores and same-version restore; it does not qualify every historical Tempo 2 dataset.

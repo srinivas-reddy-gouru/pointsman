@@ -1,0 +1,16 @@
+{
+  "commit": "5db6ba887630c7fa12e5bfd063f2fa854025468c",
+  "version": "13.3.1",
+  "source_sha256": "d4c39b3780fafef7bf14e4954ebbabdd2c027e74131bce43871dcb68dc3e7111",
+  "vendor": "grafana/grafana@sha256:1c88285f1dd391a62232c010e6c224846e6a73bdc583b3365be2eba614b7919e",
+  "go_version": "1.27.4",
+  "go_sdk_sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+  "crypto": "v0.59.0",
+  "otel_log": "v1.47.0",
+  "binary_sha256": "7a95c3bf775a64bc1ddcfe92326d8f927124ab2bb30b138d7c7c91a073c68c44",
+  "os_packages": {
+    "libssl3": "3.5.9-r1",
+    "libcrypto3": "3.5.9-r1",
+    "zlib": "1.4-r0"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "commit": "e2e28adeee2c5883d000fc82aca6008cfbf7e96d",
+  "version": "3.16.0",
+  "base": "prom/prometheus@sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3",
+  "node_version": "v24.22.3",
+  "node_sha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+  "go_version": "1.27.4",
+  "go_sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+  "pnpm_version": "12.21.0",
+  "pnpm_tarball": "https://registry.npmjs.org/pnpm/-/pnpm-12.21.0.tgz",
+  "pnpm_integrity": "sha512-Zv2CeO4ok1zpUXktNDZ/869cQyonVkRYIwKVM4NbjaUpu+C+UTCv1W7QcT+4eJ5Hutgtk71a4v5UsVVi1idu8A==",
+  "net_version": "v0.62.0",
+  "crypto_version": "v0.59.0",
+  "source_sha256": "5691de55569c79ac40b5ddef0336cfd13f8b50ae85e541f401af16be45b9a270",
+  "builder": "python@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4",
+  "binaries": {
+    "prometheus": "adc9b4d2112b6fe213c3ee960adb9936facd40ea2fa978698928fb379be95b16",
+    "promtool": "ff7e3e716b38fd6a50812b13b3547f80bb3f308ee21cd564a313c247dec9986a"
+  }
+}

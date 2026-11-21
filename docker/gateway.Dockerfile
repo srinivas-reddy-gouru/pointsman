@@ -3,7 +3,7 @@
 # pinned base tags, dependencies resolved from the committed pom before source is copied
 # (so a source edit rebuilds one layer, not the dependency tree), no snapshot dependencies,
 # tests run in the estate - not here (-DskipTests: the image build is not a gate).
-FROM eclipse-temurin:21-jdk-alpine AS build
+FROM eclipse-temurin@sha256:2537ea1d5dea808ac260397dccf99d1c98b386677bb316a7c8554c504d232645 AS build
 WORKDIR /workspace
 
 # Dependency layer: changes only when the pom does.
@@ -17,18 +17,24 @@ COPY gateway/src src/
 # step stays online for the stragglers - the dependency layer above still does the bulk caching.
 RUN ./mvnw --no-transfer-progress -DskipTests package
 
-# glibc runtime, NOT alpine: the semantic cache's ONNX tokenizer natives need libstdc++,
-# which musl cannot provide - found by running the image, not by reading the code.
-FROM eclipse-temurin:21-jre
+# Pinned glibc runtime: native ONNX/tokenizer libraries require glibc and libstdc++.
+# The two-replica runtime pair validates this base on Linux amd64; other architectures
+# are not qualified. Keep the same Java21 patch and the Base64 mitigation.
+FROM eclipse-temurin@sha256:692e857b42e23c13ea408d4c29a441791315d89601121269437a3f0bd2811b75
 WORKDIR /app
 
-# wget for the compose healthcheck; a real home because the embedder caches its model and
-# tokenizer under ~/.djl.ai at FIRST BOOT (a runtime network fetch - mount a volume there to
-# pin it and to survive restarts without re-downloading).
-RUN apt-get update && apt-get install -y --no-install-recommends wget \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd -r -m -d /home/pointsman pointsman \
-    && mkdir -p /home/pointsman/.djl.ai /data/usage && chown -R pointsman /home/pointsman /data/usage
+# Keep the established 999:999 journal/cache ownership. This Java-only container
+# never starts systemd. Assert and remove only the pinned base's unused systemd-oom
+# account before creating Pointsman; do not silently select a different UID.
+RUN microdnf update -y && microdnf install -y shadow-utils libstdc++ findutils && microdnf clean all \
+    && test "$(getent passwd 999)" = 'systemd-oom:x:999:999:systemd Userspace OOM Killer:/:/sbin/nologin' \
+    && test "$(getent group 999)" = 'systemd-oom:x:999:' \
+    && userdel systemd-oom \
+    && if getent group systemd-oom >/dev/null; then groupdel systemd-oom; fi \
+    && groupadd -g999 pointsman && useradd -r -u999 -g999 -m -d/home/pointsman -s/bin/sh pointsman \
+    && mkdir -p /home/pointsman/.djl.ai /data/usage \
+    && chown -R 999:999 /home/pointsman /data/usage \
+    && command -v wget
 
 # THE MINILM MODEL IS BAKED IN (v1 release profile, 24 September 2026). Without it the first boot
 # downloads ~90 MB from GitHub, an air-gapped install cannot start the semantic cache, and the
@@ -52,23 +58,13 @@ ENV POINTSMAN_CACHE_MINILM_MODEL_URI=file:/opt/pointsman/models/all-MiniLM-L6-v2
 # operator who wants it can set OPT_OUT_TRACKING=false. The natives themselves are still fetched from publish.djl.ai at
 # first boot (see docs/how-to/deploy.md, startup network dependencies).
 ENV OPT_OUT_TRACKING=true
-# Release runtime is pinned independently of the moving base tag. This release is
-# qualified on Linux x86_64 only; reject other architectures rather than copy an
-# incompatible or unqualified JVM. Verify vendor checksum before replacing Java.
+# The pinned base already contains the verified Temurin 21.0.13.1+2 runtime.
 ARG TARGETARCH
 RUN case "${TARGETARCH:-$(uname -m)}" in amd64|x86_64) ;; *) echo "Release runtime requires Linux x86_64" >&2; exit 2;; esac \
-    && test "$JAVA_HOME" = /opt/java/openjdk \
-    && wget -q -O /tmp/pointsman-jre.tar.gz 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz' \
-    && echo '18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0  /tmp/pointsman-jre.tar.gz' | sha256sum -c - \
-    && mkdir /tmp/pointsman-jre \
-    && tar -xzf /tmp/pointsman-jre.tar.gz --strip-components=1 -C /tmp/pointsman-jre \
-    && rm -rf /opt/java/openjdk \
-    && mv /tmp/pointsman-jre /opt/java/openjdk \
-    && rm /tmp/pointsman-jre.tar.gz
-ENV JAVA_VERSION=jdk-21.0.13.1+2
-# Refresh vendor security packages before final hardening; record resolved versions in the release SBOM.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
+    && java -version > /tmp/pointsman-java-version 2>&1 \
+    && grep -F '21.0.13.1' /tmp/pointsman-java-version \
+    && rm /tmp/pointsman-java-version
+
 # Application containers never need setuid/setgid helpers. Remove privilege bits
 # from regular runtime files, retaining package records and runtime libraries.
 # This reduces local privilege escalation paths; it does not patch OS CVEs.

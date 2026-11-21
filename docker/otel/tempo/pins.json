@@ -1,0 +1,15 @@
+{
+  "source_commit": "9db7df79d2af105a90d96484e6403e1fda0d011e",
+  "source_sha256": "a42f9ffacb3f8fdca315f15fd9fda855607c43cfb9c20e4ec86c084585036497",
+  "version": "3.1.1",
+  "base": "grafana/tempo@sha256:24ded48437b982348fdb52d6353d6e0a6ea519e57b0517d6065d419112d4032c",
+  "go_sdk_sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+  "go_version": "1.27.4",
+  "crypto": "v0.59.0",
+  "net": "v0.62.0",
+  "go_jose": "v4.1.6",
+  "otel": "v1.47.0",
+  "runtime_base": "gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2",
+  "otel_log": "v1.47.0",
+  "binary_sha256": "ef524474cd085fb1968feb8bf7a27714e0034c5bb59f90dd568a716ba59af8cd"
+}
