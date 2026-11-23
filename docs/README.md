@@ -32,9 +32,9 @@ adaptive routing to make your first request.
 | **4. Add your own controls** | Choose the guides below for providers, routing, budgets and guardrails. |
 
 The local walkthrough is for evaluation. Use the deployment guide before exposing
-the gateway to other users. Pointsman's v1.0 qualification is complete for the
-documented single-instance Chat Completions profile; publication is pending.
-[Release status](launch-status.md) records the accepted evidence and limits. For a
+the gateway to other users. Pointsman v1.0.0 is qualified for the documented
+Chat Completions subset in the two-replica deployment.
+[Release status](release-status.md) records the accepted evidence and limits. For a
 first evaluation without provider credentials or charges, use the
 [mock-provider walkthrough](tutorial/mock-provider.md).
 

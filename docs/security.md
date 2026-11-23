@@ -2,10 +2,30 @@
 
 Pointsman holds provider credentials and processes application prompts. Its security boundary includes the gateway, administrative access, backing stores, optional external checks and the network around them. This page describes controls and their limits in the qualified source; deployment settings still matter.
 
-## Current successor remediation status
+## v1.0.0 scan status, 23 November 2026
 
-The 20 November successor is not security-approved for release. The unused MCP
-SDK is absent from its JAR, and the new proxy's OpenSSL update removes the
+All twelve v1.0.0 images were re-scanned on 23 November 2026 with a vulnerability
+database updated that day. 106 scanner occurrences remain: gateway 4, postgres 61,
+redisinsight 1 and grafana 40. Each has an assessment bound to its exact artifact,
+feature set and configuration; none is suppressed by an ignore file or a severity
+downgrade. No secrets were found in any image.
+
+The re-scan found one new HIGH finding, CVE-2026-86144 in the dashboard image's
+`libxml2`. Only the optional XSLT and njs nginx modules link that library, and the
+shipped configuration loads neither. The dashboard image was nevertheless rebuilt
+with the fixed `libxml2` 2.13.9-r3, as one layer whose filesystem diff is the library,
+apk's package database and apk's log. It scans with no findings, its 33 served assets
+are byte-identical, and its packaged deployment check passed twice. The image digest is
+in the [v1.0.0 release notes](release-notes-v1.0.md#images). This is not a
+zero-vulnerability claim.
+
+The paragraphs below record the 20 November remediation and still describe the
+release images other than the dashboard.
+
+### 20 November remediation
+
+The unused MCP
+SDK is absent from the gateway JAR, and the new proxy's OpenSSL update removes the
 identified fixable findings. Gateway and learner runtimes run nonroot, read-only,
 without capabilities or privilege escalation in the reviewed profile. Those
 controls reduce exposure; they do not patch a vulnerable library.
@@ -27,8 +47,7 @@ is used to declare the release clean.
 
 Learner and Redis replacements have paired clean scan results. PostgreSQL and
 RedisInsight retain their explicit, narrowly supported dispositions. Monitoring
-remediation and final combined packaging are still in progress. The release is
-not approved merely because one image has passed. See the
+remediation and final combined packaging were completed for the release review package. See the
 [runtime remediation record](project/record/runtime-remediation-2026-11-20.md)
 and the [two-replica validation record](project/record/qualification-two-replica-2026-11-20.md).
 

@@ -9,11 +9,12 @@ release evidence.
 
 ## Choose the deployment profile
 
-**Current v1 successor:** use the [multi-instance guide](../multi-instance.md)
-for two gateway replicas with private journals, shared budget authority and
-health-aware ingress. The table below describes the accounting overlays that
-feed that renderer; it is not a current single-instance release approval. Keep
-the final image pins and the release evidence together.
+**v1.0.0:** use the [multi-instance guide](../multi-instance.md) for two gateway
+replicas with private journals, shared budget authority and health-aware ingress,
+and deploy the image digests in the [v1.0.0 release notes](../release-notes-v1.0.md#images).
+The table below describes the accounting overlays that feed that renderer; it is not
+a single-instance release approval. Keep the image pins and the release evidence
+together.
 
 The evaluation quickstart and qualified v1 profile use different accounting and storage settings.
 
@@ -162,7 +163,7 @@ adds the eight bounded-validation settings, including intake384 and journal I/O4
 
 October and v22q qualification results remain bound to their own images, code
 and overlays. Match the actual artifact to [release status](../release-status.md);
-the current successor does not inherit their endurance acceptance. Use the
+v1.0.0 has its own 24-hour two-replica qualification and does not inherit theirs. Use the
 [capacity guide](capacity-tuning.md) to measure your hardware and workload.
 
 ### Profile restrictions

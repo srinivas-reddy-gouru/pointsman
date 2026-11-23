@@ -1,9 +1,12 @@
 # Running more than one gateway
 
-> **Release successor validation, 20 November 2026:** multi-instance gateway support
-> is now required for v1. The implementation inventory below is not a current
-> multi-replica qualification result. The former single-gateway acceptance cannot
-> establish cross-replica budget correctness or failover on this successor.
+> **v1.0.0, 23 November 2026:** the two-replica deployment rendered by
+> `scripts/render_multi_instance.py` is the qualified v1 shape. Its 24-hour stage, two
+> replicas behind the release proxy on one host at 50 requests a second against
+> simulated providers, was accepted with reconciled accounting and zero UNKNOWN
+> provider attempts; see [release status](release-status.md). Failover and restart are
+> covered by bounded checks, not by endurance. The inventory below describes the
+> mechanisms; it is not itself a qualification result.
 >
 > High availability (HA) means serving through a component failure. Two gateways
 > behind a health-aware load balancer can survive one gateway process failing;
@@ -15,7 +18,7 @@
 > transparently moved to another process or blindly retried. Preserve UNKNOWN
 > outcomes and outstanding reservations until their evidence is reconciled.
 >
-> Current work validates two processes on the existing rig. It does not certify
+> The qualification covers two processes on one host. It does not certify
 > independent-host failure, multi-region budgets or maximum fleet throughput.
 
 **Read this before you deploy the second instance.** It says, for every piece of state the gateway

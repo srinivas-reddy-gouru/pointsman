@@ -1,10 +1,11 @@
-# Release successor changes - pending verification
+# v1.0.0 - 23 November 2026
 
-20 November 2026: native-adapter synchronous timeout coverage; explicit qualified
-profile; Capacity Advisor with paired measurement ingestion, bounded opt-in calibration
-and draft rollback exports; dependency/runtime security remediation;
-accurate v22q qualification and client-retry documentation. This entry is not a
-published version or a release approval.
+The first supported release. Since the October candidate: native-adapter synchronous
+timeout coverage; the explicit qualified profile and two-replica deployment renderer;
+Capacity Advisor with paired measurement ingestion, bounded opt-in calibration and
+draft rollback exports; dependency and runtime security remediation, including the
+dashboard image's `libxml2` update; and v1 qualification, release and client-retry
+documentation. See the [v1.0.0 release notes](release-notes-v1.0.md).
 
 # Changelog
 

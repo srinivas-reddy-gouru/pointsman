@@ -1,10 +1,31 @@
 # Known Issues
 
-For the current accepted scope and remaining limitations, start with
-[launch status](launch-status.md) and the
-[final qualification record](project/record/qualification-final-2026-10-28.md).
-The [September benchmarks](benchmarks.md) retain their original profiles.
-The dated investigations below retain their own evidence and status.
+For the current accepted scope, start with [release status](release-status.md) and the
+v1.0.0 limitations directly below. The
+[October qualification record](project/record/qualification-final-2026-10-28.md) and the
+[September benchmarks](benchmarks.md) retain their original profiles. The dated
+investigations further down retain their own evidence and status.
+
+## v1.0.0 limitations
+
+These are the limitations of v1.0.0 as qualified on 23 November 2026. Where an older
+entry below disagrees, this section is current.
+
+| ID | Limitation | Effect | Operator action |
+|---|---|---|---|
+| KI-V1-1 | **No high availability.** The qualified shape runs on one host with one proxy, one PostgreSQL, one counter Redis, one cache Redis and one learner. | Losing the host, its disk or the proxy stops service. | Design separate failure domains yourself; they are not qualified. |
+| KI-V1-2 | **Two-replica fault recovery is not qualified by endurance.** Bounded checks covered restart, failover and counter fail-closed behaviour; no fault stage ran on this release. | Requests already on a failed replica can fail; the proxy does not replay them. Admin browser sessions must log in again. | Test recovery in your environment; follow the [multi-instance guide](multi-instance.md). |
+| KI-V1-3 | **Cancelled streams are charged an estimate.** In synthetic trials it was 2 chunks below provider-written output; real-provider billing is not established. The 24-hour stage did not exercise cancellation. | Gateway spend can differ from the provider bill. | Reconcile against provider invoices. |
+| KI-V1-4 | **Semantic-cache command timeouts.** About 94 lookup and 86 store timeouts per million L2 operations, 21 to 39 times the earlier single-gateway rate. Failures were correlated across replicas, consistent with a shared trigger; the cause is not established. No correctness failure was observed. | A timeout can add a provider call or drop a cache store. | Alert on cache errors and dropped stores. |
+| KI-V1-5 | **Simulated providers only for endurance.** A 12-call real-provider smoke was accounted but not reconciled against an invoice. | Real-provider latency and billing are your environment's. | Reconcile invoices; measure with your providers. |
+| KI-V1-6 | **No capacity claim** beyond 50 requests a second on the qualification host. | Other rates, hosts and workloads are unmeasured. | Measure, then validate twice. |
+| KI-V1-7 | **Monitoring and dashboard images were not in the 24-hour stage.** They are covered by packaged checks. | Their long-run behaviour is not established. | Watch them like any new component. |
+| KI-V1-8 | **Dashboard `libxml2` CVE-2026-86144: resolved in the release images.** The scan of the earlier dashboard image found it; the released dashboard image carries the fixed 2.13.9-r3. | None for the released image. | Deploy the dashboard by its released digest. |
+| KI-V1-9 | **Retained scanner findings.** 106 occurrences in gateway, postgres, redisinsight and grafana, each assessed for its exact artifact; see [security posture](security.md). | Assessments hold only within their artifact, feature and configuration boundaries. | Do not enable features they rely on being absent. |
+| KI-V1-10 | **First use of a tenant budget can refuse briefly.** Concurrent first requests may get `503 budget_recovering` for about a second; the stage had 4, all in warmup. | A few retryable refusals at start. | Retry with backoff. |
+
+Entries below that still apply to v1.0.0: KI-4, KI-5, KI-7, KI-9, KI-10 and KI-11.
+KI-1 and KI-3 are rare test-suite failures with no production effect shown.
 
 > Live issues that are understood but not closed. Each entry records what was **proven**, what was
 > **eliminated**, and what remains **unknown** — so the next person resumes from the evidence instead of
@@ -19,9 +40,9 @@ The dated investigations below remain intact. Use [launch status](launch-status.
 for the current candidate and accepted v1 scope; an old OPEN or CLOSED label is not
 by itself a verdict on a newer image.
 
-Local qualification is complete (113 accepted, 10 owner-approved exclusions, zero
-pending release-blocking cases); publication is pending. Limitations carried into
-the qualified scope:
+The October local qualification was complete (113 accepted, 10 owner-approved
+exclusions, zero pending release-blocking cases). Limitations carried into that
+qualified scope:
 
 - Adaptive routing and quality/Jev features are experimental and opt-in. The O2
   coding/extraction experiment did not demonstrate adaptive cost/quality benefits.

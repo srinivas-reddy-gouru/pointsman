@@ -46,24 +46,22 @@ claimed. The sections below explain the controls, the measurements and their lim
 Built with **Java 21 and Spring Boot**, with a Python service for background
 learning and a React dashboard. Licensed under **Apache 2.0**.
 
-**Release status — 20 November 2026:** the historical v22q candidate `55eade4c`
-completed accepted 12-hour and 24-hour simulated-provider qualification. Its
-closeout was verified twice. The successor now has two green 4,153-test suites,
-two bounded two-replica validations, and two real-provider smoke passes. The v1
-capacity workflow is implemented. Residual security findings and release
-adoption remain open; publication and new endurance remain on hold. See
-[current status](docs/launch-status.md), the
-[two-replica result](docs/project/record/qualification-two-replica-2026-11-20.md)
-and the [historical v22q evidence](docs/project/record/qualification-v22q-2026-11-19.md).
+**Release status - v1.0.0, 23 November 2026:** two gateway replicas behind the
+release proxy completed an accepted 24-hour stage at 50 requests a second against
+simulated providers: 4,326,001 requests, accounting reconciled, zero UNKNOWN provider
+attempts and every latency cohort within its bound. The release images are pinned by
+digest in the [v1.0.0 release notes](docs/release-notes-v1.0.md); scope and limits
+are in [release status](docs/release-status.md) and
+[known issues](docs/known-issues.md#v100-limitations).
 
 The supported scope is the documented [Chat Completions subset](docs/reference/compatibility.md)
-with durable accounting. The v1 release successor targets the
-[two-replica deployment](docs/multi-instance.md); its current validation must be
-read separately from the historical single-gateway
-[qualified configuration profile](docs/reference/qualified-profile.md).
+with durable accounting. v1.0.0 is qualified in the
+[two-replica deployment](docs/multi-instance.md) with the
+[qualified configuration profile](docs/reference/qualified-profile.md); the earlier
+single-gateway results are historical.
 Routing defaults to weighted-random. Adaptive cost/balanced routing, LinTS,
 quality-guarded policies, judges/cascades and Jev remain experimental and opt-in.
-The historical verdict does not automatically qualify a modified artifact.
+A qualification verdict does not automatically qualify a modified artifact.
 
 Earlier October candidate results remain in their [dated qualification record](docs/project/record/qualification-final-2026-10-28.md).
 They are not the current release register. The v22q24-hour observation included
@@ -327,7 +325,10 @@ open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 
 <a id="24-hour-soak"></a>
 
-## 24-hour qualification: final candidate
+## 24-hour qualification: October single-instance candidate
+
+This section is the October single-instance result for runtime `e71e5da8`. The v1.0.0
+two-replica qualification is in [release status](docs/release-status.md).
 
 The final measured window ran from **27 October 07:23:14.430 UTC to
 28 October 07:23:14.430 UTC**. At an offered load of 50 requests per second,
@@ -424,9 +425,9 @@ The historical September twelve-hour snapshot is preserved in commit
 [`cd084707`](https://github.com/srinivas-reddy-gouru/pointsman/commit/cd08470792def595e6d5d9347d6c341aa045fdc2).
 Its pass is a release milestone, not an unqualified production-readiness claim.
 
-- The release successor requires the durable v1 settings plus the reviewed
-  two-replica renderer and pinned images; the older single-gateway Compose result
-  is historical evidence. The quickstart is for evaluation. v1 is the initial supported
+- v1.0.0 requires the durable v1 settings plus the reviewed two-replica renderer
+  and the pinned images; the older single-gateway Compose result is historical
+  evidence. The quickstart is for evaluation. v1 is the initial supported
   installation: no supported published predecessor was identified, so no upgrade into
   v1 is supported, and there is no in-place
   downgrade. Recovery is restoring a verified backup ([deployment](docs/how-to/deploy.md)).
@@ -490,7 +491,6 @@ bounded simulated-provider checks; see the [tuning workflow](docs/how-to/capacit
 
 The [19 November qualification record](docs/project/record/qualification-v22q-2026-11-19.md)
 records the accepted candidate's 24 hours at 50 RPS against simulated providers.
-See [launch status](docs/launch-status.md) for the release successor's pending
-checks and [operational limits](docs/reference/operational-limits.md) for the
+See [release status](docs/release-status.md) for the v1.0.0 qualification and [operational limits](docs/reference/operational-limits.md) for the
 single-disk failure boundary. Hardware and configuration alone cannot certify a
 safe request rate.

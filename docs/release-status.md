@@ -1,13 +1,36 @@
 # Release scope and qualification
 
-## Current successor - 20 November 2026
+## v1.0.0 - 23 November 2026
 
-The acceptedv22q candidate `55eade4c` completed its12-hour and24-hour simulated-provider
-profile and twice-verified closeout. The c4 successor changes the runtime and
-selected product behavior; its paired bounded checks do not transfer that old
-endurance verdict. Public release and final qualification remain pending explicit
-decisions. See [launch status](launch-status.md), [v22q evidence](project/record/qualification-v22q-2026-11-19.md),
-[qualified settings](reference/qualified-profile.md) and [hardware tuning](how-to/capacity-tuning.md).
+**Qualified:** source `e5566afa` in the [two-replica deployment](multi-instance.md),
+two gateway replicas behind the release HAProxy on one host, with the qualified
+settings, against simulated providers. The 24-hour stage ran 24.05 hours at 50
+requests a second in total: 4,326,001 requests and 3,677,111 provider attempts, all
+OBSERVED, none UNKNOWN, accounting reconciled, every latency cohort within its bound
+and each replica inside its memory policy. It was accepted on 23 November 2026.
+
+**Release artifacts:** twelve images pinned by digest and the gateway JAR, listed in
+the [v1.0.0 release notes](release-notes-v1.0.md#images). The release commit changes
+documentation and the dashboard build recipe only. The dashboard image was refreshed
+for a `libxml2` fix after the stage; the dashboard was not part of the stage.
+
+**Outside the claim:**
+- high availability, and fault recovery of two replicas under endurance;
+- real-provider billing, including cancelled streams;
+- any rate above 50 requests a second, or another host or workload;
+- the experimental opt-in features.
+
+**Disclosed observations:** semantic-cache command timeouts at about 94 lookups and
+86 stores per million L2 operations, 21 to 39 times the earlier single-gateway rate,
+correlated across replicas and consistent with a shared trigger whose cause is not
+established; no correctness failure was observed. Four `503 budget_recovering`
+responses occurred, all in warmup. See [known issues](known-issues.md#v100-limitations).
+
+The v22q candidate `55eade4c` and the October runtime `e71e5da8` kept their own
+earlier qualifications; those verdicts do not transfer to v1.0.0. See the
+[v22q evidence](project/record/qualification-v22q-2026-11-19.md),
+[qualified settings](reference/qualified-profile.md) and
+[hardware tuning](how-to/capacity-tuning.md).
 
 The dated material below preserves the October report. Its case counts, candidate
 names and observations are historical, not today's register or launch authority.

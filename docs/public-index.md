@@ -11,7 +11,7 @@ Pointsman is an open-source gateway between your applications and model provider
 | Tour the operator interface | [Dashboard tour](tutorial/dashboard.md) |
 | Check your client integration | [API compatibility](reference/compatibility.md) |
 
-A local walkthrough is an evaluation setup. Read [deployment](how-to/deploy.md) before exposing a gateway. This branch contains a performance candidate awaiting long-run requalification. The earlier qualified release scope and retained limitations are described in [release status](release-status.md).
+A local walkthrough is an evaluation setup. Read [deployment](how-to/deploy.md) before exposing a gateway. The v1.0.0 qualified scope and its limitations are described in [release status](release-status.md).
 
 ## Understand the design
 
