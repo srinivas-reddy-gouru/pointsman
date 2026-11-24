@@ -4,8 +4,8 @@ Pointsman holds provider credentials and processes application prompts. Its secu
 
 ## v1.0.0 scan status, 23 November 2026
 
-All twelve v1.0.0 images were re-scanned on 23 November 2026 with a vulnerability
-database updated that day. 106 scanner occurrences remain: gateway 4, postgres 61,
+All twelve built v1.0.0 images, the eleven published ones and the development RedisInsight
+image, were re-scanned on 23 November 2026 with a vulnerability database updated that day. 106 scanner occurrences remain: gateway 4, postgres 61,
 redisinsight 1 and grafana 40. Each has an assessment bound to its exact artifact,
 feature set and configuration; none is suppressed by an ignore file or a severity
 downgrade. No secrets were found in any image.
@@ -105,7 +105,7 @@ Application request fields do not choose arbitrary gateway destinations. Tool ca
 
 These checks do **not** provide network egress isolation. Clients do not pin a checked DNS result for every future socket, so DNS changes/rebinding and other process-originated traffic still require network controls. Deploy-time service URLs are trusted operator configuration and are not all judged by this policy. Public internet destinations are generally permitted; this is not a default-deny provider allowlist.
 
-First-boot dependencies can also connect out: the gateway may download DJL native libraries and bundled RedisInsight can fetch content. `OPT_OUT_TRACKING=true` disables DJL telemetry in the gateway image. See [startup dependencies](how-to/deploy.md#capacity-and-observability).
+First-boot dependencies can also connect out: each gateway replica downloads the DJL native libraries from `publish.djl.ai` into its own model cache. On a fresh installation of the release images on 24 November 2026 no other container connected outside its network; the development RedisInsight image, which is not published, fetches content of its own. `OPT_OUT_TRACKING=true` disables DJL telemetry in the gateway image. See [startup dependencies](how-to/deploy.md#capacity-and-observability).
 
 Use deployment-level egress rules for the destinations the process may reach, while retaining required DNS and service access. An `internal: true` Docker network plus HTTP proxy variables is not a supported universal egress-proxy configuration for these clients.
 

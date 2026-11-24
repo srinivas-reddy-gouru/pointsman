@@ -9,8 +9,9 @@ requests a second in total: 4,326,001 requests and 3,677,111 provider attempts, 
 OBSERVED, none UNKNOWN, accounting reconciled, every latency cohort within its bound
 and each replica inside its memory policy. It was accepted on 23 November 2026.
 
-**Release artifacts:** twelve images pinned by digest and the gateway JAR, listed in
-the [v1.0.0 release notes](release-notes-v1.0.md#images). The release commit changes
+**Release artifacts:** eleven published images pinned by digest, each with a source and
+licence companion, and the gateway JAR, listed in the [v1.0.0 release notes](release-notes-v1.0.md#images).
+The development RedisInsight image is built but not published. The release commit changes
 documentation and the dashboard build recipe only. The dashboard image was refreshed
 for a `libxml2` fix after the stage; the dashboard was not part of the stage.
 

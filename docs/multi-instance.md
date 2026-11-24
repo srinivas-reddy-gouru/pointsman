@@ -383,10 +383,28 @@ python3 scripts/render_multi_instance.py \
 ```
 
 Use the tested proxy digest in the release report; the placeholder above is
-intentionally refused. Render on the deployment host so absolute bind paths are
+intentionally refused. For v1.0.0 that is the proxy image's OCI index digest,
+`sha256:ae699b2a27e223044552a74f763f7327b0a530ae2e256123b5f5b199b0ac27ad`: pass it as
+`--proxy-image sha256:ae69...` on a host with Docker's containerd image store, or as
+`<registry>/pointsman-proxy@sha256:ae69...` on any store. Render on the deployment host so absolute bind paths are
 valid. Inspect `compose.json`, `haproxy.cfg` and `prometheus.json` before deployment.
-The ingress binds loopback port 8080 by default; terminate TLS at your reviewed edge.
+The ingress binds loopback port 8080 by default (`--port` changes it); terminate TLS at your reviewed edge.
 It actively checks each replica's readiness and has request retries disabled.
+
+**Project name.** The resolved file fixes its network and volume names to the Compose project
+name used when it was resolved (`pointsman` unless you pass `-p`), and the rendered output
+keeps them. On a host that already has `pointsman_*` volumes, a "fresh" deployment would
+attach them. Choose a project name, resolve with `docker compose -p <name> ...`, check that
+`docker volume ls --filter name=<name>_` is empty, and start with the same name:
+
+```sh
+docker compose -p <name> -f multi-instance-private/compose.json up -d --no-build --pull never
+```
+
+`--pull never` matters: the renderer's proxy service carries no `pull_policy` of its own.
+Each replica's model-cache volume starts empty and is filled on first boot from
+`publish.djl.ai` (438 MiB each); that path was exercised on 24 November 2026. Seeding the
+volumes from a copy you have verified by hash is the alternative where egress is restricted.
 
 Keep the input's explicit per-process memory, intake, database-pool and journal
 limits. The tool does not double throughput claims or infer safe concurrency from

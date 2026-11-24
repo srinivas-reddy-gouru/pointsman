@@ -97,6 +97,16 @@ docker compose ... exec -T postgres pg_restore -U "$POSTGRES_USER" -d pointsman 
 Use the same `-f` files and `--env-file` as your deployment in place of `...`. Keep the backup, the counter-store
 persistence and the journal volume until recovery is complete.
 
+**On the two-replica release deployment** (the [multi-instance guide](../multi-instance.md)), `...` is
+`-p <project> -f multi-instance-private/compose.json`, the replicas are `gateway-a` and `gateway-b`, and the service
+named `gateway` is the proxy. Stop both replicas (`stop gateway-a gateway-b`) before the dump. To declare the restore,
+add `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID=<new id>` to `docker/.env`, then resolve, pin and render again exactly as at
+install: move the previous `resolved-private.json`, `pinned-private.json` and output directory aside first, because the
+pin tool refuses to overwrite its output. Start the replicas again with `up -d --no-build --pull never gateway-a
+gateway-b`, and wait until the proxy itself reports ready before calling the admin API: it re-admits a replica only
+after two passing health checks. This whole sequence, including the refusal before attestation and the attestation
+itself, was run on a fresh two-replica installation of the release images on 24 November 2026.
+
 For durable usage delivery on one Compose gateway, set
 `POINTSMAN_USAGE_JOURNAL_DIRECTORY=/data/usage`. That directory is already mounted
 by the stack. Each replica needs its own stable persistent journal volume; do not
@@ -212,16 +222,20 @@ space. The retention knobs are listed in the [configuration reference](../refere
 
 ### Startup network dependencies
 
-Observed on the v1 profile, 11 October 2026. On a fresh v1 installation, from the first
-container start through the first requests and a gateway restart, every connection from the stack to an address outside
-its own network was recorded. The provider was a local fake:
+Observed on the v1.0.0 release images, 24 November 2026. A fresh two-replica installation was made from the
+release files by following the release's deployment guide, and every TCP connection from the deployment network to an
+address outside it was captured from first start through the first requests (TLS server names read from the handshake).
+The provider was a local fake:
 
 | Container | Destination | Why |
 |---|---|---|
-| gateway | `publish.djl.ai` (HTTPS, one connection) | First boot downloads the DJL native libraries (PyTorch 2.5.1 CPU and the tokenizers library, 438 MB) into `~/.djl.ai`, which is the `model_cache` volume. Later boots reuse the volume. |
-| redis-stack (the cache store) | `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com` (HTTPS, about 40 connections) | The `redis/redis-stack` image bundles RedisInsight, which fetches its content at start. Redis itself does not need these. The v1 counter store is `redis-stack-server` and made no outside connection. |
+| gateway-a, gateway-b | `publish.djl.ai` (HTTPS, one connection each) | First boot downloads the DJL native libraries (PyTorch 2.5.1 CPU and the tokenizers library, 438 MiB) into `~/.djl.ai`, which is each replica's own model-cache volume. Later boots reuse the volume. |
 
-No other container connected outside. The MiniLM embedding model is part of the image and is not downloaded. The gateway
+No other container connected outside: not the cache store (`redis-stack`, the Redis 8.10.3 release image, which
+bundles no RedisInsight), not the counter store (Redis 7.4.12), PostgreSQL, the learner, the dashboard, Prometheus,
+Grafana or the proxy. An earlier observation on 11 October 2026 recorded about 40 connections from the cache store to
+GitHub; that came from the `redis/redis-stack` image then in use, which bundled RedisInsight, and does not apply to
+the release images. The MiniLM embedding model is part of the image and is not downloaded. The gateway
 no longer reads the cloud instance-metadata service. Before 11 October, DJL's call-home read `169.254.169.254` at startup;
 the image now sets `OPT_OUT_TRACKING=true`. Building images (`--build`) also downloads Maven, npm and base-image
 content. An offline or air-gapped installation is **not** claimed or tested; what happens when `publish.djl.ai` is
@@ -235,7 +249,8 @@ The following observations were measured on the v1 profile on 25 September 2026.
 
 - **Time to readiness.** The gateway reports ready about 18 s after its container starts. Readiness waits for the MiniLM
   model probe, which passes about 11 s in, and for both tokenizer encodings, which are warmed at boot. So the first
-  counted request never pays a tokenizer or embedder load.
+  counted request never pays a tokenizer or embedder load. On a first boot the replica also downloads the DJL native
+  libraries first: in the 24 November 2026 fresh installation both replicas were ready 33 s after `up` began.
 - **First requests.** A tenant's first requests activate its budget epoch; a few concurrent ones may be refused
   `503 budget_recovering` for about a second and succeed on retry ([known issues](../known-issues.md)).
 - **First cache misses.** In the first seconds, cacheable prompts miss until they have been seen once, so their latency
