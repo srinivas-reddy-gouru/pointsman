@@ -11,7 +11,8 @@ and each replica inside its memory policy. It was accepted on 23 November 2026.
 
 **Release artifacts:** eleven published images pinned by digest, each with a source and
 licence companion, and the gateway JAR, listed in the [v1.0.0 release notes](release-notes-v1.0.md#images).
-The development RedisInsight image is built but not published. The release commit changes
+The development RedisInsight image is built but not published. The published gateway image is the endurance-tested
+`a4c11a1e` plus the UBI EULA file; the 24-hour stage ran `a4c11a1e`. The release commit changes
 documentation and the dashboard build recipe only. The dashboard image was refreshed
 for a `libxml2` fix after the stage; the dashboard was not part of the stage.
 
