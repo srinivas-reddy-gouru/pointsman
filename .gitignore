@@ -83,3 +83,12 @@ corpus/__pycache__/
 docs-site/.venv/
 docs-site/dist/
 docs-site/verification/
+
+# Private development records and the separately maintained website
+.claude/
+CLAUDE.md
+docs-site/
+web/
+docs/project/
+netlify.toml
+pointsman-data/

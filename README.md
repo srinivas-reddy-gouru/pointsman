@@ -60,7 +60,7 @@ Product code lives in `gateway/` (Java), `policy-service/` (Python) and `dashboa
 
 ## History and release provenance
 
-This repository preserves the product's development chronology. Private website implementation and internal working records have been removed from historical revisions. The cleaned history has new commit identities; it is not a claim that the published images were built from these rewritten hashes. See source provenance for the release mapping and unchanged runtime verification.
+This repository preserves the product's development chronology. Private website implementation and internal working records have been removed from historical revisions. The cleaned history has new commit identities; it is not a claim that the published images were built from these rewritten hashes. See [source provenance](SOURCE-PROVENANCE.md) for the release mapping and unchanged runtime verification.
 
 ## License
 

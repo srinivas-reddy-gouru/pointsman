@@ -99,3 +99,14 @@ python3 scripts/installer/build_package.py --bundle /path/to/verified/pointsman-
 ```
 
 The builder refuses an existing output and a changed bundle, and writes checksums for the installer and nested bundle. It performs no push, image build or deployment. Distribute the resulting trusted checksum through the reviewed release channel when publication is authorized; an untrusted checksum beside an untrusted download does not establish authenticity.
+
+## Maintainer checks
+
+Installer controls use the verified deployment bundle as an explicit fixture, and a local `docker-compose` binary for configuration rendering. They simulate engine/HTTP startup; they do not start containers or make provider calls. From the repository root, with Python 3.9+ and Compose 2.24+ available:
+
+```bash
+POINTSMAN_TEST_BUNDLE=/absolute/path/to/verified/bundle \
+  python3 -m unittest discover -s scripts/installer/tests -p 'test_*.py' -v
+```
+
+An unset fixture variable is a setup error. The separate fresh-install validation includes real isolated Docker engines, persistence and streaming checks; these offline controls do not replace it.
