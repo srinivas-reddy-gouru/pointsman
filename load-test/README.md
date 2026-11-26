@@ -2,7 +2,7 @@
 
 A standalone Java virtual-thread harness (own pom - **never part of the gateway build or its test
 suite**) that drives the gateway **over HTTP only**: no test hooks in production code. Produces the
-relative performance baselines recorded in [`docs/project/record/perf-baseline.md`](../docs/project/record/perf-baseline.md).
+relative performance baselines recorded in `docs/project/record/perf-baseline.md` (historical internal reference omitted).
 
 > **What this baseline is NOT:** a clean bill against slow leaks. A 13-28-minute soak on static
 > providers sets the *reference line*. The real slow-leak hunt is the **Phase 2 diff run** - an

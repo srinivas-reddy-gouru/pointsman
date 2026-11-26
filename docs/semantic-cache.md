@@ -65,7 +65,7 @@ Use request directives, invalidation and capacity controls for different purpose
 | `X-Cache-Control: no-store` | One request | Skip reads, writes and single-flight |
 | `DELETE /internal/cache?tenant=...` | One tenant | Invalidate literal tenant ID; glob characters are refused |
 | `pointsman.cache.version` | Global key namespace | Changing the salt makes prior keys unreachable |
-| TTL | Retention | L2 defaults to 24 hours, extends on hits, and has a 168-hour hard cap; volatile models may use shorter TTLs |
+| TTL | Retention | The application fallback is 24 hours; the v1 overlay sets **1 hour**. Refresh-on-hit and the 168-hour hard cap are separate controls; changing a fixed release setting needs a reviewed profile |
 
 For tenant invalidation, the receiving instance flushes shared L2 and publishes on `illg:cache:invalidate`; subscribers drop local L1. This describes invalidation behavior and does not expand the [qualified deployment scope](release-status.md).
 

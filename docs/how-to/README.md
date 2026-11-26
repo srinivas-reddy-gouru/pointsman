@@ -8,8 +8,17 @@ Begin with the [quickstart](../tutorial/README.md) for a running stack. Individu
 record their own examples and validation; a documentation refresh does not represent
 a new live-provider run.
 
+## Before copying an example
+
+These guides target the **v1 release bundle**, not a development checkout. Commands using `localhost:8080` run on the deployment host and reach the release proxy. From another machine, substitute your authenticated HTTPS endpoint. The Java replicas are `gateway-a` and `gateway-b`; the service `gateway` is the proxy.
+
+Use the Bash shell, `curl` and `jq` for API examples. Set the admin environment variables to your own credentials. Where a guide uses `YOUR_KEY`, it means a Pointsman virtual key issued to the test application—not an upstream provider secret. Set `POINTSMAN_PROJECT` to the original installation name and `POINTSMAN_COMPOSE` to its active rendered file before operator commands. Stop after any failed command rather than carrying an empty ID into a later request.
+
+Changing `docker/.env` requires the [v1 resolve → pin → render → apply workflow](configure-pointsman.md#apply-a-v1-configuration-change). A registry write and a deployment change are different operations. Example prices, model names, passwords and IDs are not defaults to trust; use values you have verified. Real-provider probes and completions may incur charges. The public bundle does not include the private mock-provider harness.
+
+## Choose a task
+
 - [Configure Pointsman](configure-pointsman.md) - environment, YAML and runtime records; worked examples, activation, verification and rollback.
-- [Tune for your hardware and workload](capacity-tuning.md) - inspect allocation, validate paired operating points, and review reversible configuration changes.
 - [Prepare a deployment](deploy.md) - network boundaries, persistence, resource sizing and rollout validation.
 - [Add a provider and a model](add-a-provider-and-a-model.md) - any OpenAI-compatible vendor as
   a database row: create disabled, probe, enable, prove a request landed there.

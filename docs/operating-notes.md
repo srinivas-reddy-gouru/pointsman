@@ -6,7 +6,7 @@
 
 ## Choose an operating procedure
 
-Use the relevant section for your task. The [deployment guide](how-to/deploy.md) describes the full v1 profile.
+Use the relevant section for your task. The deployment guide describes the full v1 profile.
 
 | Task | Start here |
 |---|---|
@@ -14,14 +14,14 @@ Use the relevant section for your task. The [deployment guide](how-to/deploy.md)
 | Configure monitoring | [Availability alerts](#gateway-target-alerts), [memory alerts](#gateway-memory-alerts) |
 | Recover counter trust | [Budget recovery](#recovering-budget-trust-after-counter-store-loss) |
 | Tune local embedding | [Embedding CPU](#local-embedding-cpu) |
-| Operate durable accounting | [Journal epochs and recovery](operations/journal-epochs.md) |
-| Maintain learning state | [Learning history](operations/learning-history.md) |
+| Operate durable accounting | Journal epochs and recovery |
+| Maintain learning state | Learning history |
 
 ## Preserve state across upgrades
 
 Preserve the database, counter and journal volumes. Keep a verified backup and the key-hash pepper, rehearse migrations on a restored copy, and verify database names and issued-key compatibility before switching traffic.
 
-Early development renamed `illg` database/user names and configuration prefixes to `pointsman`. Recreating disposable development volumes during that rename is **not an upgrade procedure for a populated deployment**. See [supported deployment and recovery scope](how-to/deploy.md#persistence-and-upgrades).
+Early development renamed `illg` database/user names and configuration prefixes to `pointsman`. Recreating disposable development volumes during that rename is **not an upgrade procedure for a populated deployment**. See supported deployment and recovery scope.
 
 <a id="the-embedding-model-is-fetched-at-first-boot"></a>
 
@@ -35,7 +35,7 @@ The shipped gateway image includes the MiniLM model and tokenizer. A fresh boot 
 | DJL native runtime | `~/.djl.ai` on `model_cache` | First boot downloads the native libraries; later boots reuse the volume |
 | ONNX Runtime JNI library | `${java.io.tmpdir}/onnxruntime-java*` | Extracted again at boot |
 
-For custom `file:` or `classpath:` model/tokenizer resources, configure `pointsman.cache.minilm.model-uri` and `tokenizer-uri`. A remote URI can use temporary container storage; the DJL volume does not automatically persist that download. See [startup network dependencies](how-to/deploy.md#capacity-and-observability) before restricting egress.
+For custom `file:` or `classpath:` model/tokenizer resources, configure `pointsman.cache.minilm.model-uri` and `tokenizer-uri`. A remote URI can use temporary container storage; the DJL volume does not automatically persist that download. See startup network dependencies before restricting egress.
 
 ### Readiness and fallback
 
@@ -55,7 +55,7 @@ Set both the container limit and the intended heap policy. Without a container l
 | Base evaluation Compose | 2 GiB | `MaxRAMPercentage=25` unless explicitly overridden |
 | Qualified v1 overlay | 2.5 GiB | Maximum heap 640 MiB |
 
-`docker-compose.minimal.yml` contains dependency services only. It does not define a gateway whose memory it could bound.
+Use the qualified deployment profiles in the deployment guide so gateway memory limits are applied.
 
 ### What 2 GB buys, measured under a real cgroup
 
@@ -91,7 +91,7 @@ The 3g sample cannot establish 670 MB of available headroom in a 2g deployment.
 Measure the assembled candidate at its actual limit, retaining cgroup pressure/reclaim,
 RSS, heap and native-memory series. No minimum safe memory size is established by
 subtracting this sample from a different limit; use the resource qualification and its
-workload boundaries in the [readiness record](production-readiness.md).
+workload boundaries in the readiness record.
 
 ### Direct buffers are pinned, and it is a guard rather than a saving
 
@@ -131,7 +131,7 @@ The unset direct-buffer ceiling follows the heap on both platforms, but observed
 `ExactMatchCache` now bounds L1 by estimated payload weight and an entry-equivalent count.
 The defaults are a 64 MiB weight ceiling, 10,000 entries and a 4 KiB minimum entry weight.
 The effective weight budget is therefore 40,960,000 bytes (about 39.1 MiB). All three are
-configurable; see [operational limits](reference/operational-limits.md) for the formula and examples.
+configurable; see operational limits for the formula and examples.
 Weights include keys, response text and a configurable metadata estimate. They are not exact heap
 measurements. Measure GC and retained heap on representative responses when setting this budget.
 
@@ -235,7 +235,7 @@ once per `pointsman.observability.cgroup-memory.min-interval-ms` (5 s):
 
 What the number is, and is not. `memory.current - inactive_file` = anonymous + shared + active file cache + all
 kernel memory (reclaimable and unreclaimable slab, kernel stacks, page tables, sockets). It is therefore AT OR ABOVE the v1
-resource policy's footprint (anonymous + shared + unreclaimable kernel memory, 80 % of the limit; `docs/how-to/deploy.md`),
+resource policy's footprint (anonymous + shared + unreclaimable kernel memory, 80 % of the limit; the deployment guide),
 so `GatewayMemoryPressure` warns early, never late, and can fire while the kernel could still reclaim part of what it
 counts - this gateway has grown the dentry cache (reclaimable slab) before. It is an early operational warning, not a
 measure of the policy footprint and not proof of an imminent OOM: on a page, read `memory.stat` (`anon`, `shmem`,
@@ -298,7 +298,7 @@ can repopulate every counter safely.
 During an unreachable-store outage, the default `deny` policy refuses capped traffic
 without reading the ledger; `allow` is an explicit availability tradeoff with possible
 overspend. Neither setting silently authorizes a lost-trust epoch. See the manual
-procedure below and [gateway controls](gateway-controls.md#when-redis-is-down).
+procedure below and gateway controls.
 
 ## Running against Redis Cluster
 
@@ -613,8 +613,8 @@ prove the operator's balance reconstruction is complete or detect a database rol
 that restores both balances and generation. Its audit records the
 attestation; do not mistake an accepted API payload for proof that no budget was regranted.
 Record the measured restore duration and recoverable data window for the actual dataset.
-See the [budget recovery design](project/design/budget-recovery.md) and
-[restore evidence](project/record/backup-restore-validation-2026-09-14.md).
+See the budget recovery design and
+restore evidence.
 
 
 ## Quality evidence storage (retention off by default)
@@ -626,7 +626,7 @@ default. Choose retention explicitly for your deployment. Disabled retention is 
 - **Visibility.** `pointsman_quality_retention_rows{table}` reports each table's row count hourly (-1 = unreadable).
   Size the database volume for your evaluation traffic and alert on growth against your own threshold.
 - **Operator action.** To bound growth, enable `POINTSMAN_QUALITY_RETENTION_ENABLED` with lifetimes you have chosen
-  (`docs/reference/configuration.md`). Retention never deletes the events of a decision an audit job selected, nor an
+  (configure retention for the relevant data). Retention never deletes the events of a decision an audit job selected, nor an
   unresolved (RESERVED or UNKNOWN) auxiliary attempt; epochs, policy versions, validators and audit jobs are never
   touched. Test any lifetime on a restored copy first.
 - **Budget recovery evidence is separate.** The journal's archive of held settlement evidence (`a/`) is kept on the
@@ -666,7 +666,7 @@ The real-model regression compares single and mixed-length batches, full-window,
 Unicode and empty inputs against the pinned upstream implementation at the existing
 `1e-6` component tolerance. It also exercises overlapping calls and repeated worker
 parking. Cache similarity, lexical verification, tenant isolation and replay checks
-are unchanged. See [candidate measurements and limits](performance.md#performance-candidate).
+are unchanged. See candidate measurements and limits.
 
 No reflection or dependency upgrade is used. Keep the adaptation aligned when
 upgrading Spring AI; remove it when equivalent public session customization is
@@ -699,10 +699,7 @@ metric and `SKIPPED_WINDOW` outcome include this inability to establish window
 eligibility; they do not mean every skipped input has too many tokens.
 
 The limits bound an identified optional-work path; the limits alone are not proof
-of resource stability. The documented v1 profile subsequently passed its frozen
-12-hour and 24-hour resource qualification; see the
-[final record](project/record/qualification-final-2026-10-28.md) for measured bounds
-and retained diagnostic failures. Changes to these limits or the workload require
+of resource stability. See the supported topology and release notes for the measured resource bounds of the qualified v1 profile. Changes to these limits or the workload require
 qualification of the affected resource behavior.
 
 ### Tokenizer admission under short bursts
@@ -717,8 +714,7 @@ refusal. A full queue, expired wait or interruption returns retryable 503 with
 There is no fallback to heuristic counting. The wait budget excludes execution
 and scheduling delay and is additional request latency, not a response deadline.
 
-These settings are included in the final v1 profile
-[qualified on 28 October](project/record/qualification-final-2026-10-28.md).
+Use the supported release settings and measure their behavior with your workload.
 They do not guarantee admission under sustained overload. Keep the zero-unexpected-
 failure qualification gate for the declared supported workload; do not waive it
 merely because overload refusal is intentional.
@@ -748,4 +744,4 @@ A successful classification or hint can select a later-ranked candidate; every s
 dependency failure or abstention falls back to the first eligible candidate, so none of those is
 a request failure - the alerts say the feature is not doing its job, which is a different page
 from "requests are failing". Setup, bounds, the metric vocabulary
-and the evaluation to run before trusting a ranking: [docs/how-to/jev-routing.md](how-to/jev-routing.md).
+and the evaluation to run before trusting a ranking: docs/how-to/jev-routing.md.

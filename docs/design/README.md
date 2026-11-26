@@ -1,65 +1,127 @@
 # Architecture and request lifecycle
 
-Pointsman is a gateway for a documented subset of Chat Completions. Applications send a virtual key and an OpenAI-shaped request; the gateway applies access controls, reservations, guardrails and routing before calling a configured provider. The dashboard is its administration interface. It does not execute an application's tools or provide an agent runtime.
+An AI gateway can look like a thin HTTP proxy until a request is cancelled, a provider stops replying, or two replicas try to spend the same remaining budget. Those cases explain much of Pointsman's architecture. The fast path matters, but the record of what happened must remain explainable when the fast path breaks.
 
-These guides describe the qualified implementation at `e71e5da8` and its documentation successors. They explain responsibilities and failure boundaries, not a promise that every optional feature is enabled in the shipped profile.
+This series tells the engineering story behind v1: the constraints, the mechanisms we chose, what we learned while building and qualifying them, and the improvements we want to pursue. Implementation describes current behavior; qualification describes a measured workload; future work is explicitly labelled.
+
+<div class="architecture-context">Engineering story · v1 implementation · Two replicas, one qualified host</div>
+
+## A system map before the first request
+
+Think of an application asking for a streamed summary on behalf of a support team. The application knows the task, but it should not have to hold the provider's master credential, implement every provider protocol, or reconstruct spend after a failed connection. Those responsibilities sit behind the gateway boundary. The gateway still cannot make a provider instantaneous or infer that an unanswered call did no work.
+
+<div class="architecture-figure" tabindex="0" role="region" aria-label="Scrollable architecture diagram">
+<img src="gateway-system-map.svg" alt="System map: applications cross the release proxy into two gateway replicas. Gateways use shared identity and accounting stores, separate cache Redis and one learner; each retains a private journal. Providers are outside the gateway boundary." loading="lazy" />
+</div>
+
+*The solid request path ends at external providers. Shared authority, optional reuse and asynchronous learning are separate dependencies, not interchangeable boxes labelled storage.*
+
+The control plane is where an operator edits identities, models and policies. The data plane is where an application request uses the resulting configuration. Both run through the Java gateway, but they answer different questions and use different authentication. The Python policy service is the learner; despite its name, it is not the authority for administrative grants or budgets.
+
+### Four states that must not be confused
+
+A request can be accepted into a process without being authorized to spend. It can be authorized without having reached a provider. A provider can do work without the client receiving a complete answer. Finally, an answer can be delivered while some background learning or cache insertion has not finished. If a dashboard compresses all of these into one green “success,” it becomes difficult to explain an outage or a bill.
+
+The architecture keeps these boundaries explicit. Admission owns capacity and reservations; the attempt owns the provider interaction; settlement owns accounting evidence; optional cache and learning tasks have their own observations. A cache hit skips provider work, but still enters the request's delivery and settlement lifecycle.
+
+<div class="architecture-figure" tabindex="0" role="region" aria-label="Scrollable architecture diagram">
+<img src="gateway-failure-decisions.svg" alt="Failure classification: ask whether the failed dependency is required to establish authority or preserve accounting. Unverifiable enforcing spend refuses; optional cache and learning can degrade observably; uncertain provider delivery remains UNKNOWN and is not automatically resent." loading="lazy" />
+</div>
+
+*Read each lane as a different contract. This is not a universal catch-and-retry policy; the specific control configuration determines its behavior.*
+
+<details><summary>Why one generic retry wrapper is insufficient</summary><p>Retrying a cache read is different from retrying a provider call or a money adjustment. A read may be expendable, a provider call may already have incurred cost, and a counter adjustment may have applied before its reply was lost. Recovery needs the operation's identity and semantics. The same HTTP timeout cannot safely determine all three decisions.</p></details>
+
+
+### Watch the message order
+
+The diagrams explain structure and decisions. Use this sequence to follow the exchanges between participants; its steps are a conceptual walkthrough rather than a trace of every execution mode.
+
+<div data-pointsman-flow="overview"></div>
+
+<span id="design-decisions"></span>
 
 ## Start with the system boundary
 
-![Pointsman system architecture: applications and the admin UI use the gateway; PostgreSQL, Redis, providers and the optional learner have separate roles](system.svg)
+Applications send inference requests through the release proxy to a gateway replica. The gateway resolves identity, permissions, limits and routing; it owns the attempt and its settlement. Shared PostgreSQL stores durable business state. Redis counter state governs shared admission. Redis response caching is a separate optimization. The learner receives observations and supplies parameters without owning billing decisions.
 
-| Part | Owns | State and trust boundary |
-|---|---|---|
-| Gateway | Authentication, admission, cache decisions, model selection, provider calls, streaming and settlement | Per-request state, local caches and routing snapshots; optional durable local usage journal |
-| Dashboard | Operator workflows and configuration review | Browser session; server-side authorization remains authoritative |
-| PostgreSQL | Identities, configuration, usage, decisions and audit records | Durable administrative and accounting store |
-| Redis / Redis Stack | Atomic limits and reservation counters; optional semantic cache | Counter and cache clients have different timeouts and failure policies |
-| Providers | Model inference and provider-reported usage | External credentials and billing; the gateway's estimates are not an invoice |
-| Policy service | Background reward processing and published learner parameters | One Python worker with persistent SQLite; private network only |
-
-A static documentation website is outside this runtime. Hosting `docs.pointsman.dev` does not require running the gateway, PostgreSQL, Redis or the learner.
+This separation lets us assign different failure policies. An unavailable response cache can produce a miss. An unavailable authoritative budget cannot produce permission to spend. A missing learning update can delay adaptation; it cannot erase an incurred charge.
 
 ## Follow a request
 
-![Request lifecycle with authentication, admission, input checks, cache, routing, provider execution and settlement; cache hits bypass provider calls](request-lifecycle.svg)
+Consider a team asking for a streamed answer from a model group. The virtual key resolves the team and its restrictions. Input policy can change the working request. An eligible cache result must still satisfy the current caller and replay contract. On a miss, routing selects inside the permitted set, with admission and model-dependent budget checks at the appropriate boundaries.
 
-1. **Bound intake and authenticate.** Apply request/body and in-flight bounds, validate the virtual key, resolve its identity, and parse supported controls.
-2. **Resolve and reserve.** Determine allowed models and capabilities, bound context/output requirements, reserve limits and spend, and acquire applicable concurrency slots.
-3. **Apply input policy.** Run enabled input guardrails; enforced redaction changes the working request before its cache key is built.
-4. **Consider reuse.** Check exact and eligible semantic cache entries against this request's admitted generation, permissions and response contract. A hit still passes response policy.
-5. **Select an allowed route.** Filter candidates, apply the configured strategy, and keep fallback inside the same governance boundary.
-6. **Call the provider.** Bind the attempted deployment and credential; translate the supported contract, collect usage and classify failures.
-7. **Handle the response.** Apply complete-response output checks or choose an eligible streaming path. Only reusable, bound results may populate the cache.
-8. **Settle each terminal path.** Record observed or estimated usage, reconcile reservations, release permits and submit eligible learning signals. A failure after an upstream call does not erase incurred spend.
+Before provider work, the gateway binds a physical attempt and makes the required accounting intent durable. A stream then has its own lifecycle: delivery, cancellation, provider usage and settlement do not necessarily happen at the same instant. The final ledger describes the attempt outcome rather than assuming the client saw every byte.
 
-Live streaming overlaps steps 6–8. Before response commitment, a refusal can be an HTTP error. After commitment, a terminal failure is an SSE error and an incomplete stream; HTTP 200 alone is not success. Enforcing whole-response output policy may require buffering and replay, which delays the first byte.
-
-For measured costs and timer boundaries, see the [latency and benchmark breakdown](../performance.md).
-
-## Read each design
-
-| Stage | Questions answered |
-|---|---|
-| [Authentication and identity](authentication.md) | How are keys resolved, revoked and isolated? How does admin login differ? |
-| [Policy-based authorization](authorization.md) | How do scopes, grants, delegation and model-policy inheritance work? Which path is enabled? |
-| [Rate limiting, budgets and settlement](rate-limiting.md) | Why reserve before execution? What is atomic? What happens on counter loss? |
-| [Guardrails](guardrails.md) | How do monitor, enforce, redaction and streaming interact? |
-| [Exact and semantic cache](cache.md) | What may be reused, under whose identity, and when must it become a miss? |
-| [Routing and adaptive selection](adaptive-routing.md) | Which decisions are deterministic, which learn, and what does quality mean? |
-| [Policy service](policy-service.md) | How are reward revisions persisted, deduplicated and delivered back to the router? |
+The sequence above is an architectural view of those boundaries, not a claim that every mode executes one identical list of calls. Cache replay, fallback, guardrails and recovery have separate branches explained in their articles.
 
 ## Design principles and tradeoffs
 
-**Admit before spending.** Permission, capability and budget decisions constrain every attempt; fallback does not create a second ungoverned route.
+| Decision | Why it exists | Cost we accept |
+|---|---|---|
+| Shared admission authority | Adding a gateway must not multiply a team's allowance | Store availability and latency affect admission |
+| Local bounded queues | Protect the process during dependency slowdowns | Refusals when capacity is exhausted |
+| Durable attempt records | Recover accounting after interruption | Disk flushes are part of request latency |
+| Exact plus semantic caching | Avoid eligible provider work | Scope, policy and similarity checks add complexity |
+| Local routing decisions | Keep learner availability off ordinary selection | Learning is eventually reflected in snapshots |
+| Explicit unknown outcomes | Avoid silently duplicating ambiguous provider work | A caller may need to resolve uncertainty |
 
-**Separate an optimization from a safety decision.** A semantic cache timeout becomes a miss. An unverifiable enforcing spend cap is refused under the default budget policy. These deliberately have different availability tradeoffs.
+Batching is not one global switch. Cache inserts are asynchronous individual tasks. Reward reporting sends individual events with retries. Accounting can batch related SQL changes inside a request transaction while still requiring durable pre-dispatch records. The group-commit recorder used in our tests is an observation tool, not the gateway's billing journal.
 
-**Keep the decision local when possible.** Cached identities, configuration snapshots and local routing parameters reduce request latency. Their update/invalidation rules must be understood; cached state is not instantly consistent across arbitrary replicas.
+## What our development work changed
 
-**Make outcomes attributable.** The model requested, model actually served, cached response, interrupted stream, incurred spend and learning observation are separate facts. Reusing one as proof of another creates incorrect accounting or learning.
+The qualification effort made failure boundaries concrete. We repaired group-budget edge cases, removed ambiguous automatic resend, and tested durable settlement through cancellation and storage stalls. When a provider simulator stalled during an earlier run, we traced serialized recorder flushes and repaired the test recorder before trusting later measurements. That fixed a bottleneck in the test instrument; it did not prove that arbitrary hardware stalls are harmless.
+
+Moving from one gateway to two also exposed observation errors: a learner collector that watched one replica could not be compared with the fleet ledger. We changed the harness to preserve per-replica verdicts and reconciled them with shared records. These are reasons to publish both the architecture and the scope of its evidence.
 
 ## Supported deployment scope
 
-The accepted release scope is the documented single-instance v1 Compose profile and the [supported API subset](../reference/compatibility.md). Weighted-random remains the default. Adaptive routing, quality policies, judges, cascades and Jev are experimental and opt-in. This guide does not establish multi-instance availability, zero-downtime upgrades or quality-preserving savings.
+The current release qualification ran two replicas behind the release proxy on one Linux host, at 50 requests per second in total for 24 measured hours, with simulated providers. It recorded 4,326,001 requests, 3,677,111 provider attempts, zero UNKNOWN dispatches and clean reconciliation.
 
-Read [release status](../release-status.md), [deployment](../how-to/deploy.md), [operating notes](../operating-notes.md) and [known issues](../known-issues.md) before changing the deployment boundary.
+That is not maximum capacity, multi-region operation or host-level high availability. Shared services and the host remain common failure domains. Short streamed cancellations behind the proxy often completed upstream; cancellation does not promise zero provider cost. See [qualification](../performance.md), [deployment topology](deployment.md) and [cancellation and billing](../cancellation-and-billing.md).
+
+## Read each design
+
+| Engineering story | The question it answers |
+|---|---|
+| [Deployment and failure domains](deployment.md) | Why two gateways do not yet mean a highly available platform |
+| [Exact and semantic caching](cache.md) | What can safely be reused, shared and written asynchronously |
+| [Rate limits and budgets](rate-limiting.md) | Why traffic uses a bucket while money uses reservations |
+| [Authentication](authentication.md) | How virtual keys, identity caches and provider secrets stay separate |
+| [Authorization](authorization.md) | How delegated roles and narrowing model permissions compose |
+| [Adaptive routing](adaptive-routing.md) | What the bandit learns, and what it cannot infer |
+| [The learning service](policy-service.md) | Where asynchronous feedback becomes durable learning state |
+| [Guardrails](guardrails.md) | When inspection changes streaming, latency and billing |
+| [Durable accounting](durable-accounting.md) | What must reach disk before provider work begins |
+
+## Use the architecture as a troubleshooting guide
+
+Start with one request identifier and the boundary where progress stopped. If identity cannot be established, inspect the identity source before changing provider timeouts. If admission refuses, distinguish local saturation from a team limit or unverifiable spend. If dispatch happened, preserve the attempt outcome before considering a retry. If the answer succeeded but learning did not advance, inspect reward delivery rather than changing inference routing blindly.
+
+| Symptom | First subsystem to inspect | An unsafe shortcut |
+|---|---|---|
+| Valid key receives an identity-store error | Authentication authority and cache fallbacks | Treat every lookup failure as an invalid key |
+| Replica sheds work | Intake, active calls and dependency latency | Multiply the queue without measuring its drain time |
+| Unanswered provider attempt | Attempt evidence and terminal classification | Resend because the client saw no answer |
+| Cache hit rate falls | Eligibility, cache health and write admission | Relax tenant scope or answer verification |
+| Learning appears stale | Reporter drops, receipts and snapshot version | Count a queued reward as an applied update |
+
+### Pointsman: start with a read-only identity check
+
+With a test virtual key, this request reads the model list rather than generating an answer. Replace the URL and key for your environment. A successful result checks this endpoint's identity and model-list path; it does not validate streaming, budgets under contention or accounting recovery.
+
+```bash
+curl --fail-with-body -sS "$POINTSMAN_URL/v1/models" \
+  -H "Authorization: Bearer $POINTSMAN_KEY"
+```
+
+### Reusable design exercise
+
+For your own gateway, draw three separate arrows for each dependency: the foreground request, its durable acknowledgement, and any optional background work. For every arrow, write what happens if the request arrives but the reply is lost. If that answer is merely “retry,” add the operation identity and the condition that makes the retry safe. This exercise is often more revealing than adding another box to a system diagram.
+
+
+## What we plan to improve
+
+The next architecture work should make hardware limits and dependency pressure understandable before operators raise queues or timeouts. We want tuning guidance that follows a request through admission, cache, provider, streaming and settlement, with measurements from the user's workload.
+
+Other proposed work includes cache-timeout diagnosis, clearer revocation propagation, stronger feedback-delivery options and explicit designs for failure domains beyond one host. These are directions for improvement, not commitments that v1 already implements. Each article explains its own boundaries rather than turning a future diagram into a shipped feature.

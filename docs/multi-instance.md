@@ -66,15 +66,15 @@ using the same authority, compatible configuration and supported recovery proced
 
 | state | where | notes |
 |---|---|---|
-| Rate limit and budget counters | counter endpoint | One atomic reserve per slot. A reservation is fleet-wide too: tokens and cost reserved by any instance are charged against the tenant's shared window until that request reconciles them to the truth, and every path that leaves admission by throwing reconciles (review finding 8.3). The request burn deliberately stands - see the retry-storm ruling in `LimitRuleEngine`. See `docs/operating-notes.md` for the Cluster topology. |
+| Rate limit and budget counters | counter endpoint | One atomic reserve per slot. A reservation is fleet-wide too: tokens and cost reserved by any instance are charged against the tenant's shared window until that request reconciles them to the truth, and every path that leaves admission by throwing reconciles. The request burn deliberately stands - see the retry-storm behavior in `LimitRuleEngine`. See `docs/operating-notes.md` for the Cluster topology. |
 | Live concurrency | counter endpoint | A Redis sorted set per scope, member = request id. A SIGKILLed instance's in-flight slots are reclaimed by an eviction backstop after `pointsman.ratelimit.concurrency.max-duration-ms` (default 10 minutes), so they are not leaked forever - but they are held for that long. A slot is fleet headroom, not this instance's: one leaked by any instance consumes that tenant's concurrency everywhere until the eviction backstop reclaims it. Review finding 8.3 closed the four admission paths that could leak one. |
 | Session halt markers | counter endpoint | A halt written by one instance refuses on every instance. |
 | Provider and credential tallies | counter endpoint | Outbound token and request counts per provider and per credential member. |
 | Provider cooldowns | counter endpoint | A 429 seen by one instance cools that provider for all of them. |
 | Identity and virtual keys (L2) | cache endpoint | With pub/sub invalidation, so a revoked key stops working everywhere without waiting for a TTL. Expiry is not an event and is not waited for either: every instance judges the cached bundle's `expires_at` against its clock on each authentication, and no cache entry outlives the deadline (G09). |
 | Model registry snapshot | cache endpoint | Pub/sub on commit; every instance reloads and converges on the same version. |
-| Control-plane snapshots (limit rules, policy values, guardrail settings, guardrail tenant settings) | cache endpoint | `control.changed` on commit with a `control_version` row; every instance reloads all four, and a reconciler compares its version with the row every minute as the missed-message backstop. Until 2026-09-05 these reloaded only on the instance that took the write, so a tightened limit or a guardrail flipped to enforce took effect on one instance of N (multi-instance finding M-1). |
-| Semantic cache (L2 vector tier) | cache endpoint | Tenant-scoped. A hit stored by one instance serves from another. Bounded by an index document cap every instance reads, and by the cache Redis's own memory limit (`docs/semantic-cache.md`, size). |
+| Control-plane snapshots (limit rules, policy values, guardrail settings, guardrail tenant settings) | cache endpoint | `control.changed` on commit with a `control_version` row; every instance reloads all four, and a reconciler compares its version with the row every minute as the missed-message backstop. |
+| Semantic cache (L2 vector tier) | cache endpoint | Tenant-scoped. A hit stored by one instance serves from another. Bounded by an index document cap every instance reads, and by the cache Redis's own memory limit (monitor the configured document and memory limits). |
 | Semantic cache invalidation (L1 drop) | cache endpoint | `illg:cache:invalidate` after the door flushes L2; every instance drops its own L1, so an invalidation is not a fifteen-minute stale window on N-1 instances. |
 | The usage ledger | Postgres | The durable record of spend. Authoritative; counters are a fast projection of it. |
 
@@ -140,7 +140,7 @@ L2. Each replica owns its own entries and eviction history.
   entry, a corrected answer, an offboarded tenant). Now the door publishes on
   `illg:cache:invalidate` after flushing L2 - `all`, or `tenant:<id>` - and every instance's
   listener drops its L1. The wire carries the door's refusal: a tenant spelled with a glob
-  metacharacter is refused by the listener as it is by the door (review finding 8.19), applied
+  metacharacter is refused by the listener as it is by the door, applied
   nowhere and counted on `gateway.cache.invalidation.refused`. Without Redis there is one instance
   and the door stays local. The L1 TTL remains the backstop for a missed message. Own channel, not
   `control.changed`: an invalidation drops entries rather than converging on a version, so M-1's
@@ -180,17 +180,9 @@ provider call serves them all.
   front of every miss, and a lease holder that died mid-call would stall every waiter on every
   instance until it expired.
 
-**Failure detection: a 429 costs one, a 5xx costs 5N** (finding M-5). This asymmetry is deliberate
-and worth stating plainly. A provider that answers 429 writes a cooldown to the shared store, so
-one instance's rate-limit discovery cools that provider for the whole fleet immediately. A provider
-that answers 5xx feeds the per-instance breaker instead, on purpose, so the ladder's rungs stay
-walkable and one instance's bad minute cannot close a rung everywhere.
+**Shared cooldowns and per-replica breakers have different reach.** A provider 429 can publish a cooldown to the shared store. A provider error feeds the local breaker for the replica that observed it. Other replicas can still have in-flight requests or different breaker state, and shared cooldown propagation is not instantaneous prevention of every concurrent call.
 
-The consequence at N instances is that the fleet burns roughly 5N failed requests discovering a
-hard-down provider, where the 429 path costs one, and recovery probes are N-fold and
-unsynchronised. It is self-correcting, it is not a bug, and at one instance the reasoning is simply
-sound. But 5xx detection cost scales linearly with instance count while 429 detection does not, and
-that is a number to know before sizing a fleet.
+Do not use a fixed “one failed call” or “5 × replica count” formula as a v1 guarantee. Observe the configured breaker thresholds, concurrent work, cooldown state and actual dispatch records. The current ambiguous-send policy also stops automatic gateway resends; a client or SDK retry is a separate request and may still cause duplicate upstream work.
 
 **Cooldowns during a Redis outage.** `CooldownCache` is shared normally and falls back to a local
 map when the store is unreachable, so cooldowns degrade to per-instance for the duration of an
@@ -251,8 +243,7 @@ first write now wins and every other instance verifies against it.
 `/policy/parameters` version counter are per-process, so two workers would hold divergent
 beliefs and serve the gateways inconsistent parameter versions. The shipped image pins
 `--workers 1`, and the service refuses to start if `WEB_CONCURRENCY` is set above one, on every
-launch path, rather than warning and running split. (Until 2026-09-02 it warned, and in the
-container it warned about a concurrency it was not even running.)
+launch path, rather than warning and running split.
 
 **The supported topology is many gateways per learner, not many learners.** Gateways are
 stateless with respect to learning: they ask for a decision and report a reward.
@@ -357,12 +348,9 @@ Scrape each gateway directly with a stable instance label; do not scrape a round
 address and interpret alternating processes as one counter series. Intake, journal
 slots, memory, connection pools and worker queues are per process. Tenant budgets and
 shared rate limits are not multiplied by replica count. Measure capacity for the
-workload and failure headroom; the historical single-gateway 50 RPS qualification is
-not a fleet throughput benchmark.
+workload and failure headroom. The qualified two-replica workload is 50 RPS in total; it is not a maximum-throughput benchmark.
 
-The November 20 work includes paired bounded shared-budget, key-revocation,
-streaming, cancellation and graceful-restart checks. The release report binds the
-actual image and enumerates what passed. Maximum throughput, independent-host loss,
+Bounded checks covered shared budgets, key revocation, streaming, cancellation and graceful restart. See the release notes for the supported scope. Maximum throughput, independent-host loss,
 regional partitioning and transparent administrator-session failover are not implied.
 
 ## Generate an explicit two-replica Compose deployment
@@ -374,31 +362,29 @@ journal. It writes a new private directory and never starts services or changes 
 input. The output Compose contains the input secrets: keep it mode 0600, never
 commit it or attach it to a support ticket.
 
+After the installation guide has resolved **all three** profiles and run `pin_deployment.py`, render from its pinned file:
+
 ```sh
-docker compose -f reviewed-compose.yml config --format json > resolved-private.json
-chmod 600 resolved-private.json
 python3 scripts/render_multi_instance.py \
-  --input resolved-private.json --output multi-instance-private \
-  --proxy-image 'haproxy@sha256:<reviewed-platform-digest>'
+  --input pinned-private.json --output multi-instance-private \
+  --proxy-image ghcr.io/srinivas-reddy-gouru/pointsman-proxy@sha256:ae699b2a27e223044552a74f763f7327b0a530ae2e256123b5f5b199b0ac27ad
 ```
 
-Use the tested proxy digest in the release report; the placeholder above is
-intentionally refused. For v1.0.0 that is the proxy image's OCI index digest,
-`sha256:ae699b2a27e223044552a74f763f7327b0a530ae2e256123b5f5b199b0ac27ad`: pass it as
-`--proxy-image sha256:ae69...` on a host with Docker's containerd image store, or as
-`<registry>/pointsman-proxy@sha256:ae69...` on any store. Render on the deployment host so absolute bind paths are
-valid. Inspect `compose.json`, `haproxy.cfg` and `prometheus.json` before deployment.
+This uses the release's OCI index reference, which works on either supported Docker image store after its verified pull. Do not pass a config digest, an abbreviated hash or an unpinned upstream proxy. Render on the deployment host so absolute bind paths are valid. Inspect `compose.json`, `haproxy.cfg` and `prometheus.json` before deployment. See [deploy and roll back](how-to/deploy.md) for the complete preparation steps.
+
+
+
 The ingress binds loopback port 8080 by default (`--port` changes it); terminate TLS at your reviewed edge.
 It actively checks each replica's readiness and has request retries disabled.
 
 **Project name.** The resolved file fixes its network and volume names to the Compose project
 name used when it was resolved (`pointsman` unless you pass `-p`), and the rendered output
 keeps them. On a host that already has `pointsman_*` volumes, a "fresh" deployment would
-attach them. Choose a project name, resolve with `docker compose -p <name> ...`, check that
-`docker volume ls --filter name=<name>_` is empty, and start with the same name:
+attach them. Choose a project name, resolve with `docker compose -p "$POINTSMAN_PROJECT" ...`, check that
+`docker volume ls --filter name=${POINTSMAN_PROJECT}_` is empty, and start with the same name:
 
 ```sh
-docker compose -p <name> -f multi-instance-private/compose.json up -d --no-build --pull never
+docker compose -p "$POINTSMAN_PROJECT" -f multi-instance-private/compose.json up -d --no-build --pull never
 ```
 
 `--pull never` matters: the renderer's proxy service carries no `pull_policy` of its own.

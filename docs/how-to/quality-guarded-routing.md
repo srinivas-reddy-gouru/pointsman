@@ -9,7 +9,7 @@ machinery), and **cost** (declared prices, used only to rank models that are alr
 fast suite pass and the safety checks are mutation-proven; the full estate, live evaluation,
 statistical qualification of any real model, enabled-mode endurance and release promotion are
 **NOT RUN**. Treat it as experimental. Design and acceptance mapping:
-[`docs/project/design/quality-guarded-routing.md`](../project/design/quality-guarded-routing.md).
+`docs/project/design/quality-guarded-routing.md` (historical internal reference omitted).
 
 ## What it does on each request
 
@@ -109,9 +109,9 @@ curl -u admin:pw -H 'Content-Type: application/json' \
 The spec fixes everything the verdict depends on - profile, rubric, baseline, candidates, required
 groups, `q_min`, `delta`, `severe_max`, confidence, method, design, the EXPECTED COHORT (the manifest),
 evidence lifetime, scope and pipeline - BEFORE you look at results. There are no defaults; the numbers
-below are an illustration, not a recommendation.
+below are an abbreviated schema sketch, not a runnable JSON payload or a recommendation. Replace every placeholder and expand the full task manifest before submitting.
 
-```json
+```text
 {"schema":"pointsman.quality-eval-spec/v3","profile_id":"support-extract",
  "rubric":{"id":"fields","version":"3"},
  "baseline":{"model":"gpt-4o","model_version":"2024-08-06"},

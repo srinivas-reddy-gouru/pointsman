@@ -331,7 +331,7 @@ pause. Reduced-motion suppression was reviewed in CSS; no full accessibility aud
 
 ## Capability review and operator workflow additions
 
-The [coverage review](UI-COVERAGE-REVIEW.md) maps actual frontend/backend workflows, compares
+The coverage review maps actual frontend/backend workflows, compares
 five gateway products using official documentation, and prioritizes remaining product gaps.
 This console does not expose every gateway function.
 
@@ -353,7 +353,7 @@ route-level code splitting is a performance follow-up, not silently suppressed h
 
 ## Completed workflow implementation
 
-The [implementation record](GAP-IMPLEMENTATION-PLAN.md) details the seven planned workflow
+The implementation record details the seven planned workflow
 areas and release boundaries. Added pages provide first-request onboarding, login-account
 controls, workspace memberships, reviewed configuration delivery/rollback, Jev setup and
 evaluation imports, exact-request investigation, and evidence-based recovery attestation.

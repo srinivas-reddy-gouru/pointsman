@@ -1,7 +1,7 @@
 # Pointsman gateway test corpus
 
 The original quality corpus and arrival trace were assembled on 2026-08-23.
-For current live-provider contract testing, use [LIVE-VALIDATION.md](LIVE-VALIDATION.md):
+For current live-provider contract testing, use LIVE-VALIDATION.md:
 it preserves the original 3,000 inputs and adds multilingual conversations, tool
 exchanges and long-context scenarios with a stricter runner.
 

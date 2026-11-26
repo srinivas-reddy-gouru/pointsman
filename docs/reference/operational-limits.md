@@ -8,6 +8,8 @@ The defaults live in the bean binding declarations. The environment reference is
 The L1 environment names follow Spring Boot record binding: hyphens in a property name are removed,
 so `max-weight-bytes` is `POINTSMAN_CACHE_L1_MAXWEIGHTBYTES`. Use the exact spellings below.
 
+The table below lists binding defaults, not a complete snapshot of the v1 deployment. The [supported settings](../supported-topology.md) take precedence where the release overlays set a value. Apply an operator change using the [two-replica update workflow](../how-to/configure-pointsman.md#apply-a-v1-configuration-change), preserving durable accounting and image pins.
+
 ## L1 weight accounting
 
 ```text
@@ -137,24 +139,4 @@ a measured diagnostic profile, not an independent-generator capacity guarantee.
 Measure both client latency and server processing time. A fast filter cannot reject
 a request that has not yet crossed the TCP connection queue. Keep ingress/network
 latency, HTTP protocol and connection reuse in the report. See the
-[overload investigation](../project/record/overload-validation-2026-09-14.md).
-
-## A halt of the only durable disk
-
-Durable accounting precedes provider dispatch. If the only storage holding that
-accounting stops making progress, the gateway cannot both preserve that rule and
-guarantee a successful response inside a shorter deadline. Requests may receive
-a typed refusal or wait until a bounded deadline; recovery must drain and
-reconcile without silently discarding accounting work. Streaming can also be
-affected by storage needed for settlement.
-
-The adopted single-disk qualification limitation covers a five-second injected
-halt under its recorded fault rules. It is not a five-second latency guarantee,
-and longer halts are unqualified. PostgreSQL or Redis on the same stalled disk
-cannot supply an independent durable path. Do not disable journal durability,
-reservation checks or fsync to mask storage latency. Use genuinely independent
-storage and revalidate if that failure tolerance is required.
-
-Prometheus/Grafana rules need an operator-configured alert contact point and a
-verified delivery path. A dashboard showing an alert does not establish that a
-person received it. Test delivery and monitor the notification path itself.
+overload investigation (historical internal reference omitted).

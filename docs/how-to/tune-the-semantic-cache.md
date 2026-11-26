@@ -53,16 +53,16 @@ curl -s -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
 | Raise the threshold | Fewer candidate matches | Lower hit rate; false matches are still possible |
 | Disable semantic text reuse | Exact L1 remains available | Provider traffic can increase |
 
-The threshold can be retuned on a running gateway:
+The threshold can be retuned on one running gateway. `POINTSMAN_REPLICA_URL` below must address a specific replica through an authenticated, private operator route—not the round-robin release proxy. Repeat and verify on each replica. If you have no such route, persist the setting and use the reviewed deployment update instead; do not expose replica ports publicly just to run this example:
 
 ```bash
-curl -s -X POST localhost:8080/actuator/env \
+curl --fail-with-body -sS -X POST "$POINTSMAN_REPLICA_URL/actuator/env" \
   -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
   -H 'Content-Type: application/json' \
   -d '{"name":"pointsman.cache.modalities.text.threshold","value":"0.95"}'
 ```
 
-Check `X-Cache-Threshold` on subsequent responses. This changes the running process's environment; persist the chosen value in deployment configuration so it survives a restart.
+Check `X-Cache-Threshold` on subsequent responses. This changes the running process's environment; persist the chosen value in deployment configuration so it survives a restart. In the release bundle, use `POINTSMAN_CACHE_MODALITIES_TEXT_THRESHOLD=0.95` in `docker/.env` and the [configuration update workflow](configure-pointsman.md#apply-a-v1-configuration-change). Check both replicas' actual responses and effective values; one response through the proxy is not a fleet-wide check.
 
 <a id="tune-from-evidence-not-vibes"></a>
 
@@ -103,7 +103,7 @@ Set retention independently from similarity.
 |---|---|---|
 | L1 TTL | 15 minutes | Balance local reuse against freshness |
 | L1 capacity | 10,000 entry-equivalents plus configured payload-weight bounds | Size for response lengths; entry count is not a heap-memory measurement |
-| L2 TTL | 24 hours | Shorten for volatile answers |
+| L2 TTL | **1 hour in v1**; 24 hours is the application fallback | The release overlay fixes `POINTSMAN_CACHE_L2_TTLHOURS=1`; changing it leaves that qualified setting |
 | `refresh-on-hit` | Extend an entry's lifetime on reuse | Account for frequently accessed entries |
 | `max-age-hours` | 168 hours | Cap how long an entry can remain reusable |
 | `model-ttl-hours` | Per-model overrides | Give volatile models shorter retention |
@@ -135,7 +135,7 @@ X-Cache-Semantic: error
 | Sustained `error` | Redis availability, command cost, network distance and resource pressure |
 | Low semantic hit rate without errors | Eligibility, threshold, corpus, occupancy and verification refusals |
 
-Use logs and metrics to establish the cause before changing the timeout. A larger timeout can increase foreground waiting. The [release observations](../release-status.md#cache-timeouts) include bounded cache timeouts; qualification does not imply zero cache errors.
+Use logs and metrics to establish the cause before changing the timeout. A larger timeout can increase foreground waiting. The [release observations](../limitations.md#v1-limitations-from-the-qualification) include bounded cache timeouts; qualification does not imply zero cache errors.
 
 ## When the cache stops accepting writes
 

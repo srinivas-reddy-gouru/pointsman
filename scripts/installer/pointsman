@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""Pointsman v1 installer. Standard library only; no builds, resets, upgrades or paid probes."""
+import argparse
+import base64
+import contextlib
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+
+VERSION = '1.0.0-installer.2'
+BASE_SUMS = 'c016eb890b064f4beed5ea7e506a57737e5d552f0243aac38f5f27120ad7e549'
+PREFIX = 'ghcr.io/srinivas-reddy-gouru/pointsman'
+OWNER = 'dev.pointsman.installation'
+GIB = 1024 ** 3
+# Initial conservative admission guards, NOT a measured minimum/capacity claim.
+MIN_AVAILABLE_MEMORY = 16 * GIB
+MIN_FREE_DISK = 30 * GIB
+ENV_ALLOW = ('PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR')
+PHASES = ('created', 'bundle', 'configured', 'verified', 'rendered', 'starting', 'ready', 'stopped')
+
+class InstallError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+def require(ok, code, message):
+    if not ok:
+        raise InstallError(code, message)
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def private_file(path):
+    p = Path(path)
+    require(p.is_file() and not p.is_symlink(), 'CONFIGURATION_REQUIRED', 'Use a regular private configuration file.')
+    s = p.stat()
+    require(s.st_uid == os.getuid() and not s.st_mode & 0o077, 'CONFIGURATION_REQUIRED', 'Configuration file must belong to you and have mode 0600 (chmod 600 FILE).')
+
+def atomic_json(path, value):
+    path = Path(path)
+    temp = path.with_name('.' + path.name + '.' + secrets.token_hex(6))
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(value, f, indent=2, sort_keys=True)
+            f.write('\n'); f.flush(); os.fsync(f.fileno())
+        os.replace(temp, path)
+        d = os.open(path.parent, os.O_RDONLY)
+        try: os.fsync(d)
+        finally: os.close(d)
+    finally:
+        if temp.exists(): temp.unlink()
+
+def write_new(path, value):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(value); f.flush(); os.fsync(f.fileno())
+
+def verify_bundle(root, allow_env=False):
+    root = Path(root)
+    require(not root.is_symlink(), 'VERIFICATION_FAILED', 'Bundle directory must not be a symlink.')
+    root = root.resolve()
+    sums = root / 'SHA256SUMS'
+    require(sums.is_file() and not sums.is_symlink() and digest(sums) == BASE_SUMS,
+            'VERIFICATION_FAILED', 'Deployment bundle checksum manifest does not match this installer release.')
+    listed = {'SHA256SUMS'}
+    for line in sums.read_text().splitlines():
+        m = re.fullmatch(r'([a-f0-9]{64}) [ *](.+)', line)
+        require(m is not None, 'VERIFICATION_FAILED', 'Malformed bundle checksum entry.')
+        sha, name = m.groups(); rel = PurePosixPath(name)
+        require(not rel.is_absolute() and '..' not in rel.parts and name not in listed,
+                'VERIFICATION_FAILED', 'Unsafe or duplicate bundle path.')
+        listed.add(name)
+        p = root / name
+        require(not any((root / Path(*rel.parts[:i])).is_symlink() for i in range(1, len(rel.parts) + 1)),
+                'VERIFICATION_FAILED', 'Bundle symlinks are not supported.')
+        require(p.is_file() and digest(p) == sha, 'VERIFICATION_FAILED', 'Bundle file changed or missing: ' + name)
+    actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() or p.is_symlink()}
+    if allow_env: listed.add('docker/.env')
+    require(actual <= listed, 'VERIFICATION_FAILED', 'Bundle has unexpected files. Use an unchanged release bundle.')
+    return len(listed)
+
+def clean_env():
+    env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+    env.update({'LC_ALL': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1'})
+    return env
+
+class Commands:
+    def __init__(self): self.env = clean_env()
+    def run(self, args, cwd=None, timeout=120):
+        p = subprocess.Popen([str(a) for a in args], cwd=cwd, env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError): os.killpg(p.pid, signal.SIGTERM)
+            try: p.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError): os.killpg(p.pid, signal.SIGKILL)
+                p.communicate()
+            raise
+        if p.returncode:
+            hint = 'The command failed; configuration and data are retained.'
+            for needle, description in (
+                ('unauthorized', 'Registry access was refused. Check public release availability; do not substitute an image.'),
+                ('denied', 'Access was refused. Check Docker permissions or registry access.'),
+                ('manifest unknown', 'The approved image was not found in the registry.'),
+                ('address already in use', 'A configured port is occupied. Identify its owner; do not stop an unrelated service.'),
+                ('unhealthy', 'A dependency did not become healthy. Inspect the named services with the logs command.'),
+                ('no space left', 'Storage is full. Preserve the installation and its volumes.'),
+                ('cannot connect', 'Docker or a required endpoint is unreachable.'),
+            ):
+                if needle in err.lower(): hint = description; break
+            # Do not echo argv, environment or raw stderr; Compose errors can contain secret values.
+            raise InstallError('COMMAND_FAILED', hint + ' Exit code: ' + str(p.returncode))
+        return out
+    def docker(self, *args, **kw): return self.run(['docker', *args], **kw)
+
+def json_output(text):
+    text = text.strip()
+    if not text: return []
+    try:
+        value = json.loads(text)
+        return value if isinstance(value, list) else [value]
+    except json.JSONDecodeError:
+        return [json.loads(line) for line in text.splitlines()]
+
+def endpoint(commands):
+    if commands.env.get('DOCKER_CONTEXT'):
+        ctx = json.loads(commands.docker('context', 'inspect', commands.env['DOCKER_CONTEXT']))[0]
+        host = ctx['Endpoints']['docker']['Host']
+    elif commands.env.get('DOCKER_HOST'):
+        host = commands.env['DOCKER_HOST']
+    else:
+        host = json.loads(commands.docker('context', 'inspect'))[0]['Endpoints']['docker']['Host']
+    require(host.startswith('unix:///'), 'PREREQUISITE_FAILED', 'Use a local Linux Docker engine. Remote Docker contexts are not supported.')
+    return host
+
+def nearest_existing(path):
+    p = Path(path)
+    while not p.exists(): p = p.parent
+    return p
+
+def doctor(commands, directory, capacity=True):
+    require(sys.version_info >= (3, 9), 'PREREQUISITE_FAILED', 'Python 3.9 or newer is required.')
+    require(platform.system() == 'Linux' and platform.machine() in ('x86_64', 'amd64'),
+            'PREREQUISITE_FAILED', 'Install on a Linux amd64 host. Mac/Windows/ARM may be clients, but are not supported installation targets.')
+    require(shutil.which('docker'), 'PREREQUISITE_FAILED', 'Docker is missing. Install Docker Engine and Compose first.')
+    host = endpoint(commands)
+    info = json.loads(commands.docker('info', '--format', '{{json .}}'))
+    require(info.get('OSType') == 'linux' and info.get('Architecture') in ('x86_64', 'amd64'),
+            'PREREQUISITE_FAILED', 'The Docker engine must run Linux amd64.')
+    version = commands.docker('compose', 'version', '--short').strip().lstrip('v')
+    m = re.match(r'(\d+)\.(\d+)', version)
+    require(m and tuple(map(int, m.groups())) >= (2, 24), 'PREREQUISITE_FAILED', 'Docker Compose 2.24 or newer is required.')
+    commands.docker('buildx', 'version')
+    flags = set(Path('/proc/cpuinfo').read_text().split())
+    require({'cx16', 'lahf_lm', 'popcnt', 'ssse3', 'sse4_1', 'sse4_2'} <= flags and bool({'pni', 'sse3'} & flags),
+            'PREREQUISITE_FAILED', 'This release requires an x86-64-v2 capable CPU.')
+    mem = re.search(r'^MemAvailable:\s+(\d+)\s+kB', Path('/proc/meminfo').read_text(), re.M)
+    require(mem is not None, 'PREREQUISITE_FAILED', 'Cannot measure available host memory.')
+    available = min(int(mem[1]) * 1024, int(info.get('MemTotal', 0)))
+    storage = Path(info.get('DockerRootDir', ''))
+    require(storage.is_absolute() and storage.exists(), 'PREREQUISITE_FAILED', 'Cannot inspect Docker storage locally. Run with an account that can read the Docker storage filesystem.')
+    free = min(shutil.disk_usage(storage).free, shutil.disk_usage(nearest_existing(directory)).free)
+    if capacity:
+        require(available >= MIN_AVAILABLE_MEMORY, 'PREREQUISITE_FAILED', 'At least 16 GiB available memory is required by this installer admission guard. No settings were lowered.')
+        require(free >= MIN_FREE_DISK, 'PREREQUISITE_FAILED', 'At least 30 GiB free on Docker and installation filesystems is required by this installer admission guard.')
+    return {'engine_id': info['ID'], 'endpoint': host, 'compose': version,
+            'available_memory_bytes': available, 'free_bytes': free,
+            'scope': 'Installation admission guard, not a throughput or long-term storage guarantee'}
+
+def valid_port(value):
+    require(isinstance(value, int) and not isinstance(value, bool) and 1024 <= value <= 65535,
+            'CONFIGURATION_REQUIRED', 'Choose an unprivileged port from 1024 to 65535.')
+    return value
+
+def free_ports(*ports):
+    for port in ports:
+        try:
+            with socket.socket() as sock:
+                # Match a server listener's reuse behavior. TIME_WAIT after stop
+                # is not an occupied listener; an actual listener still refuses.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(('127.0.0.1', port))
+        except OSError:
+            raise InstallError('PREREQUISITE_FAILED', 'Local port %s is occupied. Identify the existing service first.' % port)
+
+def checked_text(value, field, minimum=1):
+    require(isinstance(value, str) and len(value) >= minimum and len(value) <= 8192 and not any(ord(c) < 32 or ord(c) == 127 for c in value),
+            'CONFIGURATION_REQUIRED', field + ' must be a non-empty single-line value.')
+    return value
+
+def settings(config):
+    allowed = {'admin_username', 'admin_password', 'environment', 'provider_credentials', 'allowed_private_provider_hosts'}
+    require(isinstance(config, dict) and set(config) <= allowed, 'CONFIGURATION_REQUIRED', 'Unknown configuration field; use the documented installer JSON schema.')
+    user = checked_text(config.get('admin_username', 'admin'), 'admin_username')
+    require(re.fullmatch(r'[a-zA-Z0-9_.@-]{1,80}', user), 'CONFIGURATION_REQUIRED', 'Administrator name must use letters, numbers, dot, @, underscore or hyphen.')
+    password = checked_text(config.get('admin_password') or secrets.token_urlsafe(30), 'admin_password', 16)
+    environment = config.get('environment')
+    require(environment in ('live', 'test'), 'CONFIGURATION_REQUIRED', 'Choose environment explicitly: live or test.')
+    credentials = config.get('provider_credentials', {})
+    require(isinstance(credentials, dict), 'CONFIGURATION_REQUIRED', 'provider_credentials must be an object of environment-name/secret pairs.')
+    for name, value in credentials.items():
+        require(re.fullmatch(r'[A-Z][A-Z0-9_]*_API_KEY', name) and not name.startswith(('POINTSMAN_', 'SPRING_', 'JAVA_', 'DOCKER_')),
+                'CONFIGURATION_REQUIRED', 'Provider credentials must use provider API-key environment names.')
+        checked_text(value, 'provider credential')
+    hosts = config.get('allowed_private_provider_hosts', [])
+    require(isinstance(hosts, list) and all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}', x) for x in hosts),
+            'CONFIGURATION_REQUIRED', 'Private-provider allowlist must contain explicit host names, not URLs or wildcards.')
+    env = {'POINTSMAN_AUTH_PEPPER': secrets.token_hex(32), 'POINTSMAN_KEY_ENVIRONMENT': environment,
+           'POINTSMAN_ADMIN_USERNAME': user, 'POINTSMAN_ADMIN_PASSWORD': password,
+           'POSTGRES_PASSWORD': secrets.token_urlsafe(32), 'GF_SECURITY_ADMIN_PASSWORD': secrets.token_urlsafe(32),
+           'OPENAI_API_KEY': 'dummy-key', 'ANTHROPIC_API_KEY': 'dummy-key'}
+    env.update(credentials)
+    if hosts: env['POINTSMAN_EGRESS_ALLOWED_PRIVATE'] = ','.join(hosts)
+    return env
+
+def dotenv(env):
+    # Double-quoted Compose values support escaped backslashes/quotes. Escape
+    # literal dollars before interpolation; round-trip tests use real Compose.
+    return ''.join(k + '=' + json.dumps(v.replace('$', '$$'), ensure_ascii=False) + '\n' for k, v in sorted(env.items()))
+
+def get_config(args):
+    if args.config:
+        private_file(args.config)
+        return json.loads(Path(args.config).read_text())
+    require(sys.stdin.isatty(), 'CONFIGURATION_REQUIRED', 'For unattended installation pass --config PRIVATE.json --yes. No credentials belong in command arguments.')
+    print('Pointsman stores access rules and usage; model-provider requests can cost money.')
+    print('Choose test for an evaluation or live for production application keys. Both can make paid provider calls.')
+    print('Your administrator password opens the dashboard. It is separate from a provider API key.')
+    config = {'environment': input('Key environment [test/live]: ').strip(),
+              'admin_username': input('Administrator name [admin]: ').strip() or 'admin',
+              'admin_password': getpass.getpass('Administrator password (16+ characters; blank generates one): '),
+              'provider_credentials': {}}
+    provider = input('First provider credential [openai/anthropic/other/skip]: ').strip().lower()
+    require(provider in ('openai', 'anthropic', 'other', 'skip'), 'CONFIGURATION_REQUIRED', 'Choose openai, anthropic, other or skip.')
+    if provider != 'skip':
+        name = {'openai': 'OPENAI_API_KEY', 'anthropic': 'ANTHROPIC_API_KEY'}.get(provider)
+        if name is None: name = input('Credential environment name, for example MY_PROVIDER_API_KEY: ').strip()
+        config['provider_credentials'][name] = getpass.getpass('Provider API credential (hidden): ')
+    return config
+
+def assert_runtime(doc, env, pins, installation, port, dashboard_port):
+    services = doc['services']; a = services['gateway-a']; b = services['gateway-b']
+    require(a['environment'] == b['environment'], 'VERIFICATION_FAILED', 'Replica environments differ.')
+    expected = {'POINTSMAN_BUDGET_FAILURE_MODE': 'deny', 'POINTSMAN_TOKENS_MODE': 'tokenizer',
+                'POINTSMAN_USAGE_JOURNAL_REQUIRE_VOLUME': 'true', 'POINTSMAN_BUDGET_MANIFEST_ENABLED': 'true',
+                'POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED': 'true', 'POINTSMAN_BUDGET_RECONCILE_TRANSACTION_FIRST': 'true',
+                'POINTSMAN_INTAKE_MAX_IN_FLIGHT': '384', 'POINTSMAN_USAGE_JOURNAL_IO_CONCURRENCY': '48'}
+    for k, v in expected.items():
+        require(str(a['environment'].get(k)).lower() == v, 'VERIFICATION_FAILED', 'Qualified runtime setting changed: ' + k)
+    for k, v in env.items():
+        # Compose config escapes literal dollars for a subsequent Compose read.
+        require(a['environment'].get(k) == v.replace('$', '$$'), 'VERIFICATION_FAILED', 'Secret/configuration serialization failed for ' + k)
+    for name, svc in services.items():
+        image_name = 'gateway' if name in ('gateway-a', 'gateway-b') else 'proxy' if name == 'gateway' else name
+        require(svc.get('image') == PREFIX + '-' + image_name + '@' + pins[image_name] and 'build' not in svc,
+                'VERIFICATION_FAILED', 'Unpinned or unexpected service image.')
+        require(svc.get('labels', {}).get(OWNER) == installation, 'VERIFICATION_FAILED', 'Missing installation ownership label.')
+        for mapping in svc.get('ports', []):
+            require(isinstance(mapping, dict) and mapping.get('host_ip') == '127.0.0.1',
+                    'VERIFICATION_FAILED', 'A service would be exposed outside loopback.')
+    journals = [next(m for m in services[n]['volumes'] if m['target'] == '/data/usage') for n in ('gateway-a', 'gateway-b')]
+    require(all(m['type'] == 'volume' and not m.get('read_only') for m in journals) and journals[0]['source'] != journals[1]['source'],
+            'VERIFICATION_FAILED', 'Each replica requires its own writable durable journal.')
+    require(services['gateway']['ports'][0]['published'] == str(port) and services['dashboard']['ports'][0]['published'] == str(dashboard_port),
+            'VERIFICATION_FAILED', 'Port mapping does not match installation identity.')
+
+def finish_render(doc, installation, dashboard_port):
+    # Restrict host exposure, without changing proxy traffic settings or service internals.
+    for name, svc in doc['services'].items():
+        svc.setdefault('labels', {})[OWNER] = installation
+        svc['pull_policy'] = 'never'
+        for mapping in svc.get('ports', []):
+            require(isinstance(mapping, dict), 'VERIFICATION_FAILED', 'Compose must resolve port mappings to objects.')
+            mapping['host_ip'] = '127.0.0.1'
+        if name == 'dashboard':
+            require(len(svc.get('ports', [])) == 1 and svc['ports'][0]['target'] == 80,
+                    'VERIFICATION_FAILED', 'Unexpected dashboard port layout.')
+            svc['ports'][0]['published'] = str(dashboard_port)
+    doc.setdefault('networks', {}).setdefault('default', {})
+    for category in ('volumes', 'networks'):
+        for name, value in doc.get(category, {}).items():
+            require(not value.get('external'), 'VERIFICATION_FAILED', 'External storage/network requires separate review.')
+            value.setdefault('labels', {})[OWNER] = installation
+    return doc
+
+class Installation:
+    def __init__(self, args, commands=None):
+        self.args = args; self.commands = commands or Commands()
+        self.root = Path(args.directory).expanduser().absolute()
+        require(not any(p.is_symlink() for p in [self.root, *self.root.parents]), 'CONFIGURATION_REQUIRED', 'Installation directory must not traverse symlinks.')
+        self.bundle = self.root / 'release'; self.state_path = self.root / 'installation.json'
+        self.state = None
+    @contextlib.contextmanager
+    def lock(self, create=False):
+        if not self.root.exists():
+            require(create, 'CONFIGURATION_REQUIRED', 'No installation found. Use install first.')
+            self.root.mkdir(mode=0o700, parents=False)
+        s = self.root.stat()
+        require(s.st_uid == os.getuid() and not s.st_mode & 0o077, 'CONFIGURATION_REQUIRED', 'Installation directory must belong to you with mode 0700.')
+        if not self.state_path.exists():
+            require(create and {p.name for p in self.root.iterdir()} <= {'.installer.lock'}, 'CONFIGURATION_REQUIRED', 'Directory is not an empty new installation. Preserve it and inspect the earlier attempt.')
+        fd = os.open(self.root / '.installer.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError: raise InstallError('INSTALLATION_BUSY', 'Another installer operation owns this directory.')
+            if self.state_path.exists():
+                private_file(self.state_path); self.state = json.loads(self.state_path.read_text())
+                require(self.state.get('version') == VERSION and self.state.get('directory') == str(self.root),
+                        'VERIFICATION_FAILED', 'Installation version/location differs; upgrades and moved installations are not supported.')
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN); os.close(fd)
+    def save(self, phase=None):
+        if phase: self.state['phase'] = phase
+        self.state['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        atomic_json(self.state_path, self.state)
+    def compose(self, *args, **kw):
+        return self.commands.docker('compose', '-p', self.state['project'], '-f', str(self.root / 'rendered/compose.json'), *args, **kw)
+    def ownership(self, empty=False):
+        for kind in ('container', 'volume', 'network'):
+            ids = self.commands.docker(kind, 'ls', '-q', *(['-a'] if kind == 'container' else []),
+                                       '--filter', 'label=com.docker.compose.project=' + self.state['project']).split()
+            require(not (empty and ids), 'RESOURCE_CONFLICT', 'This Compose project already owns resources. Choose a different project; nothing was removed.')
+            if ids:
+                for row in json.loads(self.commands.docker(kind, 'inspect', *ids)):
+                    labels = row.get('Config', {}).get('Labels', {}) if kind == 'container' else row.get('Labels', {})
+                    require((labels or {}).get(OWNER) == self.state['id'], 'RESOURCE_CONFLICT', 'An unrelated resource uses this project name. Nothing was changed.')
+    def verify_local(self, rendered=False):
+        require(self.state['phase'] in PHASES, 'VERIFICATION_FAILED', 'Unknown installation phase.')
+        info = doctor(self.commands, self.root, capacity=False)
+        require(info['engine_id'] == self.state['host']['engine_id'] and info['endpoint'] == self.state['host']['endpoint'],
+                'VERIFICATION_FAILED', 'Docker engine/context changed. Select the original engine.')
+        require(digest(Path(__file__).resolve()) == self.state['installer_sha256'], 'VERIFICATION_FAILED', 'Use the exact installer that created this installation.')
+        verify_bundle(self.bundle, allow_env=True)
+        for name, sha in self.state.get('files', {}).items():
+            p = self.root / name
+            require(p.is_file() and not p.is_symlink() and digest(p) == sha,
+                    'VERIFICATION_FAILED', 'Managed file changed or missing: ' + name + '. Do not regenerate secrets.')
+        if rendered:
+            require('rendered/compose.json' in self.state.get('files', {}), 'CONFIGURATION_REQUIRED', 'Rendering is incomplete; use resume.')
+        self.ownership()
+    def record_files(self, *names):
+        for name in names: self.state['files'][name] = digest(self.root / name)
+        self.save()
+    def initial(self):
+        require(re.fullmatch(r'[a-z][a-z0-9-]{0,39}', self.args.project), 'CONFIGURATION_REQUIRED', 'Project name must start with a lowercase letter and use lowercase letters, digits or hyphens.')
+        port = valid_port(self.args.port); dashboard = valid_port(self.args.dashboard_port)
+        require(port != dashboard, 'CONFIGURATION_REQUIRED', 'API and dashboard ports must differ.')
+        source = Path(self.args.bundle).resolve()
+        verify_bundle(source)
+        info = doctor(self.commands, self.root)
+        free_ports(port, dashboard)
+        config = settings(get_config(self.args))
+        print('Install two gateways with durable accounting. API/dashboard bind only to loopback.')
+        print('No model-provider test or generation is sent automatically. Existing releases are not upgraded.')
+        if not self.args.yes:
+            require(sys.stdin.isatty() and input('Start this new installation? [y/N] ').strip().lower() == 'y',
+                    'CANCELLED', 'Installation cancelled before creating configuration or containers.')
+        self.state = {'version': VERSION, 'directory': str(self.root), 'id': str(uuid.uuid4()), 'project': self.args.project,
+                      'port': port, 'dashboard_port': dashboard, 'phase': 'created', 'host': info, 'files': {},
+                      'installer_sha256': digest(Path(__file__).resolve()), 'bundle_sums_sha256': BASE_SUMS}
+        self.ownership(empty=True)
+        self.save()
+        shutil.copytree(source, self.bundle)
+        verify_bundle(self.bundle)
+        self.save('bundle')
+        # One atomic secret record is authoritative. Resume derives .env from it without regeneration.
+        atomic_json(self.root / 'credentials.json', config)
+        self.record_files('credentials.json')
+        write_new(self.bundle / 'docker/.env', dotenv(config))
+        self.record_files('release/docker/.env')
+        self.save('configured')
+    def recover_prepare(self):
+        # Interrupted before a complete bundle/secret identity: stop rather than infer or overwrite.
+        require(self.state['phase'] != 'created', 'CONFIGURATION_REQUIRED', 'Bundle preparation was interrupted. Preserve this directory; start a new empty installation directory.')
+        verify_bundle(self.bundle, allow_env=True)
+        if self.state['phase'] == 'bundle':
+            p = self.root / 'credentials.json'
+            private_file(p)
+            require('credentials.json' in self.state['files'], 'VERIFICATION_FAILED', 'Secret creation was interrupted before its hash was recorded. Preserve the file; manual review is required.')
+            require(digest(p) == self.state['files']['credentials.json'], 'VERIFICATION_FAILED', 'Secret identity changed.')
+            env = json.loads(p.read_text())
+            output = self.bundle / 'docker/.env'
+            if output.exists():
+                require(output.read_text() == dotenv(env) and not output.is_symlink(), 'VERIFICATION_FAILED', 'Interrupted environment file differs from retained secrets.')
+            else: write_new(output, dotenv(env))
+            self.record_files('release/docker/.env'); self.save('configured')
+    def prepare(self):
+        self.recover_prepare(); self.verify_local()
+        if self.state['phase'] == 'configured':
+            print('Downloading and verifying the exact v1 images. This can take several minutes.')
+            result = self.root / ('image-verification-' + uuid.uuid4().hex + '.json')
+            self.commands.run([sys.executable, '-I', self.bundle / 'publication_verify.py', 'verify',
+                               self.bundle / 'PUBLICATION-DIGESTS.json', PREFIX, 'v1.0.0', result, '--pull', '--jar'], timeout=3600)
+            require(json.loads(result.read_text()).get('pass') is True, 'VERIFICATION_FAILED', 'Image or embedded gateway JAR verification failed.')
+            self.record_files(result.name); self.save('verified')
+        if self.state['phase'] == 'verified':
+            print('Preparing both gateways, separate journals and private service ports.')
+            # Fresh attempts retain earlier partial files; no overwriting a failed rendering.
+            attempt = self.root / ('prepare-' + uuid.uuid4().hex); attempt.mkdir(mode=0o700)
+            args = ['compose', '-p', self.state['project'], '--env-file', str(self.bundle / 'docker/.env')]
+            for name in ('docker-compose.yml', 'docker-compose.v1.yml', 'docker-compose.qualified.yml'):
+                args += ['-f', str(self.bundle / 'docker' / name)]
+            text = self.commands.docker(*args, 'config', '--format', 'json', cwd=self.bundle)
+            write_new(attempt / 'resolved.json', text)
+            pins = json.loads((self.bundle / 'ARTIFACT-PINS.json').read_text())
+            self.commands.run([sys.executable, '-I', self.bundle / 'pin_deployment.py', attempt / 'resolved.json',
+                               self.bundle / 'ARTIFACT-PINS.json', attempt / 'pinned.json', '--reference-prefix', PREFIX])
+            rendered = self.root / 'rendered'
+            if rendered.exists():
+                # A previous unfinished render is never used to launch. Retain it under the attempt.
+                require(not rendered.is_symlink(), 'VERIFICATION_FAILED', 'Unexpected render symlink.')
+                rendered.rename(attempt / 'previous-render')
+            self.commands.run([sys.executable, '-I', self.bundle / 'scripts/render_multi_instance.py', '--input', attempt / 'pinned.json',
+                               '--output', rendered, '--proxy-image', PREFIX + '-proxy@' + pins['proxy'], '--port', self.state['port']])
+            doc = finish_render(json.loads((rendered / 'compose.json').read_text()), self.state['id'], self.state['dashboard_port'])
+            assert_runtime(doc, json.loads((self.root / 'credentials.json').read_text()), pins, self.state['id'], self.state['port'], self.state['dashboard_port'])
+            atomic_json(rendered / 'compose.json', doc)
+            self.compose('config', '--quiet')
+            self.record_files('rendered/compose.json', 'rendered/haproxy.cfg', 'rendered/prometheus.json')
+            self.save('rendered')
+    def inspect_ready(self):
+        rows = json_output(self.compose('ps', '--all', '--format', 'json'))
+        expected = set(self.compose('config', '--services').split())
+        # Compose config lists profiled services too on some releases; use the effective default config.
+        doc = json.loads((self.root / 'rendered/compose.json').read_text())
+        expected = {n for n in expected if not doc['services'][n].get('profiles')}
+        by_name = {r.get('Service'): r for r in rows}
+        waiting = [n for n in sorted(expected) if n not in by_name or by_name[n].get('State') != 'running' or
+                   (doc['services'][n].get('healthcheck') and by_name[n].get('Health') != 'healthy')]
+        if waiting: return False, waiting
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open('http://127.0.0.1:%s/actuator/health/readiness' % self.state['port'], timeout=5) as r:
+                if r.status != 200: return False, ['gateway readiness']
+            with opener.open('http://127.0.0.1:%s/' % self.state['dashboard_port'], timeout=5) as r:
+                if r.status != 200: return False, ['dashboard']
+            credentials = json.loads((self.root / 'credentials.json').read_text())
+            auth = base64.b64encode((credentials['POINTSMAN_ADMIN_USERNAME'] + ':' + credentials['POINTSMAN_ADMIN_PASSWORD']).encode()).decode()
+            req = urllib.request.Request('http://127.0.0.1:%s/admin/registry/providers' % self.state['port'], headers={'Authorization': 'Basic ' + auth})
+            with opener.open(req, timeout=5) as r:
+                if r.status != 200: return False, ['administrator access']
+        except (OSError, ValueError): return False, ['API/dashboard/administrator access']
+        return True, []
+    def start(self):
+        self.verify_local(rendered=True)
+        if self.state['phase'] == 'ready':
+            ready, _ = self.inspect_ready()
+            if ready:
+                print('GATEWAY_READY — already running; no services recreated and no secrets changed.')
+                return
+        doctor(self.commands, self.root)  # Fresh capacity measurement before any startup.
+        if self.state['phase'] not in ('ready', 'starting'):
+            free_ports(self.state['port'], self.state['dashboard_port'])
+        self.save('starting')
+        print('Starting services; waiting for both gateways, dashboard and administrator access.')
+        self.compose('up', '-d', '--no-build', '--pull', 'never', timeout=600)
+        end = time.monotonic() + self.args.wait_seconds
+        while True:
+            ready, waiting = self.inspect_ready()
+            if ready: break
+            require(time.monotonic() < end, 'STARTUP_FAILED', 'Startup timed out waiting for ' + ', '.join(waiting) + '. Services/data are retained. Use status/logs, then resume after fixing the cause.')
+            print('Waiting: ' + ', '.join(waiting), flush=True); time.sleep(5)
+        self.save('ready')
+        print('GATEWAY_READY — provider/model setup and first request are separate steps.')
+        print('Dashboard: http://localhost:%s (on this host; use an SSH tunnel from your laptop)' % self.state['dashboard_port'])
+        print('API: http://localhost:%s' % self.state['port'])
+        print('Use the credentials command to view your administrator login privately.')
+        print('Open Connect → Get started → First application request. Provider tests may cost money.')
+        print('Keep this directory and back up credentials.json separately. Do not remove volumes.')
+    def dispatch(self):
+        command = self.args.command
+        if command == 'doctor':
+            print(json.dumps(doctor(self.commands, self.root), indent=2)); return
+        with self.lock(create=command == 'install'):
+            if command == 'install':
+                if self.state:
+                    self.verify_local(rendered=self.state['phase'] in ('rendered', 'starting', 'ready', 'stopped'))
+                    print('Installation already exists; secrets unchanged. Use status, start or resume.'); return
+                self.initial(); self.prepare(); self.start()
+            elif command == 'resume':
+                self.prepare(); self.start()
+            elif command == 'start': self.start()
+            elif command == 'stop':
+                self.verify_local(rendered=True)
+                self.compose('stop', timeout=600); self.save('stopped')
+                print('Stopped. Containers, credentials, journals and database volumes are retained. Check budget trust after restart.')
+            elif command == 'status':
+                self.verify_local(rendered=True)
+                ready, waiting = self.inspect_ready()
+                print(json.dumps({'phase': self.state['phase'], 'gateway_ready': ready, 'waiting': waiting, 'model_request_verified': False}, indent=2))
+                require(ready, 'NOT_READY', 'The installation is not currently ready. No automatic restart was attempted.')
+            elif command == 'credentials':
+                self.verify_local()
+                require(sys.stdout.isatty(), 'CONFIGURATION_REQUIRED', 'Show administrator credentials only in an interactive terminal, not a log or pipe.')
+                env = json.loads((self.root / 'credentials.json').read_text())
+                print('Administrator:', env['POINTSMAN_ADMIN_USERNAME']); print('Password:', env['POINTSMAN_ADMIN_PASSWORD'])
+            elif command == 'logs':
+                self.verify_local(rendered=True)
+                output = self.compose('logs', '--no-color', '--tail', '100')
+                for value in json.loads((self.root / 'credentials.json').read_text()).values():
+                    if len(value) >= 4: output = output.replace(value, '[REDACTED]')
+                print('Review logs before sharing; automatic redaction does not establish absence of all sensitive content.')
+                print(output)
+
+def parser():
+    p = argparse.ArgumentParser(description='Install and manage the pinned Pointsman v1 two-replica deployment. No provider calls are made automatically.')
+    p.add_argument('command', choices=('install', 'doctor', 'resume', 'status', 'start', 'stop', 'logs', 'credentials'))
+    p.add_argument('--directory', default='pointsman-data', help='persistent installation directory (default: ./pointsman-data)')
+    p.add_argument('--bundle', default=str(Path(__file__).resolve().parent / 'bundle'), help='unchanged release bundle; needed only for first install')
+    p.add_argument('--config', help='private JSON file for unattended first install (mode 0600)')
+    p.add_argument('--yes', action='store_true', help='start the reviewed first installation without a prompt')
+    p.add_argument('--project', default='pointsman', help='unique Docker Compose project for a NEW installation')
+    p.add_argument('--port', type=int, default=8080, help='loopback API port for a NEW installation')
+    p.add_argument('--dashboard-port', type=int, default=3001, help='loopback dashboard port for a NEW installation')
+    p.add_argument('--wait-seconds', type=int, default=900, help='bounded readiness wait, 30–3600 seconds')
+    return p
+
+def main():
+    os.umask(0o077)
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupted)
+    args = parser().parse_args()
+    try:
+        require(30 <= args.wait_seconds <= 3600, 'CONFIGURATION_REQUIRED', 'Readiness wait must be 30–3600 seconds.')
+        Installation(args).dispatch()
+        return 0
+    except InstallError as e:
+        print(e.code + ': ' + str(e), file=sys.stderr); return 1
+    except (KeyboardInterrupt, subprocess.TimeoutExpired):
+        print('INTERRUPTED: Work stopped. Data is retained; inspect status before resuming. No automatic retry.', file=sys.stderr); return 2
+    except (OSError, ValueError, KeyError) as e:
+        print('INSTALLER_FAILED: ' + type(e).__name__ + '. State is retained; check prerequisites and configuration. No raw configuration was printed.', file=sys.stderr); return 1
+
+if __name__ == '__main__':
+    sys.exit(main())

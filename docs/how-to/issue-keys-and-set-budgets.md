@@ -1,7 +1,6 @@
 # Issue a key and give it a budget
 
-**What you get at the end:** a key a team can put in their `OPENAI_API_KEY` slot, that stops
-working when the money runs out, without you having to watch it.
+**What you get at the end:** a key a team can put in their `OPENAI_API_KEY` slot, with an enforcing monthly gateway-accounting budget. This is not a provider-invoice hard cap; interrupted usage can be estimated.
 
 The examples create an organization budget and a virtual key. Replace the example names and caps with your intended policy.
 
@@ -17,27 +16,22 @@ above it; the tighter of the two wins.
 
 ## Log in
 
-This walkthrough uses an admin session: keep its cookie jar and send the CSRF token on mutations. HTTP Basic is also supported for scripts; see [admin authentication](../reference/admin-api.md#authentication-once).
+For scripts against the release proxy, use HTTP Basic without a session cookie. Set your real admin environment values first, and use HTTPS for a remote deployment. Browser sessions still need CSRF and replica affinity; see [admin authentication](../reference/admin-api.md#authentication-once).
 
 ```bash
-J=$(mktemp)
-curl -s -c "$J" -X POST localhost:8080/admin/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"YOUR_ADMIN_PASSWORD"}'
-
-X=$(grep XSRF-TOKEN "$J" | awk '{print $7}')
+set -o pipefail
+A="$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD"
 ```
 
-Every write below sends both: `-b "$J"` for the session and `-H "X-XSRF-TOKEN: $X"` for the token.
-Without the token you get `403 Access denied`, which reads like a permissions problem and is not.
+Stop after any failed request. Do not reuse an empty or `null` ID from an earlier error response.
 
 ## Create the organisation
 
 ```bash
-ORG=$(curl -s -b "$J" -H "X-XSRF-TOKEN: $X" \
+ORG=$(curl --fail-with-body -sS -u "$A" \
   -X POST localhost:8080/admin/organizations \
   -H 'Content-Type: application/json' \
-  -d '{"name":"acme"}' | jq -r .id)
+  -d '{"name":"acme"}' | jq -er .id)
 ```
 
 ## Give it a monthly budget
@@ -46,7 +40,7 @@ A budget is a limit rule that counts money over a calendar window. Twenty-five d
 resetting at midnight UTC on the first:
 
 ```bash
-curl -s -b "$J" -H "X-XSRF-TOKEN: $X" \
+curl --fail-with-body -sS -u "$A" \
   -X POST "localhost:8080/admin/organizations/$ORG/rules" \
   -H 'Content-Type: application/json' \
   -d '{"amount":"cost","budget":25,
@@ -59,27 +53,30 @@ curl -s -b "$J" -H "X-XSRF-TOKEN: $X" \
 
  `block` refuses the request when the cap is reached. If you
 would rather be told than stopped, `warn` counts and logs without ever refusing, which is the
-honest way to find out what a team actually spends before you cap them. `degrade` sends them to a
-cheaper model instead of refusing, which keeps the service up at lower quality.
+honest way to find out what a team actually spends before you cap them. `degrade` attempts a permitted cheaper alternative when its prerequisites and budget checks allow one; it can still refuse. A lower price does not establish lower or higher answer quality.
 
 ## Issue the key
 
+Replace `gpt-4o-mini` below with your enabled, tokenizer-configured model. An absent or empty `allowed_models` list means all models; this example deliberately restricts the key.
+
 ```bash
-curl -s -b "$J" -H "X-XSRF-TOKEN: $X" \
+MINT=$(curl --fail-with-body -sS -u "$A" \
   -X POST "localhost:8080/admin/organizations/$ORG/keys" \
   -H 'Content-Type: application/json' \
-  -d '{"name":"acme-prod","kind":"service"}'
+  -d '{"label":"acme-prod","kind":"service","allowed_models":["gpt-4o-mini"]}')
+KEY_ID=$(printf '%s' "$MINT" | jq -er .id)
+export POINTSMAN_KEY=$(printf '%s' "$MINT" | jq -er .key)
 ```
 
-### Choose a window
+### Choose key ownership
 
 `kind` is required and the choice matters. A `service` key belongs to the organisation and
 keeps working when the person who created it leaves. A `personal` key is bounded by its creator's
-account and stops the moment that account is disabled. Omit it and the request is refused with a
+account and is refused when authentication observes that account is disabled. Cached metadata and revocation propagation have the [documented boundaries](../design/authentication.md); this is not an instant fleet-wide invalidation claim. Omit it and the request is refused with a
 message explaining exactly this, which is deliberate: a key that outlives its owner by accident is
 a security problem, and a key that dies with a departure by surprise is an outage.
 
-The response contains the key **once**:
+The response contains the key **once**. The commands keep it in a shell variable rather than printing it; store it in your secret manager before ending the session. An illustrative response looks like:
 
 ```json
 { "id": "...", "key": "pointsman_test_77658dca...", "key_prefix": "pointsman_test_77658dca",
@@ -96,24 +93,23 @@ is shown only here, because only a hash of it is stored.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions \
-  -H "Authorization: Bearer pointsman_test_77658dca..." \
+  -H "Authorization: Bearer $POINTSMAN_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}'
 ```
 
 ## Check that the budget is really enforced
 
-Send a request and look at the response headers. If a rule applied to you, the gateway says how
-much room is left:
+Read back the authored cost rule and the effective identity limits:
 
-```
-X-RateLimit-Remaining-Requests: 999
+```bash
+curl --fail-with-body -sS -u "$A" "http://localhost:8080/admin/organizations/$ORG/rules" | jq .
+curl --fail-with-body -sS -u "$A" "http://localhost:8080/admin/organizations/$ORG/effective-limits" | jq .
 ```
 
-**An absent header means no rule of that kind matched**, which is not the same as unlimited - it
-means nothing you configured governs that metric for that key. If you set a budget and see no
-budget headroom reported, the rule is attached somewhere the request does not pass through, and
-that is worth fixing before you trust it.
+The two reads answer different questions: windowed rules versus identity limit rows. Retain the returned rule ID and inspect request records and accounting evidence in a controlled mock-provider cap test. Confirm the expected refusal and no provider dispatch for the refused request.
+
+`X-RateLimit-Remaining-Requests` and `X-RateLimit-Remaining-Tokens` describe request/token gating counters, **not remaining money**. They omit unknown or unlimited values and do not report warn-only rules. Their absence cannot establish whether a cost rule applies; v1 has no corresponding general remaining-budget header.
 
 ## What happens if Redis goes down
 
@@ -139,19 +135,12 @@ and keys with no budget are unaffected.
 To reopen a tenant's budgets, review retained counters, journal evidence and provider usage, including any database-backup gap. A ledger total or backup-time counter snapshot alone may be incomplete. Follow the [budget-trust recovery procedure](../operating-notes.md#recovering-budget-trust-after-counter-store-loss) before attesting:
 
 ```bash
-curl -u admin:... https://gateway.example/admin/budget/trust
+curl --fail-with-body -sS -u "$A" http://localhost:8080/admin/budget/trust | jq .
 ```
 
-```bash
-# Replace expected_generation: 1 with the generation from the inventory you reviewed.
-curl -u admin:... -H 'Content-Type: application/json' https://gateway.example/admin/budget/trust/<tag>/attest --data '{"expected_generation":1,"evidence_ref":"reviewed spend including backup gap and unresolved attempts","balances":{"{<tag>}:limitrule:<rule>:<bucket>":100000}}'
-```
+This read does not reopen spending. Follow the linked recovery procedure to review each tag's generation, evidence and `attestationFloor` before constructing an attestation. Do not copy a sample balance into a live recovery write. The declared balances must cover retained spend and unresolved obligations; an arbitrary number can reopen an underfunded budget. Some startup generation initialization is transient, whereas a lost-trust fence needs operator recovery—bounded retries do not remove that fence.
 
-The first command lists each tenant slot (its tag) with its state. The second opens a new generation where each named
-counter starts at the balance you give, in micros. Every attestation is recorded in the admin audit log. A counter
-whose current period began before the attestation and was not named in it stays refused. A new period starts at zero.
-The first boot after upgrading adopts the counters already in Redis, once, so an upgrade does not refuse anything.
-See [KI-7](../known-issues.md) for what this phase does not yet do, including automatic recovery.
+
 
 See [multi-instance.md](../multi-instance.md) for the full failure posture.
 

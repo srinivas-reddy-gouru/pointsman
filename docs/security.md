@@ -2,54 +2,9 @@
 
 Pointsman holds provider credentials and processes application prompts. Its security boundary includes the gateway, administrative access, backing stores, optional external checks and the network around them. This page describes controls and their limits in the qualified source; deployment settings still matter.
 
-## v1.0.0 scan status, 23 November 2026
+## Release security assessment
 
-All twelve built v1.0.0 images, the eleven published ones and the development RedisInsight
-image, were re-scanned on 23 November 2026 with a vulnerability database updated that day. 106 scanner occurrences remain: gateway 4, postgres 61,
-redisinsight 1 and grafana 40. Each has an assessment bound to its exact artifact,
-feature set and configuration; none is suppressed by an ignore file or a severity
-downgrade. No secrets were found in any image.
-
-The re-scan found one new HIGH finding, CVE-2026-86144 in the dashboard image's
-`libxml2`. Only the optional XSLT and njs nginx modules link that library, and the
-shipped configuration loads neither. The dashboard image was nevertheless rebuilt
-with the fixed `libxml2` 2.13.9-r3, as one layer whose filesystem diff is the library,
-apk's package database and apk's log. It scans with no findings, its 33 served assets
-are byte-identical, and its packaged deployment check passed twice. The image digest is
-in the [v1.0.0 release notes](release-notes-v1.0.md#images). This is not a
-zero-vulnerability claim.
-
-The paragraphs below record the 20 November remediation and still describe the
-release images other than the dashboard.
-
-### 20 November remediation
-
-The unused MCP
-SDK is absent from the gateway JAR, and the new proxy's OpenSSL update removes the
-identified fixable findings. Gateway and learner runtimes run nonroot, read-only,
-without capabilities or privilege escalation in the reviewed profile. Those
-controls reduce exposure; they do not patch a vulnerable library.
-
-The replacement UBI 10 gateway image has zero reported operating-system findings
-in two scans covering 155 packages. The exact application JAR is unchanged. Two
-fresh 168-check runs prove native tokenization and ONNX embedding, streaming,
-durable accounting and recovery across two replicas. This is bounded runtime
-evidence, not a new endurance or host/storage-HA claim.
-
-Four raw Spring vulnerability occurrences remain visible. The compatible 6.2.20
-fixes require enterprise access; public 7.0.9 fixes require a separate framework
-migration. Two fresh runtime inventories and complete application-class checks
-found none of the required XSLT views, SSE view fragments or WebFlux functional
-routes. The resulting not-affected assessment applies only to this exact JAR and
-verified configuration; extensions or route/view/configuration changes invalidate
-it. Spring 6.2.19 itself is not patched. No scanner ignore file or severity downgrade
-is used to declare the release clean.
-
-Learner and Redis replacements have paired clean scan results. PostgreSQL and
-RedisInsight retain their explicit, narrowly supported dispositions. Monitoring
-remediation and final combined packaging were completed for the release review package. See the
-[runtime remediation record](project/record/runtime-remediation-2026-11-20.md)
-and the [two-replica validation record](project/record/qualification-two-replica-2026-11-20.md).
+See the [release security review](security-review.md) for exact image identities, retained findings and configuration restrictions. A security assessment is not a zero-vulnerability claim; enabling features outside the assessed configuration changes its applicability.
 
 ## If an attacker gets the database
 
@@ -61,7 +16,7 @@ Registry snapshots hold a provider `credentialRef`, such as `env:OPENAI_API_KEY`
 
 Virtual keys carry an environment, credential identifier, random secret and checksum. The filter rejects malformed or wrong-environment keys before lookup. The checksum only detects format errors; the digest comparison establishes identity.
 
-Revoke a leaked key or rotate it through the supported workflow. Rotation records a grace deadline and communicates the remaining window through response headers. Identity caches and invalidation bound revocation propagation; do not assume instantaneous global revocation. Expiry is checked against the clock even for cached metadata. See [authentication design](design/authentication.md) and [key management](how-to/issue-keys-and-set-budgets.md).
+Revoke a leaked key or rotate it through the supported workflow. Rotation records a grace deadline and communicates the remaining window through response headers. Identity caches and invalidation bound revocation propagation; do not assume instantaneous global revocation. Expiry is checked against the clock even for cached metadata. See authentication design and key management.
 
 ## If prompts are sensitive
 
@@ -73,7 +28,7 @@ External moderation, webhooks, hosted embeddings, optional context processing an
 
 ## If the control plane is reachable
 
-Administrative mutations require server-side authorization. The scoped authorization core is enabled by default; the scope-tree application request path is separately disabled by default. Read [policy-based authorization](design/authorization.md) for inherited grants, delegation, tenant boundaries and the compatibility fallbacks. Policy previews do not prove every subject restriction is enforced on live requests.
+Administrative mutations require server-side authorization. The scoped authorization core is enabled by default; the scope-tree application request path is separately disabled by default. Read policy-based authorization for inherited grants, delegation, tenant boundaries and the compatibility fallbacks. Policy previews do not prove every subject restriction is enforced on live requests.
 
 Administrative authentication is separate from application keys. Browser sessions use an `HttpOnly`, `SameSite=Strict` cookie and CSRF-token checks. HTTP Basic remains an automation authentication path. The gateway does not issue a browser Basic challenge, and mutating control-plane requests also undergo origin checks: cross-site fetches and mismatched origins are refused. Headerless machine clients remain supported. Basic credentials must still travel over TLS.
 
@@ -105,13 +60,13 @@ Application request fields do not choose arbitrary gateway destinations. Tool ca
 
 These checks do **not** provide network egress isolation. Clients do not pin a checked DNS result for every future socket, so DNS changes/rebinding and other process-originated traffic still require network controls. Deploy-time service URLs are trusted operator configuration and are not all judged by this policy. Public internet destinations are generally permitted; this is not a default-deny provider allowlist.
 
-First-boot dependencies can also connect out: each gateway replica downloads the DJL native libraries from `publish.djl.ai` into its own model cache. On a fresh installation of the release images on 24 November 2026 no other container connected outside its network; the development RedisInsight image, which is not published, fetches content of its own. `OPT_OUT_TRACKING=true` disables DJL telemetry in the gateway image. See [startup dependencies](how-to/deploy.md#capacity-and-observability).
+First-boot dependencies can also connect out: each gateway replica downloads the DJL native libraries from `publish.djl.ai` into its own model cache. On a fresh installation of the release images on 24 November 2026 no other container connected outside its network; the development RedisInsight image, which is not published, fetches content of its own. `OPT_OUT_TRACKING=true` disables DJL telemetry in the gateway image. See startup dependencies.
 
 Use deployment-level egress rules for the destinations the process may reach, while retaining required DNS and service access. An `internal: true` Docker network plus HTTP proxy variables is not a supported universal egress-proxy configuration for these clients.
 
 ## Monitoring dependency boundary
 
-The monitoring rebuilds preserve the full collector distribution, Grafana's signed plugins and the existing metrics/trace interfaces. Their source versions, dependency locks and output hashes are pinned. The [runtime remediation record](project/record/runtime-remediation-2026-11-20.md) describes the replacements and their paired validation; the [monitoring security assessment](project/record/monitoring-security-assessment-2026-11-20.md) retains the scanner findings and their exact scope.
+The monitoring rebuilds preserve the full collector distribution, Grafana's signed plugins and the existing metrics/trace interfaces. Their source versions, dependency locks and output hashes are pinned. The runtime remediation record describes the replacements and their paired validation; the monitoring security assessment retains the scanner findings and their exact scope.
 
 The shipped Grafana configuration leaves **Grafana's own internal/plugin tracing disabled**. Five findings in the signed Loki and Influx plugins become relevant when that tracing is enabled. Do not enable it or add auto-instrumentation under the current assessment; use patched signed plugins and revalidate first. This does not disable Pointsman request tracing through the collector and Tempo. Installing different plugins or changing these settings also invalidates the corresponding assessment. No unsigned-plugin exception is required.
 
@@ -124,4 +79,4 @@ The shipped Grafana configuration leaves **Grafana's own internal/plugin tracing
 - **Perfect content classification.** Native rules, optional classifiers and external services can miss harmful content or refuse benign content. Whole-response checks also have different coverage on buffered and live streaming paths.
 - **Universal recovery or availability.** A counter loss, unavailable authoritative identity store or unverifiable spend cap can correctly refuse work. Do not disable those controls to make health look green.
 
-Read [deployment](how-to/deploy.md), [guardrail design](design/guardrails.md), [policy service design](design/policy-service.md) and [known limitations](limitations.md) alongside this page. Report vulnerabilities through the repository's private security-reporting instructions; do not include credentials or private prompts in public issues.
+Read deployment, guardrail design, policy service design and known limitations alongside this page. Report vulnerabilities through the repository's private security-reporting instructions; do not include credentials or private prompts in public issues.

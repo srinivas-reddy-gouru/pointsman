@@ -376,7 +376,7 @@ The heavier, ML-based detectors (PII name detection, real jailbreak classifiers,
 are deliberately deferred to v0.2, where they plug into the *exact same* interface without changing any
 of the code below. The full design rationale lives in [`docs/guardrails.md`](../docs/guardrails.md),
 and a cross-check against real bugs other gateways hit is in
-[`docs/project/research/guardrails-audit.md`](../docs/project/research/guardrails-audit.md).
+`docs/project/research/guardrails-audit.md` (historical internal reference omitted).
 
 ### How a request flows through the guardrails
 
@@ -657,7 +657,7 @@ At `temperature > 0` the model samples a different answer each call, so reusing 
 | `full` | hit | hit (LiteLLM-style) | no - maximum savings |
 | `probabilistic` | mostly hit | mostly hit | **yes, automatically** |
 
-`probabilistic` is GPTCache's approach: a temperature-scaled fraction of reads randomly bypass the cache and recompute - `P(skip) = 1/(1+e^(1/t))`, i.e. **0%** at `temp ≤ 0`, **~22%** at `0.8`, **~27%** at `1.0`, **100%** at `temp ≥ 2`. So a high temperature still gets fresh answers some of the time while the cache absorbs the rest. The legacy `allow-nondeterministic-semantic: true` flag is equivalent to `full`. A three-way comparison of how LiteLLM / GPTCache / this gateway handle `temp>0` is in [`docs/project/research/semantic-cache-audit.md`](../docs/project/research/semantic-cache-audit.md).
+`probabilistic` is GPTCache's approach: a temperature-scaled fraction of reads randomly bypass the cache and recompute - `P(skip) = 1/(1+e^(1/t))`, i.e. **0%** at `temp ≤ 0`, **~22%** at `0.8`, **~27%** at `1.0`, **100%** at `temp ≥ 2`. So a high temperature still gets fresh answers some of the time while the cache absorbs the rest. The legacy `allow-nondeterministic-semantic: true` flag is equivalent to `full`. A three-way comparison of how LiteLLM / GPTCache / this gateway handle `temp>0` is in `docs/project/research/semantic-cache-audit.md` (historical internal reference omitted).
 
 ```bash
 # one creative request that should always be fresh, regardless of the global mode:
@@ -683,7 +683,7 @@ For chat requests that carry a conversation history (`[system, user, assistant, 
 - they **reintroduce false-positive risk** (a summary can collide for different contexts) - pair with `verification: lexical` when enabling;
 - if the policy-service is slow/down/missing the `context` extra, the gateway **fails open to `exact-prefix`** (never a wrong answer; hit-rate for that mode just drops). Tracked by `gateway_cache_context_fallback_total`.
 
-> `summarize` matches GPTCache's `SummarizationContextProcess` exactly (BART). `selective` uses LLMLingua-2 - the maintained, pydantic-v2-compatible successor to GPTCache's abandoned `selective_context` library - for the same importance-pruning goal. Full trade-off discussion: [`docs/semantic-cache.md` §3.5](../docs/semantic-cache.md) and [`docs/project/research/semantic-cache-audit.md`](../docs/project/research/semantic-cache-audit.md).
+> `summarize` matches GPTCache's `SummarizationContextProcess` exactly (BART). `selective` uses LLMLingua-2 - the maintained, pydantic-v2-compatible successor to GPTCache's abandoned `selective_context` library - for the same importance-pruning goal. Full trade-off discussion: [`docs/semantic-cache.md` §3.5](../docs/semantic-cache.md) and `docs/project/research/semantic-cache-audit.md` (historical internal reference omitted).
 
 ### Invalidation
 

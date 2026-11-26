@@ -62,6 +62,6 @@ Use the mock preview for desktop and narrow-window visual checks. Exercise error
 states, keyboard navigation, dialog dismissal and the relevant non-admin role as well as the
 happy path. Keep backend integration checks separate from fixture-driven tests.
 
-Read the [design system](DESIGN.md), [UI/UX review](../docs/project/record/dashboard-ux-review.md)
+Read the design system, UI/UX review (historical internal reference omitted)
 and [contribution guide](../CONTRIBUTING.md). Server authorization remains authoritative;
 hiding a navigation item is not an access-control boundary.

@@ -6,6 +6,8 @@ Configure gateway environment values in `docker/.env`. Learner settings use the 
      Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true
      Guarded by ConfigReferenceTest. -->
 
+> **V1 profile precedence:** this catalogue describes the environment template and application fallbacks. The release uses base + v1 + qualified overlays, then image pinning and two-replica rendering. Overlay values win, including exact tokenizer mode, one-hour L2 TTL, fail-closed spend accounting and the eight [qualified settings](../supported-topology.md). An `.env` edit does not necessarily override a fixed profile value. Use the [v1 update procedure](../how-to/configure-pointsman.md#apply-a-v1-configuration-change) and inspect both replicas.
+
 ## Reading this reference
 
 Each setting lists its declared value and the conditions under which it is required.
@@ -38,7 +40,7 @@ Absent -> the gateway refuses to start naming the missing key (Spring AI builds 
 - `OPENAI_API_KEY` - no default; you supply this.
 - `ANTHROPIC_API_KEY` - no default; you supply this.
 
-Row-vendor keys, referenced BY NAME from registry provider rows (credential_ref "env:DEEPSEEK_API_KEY"; see scripts/onboard-providers.sh). Unlike the two above these are not required at boot: absent only fails requests routed to that vendor's row. Set the ones whose rows you onboard.
+Row-vendor keys, referenced BY NAME from registry provider rows (credential_ref "env:DEEPSEEK_API_KEY"; see the provider registration guide; the development onboarding script is not distributed). Unlike the two above these are not required at boot: absent only fails requests routed to that vendor's row. Set the ones whose rows you onboard.
 
 - `DEEPSEEK_API_KEY` - no default; you supply this.
 - `XAI_API_KEY` - no default; you supply this.
@@ -148,7 +150,7 @@ Under allow, at most this many ledger reads run at once while the counter Redis 
 
 - `POINTSMAN_BUDGET_LEDGER_FALLBACK_MAX_CONCURRENT` - defaults to `4`.
 
-What the budget fence does when its store checks fail (budget recovery design 4.1). The fence detects a restarted, failed-over or reloaded Redis by run_id on its own; it detects an in-process restore or eviction only when the gateway's Redis user is denied RESTORE, SWAPDB, FLUSHALL, FLUSHDB, DEBUG and CONFIG SET, and the server runs maxmemory-policy noeviction. report (the default) shows a failing check on health and pointsman.budget.store_checks_failing and keeps budgets open; enforce refuses budgeted requests with 503 budget_recovering while a check fails. The shipped Compose runs one shared Redis with no ACL user, so the checks fail there. See docs/known-issues.md, KI-7.
+What the budget fence does when its store checks fail (budget recovery design 4.1). The fence detects a restarted, failed-over or reloaded Redis by run_id on its own; it detects an in-process restore or eviction only when the gateway's Redis user is denied RESTORE, SWAPDB, FLUSHALL, FLUSHDB, DEBUG and CONFIG SET, and the server runs maxmemory-policy noeviction. report (the default) shows a failing check on health and pointsman.budget.store_checks_failing and keeps budgets open; enforce refuses budgeted requests with 503 budget_recovering while a check fails. The base evaluation Compose uses one shared Redis without the required ACL restrictions. The v1 overlay instead provisions a separate counter Redis with the required ACL and `noeviction`, and sets these checks to `enforce`. See docs/known-issues.md, KI-7.
 
 - `POINTSMAN_BUDGET_FENCE_STORE_CHECKS` - defaults to `report`.
 
@@ -600,10 +602,6 @@ RESERVATION MARKER AND RESOLVER (design 6a, R2): with the manifest on, each rese
 - `POINTSMAN_BUDGET_MANIFEST_RESERVE_RESOLVE_INTERVAL_MS` - defaults to `15000`.
 - `POINTSMAN_BUDGET_MANIFEST_RESERVE_RESOLVE_BATCH` - defaults to `200`.
 
-PREPARE DEADLINE (fast-refusal v6, 12 Nov 2026): the reservation manifest's PREPARE write must finish within this many milliseconds of the request's arrival at the gateway's first filter, or the request is refused 503 accounting_unavailable (manifest_unrecorded) before anything is reserved or sent. A write that lands later marks its own rows REFUSED. Bounds the commit that the connection pool timeout does not. 0 turns the bound off.
-
-- `POINTSMAN_BUDGET_MANIFEST_PREPARE_DEADLINE_MS` - defaults to `2000`.
-
 RECONCILE APPLY (slice S4a): the owed-adjustment applier, driven from OWED rows of the manifest and nothing else. OFF by default (ON in the v1 release profile); when on it also requires the manifest, and it refuses a Redis Cluster endpoint (qualified on a single node only). LEGACY rows are never applied. The dedupe lifetime and bucket width are FIXED per operation at its creation and stored with it (a change applies to new operations only); lease-ms is how long a worker owns a claimed operation before another may take it; max-attempts bounds transient retries before an operation is PRESERVED and its tag fenced. Only calls that reached the counter store count: a call the open breaker refused is no attempt, and a store failure ends the pass with the rest of the batch unattempted.
 
 - `POINTSMAN_BUDGET_RECONCILE_APPLY_ENABLED` - defaults to `false`.
@@ -737,22 +735,6 @@ Journal filesystem units (record write+fsync+rename+dir fsync, delete, move, rep
 Units that may wait for a journal I/O permit before a NEW request identity is refused (503 accounting_unavailable, before any provider send); settlements and replay are never refused. 1..100000.
 
 - `POINTSMAN_USAGE_JOURNAL_IO_ADMISSION_WAITING` - defaults to `64`.
-
-Optional wait for journal admission headroom, BEFORE identity/file allocation. 0 keeps immediate refusal. 0..30000 ms; does not cancel an already-admitted filesystem operation or provider obligation.
-
-- `POINTSMAN_USAGE_JOURNAL_ADMISSION_WAIT_MS` - defaults to `0`.
-
-Separate FIFO bound for waiting NEW admissions; they hold no journal identity or I/O permit. 1..100000.
-
-- `POINTSMAN_USAGE_JOURNAL_ADMISSION_MAX_WAITERS` - defaults to `64`.
-
-Optional asynchronous clean-refusal evidence. Not crash-durable; missing evidence remains unexplained.
-
-- `POINTSMAN_USAGE_REFUSAL_EVIDENCE_ENABLED` - defaults to `false`.
-
-Bounded evidence queue (1..100000); overflow/shutdown/sink failures are counted.
-
-- `POINTSMAN_USAGE_REFUSAL_EVIDENCE_CAPACITY` - defaults to `4096`.
 
 Send each physical provider request's dispatch id upstream as X-Pointsman-Dispatch-Id (a random UUID with no tenant information), so provider-side logs join to provider_dispatches. false sends no header.
 

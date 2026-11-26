@@ -1,6 +1,6 @@
 # Routing strategies
 
-Choose a routing strategy for each model group. Strategies select among eligible candidates; authentication, model permissions, budgets, health and fallback checks still apply. **Weighted-random is the default.** Adaptive and quality-based paths remain experimental and opt-in; see [release scope](release-status.md).
+Choose a routing strategy for each model group. Strategies select among eligible candidates; authentication, model permissions, budgets, health and fallback checks still apply. **Weighted-random is the default.** Cost-only and balanced Thompson bandit routing are stable and opt-in. LinTS and quality-based paths remain experimental; see [release scope](release-status.md).
 
 ## Where a strategy applies
 
@@ -32,7 +32,7 @@ Use the selection rule and tradeoff together when choosing a strategy.
 | `cost` | Lowest declared blended input/output price per 1k tokens | Static cost preference | Sees neither latency nor quality |
 | `least-busy` | Fewest live in-flight requests; priority breaks ties | Shifting work from occupied deployments | Busyness does not measure suitability |
 | `usage` | Most outbound TPM headroom | Spreading traffic across provider quotas | Capacity is not quality or price |
-| `bandit` | Observed outcomes under a cost or balanced objective | Experimental adaptive selection | Depends on evidence and cold-start behavior |
+| `bandit` | Observed outcomes under a cost or balanced objective | Stable, opt-in adaptive selection | Depends on evidence and cold-start behavior |
 | `lints` | Linear Thompson Sampling conditioned on request features | Experimental contextual selection | Requires the learner and meaningful feedback |
 | `jev` | External task classification plus operator rankings | Experimental task-specific routing | Exports content and adds operator-paid classification |
 | `quality-guarded` | Task-qualified models with valid evidence | Experimental evidence-constrained selection | Qualification covers the recorded rubric and distribution |
@@ -50,7 +50,7 @@ The `bandit` strategy uses Thompson sampling over observed outcomes. Enable `poi
 - **Balanced objective:** uses the learner's blended reward. Cold start begins with equal priors; without a quality signal it optimizes efficiency rather than correctness.
 - **Cost objective:** learns observed cost per completed call in the gateway. It does not require or send data to the learner.
 
-Read [the learning model](explanation/how-the-router-learns.md) for the objectives and [the setup guide](how-to/turn-on-outcome-learning.md) to enable feedback.
+Read the learning model for the objectives and [the setup guide](how-to/turn-on-outcome-learning.md) to enable feedback.
 
 #### Choose an objective
 
@@ -123,7 +123,7 @@ For `objective: cost`, A model whose declared rates are both zero is free: it sc
 
  The objective is the one choice a group makes. Every other bandit and policy-service parameter
   ships at its default and is not a supported tuning surface in v1. A dashboard playground for tuning, with a what-if
-  replay before a change takes effect, is planned after v1.0 ([roadmap](ROADMAP.md)).
+  replay before a change takes effect, is planned after v1.0 (roadmap).
 
 ### Contextual selection (`lints`)
 

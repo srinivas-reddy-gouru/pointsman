@@ -80,23 +80,49 @@ Use the same Compose files and `--env-file` arguments every time. A shell export
 make your new `.env` value appear ineffective; inspect your shell's overrides when
 that happens. Do not paste a rendered configuration containing secrets into an issue.
 
+## Apply a v1 configuration change
+
+Work from the extracted bundle and preserve the installation's project name. Edit `docker/.env` first; the rendered `compose.json` is a snapshot and will not reread that file on restart. Schedule a maintenance window: v1 does not promise a zero-downtime rolling upgrade or migration of active streams.
+
+Use new output paths for each change. The pinning tool and renderer refuse existing outputs. These commands prepare files only:
+
 ```bash
-# Validate Compose syntax/interpolation without printing resolved secrets.
-docker compose --env-file docker/.env -f docker/docker-compose.yml config --quiet
+export POINTSMAN_PROJECT=pointsman  # use your existing installation's project name
+export POINTSMAN_CHANGE=change-001  # choose a new identifier for each rendering
+umask 077
+# Refuse to overwrite a previously resolved configuration.
+(set -eC
+docker compose -p "$POINTSMAN_PROJECT" --env-file docker/.env \
+  -f docker/docker-compose.yml -f docker/docker-compose.v1.yml \
+  -f docker/docker-compose.qualified.yml config --format json \
+  > "$POINTSMAN_CHANGE-resolved-private.json"
+python3 pin_deployment.py "$POINTSMAN_CHANGE-resolved-private.json" \
+  ARTIFACT-PINS.json "$POINTSMAN_CHANGE-pinned-private.json" \
+  --reference-prefix ghcr.io/srinivas-reddy-gouru/pointsman
+python3 scripts/render_multi_instance.py \
+  --input "$POINTSMAN_CHANGE-pinned-private.json" \
+  --output "$POINTSMAN_CHANGE-multi-instance-private" \
+  --proxy-image ghcr.io/srinivas-reddy-gouru/pointsman-proxy@sha256:ae699b2a27e223044552a74f763f7327b0a530ae2e256123b5f5b199b0ac27ad
+)
 ```
 
-For an approved change in your local evaluation stack, recreate the gateway so it
-receives the new environment. This command affects the running gateway; schedule
-production changes through your rollout procedure.
+Stop on any error. Review the new private files against the previous rendering: same image digests, project, persistent volumes and qualified settings; intended environment changes on **both** replicas. Keep these files private because they contain credentials. The registry-reference pins work with either Docker image store after the installation guide's verified pulls.
+
+Only after that review, apply the new rendering and check readiness:
 
 ```bash
-docker compose --env-file docker/.env -f docker/docker-compose.yml up -d gateway
+docker compose -p "$POINTSMAN_PROJECT" \
+  -f "$POINTSMAN_CHANGE-multi-instance-private/compose.json" config --quiet
+docker compose -p "$POINTSMAN_PROJECT" \
+  -f "$POINTSMAN_CHANGE-multi-instance-private/compose.json" up -d --no-build --pull never
+docker compose -p "$POINTSMAN_PROJECT" \
+  -f "$POINTSMAN_CHANGE-multi-instance-private/compose.json" ps
 curl --fail --show-error http://localhost:8080/actuator/health/readiness
 ```
 
-`docker compose restart` restarts the existing container; it does not apply a changed
-container environment. If readiness fails, inspect startup logs and the named
-validation failure before sending traffic.
+`gateway` now names the proxy; `gateway-a` and `gateway-b` are the Java replicas. Check both containers' health and each replica's effective settings through your private operator tooling. One successful proxy read does not establish fleet-wide activation. Keep the old rendering for a configuration rollback; do not remove volumes or reset the pepper.
+
+The tools deliberately refuse changes to the eight qualified settings or unsupported higher-precedence overrides. Do not bypass a refusal. A change outside the supported profile needs its own reviewed deployment and validation. `docker compose restart` only restarts existing containers; it does not load your edited environment or a different rendered file.
 
 ## Example: create a two-model routing group
 
@@ -129,16 +155,16 @@ selection weights, not a guarantee that every ten requests split nine to one.
 into the configuration your deployment actually loads. The stock Compose setup does
 not automatically load an arbitrary YAML file just because you downloaded it.
 
-For the stock local Compose setup, one way to supply nested configuration is an
-entry in `docker/.env`:
+For routing groups, the v1 renderer permits nested routing configuration in
+`SPRING_APPLICATION_JSON`. Add this entry to `docker/.env`:
 
 ```dotenv
 SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{"support-chat":{"strategy":"weighted-random","candidates":[{"provider":"openai","model":"gpt-4o-mini","weight":9},{"provider":"openai","model":"gpt-4o","weight":1}]}}}}}'
 ```
 
 If you already use `SPRING_APPLICATION_JSON`, merge into that JSON object rather
-than adding a second entry or discarding existing groups. Recreate the gateway,
-check readiness, then inspect **Routing → Current settings**. Call `support-chat`
+than adding a second entry or discarding existing groups. Follow the [v1 configuration update workflow](#apply-a-v1-configuration-change),
+check both replicas, then inspect **Routing → Current settings**. Call `support-chat`
 using the [application API](../reference/client-api.md) and inspect request evidence.
 A single successful answer does not statistically validate a weighting ratio.
 
@@ -161,8 +187,7 @@ pointsman:
 
 This is an illustrative value, not a sizing recommendation. L1 is also constrained
 by its configured weight budget. Read [operational limits](../reference/operational-limits.md)
-before increasing capacity. Merge the fragment with existing configuration, follow
-the restart requirement, then fetch current values again. Changing an entry cap
+before increasing capacity. The v1 renderer refuses non-routing `pointsman` objects in `SPRING_APPLICATION_JSON`, so do not paste this cache fragment there. For this setting, use the supported environment binding `POINTSMAN_CACHE_L1_MAXSIZE=12000` in `docker/.env`, follow the [configuration update workflow](#apply-a-v1-configuration-change), then fetch current values on both replicas again. Changing an entry cap
 alone does not prove a particular memory footprint or hit rate.
 
 Use **Configuration delivery** to retain the reviewed baseline, proposed values and

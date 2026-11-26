@@ -1,9 +1,9 @@
 # Admin API reference
 
-[Documentation](../README.md) / Reference / Admin API
+Documentation / Reference / Admin API
 
 Use this reference to automate dashboard operations. For an illustrated introduction,
-start with the [dashboard tour](../tutorial/dashboard.md); for model requests from
+start with the dashboard tour; for model requests from
 your application, use the separate [application API](client-api.md).
 
 
@@ -20,7 +20,7 @@ Endpoints below describe request shapes, authorization and refusal conditions. F
 
 `POST /admin/auth/login` sets an HttpOnly `JSESSIONID` and an `XSRF-TOKEN` cookie. The CSRF gate applies when a session cookie accompanies the request; a stale cookie can therefore make a Basic-auth mutation fail with `403 forbidden_error`.
 
-Coarse `/admin/**` access requires a control-plane role (ADMIN, TENANT_ADMIN or VIEWER). Each endpoint then enforces its own permissions. Operator-only endpoints refuse TENANT_ADMIN with 403; scoped cross-tenant reads use 404 to avoid confirming existence. See [policy authorization](../design/authorization.md) for scopes and grants.
+Coarse `/admin/**` access requires a control-plane role (ADMIN, TENANT_ADMIN or VIEWER). Each endpoint then enforces its own permissions. Operator-only endpoints refuse TENANT_ADMIN with 403; scoped cross-tenant reads use 404 to avoid confirming existence. See policy authorization for scopes and grants.
 
 ## Two wire conventions worth reading before copying anything
 
@@ -71,7 +71,7 @@ create).
 | `POST /admin/keys/{keyId}/rotate` | New key with the old key's full chain and settings, including its authored scope home (a key with no authored home derives its chain mirror); body `{grace_hours?}` - both keys work through the grace window, then the old one expires. Only ACTIVE keys rotate (409 otherwise). Raw key returned once, as at issuance. |
 | `PUT /admin/keys/{keyId}/limits` | Same five-field replace semantics as the org door, clamped restrict-only against the chain above. |
 | `GET /admin/keys/{keyId}/effective-limits` | Resolved through user, app, org, global - the tightest wins and is named. |
-| `PUT /admin/keys/{keyId}/policy` | Per-key resolution policy: `{default_model?, unknown_model?, on_denied?, omitted_model?}` (`unknown_model` is `reject`, `resolve-only` or `fallback-to-allowed`; `on_denied` is `reject` or `substitute`; `omitted_model` is `route` or `refuse`, overriding `pointsman.resolution.omitted-model` for this key; anything else is a 400) - **null clears the field back to the global default** (this PUT is the null-clears exception). Scoped like the key's limits (16 October): ADMIN, or a TENANT_ADMIN of the key's own org; a foreign-org key answers 404 like a missing one. Read the current values first (`GET .../resolution`): the write replaces every field. |
+| `PUT /admin/keys/{keyId}/policy` | Per-key resolution policy: `{default_model?, unknown_model?, on_denied?, omitted_model?}` (`unknown_model` is `reject`, `resolve-only` or `fallback-to-allowed`; `on_denied` is `reject` or `substitute`; `omitted_model` is `route` or `refuse`, overriding `pointsman.resolution.omitted-model` for this key; anything else is a 400) - **null clears the field back to the global default** (this PUT is the null-clears exception). Scoped like the key's limits: ADMIN, or a TENANT_ADMIN of the key's own org; a foreign-org key answers 404 like a missing one. Read the current values first (`GET .../resolution`): the write replaces every field. |
 | `GET /admin/keys/{keyId}/resolution` | What a request on this key gets with no model, an unknown model or a model outside its allowed set. Each of `default_model`, `omitted_model`, `unknown_model` and `on_denied` reports `stored` (on the key), `effective` (what requests get, through the request path's own precedence), `source` (`key`, `tenant`, `gateway`, or `none`) and `inherited` (the value with nothing stored on the key). Also returns `fallback_mode`, `route_preference`, `successor_inherits_allowlist` and `tenant_default_model`, so an editor can send the full-replace policy write without clearing anything. Read like the key's effective limits.
 | `PUT /admin/allow-policy/{level}/{id}` | The allow-list at any level (`org`/`app`/`user`/`key`): `{allow_policy, allowed_models}` where policy is `explicit` or `inherit` (any other value is a 400; absent means `inherit`). Returns the stored set plus hygiene `warnings` (shadowed grants, dangling model names) rather than refusing them. |
 | `GET /admin/usage?org=` | Spend and token summary for one org. `org` is required - missing answers `400 invalid_request_error` naming the parameter. |
@@ -94,7 +94,7 @@ create).
 
 One rule shape everywhere - `{applies_when, count_by, amount, budget, window, action,
 action_duration_seconds?, degrade_to?}` - documented with its vocabularies in
-[gateway-controls.md](../gateway-controls.md). Unknown words in any closed vocabulary are
+gateway-controls.md. Unknown words in any closed vocabulary are
 refused at the door naming the legal set. Responses add `id` and `inherited`.
 
 | Endpoint | Contract |
@@ -212,7 +212,7 @@ Archive with `POST /admin/budget/held/{event_id}/archive`, body `{evidence_ref}`
 | `GET /admin/scopes/{id}/limits/preview` | Every level from the target to the root, each level's rules, and per amount WHICH level binds - named by the server, not inferred. |
 | `POST /admin/scopes/{id}/policy` | A policy value at a scope: `{subject_kind, subject_id?, key, value}`. Refuses by name: unknown key or subject kind (closed vocabularies, the refusal lists them); a PRINCIPAL or CREDENTIAL subject id with no backing row; entries the path's composed policy already excludes (storing them would create a control that looks set and does nothing); and a duplicate `(scope, subject, key)` as 409 - **an edit is delete-then-create; there is deliberately no PUT.** |
 | `GET /admin/scopes/{id}/policy` / `DELETE .../policy/{policyId}` | List and remove. |
-| `GET /admin/scopes/{id}/policy/preview` | The composed policy along the real path with per-level provenance (what each level removed), and `enforced_on_request_path` reporting only the data-path flag. The preview can compose subject rows the live request path does not consume in the same way; see [live composition limits](../design/authorization.md#preview-versus-live-composition). |
+| `GET /admin/scopes/{id}/policy/preview` | The composed policy along the real path with per-level provenance (what each level removed), and `enforced_on_request_path` reporting only the data-path flag. The preview can compose subject rows the live request path does not consume in the same way; see live composition limits. |
 
 ## The registry: providers, models, credentials
 
@@ -221,7 +221,7 @@ Archive with `POST /admin/budget/held/{event_id}/archive`, body `{evidence_ref}`
 | `GET/POST /admin/registry/providers` / `PUT/DELETE .../{id}` | Provider rows: `{name, adapter_type, base_url?, credential_ref?, extra_headers?, quirks?, timeout_ms?, enabled}`. PUT is a full replace and refuses partial bodies by naming the missing field. Responses always carry `credential_resolves`. Refusals worth knowing: credential-shaped values in `extra_headers` (credentials belong in `credential_ref`); reserved header names in `extra_headers` (`Authorization`, `Content-Type`, `X-Pointsman-Dispatch-Id`; a row stored before the last was reserved has its value dropped at load, with a WARN and `gateway_registry_reserved_header_stripped_total`); unknown quirk flags (a quirk you believe is active while the provider gets spec-violating requests is worse than a rejected config). |
 | `POST /admin/registry/providers/{id}/probe` | A real one-token call through the real adapter and credential; verdict recorded on the row (`probe_status`, `probe_at`). Advisory - enabling is just the PUT. |
 | `GET/POST /admin/registry/models` / `PUT/DELETE .../{id}` | Read, create, fully replace or remove a model row. Fields and serving-identity rules are described under [Model fields and activation](#model-fields-and-activation). |
-| `GET/POST /admin/registry/providers/{providerId}/credentials` / `PUT .../{id}` / `POST .../{id}/rotate` / `DELETE .../{id}` | Sibling credentials for one provider (the pool). Create: `{label, credential_ref, enabled?, tpm_limit?}`. **PUT is a patch over label, enabled and the TPM ceiling: a field the body does not carry keeps its value, `tpm_limit: null` clears the ceiling ; it refuses a changed ref - swapping the secret is the rotation door**, which replaces the secret behind a live key while draining the old client. Reads never expose a secret: the `env:NAME` ref plus `credential_resolves`, exactly as the primary. Refuses (400) a sibling on a code-backed provider, a changed ref on PUT, a rotation to the same ref, the label `primary`, a raw secret, a non-positive `tpm_limit`; refuses (409) any change that would leave an enabled provider with no live key. The behaviours: [provider credential pools](../explanation/provider-credential-pools.md). |
+| `GET/POST /admin/registry/providers/{providerId}/credentials` / `PUT .../{id}` / `POST .../{id}/rotate` / `DELETE .../{id}` | Sibling credentials for one provider (the pool). Create: `{label, credential_ref, enabled?, tpm_limit?}`. **PUT is a patch over label, enabled and the TPM ceiling: a field the body does not carry keeps its value, `tpm_limit: null` clears the ceiling ; it refuses a changed ref - swapping the secret is the rotation door**, which replaces the secret behind a live key while draining the old client. Reads never expose a secret: the `env:NAME` ref plus `credential_resolves`, exactly as the primary. Refuses (400) a sibling on a code-backed provider, a changed ref on PUT, a rotation to the same ref, the label `primary`, a raw secret, a non-positive `tpm_limit`; refuses (409) any change that would leave an enabled provider with no live key. The behaviours: provider credential pools. |
 | `POST /admin/registry/import` / `GET /admin/registry/export` | The one config pipeline: all-or-nothing (one transaction, one version bump, one audit row), accepting JSON or YAML; export is its round-trip. |
 
 ### Model fields and activation
@@ -303,14 +303,14 @@ service. A supported setting participates in the quality registry digest,
 the registry-wide cache and in-flight generation identity (including
 fallback routes), and the served-generation response header. A change
 does not alter requests already admitted under their pinned snapshot.
-See the [Kimi setup example](../how-to/add-a-provider-and-a-model.md#kimi-k26-non-thinking-mode).
+See the Kimi setup example.
 
 ## Guardrails and control
 
 | Endpoint | Contract |
 |---|---|
-| `GET /admin/control/effective` | Reported configuration/policy values with source and mutability, plus the guardrail catalog and parameter descriptors. Global RPM/TPM/spend read the constructed platform-rule snapshot (`source: runtime-holder`, `mutability: boot`); null means no loaded ceiling, including a non-positive boot target. Rule windows are described from that snapshot and spend stays in exact micro-dollars. Current property targets for those three are not separately projected. Global concurrency retains its separate mutable-property read/refreshable metadata. These observations are not proof of traffic enforcement. See [ownership](dashboard-configuration.md). *Source and focused API checks.* |
-| `PUT /admin/control/guardrails/{ruleKey}` | **A patch, not a replace**: `{enabled?, mode?, params?, tenant_policy?}`. An absent `enabled` or `mode` keeps the rule's current value: the stored setting, else the boot configuration. Until 2026-09-25, a mode-only patch switched the rule off, and an enabled-only patch was refused. Rule parameters nest under `params` - a flat body is accepted with 204 and the parameters silently ignored, so read the effective surface back after writing. Secrets are write-only: absent preserves, explicit null clears. Boot-badged parameters (compiled regex) refuse live edits. |
+| `GET /admin/control/effective` | Reported configuration/policy values with source and mutability, plus the guardrail catalog and parameter descriptors. Global RPM/TPM/spend read the constructed platform-rule snapshot (`source: runtime-holder`, `mutability: boot`); null means no loaded ceiling, including a non-positive boot target. Rule windows are described from that snapshot and spend stays in exact micro-dollars. Current property targets for those three are not separately projected. Global concurrency retains its separate mutable-property read/refreshable metadata. These observations are not proof of traffic enforcement. See ownership. *Source and focused API checks.* |
+| `PUT /admin/control/guardrails/{ruleKey}` | **A patch, not a replace**: `{enabled?, mode?, params?, tenant_policy?}`. An absent `enabled` or `mode` keeps the rule's current value: the stored setting, else the boot configuration. Rule parameters nest under `params` - a flat body is accepted with 204 and the parameters silently ignored, so read the effective surface back after writing. Secrets are write-only: absent preserves, explicit null clears. Boot-badged parameters (compiled regex) refuse live edits. |
 | `GET /admin/control/guardrails/tenant?org=` / `PUT /admin/control/guardrails/{ruleKey}/tenant?org=` | Tenant tightening - enable what is off globally, push monitor to enforce. Loosening below the global setting is refused by the resolver; the operator can lock a rule against tenant changes entirely. TENANT_ADMIN may write their own org. *From code (P5c proved the loosening refusal live).* |
 | `GET /admin/control/guardrails/workspace` `/workspace-effective` / `PUT .../{ruleKey}/workspace` | The same tightening one level down, and the workspace-wide effective view with binding levels. |
 | `POST /admin/guardrails/dry-run` | `{messages, response_text?}` through the real chain: per-rule `would pass / would block / would redact: N / not reached` verdicts with zero side effects - no audit rows, no metrics, and externals are never called with your text (`external - not evaluated`). Operator-only, deliberately: it evaluates the global chain, and a tenant reading it would trust a result that describes someone else's configuration. |
@@ -327,25 +327,25 @@ See the [Kimi setup example](../how-to/add-a-provider-and-a-model.md#kimi-k26-no
 | `GET /admin/ops/convergence` | Registry convergence: whether every instance serves the current version. |
 | `GET /admin/ops/guardrails/health` | Per rule: enabled/mode, fail posture, and degradation counts (`failed_open` / `failed_closed`) in 3-hour buckets - counts are audit-backed and exact, latency is instance-local. |
 | `GET /admin/bandit/state` | The belief surface: per sampling key (tenant + task type, with its `learning_semantics`: `ts2`, or `ts1` for frozen legacy keys), every arm's posterior, mean, seeded-vs-live observation split and, for `ts2` keys, three separate quantities - `effective_mass` (the discounted evidence the sampler draws from), `observed_decisions` and `rated_decisions` (null for `ts1`), plus fetch staleness (`fetched`, `version`, `age_seconds`) and `lints_key_count`, the number of sampling keys routed by the contextual (LinTS) sampler, which are disclosed as a count rather than drawn as Beta rows. |
-| `GET /admin/bandit/cost-state[?org=&page=&size=]` | What the in-process cost sampler has learned (16 October): per state (a `strategy: bandit, objective: cost` group of one tenant, `kind: group`; or a quality profile with `selection: cost`, `kind: profile`), per member - one per deployment, `provider` and `model` (17 October) - `observations` (decayed; 0 = the declared price alone), `cost_vs_declared` (the multiplier selection centres on: the posterior of the member's own observations shrunk toward the state's pooled multiplier, so a member with no evidence of its own reads at the group's multiplier rather than 1.0; 1.0 = as declared, which is day one; null for a free or unpriced model, which has none), with the state's `prior_cost_vs_declared` (the pooled multiplier itself), `completed` (share of calls that returned) and `price` (`declared`, `free` for declared zero rates, `unknown` for no declared price - never treated as free - or null before the member was first priced). Each member also has `priced_updates`, `reliability_updates` and `failure_updates` (18 October): updates applied since the sampler started, cumulative and never discounted. `observations` ages and can hold steady under steady traffic, so it cannot show that learning continues; these counts can. The response's `sampler_instance` names the sampler that counted them, and a new value means a restart, with the counts at zero again. Also `learn_from_direct` (the operator's setting). An ADMIN sees every tenant; anyone else sees their own org's states only, server-injected; a profile serving every organisation reaches an ADMIN only. In-memory on the instance: a restart starts again from declared prices. |
+| `GET /admin/bandit/cost-state[?org=&page=&size=]` | What the in-process cost sampler has learned: per state (a `strategy: bandit, objective: cost` group of one tenant, `kind: group`; or a quality profile with `selection: cost`, `kind: profile`), per member - one per deployment, `provider` and `model` (17 October) - `observations` (decayed; 0 = the declared price alone), `cost_vs_declared` (the multiplier selection centres on: the posterior of the member's own observations shrunk toward the state's pooled multiplier, so a member with no evidence of its own reads at the group's multiplier rather than 1.0; 1.0 = as declared, which is day one; null for a free or unpriced model, which has none), with the state's `prior_cost_vs_declared` (the pooled multiplier itself), `completed` (share of calls that returned) and `price` (`declared`, `free` for declared zero rates, `unknown` for no declared price - never treated as free - or null before the member was first priced). Each member also has `priced_updates`, `reliability_updates` and `failure_updates` (18 October): updates applied since the sampler started, cumulative and never discounted. `observations` ages and can hold steady under steady traffic, so it cannot show that learning continues; these counts can. The response's `sampler_instance` names the sampler that counted them, and a new value means a restart, with the counts at zero again. Also `learn_from_direct` (the operator's setting). An ADMIN sees every tenant; anyone else sees their own org's states only, server-injected; a profile serving every organisation reaches an ADMIN only. In-memory on the instance: a restart starts again from declared prices. |
 
 ## Quality-guarded routing (experimental)
 
 Authorization is decided in each handler: operator endpoints need root ADMIN (gate `admin.quality`);
 organization endpoints need that organization's ADMIN (legacy TENANT_ADMIN) or root ADMIN (gate
 `admin.org.quality`). Every write is audited; writes return `503 quality_disabled` while
-`pointsman.quality.enabled` is false. [How-to](../how-to/quality-guarded-routing.md).
+`pointsman.quality.enabled` is false. How-to.
 
 | Endpoint | Behaviour |
 |---|---|
-| `GET /admin/quality/status` | What this instance enforces: enabled, policy version, expiry, last refresh problem, every profile's baseline chain, baseline evidence (`baseline_unqualified` when none) and qualified models with evidence expiry. Each profile also reports `selection` (`cheapest`, `bandit` or `cost`) and `feedback_floor` (16 October). |
+| `GET /admin/quality/status` | What this instance enforces: enabled, policy version, expiry, last refresh problem, every profile's baseline chain, baseline evidence (`baseline_unqualified` when none) and qualified models with evidence expiry. Each profile also reports `selection` (`cheapest`, `bandit` or `cost`) and `feedback_floor`. |
 | `POST /admin/quality/orgs/{org}/validators` | Register a key of that organization as a trusted validator for listed rubrics: `key_id`, `name`, `rubrics`, `gold_allowed`. A key of another organization is `404`; a second registration `409`. Audit `quality.validator.register`. |
 | `GET /admin/quality/orgs/{org}/validators` | The organization's validators. |
 | `POST /admin/quality/orgs/{org}/validators/{id}/deactivate` | Deactivate (the row and its evidence stay). Audit `quality.validator.deactivate`. |
 | `GET /admin/quality/orgs/{org}/evidence/{evidence_key}` | Derived counts per namespace (trusted, proxy, voluntary): independent, successes, failures, severe, conflicts, overridden. |
 | `POST /admin/quality/epochs` | Register a frozen evaluation spec (body = spec). `201` new, `200` same spec again; `400 spec_invalid` / `422 spec_unsupported` with every reason. Audit `quality.epoch.register`. |
 | `POST /admin/quality/epochs/{id}/adjudicate` | The one sealed batch for that epoch; the result is stored forever. A second batch is `409 epoch_already_adjudicated`; over `max-batch-rows` is `413`. Audit `quality.epoch.adjudicate`. |
-| `GET /admin/quality/epochs[?profile_id=&limit=]`, `GET /admin/quality/epochs/{id}` | Every epoch, failed ones included, with spec, result and `respecified_after_look`. Each epoch also reports `latency_gate` (`quantile`, `ratio_max`, `max_ms`), null when its spec gates on quality only (16 October). |
+| `GET /admin/quality/epochs[?profile_id=&limit=]`, `GET /admin/quality/epochs/{id}` | Every epoch, failed ones included, with spec, result and `respecified_after_look`. Each epoch also reports `latency_gate` (`quantile`, `ratio_max`, `max_ms`), null when its spec gates on quality only. |
 | `POST /admin/quality/policy/preview` | Validate a draft and bind its evidence: `valid`, `errors`, `warnings`, the bound document and the change against the active version. Writes nothing. |
 | `POST /admin/quality/policy/promote` | `document`, `expected_version` (the active version, or null for the first), `reason`. Invalid: `400 policy_invalid`; stale expectation: `409 stale_expected_version`. Audit `quality.policy.promote`. |
 | `POST /admin/quality/policy/rollback` | `target_version`, `expected_version`, `drop_expired`, `reason`: a NEW version from the old document, re-validated today; expired evidence or registry drift is `409 rollback_refused` unless dropped. Audit `quality.policy.rollback`. |
@@ -363,7 +363,7 @@ organization endpoints need that organization's ADMIN (legacy TENANT_ADMIN) or r
 |---|---|
 | `DELETE /internal/cache?tenant=` | Invalidate the semantic cache - one tenant's entries, or everything when `tenant` is omitted. The tenant is a literal id: a value carrying `*`, `?`, `[`, `]` or `\` is refused (400) rather than matched, because until 2026-09-05 `?tenant=*` flushed every tenant while the response reported one (review finding 8.19). Fans out: the L2 flush is shared, and every other instance drops its L1 on `illg:cache:invalidate` (M-3). Basic ADMIN. |
 | `GET /internal/thread-info` | Virtual-thread diagnostics. Basic ADMIN - run: 401 without credentials, despite an older code comment claiming this surface is open. |
-| `POST /actuator/env` / `POST /actuator/refresh` | The writable environment (Basic ADMIN): how runtime-tunable values move without a restart - the cache threshold retune is the worked example in [the cache how-to](../how-to/tune-the-semantic-cache.md). |
+| `POST /actuator/env` / `POST /actuator/refresh` | The writable environment (Basic ADMIN): how runtime-tunable values move without a restart - the cache threshold retune is the worked example in the cache how-to. |
 | `GET /actuator/health` `/info` `/prometheus` | Open on purpose: an unauthenticated 401 probe reads as a dead instance, and the scrape endpoint feeds Prometheus. |
 
 ## Correlated provider dispatch history
@@ -411,10 +411,8 @@ Account and quality pages use `{items,total_items,total_pages,page,size}`. Accou
 
 Counts and rows share a repeatable-read transaction in each inventory read. Pages are live offset views, not multi-request snapshots or export/completeness proofs. Concurrent changes can shift later pages. The dashboard resets its page when the scope or filter changes, keeps mutations tied to explicit selected IDs, and refreshes totals after mutations. No access grants, key-kind semantics, promotion checks, rollback checks or quality verdicts are changed by browsing.
 
-These routes are included in the matching gateway/dashboard candidate accepted on
-28 October (`e71e5da8`); see [launch status](../launch-status.md) for combined source,
-package and endurance evidence. Use the matched release artifacts rather than
+Use the matched gateway and dashboard images described in the release notes. Use the matched release artifacts rather than
 assuming an older gateway implements these APIs. Bounded output is not evidence of
 constant-time substring search or a throughput benchmark.
 
-See [Dashboard configuration ownership](dashboard-configuration.md) for conditional registry edits, Jev partial deployment drafts, operational observations and intentional API/deployment-only scope.
+See Dashboard configuration ownership for conditional registry edits, Jev partial deployment drafts, operational observations and intentional API/deployment-only scope.

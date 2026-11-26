@@ -1,13 +1,12 @@
 # Send some of your traffic to a different model
 
-**What you get at the end:** nine requests in ten go to the model you trust, one goes to the model
+**What you get at the end:** a configured 90/10 random selection between a model you trust and one
 you are evaluating, and your application code does not change - it keeps asking for one name.
 
 This is the same mechanism as a canary deploy, an A/B test, and a gradual migration. They differ
 only in the numbers you write.
 
-Run the Compose commands below from the repository root after the
-[quickstart](../tutorial/README.md).
+Complete the [v1 installation](../tutorial/README.md) first. Both candidates must be registered, enabled, permitted for the test key and have a supported `capabilities.token_encoding`. The model IDs below are examples; replace them with your entries and verified provider settings.
 
 ## The idea
 
@@ -22,36 +21,22 @@ first, which is not a sample of anything.
 
 ## Define the group
 
-Groups are boot configuration, supplied as a JSON blob:
+Groups are boot configuration. Merge this JSON into `SPRING_APPLICATION_JSON` in the bundle's `docker/.env`; keep any existing routing groups:
 
-```bash
-SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
-  "chat-tier":{"strategy":"weighted-random","candidates":[
-    {"provider":"openai","model":"gpt-4o-mini","weight":9},
-    {"provider":"openai","model":"gpt-4o","weight":1}]}}}}}' \
-  docker compose --env-file docker/.env -f docker/docker-compose.yml up -d gateway
+```dotenv
+SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{"chat-tier":{"strategy":"weighted-random","candidates":[{"provider":"openai","model":"gpt-4o-mini","weight":9},{"provider":"openai","model":"gpt-4o","weight":1}]}}}}}'
 ```
 
-### Persist the configuration
+Apply it with the [v1 configuration update workflow](configure-pointsman.md#apply-a-v1-configuration-change): resolve all three profiles, pin, render, review and recreate the two replicas. A shell-only assignment is not a persistent deployment setting, and a plain restart does not load a changed rendered environment. Keep the same Compose project and journal volumes.
 
-This is boot-scoped and leaves on the next plain restart. That is a real constraint and it cuts
-both ways: an experiment cannot outlive its container by accident, and a split you meant to keep
-disappears the next time somebody runs `docker compose up` without the variable. Put it in your
-`.env` if you mean to keep it.
-
-Wait for readiness before sending anything, or the first requests land between the old container
-dying and the new one answering:
-
-```bash
-until curl -sf -o /dev/null localhost:8080/actuator/health/readiness; do sleep 2; done
-```
+Check readiness and the group on both replicas before evaluating the split. A proxy health response alone can come from one ready replica.
 
 ## Send traffic to the name, not the model
 
 ```bash
 curl -s localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer $YOUR_KEY" \
-  -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' -H 'X-Cache-Control: no-store' \
   -d '{"model":"chat-tier","messages":[{"role":"user","content":"hello"}]}'
 ```
 
@@ -66,7 +51,7 @@ deploy of every application that calls it. That is most of the value.
 X-Provider-Model: gpt-4o-mini-2024-07-18
 ```
 
-Count them across a few dozen requests and you will see roughly your weights.
+Use `no-store` as shown while evaluating routing so reused answers do not masquerade as fresh selections. Inspect provider-served decisions; a small sample can differ substantially from the configured ratio.
 
 ### Interpret the observed split
 
@@ -89,9 +74,7 @@ missing feature - see [response headers](../reference/response-headers.md).
 
 ## Moving the dial
 
-Change the weights and restart. There is nothing else to do: no draining, no warm-up, no
-coordination between instances, because each request is an independent draw. Going from 9:1 to 1:1
-to 0:1 is three restarts and no application changes.
+Change the stored weights and repeat the reviewed configuration update on both replicas. During a transition, replicas can serve different configuration snapshots. Preserve active-request evidence and use a maintenance plan; do not assume independent random draws remove rollout coordination requirements.
 
 **When you want the gateway to move the dial for you** based on how the answers actually turn out
 rather than on numbers you chose, that is the bandit strategy, and it is a different guide.

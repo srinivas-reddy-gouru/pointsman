@@ -1,11 +1,11 @@
 # Application API
 
-[Documentation](../README.md) / Reference / Application API
+Documentation / Reference / Application API
 
 Your application talks to Pointsman; Pointsman authenticates its virtual key, applies
 its controls and calls an eligible model. You supply provider credentials to the
 gateway, not to every application. This page explains the application-facing HTTP
-contract with examples you can adapt after the [quickstart](../tutorial/README.md).
+contract with examples you can adapt after the quickstart.
 
 The launch scope is **Chat Completions**. This is not support for every endpoint or
 field in another provider's API. Read the [compatibility matrix](compatibility.md)
@@ -42,7 +42,7 @@ The examples use `curl` and `jq`; `jq` constructs JSON safely from shell variabl
 | `GET /v1/models` | The caller's available models, usable groups and allowed aliases. |
 | `GET /v1/models/{id}` | One available entry, or 404 if it is unknown or unavailable to the caller. |
 | `POST /v1/feedback` | Accept feedback about an eligible outcome-learning decision. |
-| `POST /v1/quality/assessments` | Record typed quality evidence about a quality-guarded response, citing its `X-Quality-Receipt` (experimental; [how-to](../how-to/quality-guarded-routing.md#4-submit-evidence)). Returns what was stored (`201` created, `200` duplicate, `409` conflicting revision); never claims a routing effect. |
+| `POST /v1/quality/assessments` | Record typed quality evidence about a quality-guarded response, citing its `X-Quality-Receipt` (experimental; how-to). Returns what was stored (`201` created, `200` duplicate, `409` conflicting revision); never claims a routing effect. |
 
 Responses, embeddings, audio, batch and rerank APIs are not implemented. Tool
 pass-through does not execute a tool or authorize the tool's eventual actions.
@@ -122,7 +122,7 @@ absent header has a default value.
 | `user`, `metadata`, `store`, `prompt_cache_key`, `safety_identifier`, `stream_options` | Tolerated and dropped. Acceptance does not mean the provider received them or that they were stored. |
 
 The [compatibility matrix](compatibility.md#request-controls) includes the remaining
-explicitly refused controls. The [adapter matrix](../explanation/modules/providers.md#request-controls-by-adapter)
+explicitly refused controls. The adapter matrix
 explains forwarding differences. Unknown fields are not a general pass-through
 contract. Context checks use the configured tokenizer mode and model metadata;
 chat framing and tool scaffolding still limit provider-exact counting claims. In
@@ -248,7 +248,7 @@ submission, not proof that a policy changed.** Unknown, expired or ineligible
 provenance can be ignored without revealing whether someone else's decision exists.
 A disabled feedback service can return 503; feedback rate limits can return 429 with
 `Retry-After`. Use your actual task result as feedback, such as whether an extraction
-passed validation. [How learning uses feedback](../how-to/turn-on-outcome-learning.md).
+passed validation. How learning uses feedback.
 
 ## Errors and retries
 
@@ -275,16 +275,7 @@ idempotent billing for a retried chat request.
 
 When reporting an issue, include a redacted request shape, gateway version, request
 ID, status/error code and whether it streamed or hit cache. Exclude credentials and
-sensitive prompt content. [Request investigation](../how-to/diagnose-a-request.md).
-
-## Implementation references
-
-The contract above was checked against the current
-[chat request](../../gateway/src/main/java/dev/pointsman/gateway/api/dto/ChatCompletionRequest.java),
-[chat response](../../gateway/src/main/java/dev/pointsman/gateway/api/dto/ChatCompletionResponse.java),
-[model entry](../../gateway/src/main/java/dev/pointsman/gateway/api/dto/ModelInfo.java),
-[feedback request](../../gateway/src/main/java/dev/pointsman/gateway/api/dto/FeedbackRequest.java)
-and the controllers. Runtime/provider verification remains part of release qualification.
+sensitive prompt content. Request investigation.
 
 ## Ambiguous provider outcomes and client retries
 
@@ -303,7 +294,7 @@ record before deciding whether a retry is acceptable. A received provider error
 is returned once rather than retried inside the gateway.
 
 A gateway refusal before dispatch is never sent or charged. A synchronous
-provider refusal is not charged. Under the existing D-A5 settlement rule, a
+provider refusal is not charged. Under the settlement rule, a
 provider-refused or interrupted stream can retain an ESTIMATED prompt charge,
 even before its first content chunk. A client cancellation after dispatch is
 not equivalent to a gateway refusal before dispatch. These are gateway
@@ -319,8 +310,8 @@ as well; an SDK retry option does not disable their independent retries.
 The HTTP outcome, delivery evidence, measured token usage and provider invoice
 are different facts. Pointsman records those facts separately. A pre-dispatch
 refusal costs zero; known usage from a partially consumed stream is retained.
-When the stream was possibly delivered but usage is unavailable, the existing
-D-A5 rule retains an explicitly ESTIMATED prompt-only settlement. That estimate
+When the stream was possibly delivered but usage is unavailable, the settlement
+rule retains an explicitly ESTIMATED prompt-only settlement. That estimate
 is neither observed usage nor a certified provider invoice. An ambiguous send
 is never proof of delivery. The separately documented terminal UNKNOWN policy
 and synchronous-failure refund remain in force; the operator can still incur

@@ -21,7 +21,7 @@ complete:
 - [Routing strategies](../routing-strategies.md) - the supported strategy names and the fallback ladder.
 - [Guardrails](../guardrails.md) - the rule set, the modes, and the failure semantics.
 - [Gateway controls](../gateway-controls.md) - the limit rule shape, its windows and its actions.
-- [Auth and tenancy](../auth-and-tenancy.md) - keys, scopes, and how access composes.
+- Auth and tenancy - keys, scopes, and how access composes.
 
 A complete metrics catalogue remains to be written; use the observability module and
 operational guidance for the currently documented signals.

@@ -13,7 +13,9 @@ Add a credential-pool member to an OpenAI-compatible provider, verify usage attr
 
 The code-backed OpenAI, Anthropic and Ollama providers do not support sibling credentials. For a compatible provider, keep one provider row and add members to its pool; do not create duplicate provider rows to represent account keys.
 
-The examples use a provider named `deepseek` and illustrative IDs/output. Replace them with your registry values. Verification requests use your provider account and can incur charges. In Compose, variables must be passed to the gateway container, not merely set in the caller's shell.
+For database inspection, set `POINTSMAN_PROJECT` to the installation name, `POINTSMAN_COMPOSE` to its active rendered Compose file, and `POSTGRES_USER` to your configured database user. These are local operator commands, not commands for application users.
+
+The examples use a provider named `deepseek` and illustrative IDs/output. Replace them with your registry values. Verification requests use your provider account and can incur charges. Put credential variables in `docker/.env`, then use the [configuration update workflow](configure-pointsman.md#apply-a-v1-configuration-change) to pass them to both replicas before creating or rotating a reference. A shell export alone changes neither running replica.
 
 ```bash
 A="$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD"
@@ -71,7 +73,8 @@ key. The ledger does. Its `provider_credential_id` column holds the sibling's id
 the **provider row's** id for the primary:
 
 ```bash
-docker exec pointsman-postgres-1 psql -U pointsman -d pointsman -c \
+docker compose -p "$POINTSMAN_PROJECT" -f "$POINTSMAN_COMPOSE" exec -T postgres \
+  psql -U "$POSTGRES_USER" -d pointsman -c \
   "select created_at, model, provider_credential_id from usage_events
    where model='deepseek-chat' order by created_at desc limit 4"
 ```

@@ -66,10 +66,14 @@ curl -s -X POST localhost:8080/admin/guardrails/dry-run \
 The response walks your sample through the whole chain in order and gives a per-rule verdict:
 
 ```json
-{"name": "contains",                  "verdict": "would block"},
-{"name": "prompt-injection-heuristic", "verdict": "not reached"},
-{"name": "pii",                        "verdict": "not reached"}
+{"rows":[
+  {"name":"contains","verdict":"would flag"},
+  {"name":"prompt-injection-heuristic","verdict":"would pass"},
+  {"name":"pii","verdict":"would pass"}
+]}
 ```
+
+This is an illustrative excerpt with other fields omitted. In **monitor** mode the matching block rule reports `would flag` and does not halt the chain. After switching it to **enforce**, the matching row reports `would block` and later input rows are `not reached`. Your enabled rules and their order determine the actual rows.
 
 Every verdict is a *would* - the dry run has no side effects: no audit rows, no metrics, and
 external services (moderation vendors, webhooks) are never called with your test text, their

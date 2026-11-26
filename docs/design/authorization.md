@@ -1,8 +1,43 @@
 # Policy-based authorization: scopes, grants and inheritance
 
-Pointsman separates **who can administer a resource** from **which models and limits apply to an application request**. Both use scopes, but they have different decisions and different defaults. Authentication establishes identity first; a valid login or virtual key does not bypass authorization.
+A team administrator may manage a child application without being able to grant that application a model the organization forbids. Those two ideas—delegated administrative power and narrowed inference permissions—sound similar, but combining them into one “role” check is unsafe.
 
-> **Defaults:** scoped grants decide administrative authorization. Application requests use the fixed organization → application → user → key policy path. The stored scope-tree request path is separately opt-in; creating a team, adding an admin grant or viewing a preview does not enable it.
+We model them separately. Grants answer who may act on a scope. Model policies answer what may be served along that scope's ancestry. The first combines by role strength; the second narrows by intersection.
+
+<div class="architecture-context">Engineering story · v1 implementation · Future work is labelled separately</div>
+
+## Work through one team before reading the rule table
+
+Imagine Acme has a Research group and a Support group. Maya administers Research, while a credential used by a Research application is limited to two models. Maya's administrative grant lets her manage the descendants for which her role is sufficient. It does not let that application escape Acme's model restrictions, and it gives her no authority over Support merely because the groups share a tenant.
+
+The important distinction is between an actor and a resource. Maya is a principal with grants; the application credential has a scope home and restrictions. Neither is another organizational level in the scope tree. A policy edit is an administrative action on a target. Serving a model is an inference decision made from the selected request path.
+
+<div class="architecture-figure" tabindex="0" role="region" aria-label="Scrollable architecture diagram">
+<img src="authorization-worked-tree.svg" alt="Worked scope tree: Research and Support are siblings beneath Acme. An ADMIN grant on Research applies to its child Project, not Support. Model sets narrow from Acme through Research to Project; a weaker child grant does not erase the ancestor ADMIN role." loading="lazy" />
+</div>
+
+*The two annotations use different mathematics: strongest role for administrative authority, intersection for model access. A single generic inheritance arrow would hide that difference.*
+
+We introduced the scope model alongside the existing fixed organization/application/user/key path. That creates a migration problem as well as a data model: a preview can describe authored tree policies while a live request still uses the default fixed path. The implementation exposes separate deciding and shadow switches because comparison is not enforcement.
+
+<details><summary>Why a weaker child grant is not a deny rule</summary><p>If Maya has ADMIN at Research and VIEWER at its Project, the strongest applicable grant at Project remains ADMIN. A child VIEWER grant cannot subtract the ancestor authority. Removing access requires changing the relevant live grants, including any projected memberships. Model restrictions work differently: intersecting the child's set can remove a model. Testing these two operations with the same expectation would encode the wrong policy.</p></details>
+
+
+### Watch the message order
+
+The diagrams explain structure and decisions. Use this sequence to follow the exchanges between participants; its steps are a conceptual walkthrough rather than a trace of every execution mode.
+
+<div data-pointsman-flow="authorization"></div>
+
+<span id="design-decisions"></span>
+
+## Why grants and model policies compose differently
+
+A flat list of roles is easy to inspect but becomes repetitive as organizations add teams and applications. A scope tree allows delegation to flow down through descendants. However, a child policy must not expand the parent model set. Intersecting model restrictions keeps that invariant explicit; an empty effective set denies access.
+
+We introduced the scoped authorization core alongside the existing organization/application/user/key path. That migration has two separate switches: administrative grants decide by default, while stored-tree data-plane composition remains opt-in. A policy preview is useful, but it is not proof that the corresponding live path is enabled.
+
+This coexistence leaves real compatibility boundaries. Some existing administrative gates can fall back to legacy behavior; native scoped endpoints deny where their contract requires it. The tree path can fall back to the fixed path on a policy gap or error. We describe those cases below rather than calling every path uniformly fail-closed.
 
 ## Architecture and responsibilities
 
@@ -188,3 +223,41 @@ Before opting into the tree request path, inspect the credential's actual ancest
 The [qualified release scope](../release-status.md) does not turn every optional tree/subject configuration into a qualified deployment. This guide documents current behavior and its limits; it changes no runtime flags or acceptance thresholds.
 
 Implementation anchors: gateway `core/authz/Authz`, `core/grant/Role`, `core/scope/ScopePath`, `core/store/CoreProjector`, `core/policy/PolicyComposer`, `core/shadow/ShadowAuthz`, `identity/AllowSetShadow`, `pipeline/RequestAdmission` and `api/admin/ScopeAdminController`. Continue with [authentication](authentication.md), [rate limiting](rate-limiting.md), [security](../security.md) and the separate [routing policy service](policy-service.md).
+
+## What our implementation work exposed
+
+Preview and enforcement must agree on the subjects and policies they compose. Today, generic principal policies and multiple credential rows do not all contribute to the live path in the same way a preview can display them. The details below are operationally important: creating a row is not enough to prove it constrains traffic.
+
+Policy replacement also has a delete/create boundary rather than a single atomic replacement contract. This is a reason to validate effective permissions after administrative changes, especially with multiple gateway replicas. The endurance result is not a claim that every scope-tree migration or delegation sequence was exercised. [Team hierarchy guide](../how-to/build-a-team-hierarchy.md)
+
+## Verify a policy rather than trusting its preview
+
+### Pointsman exercise
+
+Read a disposable scope's policy preview with an authorized administrator. This command does not change the policy. Replace the URL and scope ID; keep credentials in your local environment and avoid exposing the response if it contains private model names.
+
+```bash
+curl --fail-with-body -sS \
+  -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
+  "$POINTSMAN_URL/admin/scopes/$SCOPE_ID/policy/preview"
+```
+
+Inspect `unrestricted`, `value`, `conflict_empty` and the per-level provenance. Then verify the effective data-path switch and make controlled allow/deny requests with the actual test credential against a mock provider. This second step matters because current subject-preview and live-composition boundaries are described above. A preview is not an execution receipt.
+
+### A reusable two-part test
+
+For an authorization engine in your project, write one table for administrative actions and a different table for permitted resources. The following are conceptual examples, not additional Pointsman API fields.
+
+| Input change | Administrative result at Project | Model result at Project |
+|---|---|---|
+| Add a weaker VIEWER grant beneath an existing ADMIN grant | Still ADMIN through inheritance | Unchanged by that grant |
+| Restrict Project from `{a,b}` to `{b}` | Administrative role unchanged | Only `{b}` remains |
+| Request sibling Support with only a Research grant | Research grant does not apply | Resolve Support's own policy path |
+| Parent and child model sets have no overlap | Administrative role may still be valid | Empty effective set denies model access |
+
+Add a positive control to every denial test: a principal with the required live grant or a model inside the effective set must succeed on the same fixture. Otherwise a broken endpoint can look like perfect access control because it refuses everybody.
+
+
+## What we plan to improve
+
+The next design work is tighter preview/live parity, atomic policy replacement and clearer visibility of which composition path handled a request. We want rollout controls that compare decisions before changing enforcement. A unified path is a future improvement, not a reason to hide the compatibility behavior operators have in v1.

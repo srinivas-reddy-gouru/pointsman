@@ -125,8 +125,7 @@ Today, with the shipped defaults, that team budget **binds in the preview and no
 traffic**: requests walk a path derived from the fixed org/app/user/key chain, and
 `pointsman.datapath.tree.enabled` (default false) is what would put the key's stored home on
 the walked path. In a flag-on window the same setup refuses the fourth request with a 429
-from exactly this rule - `scripts/demo-deep-key.sh` runs that end to end, verifies the flag
-actually reached the process before claiming anything, and restores the default afterwards.
+from exactly this rule in a controlled fixture. That private test script is not distributed. For your own isolated test, verify the effective flag on both replicas and record the actual serving path; do not treat the preview as live enforcement or silently enable the feature in a qualified deployment.
 
 So what you have built is real and inert by one flag: structure authored ahead of need, a
 team admin with the stated tenant read access, a key with its stored home, and a budget whose binding

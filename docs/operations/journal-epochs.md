@@ -2,7 +2,7 @@
 
 The durable journal stores each request identity in one bounded epoch directory. Its records stay together so existing obligations can settle even when new admission is full. This page explains the storage protocol, configuration bounds and recovery behavior.
 
-The Q=32 single-instance profile on `e71e5da8` passed the documented [release qualification](../release-status.md). Qualification of later runtime changes is separate.
+For the current two-replica release, use the [supported topology and qualified settings](../supported-topology.md). This page describes the journal protocol, not a separate hardware-capacity guarantee.
 
 ## What changes
 
@@ -96,20 +96,6 @@ provider send (a cache hit, a coalesced delivery) first secures its journal iden
 hit is announced and before anything settles: a refusal there is a clean 503 whose reservation is released, never a
 settled admission whose record could not land. This costs a cache hit one more record and one more unlink.
 
-An optional `POINTSMAN_USAGE_JOURNAL_ADMISSION_WAIT_MS` (default 0, range 0–30000) lets a new
-identity wait for queue headroom before allocation. The separate FIFO has at most
-`POINTSMAN_USAGE_JOURNAL_ADMISSION_MAX_WAITERS` entries (default 64, range 1–100000). These waiters
-own no journal identity, epoch pin, descriptor or I/O permit. They still occupy an HTTP intake slot.
-Every wake rechecks identity, capacity, epoch and shutdown state under the index lock; an absolute
-monotonic deadline cannot restart on a wake or epoch rollover. Existing obligations retain their
-uninterruptible I/O waits. This setting cannot cancel a filesystem operation already in progress.
-
-Zero retains immediate `io_saturated` refusal. Enabled waiting distinguishes `admission_wait_timeout`,
-`admission_wait_full`, `admission_cancelled` and `admission_closed`. These remain clean pre-allocation
-refusals; the availability gate still counts them as failed requests. The gauge
-`gateway.usage.journal.admission.waiters` reports the separate FIFO, and configured readiness exposes
-its timeout, capacity and occupancy. Defaults remain unchanged pending measured profile qualification.
-
 ### Clean refusals and existing obligations
 
 A clean journal-admission refusal has no optional usage-ledger failure row. It has incurred no provider obligation and must not wait behind the same stalled storage it just refused.
@@ -132,7 +118,6 @@ The I/O settings bound filesystem units, not complete requests.
 |---|---|---|
 | `IO_CONCURRENCY` | Journal units currently holding a filesystem permit | Other blocking work or the complete JDK carrier pool |
 | `IO_ADMISSION_WAITING` | Queue pressure at which new identities refuse | A hard ceiling on all queued units; existing obligations still join |
-| `ADMISSION_WAIT_MS` / `ADMISSION_MAX_WAITERS` | Time and count of new identities waiting before allocation | Admitted filesystem work, provider obligations, or a universal response deadline |
 | `EPOCH_CREATE_WAIT_MS` | Time a new identity waits for directory creation before I/O admission | Number of those waiters |
 | `journal-max-entries` | Admitted journal identities | An HTTP request concurrency limit |
 | `pointsman.intake.max-in-flight` | Concurrent `/v1` HTTP request lifecycles (default 256) | Settlement work continuing after timeout or disconnect |
@@ -144,23 +129,11 @@ The intake gate returns `503 overloaded`. Journal admission returns `503 account
 | `IO_CONCURRENCY` | 16 | Journal filesystem units running at once, 1-256; about two descriptors per unit. It limits how many journal units block in the kernel at once; it does not bound the JDK carrier pool, which other blocking work also grows and which keeps compensating carriers after a burst |
 | `IO_ADMISSION_WAITING` | 64 | Waiting units at which new identities are refused, 1-100000 |
 
-### Qualified profile and storage-pressure observation
+### Qualified profile and storage pressure
 
-The v1 overlay sets `IO_ADMISSION_WAITING=32`; the gateway default remains 64 and `IO_CONCURRENCY` remains 16. A smaller admission depth refuses new work sooner during a storage stall.
+Use the released Compose profiles together. The qualified overlay sets journal I/O concurrency to 48, admission waiters to 256 and the admission wait to 6,000 ms. These controls have different meanings from the library's I/O waiting threshold. See the [exact settings](../supported-topology.md#settings-the-qualification-ran) and [operational limits](../reference/operational-limits.md).
 
-One diagnostic per depth added 50 ms write latency for 60 seconds at 50 RPS (30 September 2026):
-
-| Observation | Depth 64 | Depth 32 |
-|---|---:|---:|
-| Descriptor rise | +71 | +39 |
-| Journal queue plateau | 64 | 32 |
-| Refused requests | 2,685 | 2,706 |
-| Successful requests during stall | 313 | 291 |
-| Successful-request p99 during stall | 18.2 s | 11.5 s |
-
-All refusals were clean: no ledger row or provider send, reservation released. These single observations do not establish healthy-burst tolerance or a general performance guarantee. Slow storage still degrades service.
-
-The Q=32 profile later passed the frozen 12-hour and 24-hour qualification on `e71e5da8`. See [release status](../release-status.md) for scope; this does not change the library default or qualify later runtime changes.
+Slow storage can still degrade service. The accepted two-replica healthy endurance run does not qualify two-replica fault recovery. Do not infer host reliability or maximum throughput from it.
 
 ### Work outside the permit gate
 

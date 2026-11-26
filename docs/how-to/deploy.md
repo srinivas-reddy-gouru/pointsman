@@ -1,290 +1,213 @@
-# Prepare a deployment
+# Pointsman v1.0.0: deploy and roll back
 
-[Documentation](../README.md) / How-to / Deployment
+**Availability:** public download access is pending verification. These instructions describe the prepared release bundle; they do not require development-repository access. Start with the [installation overview](../tutorial/README.md).
 
-The [quickstart](../tutorial/README.md) is a local evaluation setup. Before exposing
-a deployment, work through the items that affect your intended workload. The
-[launch status](../launch-status.md) separates implemented features from completed
-release evidence.
+**First time using an AI gateway?** Read the [guided first-install journey](../tutorial/README.md#start-here-what-are-you-installing) before these commands. It explains the different keys, which machine to use, how to recognize success and how to interpret a failed step. The guided installer is a private preview that has passed two fresh-install validations. Use its [one-command installation and restart instructions](../tutorial/README.md) when you have the installer package. This page is the advanced manual-bundle procedure. Do not apply its Compose commands or edit its example files inside an installer-managed installation.
 
-## Choose the deployment profile
+## Manual bundle installation
 
-**v1.0.0:** use the [multi-instance guide](../multi-instance.md) for two gateway
-replicas with private journals, shared budget authority and health-aware ingress,
-and deploy the image digests in the [v1.0.0 release notes](../release-notes-v1.0.md#images).
-The table below describes the accounting overlays that feed that renderer; it is not
-a single-instance release approval. Keep the image pins and the release evidence
-together.
+This guide installs the qualified two-replica shape described in [SUPPORTED-TOPOLOGY-AND-SETTINGS](../supported-topology.md) from the exact
+release artifacts, using only the files in this deployment bundle. Run every command from the bundle's top directory,
+`pointsman-v1.0.0-deploy/`; `README.md` there says how to get and check the bundle. `docs/multi-instance.md` explains the
+two-replica design.
 
-The evaluation quickstart and qualified v1 profile use different accounting and storage settings.
+**Validation.** The operational commands below were exercised twice in fresh installations from the preceding deployment bundle. This documentation revision retains those commands and runtime files. Those installations used a local registry and simulated providers; they do not establish real-provider billing or production behavior.
 
-| Capability | Base quickstart | Qualified v1 profile |
-|---|---|---|
-| Compose files | `docker-compose.yml` | Base plus `docker-compose.v1.yml` |
-| Usage journal | Disabled | Durable journal enabled |
-| Counter Redis | Shared evaluation store | Separate persistent counter store |
-| Store checks | Report failures | Enforce configured protections |
-| Per-provider-attempt records | Not enabled | Enabled with the durable accounting profile |
+## 0. Before you start
 
-On the quickstart, request detail explains that per-attempt recording is not enabled. An empty view is not evidence that no provider work occurred.
+- **Host:** Linux amd64, with CPUs that support x86-64-v2 (Tempo needs it), and Docker with Compose v2.
+- **Docker image store:** the commands below as written need Docker's **containerd image store**, where an image's ID is
+  its OCI index digest. On the classic store, use the alternatives marked *classic store*. The deployment was exercised on
+  the containerd store; on the classic store only the pull and the verifier were exercised, in a clean daemon.
+- **Memory:** 2560 MiB for each gateway replica, plus PostgreSQL, two Redis instances, the learner, monitoring and the
+  host. Do not size from the gateway limit alone.
+- **Disk:** PostgreSQL grows about 13 GiB a day at 50 requests a second, with 730-day billing retention by default. Give
+  each gateway its own persistent journal volume.
+- **Network:**
+  - Allow `publish.djl.ai` on first boot, or pre-seed each replica's model-cache volume. On the tested installation each
+    replica made one connection to it, and no other container connected outside its network.
+  - Allow your providers. A provider on a private address must also be named in `POINTSMAN_EGRESS_ALLOWED_PRIVATE`.
+  - Keep PostgreSQL, both Redis instances, the learner and the monitoring stores private. The shipped Redis instances
+    do not require a password. The counter's ACL restricts commands but does not authenticate a caller with a secret; network isolation is essential.
+- **TLS:** the proxy binds loopback port 8080. Put your own TLS edge and admin authentication in front of it.
+- **Dashboard access:** the shipped `3001:80` mapping binds host interfaces, and the two-replica renderer leaves it in place. Before starting on a reachable server, restrict access using your reviewed host/network policy; do not assume the proxy's loopback setting also protects the dashboard. Use an approved tunnel or authenticated HTTPS access when your browser is on another machine.
 
-## Credentials and network boundary
-
-Use real credentials for every provider you enable. Keep the key-hash pepper
-stable, backed up and separate from the repository. Set the key environment
-explicitly and replace sample database/admin credentials. Bootstrap admin settings
-seed an empty admin table; they are not a password-reset mechanism.
-
-The base Compose stack publishes the gateway and dashboard ports on the Docker
-host. Put the application behind authenticated administrative access and your TLS
-ingress. Keep Postgres, Redis, the learner and observability services private.
-The learner has no public authentication boundary of its own. Read the
-[security posture](../security.md) for the exact published surfaces.
-
-## Persistence and upgrades
-
-Preserve the database, Redis and learner volumes according to the behavior you
-need to recover. Test restoring a backup with the same pepper. Apply migrations
-to a representative database copy before a version upgrade; see
-[operating notes](../operating-notes.md).
-
-### Supported upgrade scope
-
-V1 is the initial supported installation. Repository `v0.x` tags are development markers; upgrading a pre-release deployment into v1 is not a supported or tested path. Earlier schema migrations are development history, not upgrade evidence. Later releases must state their supported upgrade paths.
-
-### Migration failures
-
-On the v1 profile (tested 11 October 2026 with disposable data), At startup the gateway
-validates the schema history and applies any pending migration before it serves anything. Two failures were induced on a
-populated v1 installation:
-- a **validation failure**: the recorded checksum of an applied migration no longer matched the shipped script;
-- an **application failure**: a migration re-applied onto an existing table, so its `CREATE TABLE` failed.
-
-In both cases the gateway never became ready and answered no request. The container exited and restarted, failing the
-same way each time, and the log named the cause (`Migration checksum mismatch for migration version 64`;
-`relation "budget_held_inclusion" already exists`). All 43 application tables stayed identical, compared row by row: the
-failed statement was rolled back by PostgreSQL's transactional DDL.
-
-Not tested:
-- a migration that cannot run inside one transaction;
-- a failure while traffic is being served;
-- a large database;
-- running an older gateway on a newer schema.
-
-### Recovery contract
-
- There is **no in-place downgrade**. Running an older gateway on a newer schema, or rolling a
-migration back, is not supported and has not been tested. The supported recovery from a failed or unwanted upgrade is to
-**restore the verified stopped-write backup** taken before it. A database restore alone does not make spending safe again,
-so follow the budget-recovery procedure in [operating notes](../operating-notes.md#recovering-budget-trust-after-counter-store-loss):
-declare the restore with `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID`, then attest each held tag before reopening traffic.
-
-The tested sequence below was run on the drill's own disposable data. It stops the gateway, takes a custom-format dump,
-then recreates the database and restores it in one transaction. The restored tables and schema history matched the
-backup exactly. Budgeted requests were refused (503) with no provider call until the tag was attested, then served.
+Set the project name to the one you will keep for this installation. Commands assume Bash on the Linux deployment host and the extracted bundle as the working directory:
 
 ```bash
-# take the backup with the gateway stopped (no writer)
-docker compose ... stop gateway
-docker compose ... exec -T postgres pg_dump -U "$POSTGRES_USER" -d pointsman -Fc > pointsman-backup.dump
-# restore: an empty database, then the dump in a single transaction
-docker compose ... exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c 'drop database pointsman'
-docker compose ... exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c 'create database pointsman'
-docker compose ... exec -T postgres pg_restore -U "$POSTGRES_USER" -d pointsman --no-owner --exit-on-error --single-transaction < pointsman-backup.dump
-# start the gateway with a NEW restore id, then attest (operating notes, steps 3-6)
+export POINTSMAN_PROJECT=pointsman
+umask 077
 ```
 
-Use the same `-f` files and `--env-file` as your deployment in place of `...`. Keep the backup, the counter-store
-persistence and the journal volume until recovery is complete.
+For an existing installation, use its original project name. Do not choose a new name to apply a configuration update; that can create a different set of volumes.
 
-**On the two-replica release deployment** (the [multi-instance guide](../multi-instance.md)), `...` is
-`-p <project> -f multi-instance-private/compose.json`, the replicas are `gateway-a` and `gateway-b`, and the service
-named `gateway` is the proxy. Stop both replicas (`stop gateway-a gateway-b`) before the dump. To declare the restore,
-add `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID=<new id>` to `docker/.env`, then resolve, pin and render again exactly as at
-install: move the previous `resolved-private.json`, `pinned-private.json` and output directory aside first, because the
-pin tool refuses to overwrite its output. Start the replicas again with `up -d --no-build --pull never gateway-a
-gateway-b`, and wait until the proxy itself reports ready before calling the admin API: it re-admits a replica only
-after two passing health checks. This whole sequence, including the refusal before attestation and the attestation
-itself, was run on a fresh two-replica installation of the release images on 24 November 2026.
+## 1. Get and verify the artifacts
 
-For durable usage delivery on one Compose gateway, set
-`POINTSMAN_USAGE_JOURNAL_DIRECTORY=/data/usage`. That directory is already mounted
-by the stack. Each replica needs its own stable persistent journal volume; do not
-scale multiple processes onto the same journal. Empty means legacy best-effort
-async recording. [Durable accounting design and limits](../project/process/launch-readiness-followup.md#durable-accounting-option)
-explain unresolved provider-outcome reconciliation after interruption. The
-[recovery drill](../project/record/journal-recovery-validation-2026-09-14.md)
-proves explicit `UNKNOWN` recovery after a killed gateway and `OBSERVED` replay when
-PostgreSQL fails after provider dispatch. It also proves the first uncached key request returns
-retryable 503 in the configured database-connection budget while PostgreSQL is down, before any
-provider dispatch. It does not cover provider reconciliation or a backup-restore drill.
+1. Check the release files against `SHA256SUMS`: `sha256sum -c SHA256SUMS`.
+2. This bundle holds every file the commands below use. `RELEASE-IDENTITY.json` names the release commit
+   `a6b8953974ff08372d8605bf968c07cb7b1c92cb`, the qualified commit `e5566afad1fec434a9e1159f86a3c719d5fb6d54` the images
+   were built from, and every image, companion and file digest. You do not need the development repository: the source
+   each image is built from is in its companion (step 6).
+3. Get the images by digest. Each value in `ARTIFACT-PINS.json` is an image's OCI index digest.
+   `PUBLICATION-DIGESTS.json` also lists each image's linux/amd64 platform-manifest digest and its configuration digest.
+   Pin and pull the **index** digest. The verifier below pulls all release references from its manifest; you do not need to substitute names manually. Do not confuse an index digest with a platform-manifest or configuration digest.
+4. Run the verifier from the bundle directory. Choose a new result filename if it already exists:
 
-## Select and record the operating profile
+   ```bash
+   python3 publication_verify.py verify PUBLICATION-DIGESTS.json ghcr.io/srinivas-reddy-gouru/pointsman v1.0.0 verify-result.json --pull --jar
+   ```
 
-The qualification runs use settings beyond the evaluation defaults. For the documented
-budget/accounting profile, configure these explicitly and verify their startup checks:
+   It requires every raw index and platform manifest to hash to its recorded digest, the `v1.0.0` tag to name the index,
+   and the gateway image's `/app/app.jar` to hash to the release JAR. For the pulled image it applies your image store's
+   rule: on the containerd store the image ID must equal the index digest; on the classic store the image ID is the
+   configuration digest and the index must appear among the image's repo digests. The result records the store. If it
+   reports any failure, stop.
+5. If you load images from an archive instead, confirm with `docker image inspect` that every image ID equals its value
+   in `ARTIFACT-PINS.json` (containerd store). If any differs, stop.
+6. Each image's source and licence companion is published beside it as `ghcr.io/srinivas-reddy-gouru/pointsman-<name>:v1.0.0-source`; its
+   manifest digest is in `COMPANION-DIGESTS.json`. You need it only for licence review or source.
 
-```dotenv
-POINTSMAN_USAGE_JOURNAL_DIRECTORY=/data/usage
-POINTSMAN_BUDGET_FAILURE_MODE=deny
-POINTSMAN_BUDGET_FENCE_STORE_CHECKS=enforce
-POINTSMAN_CACHE_L2_STORE_CHECKS=enforce
-```
+## 2. Prepare configuration
 
-Run Compose with `--env-file docker/.env`. `REDIS_COUNTER_HOST`, `REDIS_CACHE_HOST`,
-`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` and
-`POLICY_SERVICE_URL` override the bundled endpoint defaults. Passwords and other
-settings in the environment file remain supported. An external endpoint does not
-remove the bundled service or its dependency checks; use a deployment-specific Compose
-overlay/topology for that. Changing PostgreSQL database/user settings does not migrate
-an existing database volume.
+Work in a private directory with `umask 077`; resolved Compose output contains secrets.
 
-Use separate counter and cache Redis instances: the counter store must preserve spend
-state, while the cache store has a memory limit and may evict. Follow the ACL and
-persistence requirements reported by the store checks; `enforce` is not a substitute
-for configuring Redis correctly. The evaluation defaults use `report` for those
-checks, and an empty journal directory selects best-effort usage recording. Those
-settings are not equivalent to the tested durable/enforcing profile.
+1. Work in the unpacked bundle. Choose a **project name**, for example `pointsman`, and check that no volume of that name
+   exists yet: `docker volume ls -q --filter name=${POINTSMAN_PROJECT}_` must print nothing. The resolved file fixes its network and
+   volume names to this project name, so a reinstall over old `${POINTSMAN_PROJECT}_*` volumes would silently reuse their data.
+2. Create `docker/.env` from `docker/.env.example` only for a new installation (`cp docker/.env.example docker/.env`). Never overwrite an existing secret file. Set values on the uncommented `NAME=` lines; a later line overrides an
+   earlier one, and the template also holds commented examples. Set at least:
 
-### Review the release profile overlays
+| Setting | What to set | Note |
+|---|---|---|
+| `POINTSMAN_AUTH_PEPPER` | A strong, stable value | Back it up apart from the host. Changing it invalidates every virtual key. |
+| `POINTSMAN_KEY_ENVIRONMENT` | `live` or `test`, explicitly | The gateway refuses to start without it. |
+| `POINTSMAN_ADMIN_USERNAME`, `POINTSMAN_ADMIN_PASSWORD` | The first administrator | Seeds an empty admin table only. |
+| `POSTGRES_PASSWORD`, `GF_SECURITY_ADMIN_PASSWORD` | Real values | Never the samples. |
+| `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` | Real keys for the providers you use | **Both must be non-empty or the gateway refuses to start.** For a provider you do not use, a placeholder is accepted; the gateway announces it at start. |
+| Other provider keys | As needed | Environment only, never committed. |
+
+3. Resolve the three profile files together, with your project name:
 
 ```bash
-docker compose --env-file docker/.env \
-  -f docker/docker-compose.yml \
-  -f docker/docker-compose.v1.yml \
-  -f docker/docker-compose.qualified.yml config
+docker compose -p "$POINTSMAN_PROJECT" --env-file docker/.env -f docker/docker-compose.yml -f docker/docker-compose.v1.yml -f docker/docker-compose.qualified.yml config --format json > resolved-private.json
 ```
 
-This renders configuration; it does not launch anything. For a released artifact,
-add its exact-image overlay last, verify the rendered profile, then use the
-release installation procedure with `--no-build --pull never`. The default
-evaluation build is not the release image.
+4. Pin every service to the release images. The tool refuses unknown services and changed qualified settings, removes
+   build instructions and sets `pull_policy: never`. It never overwrites an existing output file.
 
-The v1 overlay supplies these durable settings; the [qualified overlay](../reference/qualified-profile.md)
-adds the eight bounded-validation settings, including intake384 and journal I/O48:
+```bash
+python3 pin_deployment.py resolved-private.json ARTIFACT-PINS.json pinned-private.json
+```
 
-| Area | Profile setting |
-|---|---|
-| Counters and spend | Separate persistent Redis; deny/enforce budget settings |
-| Durable accounting | Journal, reservation manifests, reconcile applier and transaction-first delivery enabled |
-| Tokenization and cache | Exact tokenizer mode; required MiniLM; one-hour L2 TTL |
-| Memory | 2.5 GiB gateway limit and 640 MiB maximum heap |
-| Journal I/O admission | Depth 32 instead of the base default 64; [bounded I/O](../operations/journal-epochs.md#bounded-journal-io) |
+   By default each image becomes its local image ID, `sha256:<index>`, which the images pulled in step 1 have on the
+   containerd store. *Classic store:* add `--reference-prefix ghcr.io/srinivas-reddy-gouru/pointsman` to write
+   `ghcr.io/srinivas-reddy-gouru/pointsman-<name>@<index>` instead, the reference you pulled.
 
-October and v22q qualification results remain bound to their own images, code
-and overlays. Match the actual artifact to [release status](../release-status.md);
-v1.0.0 has its own 24-hour two-replica qualification and does not inherit theirs. Use the
-[capacity guide](capacity-tuning.md) to measure your hardware and workload.
+5. Render the two-replica deployment with the release proxy image:
 
-### Profile restrictions
+```bash
+python3 scripts/render_multi_instance.py --input pinned-private.json --output multi-instance-private --proxy-image sha256:ae699b2a27e223044552a74f763f7327b0a530ae2e256123b5f5b199b0ac27ad
+```
 
-- **Image input:** tokenizer mode refuses `image_url` content with `400 unsupported_request_control`.
-- **Cost rules:** use tenant-scoped rules. Root-scope cost rules, platform cost ceilings (including warn-only) and enforcing per-model cost rules cannot be represented by this reservation manifest. Applicable requests receive `503 accounting_unavailable`, counted by `pointsman_limits_engine_errors_total{stage="manifest_unsupported"}`.
-- **Counter-trust loss:** capped requests are deliberately refused. Before reopening, manual attestation must cover unresolved spend and the backup gap.
+   *Classic store:* `--proxy-image ghcr.io/srinivas-reddy-gouru/pointsman-proxy@sha256:ae699b2a27e223044552a74f763f7327b0a530ae2e256123b5f5b199b0ac27ad`.
+   `--port` changes the proxy's loopback port from 8080.
 
-Outbound network restriction is the operator's prerequisite: the profile does not install
-any firewall or egress rule. The application refuses admin-set destinations that resolve to
-link-local, metadata or unlisted private addresses, but it cannot stop a connection-time DNS
-change. The one network control this repository has tested, its limits, and the pattern that is
-not supported (an internal Docker network with an HTTP egress proxy) are in
-[outbound destinations](../security.md#outbound-destinations).
+6. Inspect `compose.json`, `haproxy.cfg` and `prometheus.json` in the output. The proxy must show round-robin, readiness
+   checks and retries 0. Each replica must have its own journal volume and its own model-cache volume.
 
-For literal text-request caching, set `pointsman.cache.modalities.text.enabled: false`
-in application configuration; L1 stays available. Semantic reuse is approximate even
-with its lexical verifier. `temperature-mode: exact-only` alone does not disable it at
-zero temperature. Use `X-Cache-Control: no-store` when a request must be recomputed.
+**Do not copy** the qualification-only settings listed in [SUPPORTED-TOPOLOGY-AND-SETTINGS](../supported-topology.md).
 
-## Capacity and observability
+## 3. Start and check
 
-Size total process memory, including heap, native allocations and kernel memory. `POINTSMAN_GATEWAY_MEMORY_LIMIT` selects the Compose cgroup limit; changing it can also affect JVM heap ergonomics and requires matching workload validation.
+1. Start the rendered deployment, with the same project name:
 
-| Profile or observation | Memory setting | Interpretation |
-|---|---|---|
-| Evaluation Compose default | 2 GiB container | Starting configuration, not a spare-capacity guarantee |
-| Qualified v1 overlay | 2.5 GiB container; 640 MiB maximum heap | Bounds used by the v1 qualification |
-| Earlier normal-Compose check | 15,001 measured misses at 50 RPS under 2 GiB | Exact usage/cost/budget reconciliation and no OOM; 893 reclaim events and the cgroup limit reached |
-| Unconstrained native-JVM diagnostic | 512 MiB heap; 2,227 MiB peak RSS | Heap size alone does not bound total process memory |
+```bash
+docker compose -p "$POINTSMAN_PROJECT" -f multi-instance-private/compose.json up -d --no-build --pull never
+```
 
-Reclaimable cache can keep the cgroup near its limit. The qualification footprint is anonymous plus shared plus unreclaimable kernel memory. The shipped [memory alerts](../operating-notes.md#gateway-memory-alerts) use a broader working-set estimate as an early warning; neither raw usage nor heap alone explains pressure.
+   `--pull never` is required: the proxy service the renderer adds has no `pull_policy` of its own.
+2. On first boot each replica downloads the DJL native libraries, 438 MiB, from `publish.djl.ai` into its own empty
+   model-cache volume; alternatively pre-seed each volume from a copy you have verified by hash. Never mount one writable
+   model cache into both replicas. In the tested installation both replicas were ready 33 s after `up` began; later boots
+   take about 18 s.
+3. Check readiness on each replica and through the proxy, and that Prometheus scrapes both replicas as separate instances
+   (`gateway_replica` `a` and `b`). Grafana's plugin list should show 15 bundled plugins with signature `valid`.
+4. Add a provider and a model, a tenant with a budget and a key through the admin API, then send a small set of requests
+   you can inspect, including one stream and one cancel. Confirm one usage row per request, no `UNKNOWN` provider
+   dispatch, and that every reservation is settled with its charge.
+5. Expect a few retryable `503 budget_recovering` responses on a tenant's first concurrent requests.
+6. Measure steady state after a 2-minute warmup.
 
-Validate your actual container limits, providers and traffic shape before routing production traffic.
+## Applying later configuration changes
 
-### PostgreSQL disk
+Use the [v1 configuration update workflow](configure-pointsman.md#apply-a-v1-configuration-change) to re-resolve all three profiles, re-pin images and render both replicas under the same project name. Starting `docker/docker-compose.yml` alone is an evaluation deployment, not this release topology. The rendered service `gateway` is the proxy; the Java processes are `gateway-a` and `gateway-b`.
 
- At a sustained 50 RPS, a 90-minute run on 25 September 2026
-grew the database by about 0.55 GiB per hour: about 13 GiB per day and about 400 GiB per
-30 days. The billing ledger and its provider-dispatch evidence are kept 730 days
-(`POINTSMAN_RETENTION_USAGE_EVENTS_DAYS`, operator-only, floor 365), reservation manifest
-rows until 35 days after their period ends, and the routing decision log 30 days. The v1
-profile keeps those defaults, so the database keeps growing for up to two years before the
-nightly purge bounds it: size the disk for your request rate and retention, and watch free
-space. The retention knobs are listed in the [configuration reference](../reference/configuration.md).
+## 4. Before routing real traffic
 
-### Startup network dependencies
+- **Backup:** take and test a stopped-write PostgreSQL backup, restored with the same pepper. The sequence under Rollback
+  is the tested one. Take a custom-format dump with `pg_dump -Fc` while all gateway writers are stopped, and restore-test it before relying on it. Do not overwrite that backup while recovering.
+- **Recovery:** practise the counter Redis recovery and budget attestation in `docs/operating-notes.md`, section
+  "Recovering budget trust after counter-store loss".
+- **Alerts:**
+  - `503 budget_unverifiable`;
+  - counter latency;
+  - cache errors and dropped stores;
+  - usage-delivery backlog;
+  - UNKNOWN dispatches;
+  - memory;
+  - free disk.
+- **Rollback criteria:** decide them in advance.
 
-Observed on the v1.0.0 release images, 24 November 2026. A fresh two-replica installation was made from the
-release files by following the release's deployment guide, and every TCP connection from the deployment network to an
-address outside it was captured from first start through the first requests (TLS server names read from the handshake).
-The provider was a local fake:
+## Rollback
 
-| Container | Destination | Why |
-|---|---|---|
-| gateway-a, gateway-b | `publish.djl.ai` (HTTPS, one connection each) | First boot downloads the DJL native libraries (PyTorch 2.5.1 CPU and the tokenizers library, 438 MiB) into `~/.djl.ai`, which is each replica's own model-cache volume. Later boots reuse the volume. |
+**There is no in-place downgrade.** Running an older gateway on a newer schema, or rolling back a migration, is not
+supported or tested.
 
-No other container connected outside: not the cache store (`redis-stack`, the Redis 8.10.3 release image, which
-bundles no RedisInsight), not the counter store (Redis 7.4.12), PostgreSQL, the learner, the dashboard, Prometheus,
-Grafana or the proxy. An earlier observation on 11 October 2026 recorded about 40 connections from the cache store to
-GitHub; that came from the `redis/redis-stack` image then in use, which bundled RedisInsight, and does not apply to
-the release images. The MiniLM embedding model is part of the image and is not downloaded. The gateway
-no longer reads the cloud instance-metadata service. Before 11 October, DJL's call-home read `169.254.169.254` at startup;
-the image now sets `OPT_OUT_TRACKING=true`. Building images (`--build`) also downloads Maven, npm and base-image
-content. An offline or air-gapped installation is **not** claimed or tested; what happens when `publish.djl.ai` is
-unreachable was not tested. Allow these destinations, or pre-populate the `model_cache` volume, when you restrict
-egress. Provider and operator-configured destinations come on top, as described in
-[security](../security.md#outbound-destinations).
+**If v1 fails to start:**
+1. The gateway validates and applies migrations before it serves anything. A failed migration leaves it unready, and
+   PostgreSQL rolls the failed statement back.
+2. Stop the gateways.
+3. Keep the logs and the journal volumes.
+4. Investigate before retrying.
 
-### Startup and first requests
+**If you need to return to the previous state after v1 has served traffic.** Set `POINTSMAN_COMPOSE` to the active rendered file (for example, `multi-instance-private/compose.json`) and `POSTGRES_USER` to the configured database user. Keep the original `POINTSMAN_PROJECT`. The replicas are `gateway-a` and `gateway-b`; the service named
+`gateway` is the proxy.
 
-The following observations were measured on the v1 profile on 25 September 2026.
+1. Stop every gateway replica, so nothing is writing: `docker compose -p "$POINTSMAN_PROJECT" -f "$POINTSMAN_COMPOSE" stop gateway-a gateway-b`.
+2. Preserve each replica's journal volume, the counter Redis persistence and the current database. Do not delete them;
+   they are evidence of spend.
+3. Restore the verified stopped-write backup taken before the change, into an empty database in one transaction. The commands below **replace the current database**. First retain its current state and journals; verify that `pointsman-backup.dump` is the reviewed pre-change backup, not a newly overwritten file:
 
-- **Time to readiness.** The gateway reports ready about 18 s after its container starts. Readiness waits for the MiniLM
-  model probe, which passes about 11 s in, and for both tokenizer encodings, which are warmed at boot. So the first
-  counted request never pays a tokenizer or embedder load. On a first boot the replica also downloads the DJL native
-  libraries first: in the 24 November 2026 fresh installation both replicas were ready 33 s after `up` began.
-- **First requests.** A tenant's first requests activate its budget epoch; a few concurrent ones may be refused
-  `503 budget_recovering` for about a second and succeed on retry ([known issues](../known-issues.md)).
-- **First cache misses.** In the first seconds, cacheable prompts miss until they have been seen once, so their latency
-  is the provider's.
-- **Measure after warmup.** The qualification harness labels the first two minutes as warmup and excludes them from
-  steady-state figures. Measure your own steady state the same way.
+```bash
+docker compose -p "$POINTSMAN_PROJECT" -f "$POINTSMAN_COMPOSE" exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c 'drop database pointsman'
+docker compose -p "$POINTSMAN_PROJECT" -f "$POINTSMAN_COMPOSE" exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c 'create database pointsman'
+docker compose -p "$POINTSMAN_PROJECT" -f "$POINTSMAN_COMPOSE" exec -T postgres pg_restore -U "$POSTGRES_USER" -d pointsman --no-owner --exit-on-error --single-transaction < pointsman-backup.dump
+```
 
-Choose intake, cache, stream-assembly and tokenizer limits from the
-[operational limits reference](../reference/operational-limits.md). The overload
-follow-up met the refusal-latency gate after the TCP backlog fix; the original
-cold-process heap-delta gate and final ingress/resource envelope remain open. Do not
-assume a configured permit count alone proves fast shedding.
+4. Declare the restore with a **new** id: add `POINTSMAN_BUDGET_RECOVERY_RESTORE_ID=<new id>` to `docker/.env`, move the
+   previous `resolved-private.json`, `pinned-private.json` and output directory aside, then repeat section 2's resolve, pin
+   and render. Start the replicas: `docker compose -p "$POINTSMAN_PROJECT" -f "$POINTSMAN_COMPOSE" up -d --no-build --pull never gateway-a gateway-b`.
+5. Wait until the admin API answers through the proxy: repeat `GET /admin/budget/recovery` until it returns 200. The
+   proxy sends the admin API and client traffic to separate backends and re-admits each replica in each backend after two
+   passing checks, so for a few seconds after the replicas restart it can answer `503 No server is available` for the
+   admin API while `/actuator/health/readiness` already answers 200. The 200 response shows the declared boundary.
+6. Budgeted requests are refused, `503 budget_recovering`, before any provider call until you attest. Read
+   `GET /admin/budget/trust` and each fenced tag's `GET /admin/budget/trust/{tag}/evidence`, then
+   `POST /admin/budget/trust/{tag}/attest` with `expected_generation`, `evidence_ref` and balances no lower than each
+   counter's `attestationFloor`, accounting for spend after the backup.
+7. Drain each preserved journal with its original owner or a fenced recovery process. Never let two live writers share
+   one journal. `python3 load-test/journal-records.py <journal> count` inventories a journal; its `drain` mode is for a
+   stopped gateway only.
+8. Reconcile spend recorded after the backup against the preserved journals and provider bills.
 
-Use INFO logging for an operational baseline. Keep tracing explicitly disabled
-or configure a working collector; do not compare an unavailable-collector run
-with a healthy tracing deployment as if they were the same profile. Monitor
-request errors and latency, budget-store failures, cache skips/errors/dropped
-stores, intake refusals, usage-delivery backlog and process memory.
+In the tested installation the restored database equalled the backup table by table, the refused request created no
+provider call and was recorded as a 503 usage row with a refused, uncharged reservation, and the first request after
+attestation was served and settled.
 
-## Validate and roll out
+**Roll back the proxy alone:** re-render with the previous proxy image digest. The renderer refuses an unpinned image.
 
-Exercise the [compatibility subset](../reference/compatibility.md) with your clients
-and provider credentials, including streaming cancellation and usage tails. Run
-load tests against disposable stores, not an existing tenant database. Include a
-separate load generator for capacity claims and test your real ingress and
-connection behavior. [Benchmark method](../benchmarks.md) covers the current proof.
-
-Start with traffic you can inspect, define rollback criteria, and test recovery
-from provider and store outages. For replicas, read [multi-instance operation](../multi-instance.md)
-first. If enabling learning, use a bounded workload and meaningful feedback;
-[the learning guide](turn-on-outcome-learning.md) explains cold-start exploration.
-
-## Updating the optional tracing backend
-
-The local tracing profile uses pinned Tempo 3.1.1 and the full OpenTelemetry Collector Contrib distribution. It retains a two-second batch timer, a 512-span batch trigger and 48-hour trace retention. The backend remains a single-process local demo store; it is not a replicated production storage service.
-
-Before upgrading an existing Tempo 2 installation, stop ingestion, preserve its image/configuration and take a verified backup of its trace volume. Test the new configuration and historical trace queries against a separate copy first. The upstream [Tempo 3 migration guide](https://grafana.com/docs/tempo/latest/set-up-for-tracing/setup-tempo/migrate-to-3/) documents the monolithic upgrade and warns that there is no in-place downgrade. Rollback requires the preserved old configuration, image and pre-upgrade data. Do not point an older binary at a store already modified by Tempo 3. Pointsman's paired validation covers fresh stores and same-version restore; it does not qualify every historical Tempo 2 dataset.
+**Not supported:**
+- upgrading from v0.x;
+- zero-downtime upgrade;
+- moving a running stream to another replica;
+- replaying an ambiguous send.

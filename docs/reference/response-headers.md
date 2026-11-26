@@ -46,7 +46,7 @@ Interpret the reason together with `X-Cache`.
 | `unready` | Required cache capability not ready |
 | `error` | Cache operation failed |
 
-See [cache behavior](../semantic-cache.md) for eligibility and failure policy.
+See cache behavior for eligibility and failure policy.
 
 <a id="the-ones-that-appear-only-when-something-happened"></a>
 
@@ -127,4 +127,4 @@ These headers apply only to the corresponding opt-in quality feature.
 | `X-Quality-Audit` | `selected; lane=audit; p=<rate>` | Response selected before its outcome; missing labels leave the sealed cohort incomplete |
 | `X-Quality-Cascade` | `primary_accepted; stages=1; check=format` or `escalated_accepted; stages=2; check=format` | Every released answer in an enabled cascade group |
 
-`check=format` establishes a format check, not semantic correctness. An unverified cascade refuses with `502 quality_cascade_unverified`. See [quality-guarded routing](../how-to/quality-guarded-routing.md) and its [bounded cascade](../how-to/quality-guarded-routing.md#7-the-bounded-cascade-experimental-off).
+`check=format` establishes a format check, not semantic correctness. An unverified cascade refuses with `502 quality_cascade_unverified`. See quality-guarded routing and its bounded cascade.

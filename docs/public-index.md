@@ -1,17 +1,17 @@
 # Pointsman documentation
 
-Pointsman is an open-source gateway between your applications and model providers. Use it to manage virtual keys, model access, spending controls, caching, guardrails and routing through a documented Chat Completions API.
+Pointsman is an AI gateway between your applications and model providers. Use it to manage virtual keys, model access, spending controls, caching, guardrails and routing through a documented Chat Completions API.
 
 ## Get started
 
 | Goal | Start here |
 |---|---|
-| Run a local stack and send a real request | [Quickstart](tutorial/README.md) |
-| Explore without model-provider credentials or charges | [Mock-provider walkthrough](tutorial/mock-provider.md) |
+| Install with one command, restart safely and send a first request | [Guided installation (private preview)](tutorial/README.md) |
+| Plan an isolated evaluation with your own test provider | [Simulated-provider evaluation](tutorial/mock-provider.md) |
 | Tour the operator interface | [Dashboard tour](tutorial/dashboard.md) |
 | Check your client integration | [API compatibility](reference/compatibility.md) |
 
-A local walkthrough is an evaluation setup. Read [deployment](how-to/deploy.md) before exposing a gateway. The v1.0.0 qualified scope and its limitations are described in [release status](release-status.md).
+The v1.0.0 qualification covers two replicas behind the release proxy on one host, at 50 requests per second in total for 24 hours against simulated providers. Public downloads are pending anonymous verification. Start with the [release status](release-status.md), [supported topology](supported-topology.md), and [installation guide](tutorial/README.md).
 
 ## Understand the design
 
@@ -25,7 +25,7 @@ Start with the [architecture and request lifecycle](design/README.md), which con
 - [Routing and adaptive selection](design/adaptive-routing.md)
 - [Policy service and durable learning](design/policy-service.md)
 
-Each guide explains why the design exists, its state and trust boundaries, failure behavior, operational checks and tradeoffs. Adaptive and quality-based paths remain experimental and opt-in; weighted-random is the default.
+Each guide explains why the design exists, its state and trust boundaries, failure behavior, operational checks and tradeoffs. Cost-only and balanced Thompson bandit routing are stable and opt-in; weighted-random is the default. LinTS and quality-based paths remain experimental.
 
 ## Configure your gateway
 
@@ -41,4 +41,4 @@ Use [traffic weights](how-to/split-traffic-between-models.md), [guardrail rules]
 - [Latency and benchmark breakdown](performance.md).
 - [Release scope and qualification](release-status.md).
 
-The [GitHub repository](https://github.com/srinivas-reddy-gouru/pointsman) contains the project source. These public guides focus on using, understanding and operating the product.
+The development repository stays private. The deployment bundle includes the operator documentation and identifies source and licence companions for the distributed images. Visit [pointsman.dev](https://pointsman.dev/) for the public documentation.

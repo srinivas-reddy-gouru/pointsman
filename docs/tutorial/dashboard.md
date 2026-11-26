@@ -12,7 +12,7 @@ screenshots of the real interface, not a connected production gateway. Model nam
 counts, budgets and request records are illustrative. On your installation, available
 pages and actions depend on your account's role, scope and enabled features.
 The images were refreshed on 28 October 2026 from the dashboard source included in
-the qualified candidate; [capture provenance](../assets/dashboard/README.md) records
+the qualified candidate; capture provenance records
 the routes and local draft states. They illustrate the UI, not endurance evidence.
 
 ## Open your console
@@ -165,8 +165,8 @@ shown in a preview. Management grants are a separate concern.
 
 ![Hierarchy mode explanation and scope previews in a synthetic sample dashboard](../assets/dashboard/hierarchy-path-guide.jpg)
 
-[Fixed-chain limits](../explanation/the-fixed-chain.md) ·
-[Hierarchy boundary](../explanation/tenancy-and-the-scope-tree.md#what-is-true-today-the-seam-precisely) ·
+Fixed-chain limits ·
+Hierarchy boundary ·
 [Limits and keys](../how-to/issue-keys-and-set-budgets.md)
 
 ### Recipe: consider adaptive routing
@@ -183,7 +183,7 @@ objectives; quality-guarded paths remain experimental. Follow the existing
 [outcome-learning guide](../how-to/turn-on-outcome-learning.md) for precise semantics.
 Use the matching qualified gateway and dashboard build. Its provider/model cost-arm
 views preserve objective and provenance; the combined source and package checks
-are recorded in [launch status](../launch-status.md). This recipe itself establishes
+are recorded in launch status. This recipe itself establishes
 no routing-quality or savings result.
 
 Review every member, condition, objective and fallback in the complete draft,
@@ -330,7 +330,7 @@ A preferred model in a learned policy does not by itself prove its answers are c
 | Configure external task classification | Jev setup | [Jev guide](../how-to/jev-routing.md) |
 | Inspect learning and exploration | Learning, Belief state, Convergence | [Outcome learning](../how-to/turn-on-outcome-learning.md) |
 | Organize teams and their access | Organizations, Scope tree, Onboard people, Set up an organization | [Team hierarchy](../how-to/build-a-team-hierarchy.md) |
-| Manage console identities and workspace access | Login accounts, Workspace members | [Authentication and tenancy](../auth-and-tenancy.md) |
+| Manage console identities and workspace access | Login accounts, Workspace members | Authentication and tenancy |
 | Check administrative changes | Audit history | [Admin API](../reference/admin-api.md) |
 
 For scripted administration, use the [admin API](../reference/admin-api.md).

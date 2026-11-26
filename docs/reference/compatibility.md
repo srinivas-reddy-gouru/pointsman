@@ -1,6 +1,6 @@
 # Chat Completions compatibility
 
-[Documentation](../README.md) / Reference / API compatibility
+Documentation / Reference / API compatibility
 
 This is the gateway's launch contract, not a claim that every OpenAI client feature
 or every upstream model is supported. Adapter forwarding and provider/model support
@@ -45,9 +45,9 @@ a separate surface; see the [admin API](admin-api.md).
 | File and input-audio content parts | Refused. |
 | `cache_control` (Anthropic-style prompt-cache markers on a message or a content block) | **Not forwarded in v1.** Accepted without error and silently dropped: the block's text is forwarded, the marker is not, and the gateway requests no Anthropic cache strategy of its own (`AnthropicCacheControlContractTest`). A client cannot ask Anthropic to write a prompt cache through the gateway. Provider-reported cache usage is still accounted wherever the provider reports it: OpenAI `cached_tokens` and Anthropic cache-read and cache-write counts enter the usage total and are priced with the model row's `cache_read_per1k` / `cache_write_per1k` (`PromptCacheUsageTest`, `CachePricingTest`). |
 | `user`, `metadata`, `store`, `prompt_cache_key`, `safety_identifier` | Tolerated and dropped; acceptance does not mean provider forwarding or persistence. |
-| `stream_options` | Tolerated and dropped; the gateway requests upstream usage itself: always on the code-backed OpenAI adapter, and on a registry provider row only when the row carries the quirk `"streamUsage": "stream_options"` (see [adding a provider](../how-to/add-a-provider-and-a-model.md)). Without it a row's streamed response has no observable usage, and a completed stream is settled as an ESTIMATE: the admitted prompt estimate plus an output estimate of (streamed content characters + streamed tool-call argument characters) / `pointsman.estimate.chars-per-token`, integer division, so a very short reply can estimate zero output tokens. It is an approximation of what the provider bills, never the provider's count. With upstream usage the provider's reported counts are used (OBSERVED); a stream whose settlement itself fails is a separate, logged path. |
+| `stream_options` | Tolerated and dropped; the gateway requests upstream usage itself: always on the code-backed OpenAI adapter, and on a registry provider row only when the row carries the quirk `"streamUsage": "stream_options"` (see adding a provider). Without it a row's streamed response has no observable usage, and a completed stream is settled as an ESTIMATE: the admitted prompt estimate plus an output estimate of (streamed content characters + streamed tool-call argument characters) / `pointsman.estimate.chars-per-token`, integer division, so a very short reply can estimate zero output tokens. It is an approximation of what the provider bills, never the provider's count. With upstream usage the provider's reported counts are used (OBSERVED); a stream whose settlement itself fails is a separate, logged path. |
 
-The detailed [adapter matrix](../explanation/modules/providers.md#request-controls-by-adapter)
+The detailed adapter matrix
 is the source for adapter-specific forwarding. Unknown future provider fields are
 not an implied pass-through contract.
 
@@ -92,8 +92,7 @@ What happens instead:
   `x_pointsman_usage_unverified` (a reason code plus the conflicting native counts).
 - **The ledger records an estimate.** The usage is booked as `ESTIMATED`: its counts at no less
   than the admitted prompt estimate and output reservation, and its **money** at no less than
-  what the serving attempt reserved (trust completion, 20 October 2026; until then only the
-  counts were floored, and a reported cache-read discount could settle below the reservation).
+  what the serving attempt reserved.
   A reported cache-write premium is kept and can take the booking above the reservation. The
   reservation is a conservative liability, not a proven upper bound on the provider's invoice.
 - **No cost is learned from it** - neither by the policy-service reward nor by the in-process
@@ -145,30 +144,8 @@ and cost can be estimates of the prompt and received output, not the provider's 
 bill. Budget counters settle against those gateway accounting values; they are not a
 provider-invoice hard cap. Tokenizer mode improves text counts using a declared encoding;
 chat framing and tool scaffolding still prevent a provider-exact accounting claim. See
-[configuration](configuration.md), [response headers](response-headers.md), and
-[launch status](../launch-status.md).
-
-## Live provider checks (11 October 2026)
-
-These cases were run once against real providers on the candidate, in small numbers. Each count below is the
-provider's own, read from its response before the gateway mapped it. They show that the paths work; they do not certify
-a model family.
-
-| Case | Verified | Limits |
-|---|---|---|
-| Cached input, OpenAI `gpt-4o-mini` | The provider reported 2,560 cached of 2,655 prompt tokens. The request was priced at the cache-read rate. The ledger, the attempt record, the budget counter and the client's `uncached_prompt_tokens` / `cache_read_tokens` all equal the provider's counts. | Two requests, one model. |
-| Reasoning model, OpenAI `gpt-5-nano` on a registry row with quirks `{"maxTokensField":"max_completion_tokens","streamUsage":"stream_options"}` | Hidden reasoning tokens are counted once, inside `completion_tokens`, and billed at the output rate. The output cap binds (finish `length`). A stream's usage is OBSERVED. `X-Provider-Model` names the served snapshot. A request without `temperature` succeeds in the 11 October live verification. | Before the fix, an omitted temperature was sent as 0.7 and this model refused it (fixed). `reasoning_effort` is refused. Three requests per run. |
-| Ollama v0.40.2 (CPU) with `qwen2.5:0.5b`, code-backed adapter | Sync and SSE responses carry usage. The output cap ends with `length`. `X-Provider-Model` is correct. Prompt and completion counts equal Ollama's native `prompt_eval_count` / `eval_count`. A cancelled stream is recorded as an ESTIMATE. | One small model on CPU, at an operator-declared price. Not a GPU or larger-model qualification. |
-
-## Evidence and source
-
-Automated gateway tests cover these behaviors; the latest Linux test and stub-load
-results are in [benchmarks](../benchmarks.md). That evidence is not a live-provider
-certification for every SDK, model or streaming workload.
-
-Implementation: [request DTO](../../gateway/src/main/java/dev/pointsman/gateway/api/dto/ChatCompletionRequest.java),
-[control validation](../../gateway/src/main/java/dev/pointsman/gateway/api/RequestControls.java),
-and [token accounting](../../gateway/src/main/java/dev/pointsman/gateway/ratelimit/TokenEstimator.java).
+configuration, [response headers](response-headers.md), and
+[launch status](../release-status.md).
 
 ### Final stream trust and reuse after a policy edit
 

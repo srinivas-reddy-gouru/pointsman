@@ -1,7 +1,7 @@
 # Add a provider and a model
 
 **What you get at the end:** a new vendor your keys can route to, added with four HTTP calls and
-no restart, and a paper trail that proves it worked before any real traffic touched it.
+no registry-code change, with evidence from a small explicit probe before application traffic uses it. Provider environment changes still require re-rendering and recreating both replicas.
 
 The examples use an OpenAI-compatible provider. Replace endpoint, model and credential references with the values for your provider.
 
@@ -17,8 +17,7 @@ gateway cannot compute spend for a model it has no prices for, so the prices go 
 rather than being an optional extra you add when billing surprises you.
 
 The safe order, and the one this page follows: **create the provider disabled, bind the model,
-probe, then enable.** A disabled provider takes no traffic, so everything up to the last step is
-consequence-free.
+probe, then enable.** A disabled provider takes no traffic, so normal routing cannot select that provider while you prepare it. The probe deliberately calls the provider even while disabled and can incur a charge.
 
 ## Log in
 
@@ -26,6 +25,7 @@ The registry door accepts HTTP Basic with the admin credentials the gateway was 
 no cookie dance needed for scripts:
 
 ```bash
+set -o pipefail
 A="$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD"
 ```
 
@@ -52,7 +52,7 @@ gateway process; the secret itself never travels through the API and never lands
 The response tells you immediately whether the reference resolves:
 
 ```json
-"credential_ref": "env:DEEPSEEK_API_KEY", "credential_resolves": true
+{"credential_ref": "env:DEEPSEEK_API_KEY", "credential_resolves": true}
 ```
 
 `credential_resolves: false` means the variable is not set where the gateway runs - fix that
@@ -84,27 +84,33 @@ the ones the launch vendors actually needed:
 
 An unknown quirk key or value fails loudly: the admin door refuses the write with a 400, and a
 row that carries one anyway fails when its client is built, so the provider shows unavailable.
-A valid but wrong quirk does not fail at all. It produces plausible wrong numbers, which is worse - so copy
-the vendor's entry from `scripts/onboard-providers.sh` when it is one of the launch four rather
-than deriving it fresh.
+A valid but wrong quirk does not fail at all. It produces plausible wrong numbers, which is worse - so verify it against the provider's current contract and your own controlled response. The private onboarding script is not distributed in the public bundle; it is not an installation prerequisite. Set `streamUsage` only when the provider supports that request option.
 
 ## Bind a model, with its prices
 
+The following constructs a complete model-creation payload without assuming today's vendor prices. Set these variables to values you have verified for the model; the placeholders deliberately do not parse as numbers:
+
 ```bash
-curl -sf -X POST localhost:8080/admin/registry/models -u "$A" \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "provider_name": "deepseek",
-    "model_id": "deepseek-chat",
-    "input_per1k": 0.00027,
-    "output_per1k": 0.0011,
-    "enabled": true
-  }'
+MODEL_ID=deepseek-chat
+INPUT_PER1K='<verified-input-USD-per-1000-tokens>'
+OUTPUT_PER1K='<verified-output-USD-per-1000-tokens>'
+TOKEN_ENCODING='<verified-cl100k_base-or-o200k_base>'
+ACCEPTED_RESPONSE_MODELS='[]'  # add documented exact response aliases if needed
+
+jq -n --arg model "$MODEL_ID" --arg encoding "$TOKEN_ENCODING" \
+  --argjson input "$INPUT_PER1K" --argjson output "$OUTPUT_PER1K" \
+  --argjson accepted "$ACCEPTED_RESPONSE_MODELS" \
+  '{provider_name:"deepseek",model_id:$model,input_per1k:$input,output_per1k:$output,
+    capabilities:{token_encoding:$encoding},accepted_response_models:$accepted,enabled:true}' | \
+  curl --fail-with-body -sS -X POST http://localhost:8080/admin/registry/models -u "$A" \
+    -H 'Content-Type: application/json' --data-binary @-
 ```
 
-Prices are dollars per thousand tokens. The model row is also where a context window, aliases,
-capabilities (tool calling, vision) and a fallback model live - all optional at creation, all
-editable later.
+V1 uses exact-tokenizer mode. `capabilities.token_encoding` must be `cl100k_base` or `o200k_base`; omitting it can let a row exist but makes a request refuse with `400 unsupported_request_control`. Do not choose an encoding just to silence that refusal. A vendor with no supported encoding needs a separately reviewed configuration; chat framing and tools still prevent a provider-exact billing claim.
+
+Prices are USD per thousand tokens. Declare supported prompt-cache read/write prices when applicable; missing rates have documented conservative fallbacks. If the provider returns a dated snapshot or alias different from `model_id`, list that exact ID in `accepted_response_models` (at most 16). An undeclared serving identity makes usage unverified and prevents cache publication and priced learning; a 200 alone is not enough. Context and output ceilings, capabilities and fallback models also belong on the row.
+
+The payload is a template, not a current price list. The [compatibility contract](../reference/compatibility.md) describes usage and identity validation.
 
 ### Kimi K2.6 non-thinking mode
 
@@ -140,7 +146,7 @@ The probe sends a one-token request through the real adapter with the real crede
 records the verdict on the row:
 
 ```json
-"probe_status": "ok", "probe_at": "2026-08-31T22:13:39Z"
+{"probe_status": "ok", "probe_at": "2026-08-31T22:13:39Z"}
 ```
 
 ### Verify provider connectivity
@@ -180,7 +186,8 @@ The registry reloads without a gateway restart. Verify a request after enabling 
 curl -si localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer $YOUR_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"hello"}]}' | head -12
+  -H 'X-Cache-Control: no-store' \
+  -d '{"model":"deepseek-chat","max_tokens":32,"messages":[{"role":"user","content":"hello"}]}'
 ```
 
 Two headers on the response answer different questions, and the difference matters:
@@ -199,8 +206,7 @@ about what ran; the gateway forwards it rather than papering over it.
 ## When it goes wrong
 
 - **`credential_resolves: false`** - the environment variable is not set on the gateway process.
-  In compose, that means the variable must be exported *and* passed through in
-  `docker-compose.yml`; a variable set only in your shell does not reach the container.
+  In the release bundle, place it in `docker/.env`, then follow the [v1 configuration update workflow](configure-pointsman.md#apply-a-v1-configuration-change). Both replicas need it. A shell variable alone does not change an already-rendered container environment.
 - **Probe fails with a 401/403** - the key is set but wrong, or the vendor wants it in a header
   this adapter does not send by default. `extra_headers` on the provider row exists for the
   latter; values that look like credentials are refused there, deliberately - the credential

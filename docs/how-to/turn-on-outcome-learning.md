@@ -4,9 +4,7 @@
 drifts, on its own, toward whichever one actually serves your traffic best - measured by
 latency, cost, and whatever your application reports back.
 
-The response examples below were recorded in an earlier live run. The Compose
-invocation now follows the repository-root quickstart; this documentation refresh
-does not represent a new provider run.
+The response examples illustrate the API; they are not fresh provider measurements. This guide configures the stable, opt-in **balanced** Thompson objective on the v1 two-replica deployment. Cost-only routing uses an in-process sampler and does not require the learner.
 
 ## What you are turning on
 
@@ -18,8 +16,8 @@ default) keeps every model in the game so a recovered model can win its way back
 
 Three signals feed the score, and two of them cost you nothing: **latency** and **cost** are
 measured on every response automatically. The third - did the answer actually help - only your
-application knows, and there is an endpoint for telling the gateway. Learning works without it,
-on speed and price alone; it works better with it.
+application knows, and there is an endpoint for telling the gateway. Learning can operate without it,
+on operational signals alone. Whether feedback improves decisions depends on the task, labels and evaluation; success status alone is not an answer-quality measurement.
 
 ## Prerequisites
 
@@ -33,21 +31,17 @@ and the policy service (the learner) running - the compose stack starts it as
 `policy-service`. Run the learner **single-worker** (`WEB_CONCURRENCY=1`): its posteriors live
 in process memory, and two workers would each hold half the truth.
 
-Run the Compose commands below from the repository root after the
-[quickstart](../tutorial/README.md).
+Use registered, permitted candidates with supported tokenizer metadata and provider credentials on both replicas. Merge this entry into `docker/.env` alongside any existing routing groups:
 
 ## Define a bandit group
 
-Same mechanism as any [traffic split](split-traffic-between-models.md), different strategy:
-
-```bash
-SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
-  "chat-tier":{"strategy":"bandit","candidates":[
-    {"provider":"openai","model":"gpt-4o-mini"},
-    {"provider":"deepseek","model":"deepseek-chat"},
-    {"provider":"anthropic","model":"claude-sonnet-4-5"}]}}}}}' \
-  docker compose --env-file docker/.env -f docker/docker-compose.yml up -d gateway
+```dotenv
+SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{"chat-tier":{"strategy":"bandit","objective":"balanced","candidates":[{"provider":"openai","model":"gpt-4o-mini"},{"provider":"openai","model":"gpt-4o"}]}}}}}'
 ```
+
+Apply it using the [v1 configuration update workflow](configure-pointsman.md#apply-a-v1-configuration-change), then inspect both replicas. Model names are illustrative; this is not a guarantee of provider availability or a recommendation to mix unverified tokenizer assumptions.
+
+
 
 No weights - the whole point is that the gateway finds them. Candidates start as equals
 (a uniform prior), which means **the first stretch of traffic is deliberately a coin flip**.
@@ -73,17 +67,16 @@ X-Decision-Receipt: v1.Z3ctZDcKdGVuYW50LTQyOmNvZGUK...
 your application holds so it can report how the answer turned out. If you do not see it, the
 request did not go through a bandit group, and the place to look is the group's `strategy`.
 
-`X-Decision-Receipt` is the same decision, signed. Either value works as `decision_id` below.
+`X-Decision-Receipt` is the same decision, signed. Use the signed receipt as `decision_id` below for the two-replica deployment.
 ### Attribute feedback across instances
 
-: the bare id is correlated from
+The bare id is correlated from
 memory held by the instance that decided, so behind a balancer a rating reaches it one time in N,
 and the rest used to be dropped. The receipt carries what the learner needs, so any instance can
 attribute it. It is signed rather than encrypted, it is only usable by the key that made the
 decision, and it expires with the same fifteen-minute window as the id.
 
-Latency and cost for this response are already on their way to the learner at this point. You
-have participated in learning by doing nothing.
+Eligible operational observations are submitted asynchronously through a bounded reporter. Queueing a report is not proof it was committed by the learner; inspect reporter and learner evidence when validating delivery.
 
 ## Report how it went
 
@@ -91,10 +84,12 @@ When your application knows the answer was good or bad - the user accepted the d
 parsed, the customer clicked retry - post the verdict with the receipt:
 
 ```bash
-curl -s -X POST localhost:8080/v1/feedback \
-  -H "Authorization: Bearer $YOUR_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"decision_id":"677b7c2d-af1b-4693-a255-d230d5b77fe9","rating":1}'
+POINTSMAN_DECISION='<X-Decision-Receipt from the same key response>'
+jq -n --arg decision "$POINTSMAN_DECISION" \
+  '{decision_id:$decision,rating:1,revision:0}' | \
+  curl --fail-with-body -sS -X POST http://localhost:8080/v1/feedback \
+    -H "Authorization: Bearer $YOUR_KEY" \
+    -H 'Content-Type: application/json' --data-binary @-
 ```
 
 ```json
@@ -134,20 +129,22 @@ misconfiguration rather than silently swallowing ratings.
 
 ## Watch it learn
 
-The gateway's belief surface, live:
+The answering gateway's local belief surface. Inspect both replicas through your private operator tooling; repeated calls through the proxy need not cover both:
 
 ```bash
 curl -s -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
   localhost:8080/admin/bandit/state | jq
 ```
 
-Example state values (these are illustrative observations, not comparative model-quality scores):
+Illustrative per-arm excerpts (not the full response, and not comparative model-quality scores):
 
 ```json
+[
 {"arm": "deepseek:deepseek-chat",  "mean": 0.867, "live_observations": 470.7},
 {"arm": "openai:gpt-4o-mini",      "mean": 0.867, "live_observations": 445.5},
 {"arm": "anthropic:claude-sonnet-4-5", "mean": 0.670, "live_observations": 193.2},
 {"arm": "kimi:kimi-k2.6",          "mean": 0.119, "live_observations": 211.7}
+]
 ```
 
 (Since the learning semantics `ts2`, 17 October 2026, each workload also reports `learning_semantics`,
@@ -158,9 +155,8 @@ kept, frozen, under their `ts1` keys.)
 
 Read `mean` as the learned score and `live_observations` as how much evidence it rests on
 (what `alpha` and `beta` are, and why the sum matters as much as the ratio:
-[the bandit, explained](../explanation/the-bandit.md#arms-and-what-a-belief-about-one-looks-like)). This
-snapshot shows the thing working: two models tied at the top and taking most of the traffic,
-one clearly losing and being visited just often enough to notice if it improves. Beliefs are
+the bandit, explained). This
+snapshot illustrates differing beliefs; it does not by itself establish the traffic split or a quality gain. Inspect recorded selections and outcomes for that. Beliefs are
 kept **per tenant and per task type** (the `sampling_key`), so one tenant's code-heavy traffic
 does not teach the router the wrong lesson about another tenant's chat.
 
@@ -175,7 +171,7 @@ it is learning, and the signals genuinely do not differ under your definition.
 
 ## If the learner dies
 
-Nothing happens to your traffic. The gateway samples from beliefs it holds **in its own
+For this ordinary balanced-selection path, the gateway can continue sampling from beliefs it holds **in its own
 process**, refreshed from the learner in the background (every 10 seconds by default) - there
 is no learner call on the request path. With the learner down, routing continues from the last
 fetched beliefs (or from fair coin flips if it never fetched any), requests keep flowing, and
