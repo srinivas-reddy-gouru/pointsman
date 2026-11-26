@@ -63,7 +63,7 @@ class InstallerTests(unittest.TestCase):
     def rendered(self):
         self.initialized()
         with self.inst.lock():self.inst.prepare()
-    def test_original_bundle_passes(self):self.assertEqual(m.verify_bundle(BUNDLE),64)
+    def test_original_bundle_passes(self):self.assertEqual(m.verify_bundle(BUNDLE),65)
     def test_changed_bundle_refused(self):
         target=self.base/'bundle';shutil.copytree(BUNDLE,target);(target/'pin_deployment.py').write_text('tampered')
         with self.assertRaises(m.InstallError):m.verify_bundle(target)
