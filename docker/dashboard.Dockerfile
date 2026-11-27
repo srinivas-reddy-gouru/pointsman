@@ -10,14 +10,17 @@ COPY dashboard/ ./
 RUN npm run build
 
 FROM nginx:1.30.8-alpine
-# Apply security updates to the resolved base before sealing the release image, and refuse a
-# remove optional modules this static dashboard does not use. This removes their unnecessary
+# Apply security updates and remove optional modules this static dashboard does not use.
+# Preserve the official image's http-level conf.d layout across Alpine package upgrades.
+# This removes the unnecessary
 # XML/image-processing dependency chain. Require the nginx security floor explicitly.
 # The check runs before the cache removal because `apk info` repopulates
 # /var/cache/apk. A source build is not bit-identical to the released image: deploy by digest
 # (docs/release-notes-v1.0.md).
-RUN apk del nginx-module-acme nginx-module-geoip nginx-module-image-filter nginx-module-njs nginx-module-xslt \
+RUN cp /etc/nginx/nginx.conf /tmp/pointsman-nginx.conf \
+ && apk del nginx-module-acme nginx-module-geoip nginx-module-image-filter nginx-module-njs nginx-module-xslt \
  && apk upgrade --no-cache \
+ && cp /tmp/pointsman-nginx.conf /etc/nginx/nginx.conf && rm /tmp/pointsman-nginx.conf \
  && v="$(apk info -v 2>/dev/null | sed -n 's/^nginx-\([0-9].*\)$/\1/p')" \
  && [ -n "$v" ] && [ "$(apk version -t "$v" 1.30.8-r0)" != "<" ] \
  && rm -rf /var/cache/apk/*
