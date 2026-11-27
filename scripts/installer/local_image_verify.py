@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tarfile
 
+# Verification must not add __pycache__ to the sealed deployment bundle.
+sys.dont_write_bytecode = True
+
 
 def read_archive(stream):
     blobs = {}

@@ -1,3 +1,7 @@
+# Pointsman v1.0.1 security update
+
+The 27 November update is bound to the runtime pins and SBOMs in its deployment bundle. It includes administration/session, endpoint, HTTPS and browser fixes, plus updates to dashboard and backing-store libraries. Its final scan and paired installation results accompany the release. The report below records the prior v1.0.0 assessment and must not be read as a current scan date or a qualification of the new artifacts.
+
 # Pointsman v1.0.0: security scan of the release images
 
 Scanned 23 November 2026. This is not a zero-vulnerability claim and not a blanket risk

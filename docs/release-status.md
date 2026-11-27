@@ -1,6 +1,6 @@
-# Pointsman v1.0.0
+# Pointsman v1.0.1
 
-**Publication status:** release artifacts have been prepared and uploaded privately. Public download access is awaiting anonymous verification. The development repository remains private.
+**Publication status:** the v1.0.1 security replacement is undergoing final distribution checks. Public availability is established only by the published release and anonymous download checks. The website source and development archive remain private.
 
 Pointsman provides a Chat Completions gateway with virtual keys, hierarchical spending controls, durable request accounting, routing, caching and an operator dashboard.
 
@@ -8,9 +8,9 @@ Pointsman provides a Chat Completions gateway with virtual keys, hierarchical sp
 
 The supported installation uses the 11 images identified by `ARTIFACT-PINS.json` and `PUBLICATION-DIGESTS.json`. Source companions are identified by `COMPANION-DIGESTS.json`; package contents and source identities are in `RELEASE-IDENTITY.json`.
 
-The published gateway adds a licence file to the endurance-tested gateway image without changing its JAR or runtime configuration. The dashboard includes the reviewed library security update and passed separate packaged checks. Use the release digests: a later source rebuild is not guaranteed bit-identical.
+The v1.0.1 gateway adds shared-state administration/session revocation, stricter management access, separate metrics authentication and HTTPS protections. The dashboard and backing-store library updates are separately scanned and tested. These changes are not the byte-identical 24-hour-qualified build. Use the release digests: a later source rebuild is not guaranteed bit-identical.
 
-RedisInsight is not distributed with this release. The application version is v1.0.0; the deployment package's `docs.1` suffix denotes a documentation revision only.
+RedisInsight is not distributed with this release. The distribution version is v1.0.1; the previous v1.0.0 tag remains an earlier source identity.
 
 ## What v1 supports
 
@@ -79,11 +79,7 @@ The full list is in [KNOWN-ISSUES-v1.0.0](limitations.md). The most important:
 
 ## Security
 
-The twelve built images, the eleven published ones and the development RedisInsight image,
-were re-scanned on 23 November 2026 with a database updated that day. 106 scanner occurrences remain, in gateway (4), postgres (61), redisinsight (1)
-and grafana (40), each with an assessment bound to its exact artifact. The refreshed
-dashboard has none. No secrets were found in any image. This is not a
-zero-vulnerability claim; see [SECURITY-REVIEW-v1.0.0](security-review.md).
+The eleven distributed runtime images are scanned by exact digest. The v1.0.1 security update repairs dashboard and backing-store library findings. Remaining Spring, gosu and signed Grafana plugin findings retain configuration-specific assessments; these are not claims that the dependencies have been patched. See the versioned security report and SBOMs included with the release.
 
 ## Install, upgrade and roll back
 
@@ -97,7 +93,7 @@ zero-vulnerability claim; see [SECURITY-REVIEW-v1.0.0](security-review.md).
 ## Licence
 
 Pointsman is Apache 2.0. The release images contain third-party software under its own licences.
-Each published image has a companion, `pointsman-<name>:v1.0.0-source`, beside it in the same registry
+Each published image has a companion, the exact references in `COMPANION-DIGESTS.json`, beside it in the same registry
 repository: `NOTICE.md` lists every component with its licence, `LICENSES/` holds the licence and notice
 texts, `MODIFICATIONS/` records what Pointsman changed in upstream build inputs, and `SOURCES/` holds the
 source archives the licences require, each verified against its publisher's checksum, signature or
