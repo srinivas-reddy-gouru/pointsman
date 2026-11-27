@@ -43,14 +43,10 @@ import java.util.function.Predicate;
  *       protection, Google's Fetch Metadata guidance and Struts all allow on absence. Reading it
  *       as an oversight is the mistake this paragraph exists to prevent.</li>
  * </ol>
- * {@code same-origin} and {@code same-site} both pass: the dashboard is served from the same
- * origin as the API on purpose (nginx and the Vite dev server both proxy {@code /admin/**} so the
- * SameSite=Strict session cookie works), so legitimate browser traffic is always one of those.
- * Allowing {@code same-site} follows the allow-list MDN and OWASP describe, and it is the stated
- * residual: something on a sibling subdomain of the gateway's registrable domain is not refused
- * by this filter. On a deployment where that matters, the answer is not to tighten this alone -
- * a sibling subdomain can also set cookies for the parent domain - but to stop sharing a
- * registrable domain with anything untrusted.
+ * Only {@code same-origin} bypasses the Origin comparison. Sibling-site mutations are refused;
+ * the shipped dashboard proxies to the gateway on the same origin. The fallback compares scheme,
+ * host and effective port exactly. The trusted edge must preserve Host and strip untrusted forwarding
+ * headers; X-Forwarded-Host is never used to turn a foreign Origin into a trusted one.
  *
  * <p>Safe methods are untouched - this refuses mutations, not reads - and so is the data plane
  * ({@code /v1/**}), where a bearer key is not ambient and a cross-origin browser call is an
@@ -97,7 +93,8 @@ public class ControlPlaneOriginFilter extends OncePerRequestFilter {
     private static String refusalReason(HttpServletRequest request) {
         String site = request.getHeader("Sec-Fetch-Site");
         if (site != null) {
-            return "cross-site".equals(site) ? "Sec-Fetch-Site: cross-site" : null;
+            if ("cross-site".equals(site) || "same-site".equals(site)) return "Sec-Fetch-Site: " + site;
+            if ("same-origin".equals(site)) return null;
         }
         String origin = request.getHeader("Origin");
         if (origin == null || origin.isBlank()) {
@@ -111,44 +108,17 @@ public class ControlPlaneOriginFilter extends OncePerRequestFilter {
             // that is definitely a browser and definitely not this origin.
             return "Origin: null (an opaque origin is never this host)";
         }
-        return sameHost(origin, hostOf(request)) ? null : "Origin " + origin + " is not this host";
+        return sameHost(origin, request.getHeader("Host"), request.getScheme()) ? null : "Origin " + origin + " is not this host";
     }
 
-    /** {@code X-Forwarded-Host} when a proxy set one, else the {@code Host} header. */
-    private static String hostOf(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-Host");
-        if (forwarded != null && !forwarded.isBlank()) {
-            int comma = forwarded.indexOf(',');           // a chain of proxies: the client-facing one
-            return (comma < 0 ? forwarded : forwarded.substring(0, comma)).trim();
-        }
-        return request.getHeader("Host");
-    }
-
-    /**
-     * Whether the {@code Origin} names the host this request was addressed to.
-     *
-     * <h2>Hosts must match. Ports match only when both sides state one.</h2>
-     * A reverse proxy in front of this gateway commonly rewrites the Host header, and nginx's
-     * {@code $host} in particular DROPS the port: the dashboard's own proxy forwards
-     * {@code Host: localhost} for a browser that addressed {@code localhost:3001}, so a strict
-     * host-and-port comparison refuses the shipped deployment on any browser old enough to reach
-     * this fallback. That was found by the review pass, not by a test, because no test exercised
-     * this branch at all. The gateway cannot know the port the browser used unless something
-     * tells it, so it compares what both sides actually state and treats a port the proxy removed
-     * as unknown rather than as 80.
-     *
-     * <p>When BOTH sides state a port and the ports differ, that is a different origin and it is
-     * refused. This branch is therefore stricter than the {@code Sec-Fetch-Site} branch above,
-     * which allows {@code same-site} and so tolerates a sibling port. Being stricter where more
-     * is known is deliberate; the concession is only the case where a proxy removed the
-     * information, and the host itself is compared either way.
-     */
-    private static boolean sameHost(String origin, String hostHeader) {
+    // Host must be preserved by the trusted edge. Never trust a client-supplied X-Forwarded-Host.
+    private static boolean sameHost(String origin, String hostHeader, String scheme) {
         if (hostHeader == null || hostHeader.isBlank()) {
             return false;   // cannot prove it matches, so do not assume it does
         }
         try {
             URI parsed = URI.create(origin);
+            if (!scheme.equalsIgnoreCase(parsed.getScheme())) return false;
             String originHost = parsed.getHost();
             if (originHost == null || originHost.isBlank()) {
                 return false;                     // not an absolute origin: nothing to compare
@@ -160,10 +130,10 @@ public class ControlPlaneOriginFilter extends OncePerRequestFilter {
             if (!originHost.equalsIgnoreCase(hostAndPort[0])) {
                 return false;                     // the host itself differs: always refused
             }
-            if (hostAndPort[1] == null || parsed.getPort() == -1) {
-                return true;                      // one side states no port: see the javadoc
-            }
-            return String.valueOf(parsed.getPort()).equals(hostAndPort[1]);
+            int defaultPort = "https".equalsIgnoreCase(scheme) ? 443 : 80;
+            int hostPort = hostAndPort[1] == null ? defaultPort : Integer.parseInt(hostAndPort[1]);
+            int originPort = parsed.getPort() == -1 ? defaultPort : parsed.getPort();
+            return hostPort == originPort;
         } catch (RuntimeException malformed) {
             return false;
         }

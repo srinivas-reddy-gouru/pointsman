@@ -167,7 +167,8 @@ class FlywayValidateBootTest {
                 "65",   // V65 organizations.default_model + api_keys.resolution_omitted_model (16 Oct 2026)
                 "66",   // V66 registry edit versions (dashboard branch cc6612f5; pinned at integration, 17 Oct 2026)
                 "67",   // V67 decision_log feedback revision/state/operation: the revision-ordered projection (F4)
-                "68"    // V68 models.accepted_response_models + provider_dispatches.reported_model (PF-AO-1, 20 Oct 2026)
+                "68",   // V68 models.accepted_response_models + provider_dispatches.reported_model (PF-AO-1, 20 Oct 2026)
+                "69"    // V69 account session version: shared-state revocation
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

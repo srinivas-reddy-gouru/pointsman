@@ -98,11 +98,20 @@ public class SecurityConfig {
      */
     @Bean
     @Order(1)
-    public SecurityFilterChain adminChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+    public SecurityFilterChain adminChain(HttpSecurity http, ObjectMapper objectMapper,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.tenancy.AdminSessionState> sessionStates,
+            @Value("${pointsman.auth.secure-cookies:false}") boolean secureCookies) throws Exception {
+        var csrfCookies = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        csrfCookies.setCookieCustomizer(cookie -> {
+            cookie.sameSite("Strict");
+            if (secureCookies) cookie.secure(true);
+        });
         http
             .securityMatcher("/admin/**")
+            .addFilterAfter(new AdminSessionFreshnessFilter(sessionStates, objectMapper),
+                    org.springframework.security.web.header.HeaderWriterFilter.class)
             .csrf(csrf -> csrf
-                .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                .csrfTokenRepository(csrfCookies)
                 .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
                 .requireCsrfProtectionMatcher(SecurityConfig::ridesOnSession))
             // IF_REQUIRED: only the login endpoint creates a session; Basic requests stay sessionless.
@@ -246,12 +255,16 @@ public class SecurityConfig {
                                            // authentication; ObjectProvider for the same reason as tracing
                                            org.springframework.beans.factory.ObjectProvider<java.time.Clock> clock,
                                            @Value("${pointsman.auth.require-virtual-key:true}") boolean requireVirtualKey,
+                                           @Value("${pointsman.auth.metrics-token:}") String metricsToken,
                                            // Boot's own error page location (server.error.path), read from Boot's
                                            // binding rather than declared as a gateway setting; absent in a slice
                                            // without the server auto-configuration, hence the fallback.
                                            org.springframework.beans.factory.ObjectProvider<
                                                    org.springframework.boot.autoconfigure.web.ServerProperties> serverProperties)
             throws Exception {
+        if (!metricsToken.isEmpty() && metricsToken.length() < 32) {
+            throw new IllegalStateException("POINTSMAN_METRICS_TOKEN must contain at least 32 characters");
+        }
         String errorPath = java.util.Optional.ofNullable(serverProperties.getIfAvailable())
                 .map(properties -> properties.getError().getPath()).orElse("/error");
 
@@ -296,15 +309,24 @@ public class SecurityConfig {
                 // 78,132 pairs per replica in the six-hour soak, no accounting effect). A client can forge neither
                 // shape, so exactly those two are permitted, and only to the error path (errorPageDispatch).
                 .requestMatchers(errorPageDispatch(errorPath)).permitAll()
-                // Actuator health/info/prometheus — open (Prometheus scrapes these)
+                // Public health is minimal; metrics use a dedicated read-only scrape token.
                 // health + its probe sub-paths (/liveness, /readiness): an orchestrator or LB probes
                 // unauthenticated, and a 401 probe reads as a dead instance - the overstatement
                 // this surface exists to remove.
-                .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info", "/actuator/prometheus").permitAll()
-                // Spring Cloud refresh + WRITABLE env (retunes the cache cosine threshold at runtime) —
-                // env mutation + config exposure, so ADMIN-only over HTTP Basic. The retune flow is the
-                // same, just authenticated: POST /actuator/env with admin credentials.
-                .requestMatchers("/actuator/refresh", "/actuator/env", "/actuator/env/**").hasRole("ADMIN")
+                .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                // A scrape credential grants only GET metrics, never control-plane or inference access.
+                .requestMatchers(org.springframework.http.HttpMethod.GET, "/actuator/prometheus")
+                    .access((authentication, context) -> {
+                        boolean admin = authentication.get().getAuthorities().stream()
+                                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+                        String header = context.getRequest().getHeader("Authorization");
+                        boolean scrape = !metricsToken.isEmpty() && header != null && header.startsWith("Bearer ")
+                                && java.security.MessageDigest.isEqual(metricsToken.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                                    header.substring(7).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        return new org.springframework.security.authorization.AuthorizationDecision(admin || scrape);
+                    })
+                .requestMatchers("/actuator/**").hasRole("ADMIN")
+                // env/refresh are not exposed by default; explicitly enabled endpoints remain ADMIN-only.
                 // Internal diagnostics + cache admin (invalidation) — ADMIN-only, same trust domain.
                 .requestMatchers("/internal/**").hasRole("ADMIN")
                 // (/admin/** lives on chain 1 — its securityMatcher claims those requests first.)

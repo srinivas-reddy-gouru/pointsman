@@ -2,6 +2,11 @@ package dev.pointsman.gateway.observability;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import dev.pointsman.gateway.tenancy.AdminAccount;
+import dev.pointsman.gateway.tenancy.AdminAccountRepository;
+import dev.pointsman.gateway.tenancy.Role;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.actuate.autoconfigure.health.HealthEndpointProperties;
 import org.springframework.boot.availability.ApplicationAvailability;
@@ -39,6 +44,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 class HealthTruthApiTest {
 
+    @Autowired AdminAccountRepository accounts;
+    @Autowired PasswordEncoder passwords;
+    @BeforeEach void seedObserver() {
+        if (!accounts.existsByUsername("health-observer"))
+            accounts.save(new AdminAccount("health-observer", passwords.encode("Fixture-health-password"), Role.ADMIN));
+    }
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired ApplicationContext context;
@@ -94,7 +105,7 @@ class HealthTruthApiTest {
     void policyDegradationIsVisibleButNotUnready() {
         // The test profile has no policy service: the indicator must say DEGRADED (never UP -
         // a component that is down must not read as up) while readiness stays 200.
-        ResponseEntity<Map> aggregate = rest.getForEntity(url("/actuator/health"), Map.class);
+        ResponseEntity<Map> aggregate = rest.withBasicAuth("health-observer", "Fixture-health-password").getForEntity(url("/actuator/health"), Map.class);
         assertThat(aggregate.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> components = (Map<String, Object>) aggregate.getBody().get("components");
         Map<String, Object> policy = (Map<String, Object>) components.get("policyService");
@@ -109,7 +120,7 @@ class HealthTruthApiTest {
     @Test
     @DisplayName("the disabled counter store reads UP-with-enabled=false on the aggregate, not DOWN: configured-away is not dead")
     void disabledStoreIsNotDown() {
-        ResponseEntity<Map> readiness = rest.getForEntity(url("/actuator/health"), Map.class);
+        ResponseEntity<Map> readiness = rest.withBasicAuth("health-observer", "Fixture-health-password").getForEntity(url("/actuator/health"), Map.class);
         assertThat(readiness.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> components = (Map<String, Object>) readiness.getBody().get("components");
         Map<String, Object> store = (Map<String, Object>) components.get("counterStore");

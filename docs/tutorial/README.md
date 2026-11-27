@@ -2,7 +2,7 @@
 
 [Website](https://pointsman.dev/) · [Release status](../release-status.md) · [Supported topology](../supported-topology.md)
 
-**Private preview — public download access is pending verification.** The one-command installer has passed two fresh installations using authenticated registry access and simulated providers. Anonymous installation is not yet confirmed. The development repository remains private; you will not need access to it to deploy Pointsman.
+Use the installer package and trusted checksum from the release channel linked from [pointsman.dev](https://pointsman.dev/). Check [release status](../release-status.md) for access and version-specific validation results. Private packages require owner-authorized registry access; authenticated installation checks do not prove anonymous availability. You do not need a source checkout to deploy Pointsman.
 
 ## Start here: what are you installing?
 
@@ -31,7 +31,7 @@ The installer starts the supported two-replica profile behind one proxy, with pe
 | Tools | Docker Engine with a reachable local daemon, Compose **2.24+**, buildx and **Python 3.9+**. Install Docker using its [official Linux instructions](https://docs.docker.com/engine/install/). Remote Docker contexts are not supported. |
 | Memory | At least **16 GiB available RAM** at the installer's capacity checks. Installed RAM is not the same as currently available RAM. |
 | Disk | At least **30 GiB free** on both the Docker and installation filesystems at the checks, including the check after image downloads. Allow extra space for those downloads and ongoing database/journal growth; starting with exactly 30 GiB is not sufficient for a cold install. |
-| Network | Access to the approved registry, initial native/model downloads and your chosen provider. A private preview requires existing registry authorization. See the [network dependencies](../how-to/deploy.md#0-before-you-start). |
+| Network | Access to the approved registry, initial native/model downloads and your chosen provider. While packages are private, existing registry authorization is required. See the [network dependencies](../how-to/deploy.md#0-before-you-start). |
 | Provider | An authorized provider endpoint, its credential, and verified model/tokenizer/pricing metadata. Pointsman includes no model credits. |
 
 These are conservative installer admission guards, not a measured minimum-hardware specification. The installer does not install Docker, change your host firewall or tune the host for you. Check [supported topology and settings](../supported-topology.md) before choosing a machine.

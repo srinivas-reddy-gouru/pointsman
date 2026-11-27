@@ -9,17 +9,19 @@ RUN npm ci
 COPY dashboard/ ./
 RUN npm run build
 
-FROM nginx:1.30.7-alpine
+FROM nginx:1.30.8-alpine
 # Apply security updates to the resolved base before sealing the release image, and refuse a
-# base whose libxml2 predates the CVE-2026-86144 fix (2.13.9-r3). Only the optional XSLT and njs
-# nginx modules link libxml2 and this configuration loads neither; the floor keeps the package
-# current anyway. The check runs before the cache removal because `apk info` repopulates
+# remove optional modules this static dashboard does not use. This removes their unnecessary
+# XML/image-processing dependency chain. Require the nginx security floor explicitly.
+# The check runs before the cache removal because `apk info` repopulates
 # /var/cache/apk. A source build is not bit-identical to the released image: deploy by digest
 # (docs/release-notes-v1.0.md).
-RUN apk upgrade --no-cache \
- && v="$(apk info -v 2>/dev/null | sed -n 's/^libxml2-\([0-9].*\)$/\1/p')" \
- && [ -n "$v" ] && [ "$(apk version -t "$v" 2.13.9-r3)" != "<" ] \
+RUN apk del nginx-module-acme nginx-module-geoip nginx-module-image-filter nginx-module-njs nginx-module-xslt \
+ && apk upgrade --no-cache \
+ && v="$(apk info -v 2>/dev/null | sed -n 's/^nginx-\([0-9].*\)$/\1/p')" \
+ && [ -n "$v" ] && [ "$(apk version -t "$v" 1.30.8-r0)" != "<" ] \
  && rm -rf /var/cache/apk/*
+COPY docker/dashboard-security-headers.conf /etc/nginx/pointsman-security-headers.conf
 COPY docker/dashboard-nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80

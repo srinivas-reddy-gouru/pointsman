@@ -45,6 +45,10 @@ public class AdminAccount {
     @Column(nullable = false, updatable = false)
     private UUID id;
 
+    @jakarta.persistence.Version
+    @Column(name = "session_version", nullable = false)
+    private long sessionVersion;
+
     /** Login name. Unique across all accounts. */
     @Column(nullable = false, unique = true)
     private String username;
@@ -90,6 +94,7 @@ public class AdminAccount {
         this.createdAt = Instant.now();
     }
 
+    public long getSessionVersion() { return sessionVersion; }
     public UUID getId() { return id; }
     public String getUsername() { return username; }
     public String getPasswordHash() { return passwordHash; }

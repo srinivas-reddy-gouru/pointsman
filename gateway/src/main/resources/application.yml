@@ -161,14 +161,15 @@ management:
       exposure:
         # SECURITY: these endpoints MUST be network-restricted or authenticated in production.
         # /actuator/prometheus exposes operational metrics (LiteLLM shipped its equivalent
-        # unauthenticated — CVE-2024-6825 era finding, CVSS 6.5); /actuator/env (writable here for
-        # runtime cache-threshold retuning) and /actuator/refresh can CHANGE runtime config. Bind
+        # unauthenticated — CVE-2024-6825 era finding, CVSS 6.5); /actuator/env and /actuator/refresh can CHANGE runtime config
+        # when explicitly enabled. They are disabled in the default profile. Bind
         # the management port to an internal interface, put it behind the admin auth proxy, or
         # firewall it — never expose it on the data-plane ingress.
-        include: health,info,prometheus,metrics,refresh,env
+        include: health,info,prometheus,metrics
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      roles: ADMIN
       # ── Liveness and readiness answer DIFFERENT questions and must not share a check ──
       # Liveness = "restart this process?" - it must NEVER depend on a downstream dependency,
       # or a database blip restarts every instance at once and a recoverable outage becomes an
@@ -200,7 +201,7 @@ management:
           CIRCUIT_HALF_OPEN: 200
     env:
       post:
-        enabled: true   # allow POST /actuator/env to set pointsman.cache.modalities.*.threshold live
+        enabled: false  # explicit management-only opt-in required for runtime configuration writes
   prometheus:
     metrics:
       export:
@@ -375,6 +376,8 @@ pointsman:
   # is the identity hierarchy's user entity, not the admin login). Virtual keys authenticate
   # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).
   auth:
+    metrics-token: ${POINTSMAN_METRICS_TOKEN:}
+    secure-cookies: ${POINTSMAN_SECURE_COOKIES:false}
     # The key-hash pepper (the HMAC-SHA256 key mixed into every stored key hash). REQUIRED:
     # the gateway REFUSES TO START without it (ApiKeyFactory names this property), because keys
     # hashed without a pepper can never verify once one is configured. CHANGING the pepper after

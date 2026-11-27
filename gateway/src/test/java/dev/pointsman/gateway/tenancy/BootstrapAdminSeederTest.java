@@ -33,7 +33,7 @@ class BootstrapAdminSeederTest {
         when(repo.count()).thenReturn(0L);
         when(repo.existsByUsername("root")).thenReturn(false);
 
-        seeder(repo, "root", "s3cret-pw").run(new DefaultApplicationArguments());
+        seeder(repo, "root", "Fixture-secret-password").run(new DefaultApplicationArguments());
 
         ArgumentCaptor<AdminAccount> captor = ArgumentCaptor.forClass(AdminAccount.class);
         verify(repo).save(captor.capture());
@@ -43,8 +43,8 @@ class BootstrapAdminSeederTest {
         assertThat(saved.getOrgId()).isNull();   // global ADMIN — no org scope
         assertThat(saved.isEnabled()).isTrue();
         // The raw password is never stored; the stored value is a bcrypt hash that verifies.
-        assertThat(saved.getPasswordHash()).isNotEqualTo("s3cret-pw");
-        assertThat(encoder.matches("s3cret-pw", saved.getPasswordHash())).isTrue();
+        assertThat(saved.getPasswordHash()).isNotEqualTo("Fixture-secret-password");
+        assertThat(encoder.matches("Fixture-secret-password", saved.getPasswordHash())).isTrue();
     }
 
     @Test
@@ -62,7 +62,7 @@ class BootstrapAdminSeederTest {
         AdminAccountRepository repo = mock(AdminAccountRepository.class);
         when(repo.count()).thenReturn(1L);   // table not empty
 
-        seeder(repo, "root", "s3cret-pw").run(new DefaultApplicationArguments());
+        seeder(repo, "root", "Fixture-secret-password").run(new DefaultApplicationArguments());
 
         verify(repo, never()).save(any());
     }
@@ -73,8 +73,16 @@ class BootstrapAdminSeederTest {
         when(repo.count()).thenReturn(0L);
         when(repo.existsByUsername("root")).thenReturn(true);   // won the race
 
-        seeder(repo, "root", "s3cret-pw").run(new DefaultApplicationArguments());
+        seeder(repo, "root", "Fixture-secret-password").run(new DefaultApplicationArguments());
 
+        verify(repo, never()).save(any());
+    }
+    @Test
+    void refusesWeakConfiguredBootstrapPassword() {
+        AdminAccountRepository repo = mock(AdminAccountRepository.class);
+        when(repo.count()).thenReturn(0L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> seeder(repo, "root", "a")
+                .run(new DefaultApplicationArguments())).isInstanceOf(AdminException.class);
         verify(repo, never()).save(any());
     }
 }

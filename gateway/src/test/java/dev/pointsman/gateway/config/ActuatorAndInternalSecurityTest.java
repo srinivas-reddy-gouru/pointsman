@@ -14,6 +14,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -26,16 +27,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The operational-surface authorization matrix (the pre-deployment blocker): the mutating actuator
  * endpoints ({@code refresh}, writable {@code env}) and everything under {@code /internal/**} are
- * <b>ADMIN-only</b> over HTTP Basic, while the scrape endpoints ({@code health}, {@code info},
- * {@code prometheus}) stay open for Prometheus. Also proves the runtime cache-threshold retune flow
+ * <b>ADMIN-only</b> over HTTP Basic, while health stays minimal and public and
+ * Prometheus uses a separate read-only bearer token. Also proves the runtime cache-threshold retune flow
  * still works <em>authenticated</em>: {@code POST /actuator/env} with admin credentials really mutates
  * the live {@link CacheThresholds} read path.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "management.endpoints.web.exposure.include=health,info,prometheus,metrics,refresh,env",
+        "management.endpoint.env.post.enabled=true",
+        "pointsman.auth.metrics-token=Fixture-metrics-only-token-1234567890"})
 @ActiveProfiles("test")
 // Boot's test customizer sets management.defaults.metrics.export.enabled=false in EVERY test context;
 // this restores the exporters so /actuator/prometheus exists here the way it does in a production boot,
-// making the "scrape endpoint stays open" assertion real rather than vacuously testing a 404.
+// making the "scrape endpoint requires its scoped token" assertion real rather than vacuously testing a 404.
 @AutoConfigureObservability
 class ActuatorAndInternalSecurityTest {
 
@@ -85,13 +89,23 @@ class ActuatorAndInternalSecurityTest {
     }
 
     @Test
-    void scrapeEndpointsStayOpenForPrometheus() {
-        assertThat(rest.getForEntity(url("/actuator/health"), String.class).getStatusCode())
-                .isEqualTo(HttpStatus.OK);
+    void healthIsMinimalAndMetricsRequireTheirOwnCredential() {
+        var health = rest.getForEntity(url("/actuator/health"), String.class);
+        assertThat(health.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(health.getBody()).doesNotContain("components");
         assertThat(rest.getForEntity(url("/actuator/prometheus"), String.class).getStatusCode())
-                .isEqualTo(HttpStatus.OK);
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(rest.getForEntity(url("/actuator/info"), String.class).getStatusCode())
-                .isEqualTo(HttpStatus.OK);
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        var h = new HttpHeaders(); h.setBearerAuth("Fixture-metrics-only-token-1234567890");
+        assertThat(rest.exchange(url("/actuator/prometheus"), HttpMethod.GET,
+                new HttpEntity<>(h), String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        for (String p : java.util.List.of("/admin/users", "/actuator/env", "/v1/models"))
+            assertThat(rest.exchange(url(p), HttpMethod.GET, new HttpEntity<>(h), String.class).getStatusCode())
+                    .as("metrics token must not grant access to " + p).isEqualTo(HttpStatus.UNAUTHORIZED);
+        h.setBearerAuth("wrong");
+        assertThat(rest.exchange(url("/actuator/prometheus"), HttpMethod.GET,
+                new HttpEntity<>(h), String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test

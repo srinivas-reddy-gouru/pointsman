@@ -11,6 +11,9 @@ scrape_configs:
     static_configs:
       - targets: ['gateway:8080']
     metrics_path: /actuator/prometheus
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/pointsman-metrics-token
 
   - job_name: 'policy-service'
     static_configs:

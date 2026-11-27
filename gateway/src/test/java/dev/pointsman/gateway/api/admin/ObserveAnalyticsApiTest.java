@@ -59,7 +59,7 @@ class ObserveAnalyticsApiTest {
     void seed() {
         usageEvents.deleteAll();
         users.deleteAll();
-        users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
+        users.save(new AdminAccount("admin", passwordEncoder.encode("Fixture-pw-password"), Role.ADMIN));
 
         orgA = org("Analytics A");
         orgB = org("Analytics B");
@@ -110,7 +110,7 @@ class ObserveAnalyticsApiTest {
                 .as("A's 2 prior rows — org B's 20 must not corrupt the baseline").isEqualTo(2);
 
         // and the path contract: a foreign ?org= is 403 (the /admin/usage rule)
-        assertThat(rest.withBasicAuth("ta-a", "pw")
+        assertThat(rest.withBasicAuth("ta-a", "Fixture-pw-password")
                 .getForEntity(url("/admin/observe/analytics/overview?org=" + orgB), Map.class)
                 .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
@@ -222,26 +222,26 @@ class ObserveAnalyticsApiTest {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> get(String user, String path) {
-        var res = rest.withBasicAuth(user, "pw").getForEntity(url(path), Map.class);
+        var res = rest.withBasicAuth(user, "Fixture-pw-password").getForEntity(url(path), Map.class);
         assertThat(res.getStatusCode()).as("GET %s → %s", path, res.getBody()).isEqualTo(HttpStatus.OK);
         return res.getBody();
     }
 
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> getList(String user, String path) {
-        var res = rest.withBasicAuth(user, "pw").getForEntity(url(path), List.class);
+        var res = rest.withBasicAuth(user, "Fixture-pw-password").getForEntity(url(path), List.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
         return res.getBody();
     }
 
     private UUID org(String name) {
-        return UUID.fromString((String) rest.withBasicAuth("admin", "pw").postForEntity(
+        return UUID.fromString((String) rest.withBasicAuth("admin", "Fixture-pw-password").postForEntity(
                 url("/admin/organizations"), Map.of("name", name), Map.class).getBody().get("id"));
     }
 
     private void mintTenantAdmin(String username, UUID org) {
-        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/users"),
-                Map.of("username", username, "password", "pw",
+        rest.withBasicAuth("admin", "Fixture-pw-password").postForEntity(url("/admin/users"),
+                Map.of("username", username, "password", "Fixture-pw-password",
                         "role", "TENANT_ADMIN", "org_id", org.toString()), Map.class);
     }
 

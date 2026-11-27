@@ -57,12 +57,15 @@ public class AdminAuthController {
 
     private final AuthenticationConfiguration authenticationConfiguration;
     private final WorkspaceMembershipRepository memberships;
+    private final dev.pointsman.gateway.tenancy.AdminSessionState sessionState;
     private final SecurityContextRepository contextRepository = new HttpSessionSecurityContextRepository();
 
     public AdminAuthController(AuthenticationConfiguration authenticationConfiguration,
-                               WorkspaceMembershipRepository memberships) {
+                               WorkspaceMembershipRepository memberships,
+                               dev.pointsman.gateway.tenancy.AdminSessionState sessionState) {
         this.authenticationConfiguration = authenticationConfiguration;
         this.memberships = memberships;
+        this.sessionState = sessionState;
     }
 
     public record LoginRequest(@NotBlank String username, @NotBlank String password) { }
@@ -106,6 +109,20 @@ public class AdminAuthController {
                             null, null));
         }
 
+        GatewayUserPrincipal principal = (GatewayUserPrincipal) result.getPrincipal();
+        final String stamp;
+        try { stamp = sessionState.current(principal); }
+        catch (RuntimeException unavailable) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(dev.pointsman.gateway.api.ErrorEnvelope.of("Authentication is temporarily unavailable.",
+                            "service_unavailable", null, null));
+        }
+        if (stamp == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(dev.pointsman.gateway.api.ErrorEnvelope.of("Invalid username or password.",
+                            "authentication_error", null, "invalid_credentials"));
+        }
+
         // Session-fixation defence: any session that existed before authentication gets a new id.
         HttpSession preLogin = request.getSession(false);
         if (preLogin != null) {
@@ -118,6 +135,7 @@ public class AdminAuthController {
         context.setAuthentication(result);
         SecurityContextHolder.setContext(context);
         contextRepository.saveContext(context, request, response);
+        request.getSession().setAttribute(dev.pointsman.gateway.tenancy.AdminSessionState.ATTRIBUTE, stamp);
 
         // Materialise the deferred CSRF token so the XSRF-TOKEN cookie ships on THIS response —
         // the SPA needs it in hand before its first mutating call.
@@ -126,7 +144,6 @@ public class AdminAuthController {
             csrf.getToken();
         }
 
-        GatewayUserPrincipal principal = (GatewayUserPrincipal) result.getPrincipal();
         return ResponseEntity.ok(MeResponse.from(principal,
                 memberships.findByAccountId(principal.getAccountId())));
     }

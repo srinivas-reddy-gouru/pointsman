@@ -18,6 +18,8 @@ loader = importlib.machinery.SourceFileLoader('installer', str(HERE / 'pointsman
 spec = importlib.util.spec_from_loader(loader.name, loader)
 m = importlib.util.module_from_spec(spec); loader.exec_module(m)
 BUNDLE = Path(os.environ['POINTSMAN_TEST_BUNDLE'])
+# Capture the fixture's initial trust anchor once; mutation tests must not recompute it.
+m.BASE_SUMS = hashlib.sha256((BUNDLE/'SHA256SUMS').read_bytes()).hexdigest()
 COMPOSE = shutil.which('docker-compose')
 HOST = {'engine_id':'test-engine', 'endpoint':'unix:///test.sock', 'available_memory_bytes':32*m.GIB, 'free_bytes':64*m.GIB}
 
@@ -42,6 +44,9 @@ class OfflineCommands(m.Commands):
             # Artifact network verification is not tested by this local stub.
             Path(args[7]).write_text(json.dumps({'pass':True,'fixture':'not-live-image-proof'}))
             return ''
+        if any(x.endswith('/local_image_verify.py') for x in args):
+            Path(args[-1]).write_text(json.dumps({'pass':True,'fixture':'not-live-image-proof'}))
+            return ''
         return super().run(args,**kw)
 
 class InstallerTests(unittest.TestCase):
@@ -63,7 +68,17 @@ class InstallerTests(unittest.TestCase):
     def rendered(self):
         self.initialized()
         with self.inst.lock():self.inst.prepare()
-    def test_original_bundle_passes(self):self.assertEqual(m.verify_bundle(BUNDLE),65)
+    def test_original_bundle_passes(self):
+        self.assertEqual(m.verify_bundle(BUNDLE),1+len((BUNDLE/'SHA256SUMS').read_text().splitlines()))
+    def test_local_mode_is_explicit_and_persisted(self):
+        self.args.local_images=True;self.initialized()
+        self.assertEqual(self.inst.state['image_source'],'local')
+        self.args.local_images=False
+        with self.inst.lock():self.inst.prepare()
+        self.assertTrue(any(any(x.endswith('/local_image_verify.py') for x in a) for a in self.commands.calls))
+        self.assertFalse(any(any(x.endswith('/publication_verify.py') for x in a) for a in self.commands.calls))
+    def test_registry_remains_default(self):
+        self.initialized();self.assertEqual(self.inst.state['image_source'],'registry')
     def test_changed_bundle_refused(self):
         target=self.base/'bundle';shutil.copytree(BUNDLE,target);(target/'pin_deployment.py').write_text('tampered')
         with self.assertRaises(m.InstallError):m.verify_bundle(target)
@@ -81,6 +96,14 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(m.InstallError):m.settings(value)
     def test_settings_refuse_multiline(self):
         with self.assertRaises(m.InstallError):m.settings({'environment':'test','provider_credentials':{'OPENAI_API_KEY':'one\ntwo'}})
+    def test_password_bcrypt_byte_limit(self):
+        with self.assertRaises(m.InstallError):m.settings({'environment':'test','admin_password':'é'*40})
+        self.assertEqual(m.settings({'environment':'test','admin_password':'é'*36})['POINTSMAN_ADMIN_PASSWORD'],'é'*36)
+    def test_metrics_token_is_separate_and_unpredictable(self):
+        a=m.settings(self.config);b=m.settings(self.config)
+        self.assertGreaterEqual(len(a['POINTSMAN_METRICS_TOKEN']),32)
+        self.assertNotEqual(a['POINTSMAN_METRICS_TOKEN'],b['POINTSMAN_METRICS_TOKEN'])
+        self.assertNotEqual(a['POINTSMAN_METRICS_TOKEN'],a['POINTSMAN_ADMIN_PASSWORD'])
     def test_config_file_permissions(self):
         p=self.base/'setup.json';p.write_text('{}');p.chmod(0o644)
         with self.assertRaises(m.InstallError):m.private_file(p)

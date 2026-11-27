@@ -40,6 +40,7 @@ public class AdminAccountService {
      */
     @Transactional
     public AdminAccount createUser(String username, String rawPassword, Role role, UUID orgId) {
+        AdminPasswordPolicy.requireValid(rawPassword);
         if (users.existsByUsername(username)) {
             throw AdminException.conflict("An account named '" + username + "' already exists");
         }
@@ -106,10 +107,7 @@ public class AdminAccountService {
                 throw AdminException.conflict("At least one enabled global administrator must remain");
             }
         }
-        if (newRawPassword != null && (newRawPassword.isBlank() || newRawPassword.length() < 12
-                || newRawPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72)) {
-            throw AdminException.badRequest("Password must have at least 12 characters and at most 72 UTF-8 bytes");
-        }
+        if (newRawPassword != null) AdminPasswordPolicy.requireValid(newRawPassword);
         boolean enabledChanged = enabled != null && account.isEnabled() != enabled;
         if (enabled != null) {
             account.setEnabled(enabled);

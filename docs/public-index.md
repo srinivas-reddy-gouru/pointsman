@@ -6,7 +6,7 @@ Pointsman is an AI gateway between your applications and model providers. Use it
 
 | Goal | Start here |
 |---|---|
-| Install with one command, restart safely and send a first request | [Guided installation (private preview)](tutorial/README.md) |
+| Install with one command, restart safely and send a first request | [Guided installation and recovery](tutorial/README.md) |
 | Plan an isolated evaluation with your own test provider | [Simulated-provider evaluation](tutorial/mock-provider.md) |
 | Tour the operator interface | [Dashboard tour](tutorial/dashboard.md) |
 | Check your client integration | [API compatibility](reference/compatibility.md) |

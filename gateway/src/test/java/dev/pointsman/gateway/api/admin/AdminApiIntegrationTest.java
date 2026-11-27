@@ -60,7 +60,7 @@ class AdminApiIntegrationTest {
         keys.deleteAll();
         orgs.deleteAll();
         users.deleteAll();
-        users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
+        users.save(new AdminAccount("admin", passwordEncoder.encode("Fixture-pw-password"), Role.ADMIN));
     }
 
     private String url(String path) {
@@ -68,7 +68,7 @@ class AdminApiIntegrationTest {
     }
 
     private TestRestTemplate asAdmin() {
-        return rest.withBasicAuth("admin", "pw");
+        return rest.withBasicAuth("admin", "Fixture-pw-password");
     }
 
     @Test
@@ -132,7 +132,7 @@ class AdminApiIntegrationTest {
 
         // 5. Create a second admin account — the listing never exposes a password hash.
         var userResp = admin.postForEntity(url("/admin/users"),
-                Map.of("username", "alice", "password", "alice-pw"), Map.class);
+                Map.of("username", "alice", "password", "Fixture-alice-pw-password"), Map.class);
         assertThat(userResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(userResp.getBody().get("role")).isEqualTo("ADMIN");
         assertThat(userResp.getBody().get("org_id")).isNull();   // global ADMIN
@@ -166,7 +166,7 @@ class AdminApiIntegrationTest {
     @Test
     void duplicateUsernameReturns409() {
         var resp = asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "admin", "password", "whatever"), Map.class);
+                Map.of("username", "admin", "password", "Fixture-whatever-password"), Map.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
 
@@ -179,11 +179,11 @@ class AdminApiIntegrationTest {
         String orgId = (String) orgResp.getBody().get("id");
 
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-alice", "password", "ta-pw",
+                Map.of("username", "ta-alice", "password", "Fixture-ta-pw-password",
                         "role", "TENANT_ADMIN", "org_id", orgId),
                 Map.class);
 
-        TestRestTemplate taAlice = rest.withBasicAuth("ta-alice", "ta-pw");
+        TestRestTemplate taAlice = rest.withBasicAuth("ta-alice", "Fixture-ta-pw-password");
 
         // TENANT_ADMIN can issue a key for their own org.
         var keyResp = taAlice.postForEntity(url("/admin/organizations/" + orgId + "/keys"),
@@ -206,11 +206,11 @@ class AdminApiIntegrationTest {
 
         // TENANT_ADMIN scoped to Org 1.
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-o1", "password", "pw",
+                Map.of("username", "ta-o1", "password", "Fixture-pw-password",
                         "role", "TENANT_ADMIN", "org_id", o1Id),
                 Map.class);
 
-        TestRestTemplate ta = rest.withBasicAuth("ta-o1", "pw");
+        TestRestTemplate ta = rest.withBasicAuth("ta-o1", "Fixture-pw-password");
 
         // Attempting to issue a key on Org 2 must be forbidden (403).
         var resp = ta.postForEntity(url("/admin/organizations/" + o2Id + "/keys"), Map.of(), Map.class);
@@ -228,11 +228,11 @@ class AdminApiIntegrationTest {
                 Map.of("label", "existing", "kind", "service"), Map.class);
 
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "viewer-bob", "password", "bob-pw",
+                Map.of("username", "viewer-bob", "password", "Fixture-bob-pw-password",
                         "role", "VIEWER", "org_id", orgId),
                 Map.class);
 
-        TestRestTemplate bob = rest.withBasicAuth("viewer-bob", "bob-pw");
+        TestRestTemplate bob = rest.withBasicAuth("viewer-bob", "Fixture-bob-pw-password");
 
         // VIEWER can list keys for their org (paginated page envelope).
         var listResp = bob.getForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.class);
@@ -253,11 +253,11 @@ class AdminApiIntegrationTest {
                 Map.of("label", "rotate-me", "kind", "service"), Map.class);
         String keyId = (String) keyResp.getBody().get("id");
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-rot", "password", "pw", "role", "TENANT_ADMIN", "org_id", orgId),
+                Map.of("username", "ta-rot", "password", "Fixture-pw-password", "role", "TENANT_ADMIN", "org_id", orgId),
                 Map.class);
 
         // The org's own TENANT_ADMIN can rotate it — the response is the standard issuance contract.
-        var rotated = rest.withBasicAuth("ta-rot", "pw")
+        var rotated = rest.withBasicAuth("ta-rot", "Fixture-pw-password")
                 .postForEntity(url("/admin/keys/" + keyId + "/rotate"), Map.of("grace_hours", 1), Map.class);
         assertThat(rotated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat((String) rotated.getBody().get("key")).startsWith("pointsman_test_");
@@ -268,10 +268,10 @@ class AdminApiIntegrationTest {
         // A TENANT_ADMIN of ANOTHER org gets 404 — byte-identical in shape to a nonexistent key, so
         // cross-tenant probing cannot confirm that a key id exists outside the caller's org.
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-other-rot", "password", "pw",
+                Map.of("username", "ta-other-rot", "password", "Fixture-pw-password",
                         "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
                 Map.class);
-        var otherTa = rest.withBasicAuth("ta-other-rot", "pw");
+        var otherTa = rest.withBasicAuth("ta-other-rot", "Fixture-pw-password");
         String missingId = UUID.randomUUID().toString();
         var foreign = otherTa.postForEntity(url("/admin/keys/" + newKeyId + "/rotate"), Map.of(), Map.class);
         var missing = otherTa.postForEntity(url("/admin/keys/" + missingId + "/rotate"), Map.of(), Map.class);
@@ -306,27 +306,27 @@ class AdminApiIntegrationTest {
                 Map.of("label", "revoke-me", "kind", "service"), Map.class);
         String keyId = (String) keyResp.getBody().get("id");
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-rev", "password", "pw", "role", "TENANT_ADMIN", "org_id", orgId),
+                Map.of("username", "ta-rev", "password", "Fixture-pw-password", "role", "TENANT_ADMIN", "org_id", orgId),
                 Map.class);
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-other-rev", "password", "pw",
+                Map.of("username", "ta-other-rev", "password", "Fixture-pw-password",
                         "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
                 Map.class);
 
         // A TENANT_ADMIN of ANOTHER org: 404, identical in shape to a nonexistent key.
-        var foreign = rest.withBasicAuth("ta-other-rev", "pw").exchange(
+        var foreign = rest.withBasicAuth("ta-other-rev", "Fixture-pw-password").exchange(
                 url("/admin/keys/" + keyId), org.springframework.http.HttpMethod.DELETE, null, Map.class);
         assertThat(foreign.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        var missing = rest.withBasicAuth("ta-other-rev", "pw").exchange(
+        var missing = rest.withBasicAuth("ta-other-rev", "Fixture-pw-password").exchange(
                 url("/admin/keys/" + UUID.randomUUID()), org.springframework.http.HttpMethod.DELETE, null, Map.class);
         assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
 
         // The org's OWN TENANT_ADMIN revokes it — 204, and the key is gone for real (a re-revoke 409s
         // under the status model, proving the first call bit).
-        var own = rest.withBasicAuth("ta-rev", "pw").exchange(
+        var own = rest.withBasicAuth("ta-rev", "Fixture-pw-password").exchange(
                 url("/admin/keys/" + keyId), org.springframework.http.HttpMethod.DELETE, null, Void.class);
         assertThat(own.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
-        var again = rest.withBasicAuth("ta-rev", "pw").postForEntity(
+        var again = rest.withBasicAuth("ta-rev", "Fixture-pw-password").postForEntity(
                 url("/admin/keys/" + keyId + "/rotate"), Map.of(), Map.class);
         assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);   // REVOKED → rotation refuses
     }
@@ -343,10 +343,10 @@ class AdminApiIntegrationTest {
         assertThat(summary.getBody().get("orgName")).isEqualTo("Usage Co");
 
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-other", "password", "pw",
+                Map.of("username", "ta-other", "password", "Fixture-pw-password",
                         "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
                 Map.class);
-        var forbidden = rest.withBasicAuth("ta-other", "pw")
+        var forbidden = rest.withBasicAuth("ta-other", "Fixture-pw-password")
                 .getForEntity(url("/admin/usage?org=" + orgId), Map.class);
         assertThat(forbidden.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
@@ -355,7 +355,7 @@ class AdminApiIntegrationTest {
     void accountDisableRejectsTheSignedInAdministratorOverHttp() throws Exception {
         var account = users.findByUsername("admin").orElseThrow();
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url("/admin/users/" + account.getId())))
-                .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("admin:pw".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("admin:Fixture-pw-password".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                 .header("Content-Type", "application/json")
                 .method("PATCH", java.net.http.HttpRequest.BodyPublishers.ofString("{\"enabled\":false}"))
                 .build();
@@ -368,12 +368,12 @@ class AdminApiIntegrationTest {
     void accountPasswordValidationRejectsShortReplacementOverHttp() throws Exception {
         var account = users.findByUsername("admin").orElseThrow();
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url("/admin/users/" + account.getId())))
-                .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("admin:pw".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("admin:Fixture-pw-password".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                 .header("Content-Type", "application/json")
                 .method("PATCH", java.net.http.HttpRequest.BodyPublishers.ofString("{\"password\":\"short\"}"))
                 .build();
         var response = java.net.http.HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(400);
-        assertThat(passwordEncoder.matches("pw", users.findById(account.getId()).orElseThrow().getPasswordHash())).isTrue();
+        assertThat(passwordEncoder.matches("Fixture-pw-password", users.findById(account.getId()).orElseThrow().getPasswordHash())).isTrue();
     }
 }

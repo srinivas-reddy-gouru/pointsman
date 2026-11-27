@@ -69,7 +69,7 @@ class ObserveRequestsApiTest {
         dispatches.deleteAll();
         usageEvents.deleteAll();
         users.deleteAll();
-        users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
+        users.save(new AdminAccount("admin", passwordEncoder.encode("Fixture-pw-password"), Role.ADMIN));
 
         orgA = orgId("Observe Org A");
         orgB = orgId("Observe Org B");
@@ -183,7 +183,7 @@ class ObserveRequestsApiTest {
     }
 
     private TestRestTemplate as(String user) {
-        return rest.withBasicAuth(user, "pw");
+        return rest.withBasicAuth(user, "Fixture-pw-password");
     }
 
     private UUID orgId(String name) {
@@ -193,7 +193,7 @@ class ObserveRequestsApiTest {
 
     private void mintTenantAdmin(String username, UUID org) {
         as("admin").postForEntity(url("/admin/users"),
-                Map.of("username", username, "password", "pw",
+                Map.of("username", username, "password", "Fixture-pw-password",
                         "role", "TENANT_ADMIN", "org_id", org.toString()), Map.class);
     }
 

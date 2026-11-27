@@ -2,7 +2,7 @@
 
 **Availability:** public download access is pending verification. These instructions describe the prepared release bundle; they do not require development-repository access. Start with the [installation overview](../tutorial/README.md).
 
-**First time using an AI gateway?** Read the [guided first-install journey](../tutorial/README.md#start-here-what-are-you-installing) before these commands. It explains the different keys, which machine to use, how to recognize success and how to interpret a failed step. The guided installer is a private preview that has passed two fresh-install validations. Use its [one-command installation and restart instructions](../tutorial/README.md) when you have the installer package. This page is the advanced manual-bundle procedure. Do not apply its Compose commands or edit its example files inside an installer-managed installation.
+**First time using an AI gateway?** Read the [guided first-install journey](../tutorial/README.md#start-here-what-are-you-installing) before these commands. It explains the different keys, which machine to use, how to recognize success and how to interpret a failed step. The guided installer uses the pinned release bundle; check [release status](../release-status.md) for version-specific validation and download availability. Use its [one-command installation and restart instructions](../tutorial/README.md) when you have the installer package. This page is the advanced manual-bundle procedure. Do not apply its Compose commands or edit its example files inside an installer-managed installation.
 
 ## Manual bundle installation
 
@@ -211,3 +211,10 @@ attestation was served and settled.
 - zero-downtime upgrade;
 - moving a running stream to another replica;
 - replaying an ambiguous send.
+
+## Security and HTTPS update
+
+See [secure access and HTTPS](security-and-https.md) for the local security update,
+account/session changes, private metrics credentials and the reviewed TLS boundary.
+The loopback installer is not an Internet-facing HTTPS deployment. Existing pinned
+release artifacts remain unchanged until a separately reviewed publication.

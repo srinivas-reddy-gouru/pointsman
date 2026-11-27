@@ -32,15 +32,17 @@ public final class GatewayUserPrincipal implements UserDetails {
     private final Role role;
     private final UUID orgId;
     private final boolean enabled;
+    private final long sessionVersion;
 
     private GatewayUserPrincipal(UUID accountId, String username, String passwordHash, Role role,
-                                  UUID orgId, boolean enabled) {
+                                  UUID orgId, boolean enabled, long sessionVersion) {
         this.accountId = accountId;
         this.username = username;
         this.passwordHash = passwordHash;
         this.role = role;
         this.orgId = orgId;
         this.enabled = enabled;
+        this.sessionVersion = sessionVersion;
     }
 
     /** Builds a principal from a persisted {@link AdminAccount}. */
@@ -51,13 +53,15 @@ public final class GatewayUserPrincipal implements UserDetails {
                 account.getPasswordHash(),
                 account.getRole(),
                 account.getOrgId(),
-                account.isEnabled());
+                account.isEnabled(), account.getSessionVersion());
     }
 
     /**
      * The {@link AdminAccount} row id — the key {@link WorkspaceMembership} grants hang off
      * (additive; the workspace-level scoping gate resolves memberships by it).
      */
+    public long getSessionVersion() { return sessionVersion; }
+
     public UUID getAccountId() {
         return accountId;
     }

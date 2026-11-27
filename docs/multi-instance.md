@@ -57,6 +57,13 @@ affinity and require a fresh login after that replica fails. Bearer-authenticate
 requests do not need that affinity. Do not describe the current browser session as
 replicated or transparently recoverable.
 
+The security update checks each browser session against shared committed account,
+grant and workspace-membership state. Password changes, disabling an account,
+role changes and revoked memberships retire its old sessions on both replicas.
+Re-enabling an account does not revive those cookies. If the shared database cannot
+verify freshness, the control plane fails closed with a sanitized 503; inference
+and streaming do not execute this session check.
+
 ---
 
 ## Correct across instances

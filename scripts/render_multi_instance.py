@@ -6,7 +6,7 @@ The output contains the input's secrets: files0600, directory0700, never stdout.
 """
 import argparse,copy,hashlib,json,os,re
 from pathlib import Path
-STANDARD_PROMETHEUS_SHA256='96bcb76a12c995434727cfd8adaf5bd5f8ebd7f8333b6990fb22d0e301696827'
+STANDARD_PROMETHEUS_SHA256='a11a59f1890f056fb0f7d86254d2a66a9bf139d42c3cd4d2833dbf3a82810e66'
 PIN=re.compile(r'(?:sha256:|.+@sha256:)[a-f0-9]{64}\Z')
 REQUIRED={
  'POINTSMAN_BUDGET_FAILURE_MODE':'deny',
@@ -60,6 +60,7 @@ def monitoring_config():
     return {'global':{'scrape_interval':'15s','evaluation_interval':'15s'},
       'rule_files':['/etc/prometheus/alert-rules.yml'],
       'scrape_configs':[{'job_name':'gateway','metrics_path':'/actuator/prometheus',
+        'authorization':{'type':'Bearer','credentials_file':'/tmp/pointsman-metrics-token'},
         'static_configs':[{'targets':['gateway-a:8080'],'labels':{'gateway_replica':'a'}},
                           {'targets':['gateway-b:8080'],'labels':{'gateway_replica':'b'}}]},
         {'job_name':'policy-service','metrics_path':'/metrics','static_configs':[{'targets':['policy-service:8081']}]}]}

@@ -2,6 +2,9 @@
 
 Start with [installation and first request](tutorial/README.md), including safe restart and budget recovery. The [documentation index](public-index.md) lists the supported guides.
 
+- [Optional external-classifier routing](how-to/jev-routing.md)
+- [Security and HTTPS](how-to/security-and-https.md)
+- [Source layout and versions](reference/source-guide.md)
 - [Architecture and design decisions](design/README.md)
 - [API and configuration reference](reference/README.md)
 - [Operating notes and recovery](operating-notes.md)

@@ -87,7 +87,7 @@ zero-vulnerability claim; see [SECURITY-REVIEW-v1.0.0](security-review.md).
 
 ## Install, upgrade and roll back
 
-- **Guided install (private preview):** the [one-command installer](tutorial/README.md) passed two fresh installations using authenticated registry access and simulated providers, including streaming, cancellation, durable accounting and stop/start with reviewed budget-trust recovery. It wraps the unchanged release bundle. Anonymous public installation is still unverified; no public installer download is advertised yet.
+- **Guided install:** the [one-command installer](tutorial/README.md) wraps the pinned release bundle. Validation results must identify the installer executable and package hashes, registry access mode and fresh-engine evidence. Authenticated fresh-install checks cover simulated requests, streaming, cancellation, durable accounting and stop/start with reviewed budget-trust recovery; they do not establish anonymous download availability. Public-download verification remains a separate release gate.
 - **Manual install:** the self-contained deployment bundle remains available through the [manual deployment procedure](how-to/deploy.md#manual-bundle-installation). Its earlier fresh-install validations are separate from the guided installer checks.
 - **Restart and recovery:** use the [same-installation commands and budget-trust checklist](tutorial/README.md#5-stop-restart-or-recover-the-same-installation). Service readiness alone does not reopen fenced budgets.
 - **No upgrade from v0.x:** v1 is the initial supported installation.

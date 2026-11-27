@@ -1,6 +1,8 @@
-# Pointsman v1 guided installer — local candidate
+# Pointsman v1 guided installer
 
-**Private preview; not published.** Two fresh installations passed using authenticated registry access and simulated providers, including streaming, cancellation, accounting and stop/start with reviewed budget recovery. Anonymous public installation is still unverified. It wraps the exact v1 release bundle; it does not rebuild the gateway, replace its accounting settings or change its streaming/proxy traffic configuration.
+This guide covers installer `1.0.1-installer.1` and the pinned v1 deployment bundle. The installer starts two gateway replicas, their proxy and backing services; it preserves durable accounting and streaming settings. It does not rebuild the gateway or include an AI model or provider credits.
+
+**Check access before downloading.** Follow the release channel linked from [pointsman.dev](https://pointsman.dev/) and its [release status](https://pointsman.dev/docs/release-status/). If that channel is still private, obtain registry access from its owner. A successful authenticated installation does not establish anonymous download availability. Use the version-specific validation report for test results; this guide does not announce publication.
 
 Pointsman controls access to AI models and records their usage. It does not include an AI model or provider credits. You need Docker Engine, Compose 2.24+ and buildx, Python 3.9+, and a Linux amd64 host. This candidate uses conservative admission guards of **16 GiB available RAM and 30 GiB free space** on both the Docker and installation filesystems. These guards are not measured minimum specifications or sufficient retention capacity for ongoing traffic. Allow extra disk space for cold image downloads: the 30 GiB guard is checked again before startup, after downloads. The CPU must support x86-64-v2. Remote Docker engines, ARM, Windows and native macOS installs are refused.
 
@@ -90,9 +92,9 @@ For two independent test installations, use different new directories, project n
 
 The original bundle remains checksum-identical. Its own pinning and replica-rendering tools are reused. Generated configuration changes are restricted to installer ownership labels, an explicit `pull_policy: never`, and loopback host bindings (with chosen dashboard/API host ports). HAProxy request configuration, gateway images/JAR, journal volumes, service environment, semantic cache and eight qualified settings are preserved. Each replica receives its own journals and native-model cache. The renderer's private-file permissions are retained.
 
-The original bundle and every image are verified before use. Authentication to a private registry may be used if already configured, but success with authentication is **not anonymous-public-install evidence**. The two fresh private-install validations cover this installer and the pinned bundle, not public download availability. Check the [release status](https://pointsman.dev/docs/release-status/) for that separate publication check.
+The original bundle and every image are verified before use. Registry access and installation correctness are separate checks: while packages are private, use an existing authorized login; after publication, follow the release channel's anonymous-download verification result. Installer validation uses isolated simulated providers and covers durable accounting, streaming and reviewed restart recovery. It does not establish real-provider reliability, maximum throughput or host-level high availability.
 
-## Build the unpublished package (maintainers only)
+## Build a package locally (maintainers only)
 
 ```bash
 python3 scripts/installer/build_package.py --bundle /path/to/verified/pointsman-v1.0.0-deploy --output /path/to/new-installer-package
@@ -110,3 +112,18 @@ POINTSMAN_TEST_BUNDLE=/absolute/path/to/verified/bundle \
 ```
 
 An unset fixture variable is a setup error. The separate fresh-install validation includes real isolated Docker engines, persistence and streaming checks; these offline controls do not replace it.
+
+## Security and HTTPS update
+
+See [secure access and HTTPS](../../docs/how-to/security-and-https.md) for the local security update,
+account/session changes, private metrics credentials and the reviewed TLS boundary.
+The loopback installer is not an Internet-facing HTTPS deployment. Existing pinned
+release artifacts remain unchanged until a separately reviewed publication.
+
+## Preloaded private or offline images
+
+If all eleven exact pinned OCI images are already loaded, run `./pointsman install --local-images`. This explicitly selects local content verification instead of downloading: every OCI blob, index, platform manifest and the embedded JAR is checked before startup. Missing or changed images stop installation. The selected mode is retained for `resume`; it never falls back to an older image or a source build. This is not evidence of anonymous registry availability.
+
+## Building the distribution
+
+The source entry point contains an unresolved bundle pin and deliberately cannot install. Release packaging supplies the independently reviewed SHA-256 of `bundle/SHA256SUMS` to `build_package.py --bundle BUNDLE --bundle-sha256 HASH --output NEW_DIRECTORY`. The builder refuses a mismatch and writes the fixed pin into the packaged executable. End users run that checksummed package, not the unbound source template.

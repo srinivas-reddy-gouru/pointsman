@@ -22,7 +22,7 @@ import org.springframework.stereotype.Component;
  *       invariant&nbsp;#5) is bcrypt-encoded before storage; only the username is logged.</li>
  * </ol>
  *
- * <p>A failure to seed is logged but never aborts startup: a missing bootstrap admin is recoverable
+ * <p>Invalid configured passwords abort startup. A concurrent database seeding failure is logged: a missing bootstrap admin is recoverable
  * (an operator can create one), whereas a gateway that refuses to boot is not.
  */
 @Component
@@ -55,6 +55,9 @@ public class BootstrapAdminSeeder implements ApplicationRunner {
                     + "POINTSMAN_ADMIN_PASSWORD (pointsman.auth.bootstrap.*) and restart to seed the first admin.");
             return;
         }
+
+        // Validate before hashing, and never silently create an account with a weak password.
+        AdminPasswordPolicy.requireValid(bootstrap.password());
 
         try {
             // Belt-and-braces against a race on parallel startup: count()==0 was checked above, but

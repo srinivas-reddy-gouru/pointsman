@@ -177,6 +177,7 @@ services:
       #   Missing -> compose refuses HERE with this message, before any container starts.
       # - the key environment: DECLARED, not defaulted. A quiet default of 'test' would mint
       #   test-marked keys in production; a quiet 'live' would do the reverse in staging.
+      POINTSMAN_METRICS_TOKEN: ${POINTSMAN_METRICS_TOKEN:-}
       POINTSMAN_AUTH_PEPPER: ${POINTSMAN_AUTH_PEPPER:?set the key-hash pepper (stable across restarts - a changed pepper voids every key)}
       POINTSMAN_KEY_ENVIRONMENT: ${POINTSMAN_KEY_ENVIRONMENT:?declare the key environment deliberately - 'live' or 'test'}
       # Bootstrap admin: optional; seeds ONLY into an empty admin table (first boot).
@@ -335,13 +336,22 @@ services:
     build:
       context: ./prometheus
       dockerfile: Dockerfile
+    environment:
+      POINTSMAN_METRICS_TOKEN: ${POINTSMAN_METRICS_TOKEN:?set a 32+ character metrics-only token}
+    # Keep the scrape token out of generated configuration and command arguments.
+    # The non-root Prometheus user writes its own private runtime credential file.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'umask 077; test -n "$${POINTSMAN_METRICS_TOKEN}"; printf %s "$${POINTSMAN_METRICS_TOKEN}" > /tmp/pointsman-metrics-token; exec /bin/prometheus "$$@"'
+      - --
     volumes:
       - ./grafana/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./grafana/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro   # S8 REQ-S8-02 invariant alerts
     # NOT PUBLISHED (F05). Prometheus has no authentication of its own and its query API will
     # answer anyone who asks: request volumes, model names, error rates, latency distributions
     # and the retention window behind them. (Not per-tenant: no meter in the gateway carries a
-    # tenant tag today. The gateway's own /actuator/prometheus is public by design and carries
+    # tenant tag today. The gateway's /actuator/prometheus requires its metrics-only token and carries
     # the same series without the query API or the history.) It
     # scrapes the gateway over the compose network and Grafana reads it the same way, so
     # nothing in the stack needs a host port. The dev overlay republishes it on 127.0.0.1.

@@ -1,0 +1,15 @@
+# Use only with the documented TLS dashboard/proxy path; do not publish replica ports.
+server:
+  forward-headers-strategy: native
+  tomcat:
+    remoteip:
+      protocol-header: X-Forwarded-Proto
+      # Explicitly set to the trusted proxy address range, not to arbitrary Internet clients.
+      internal-proxies: ${POINTSMAN_TRUSTED_PROXY_REGEX}
+  servlet:
+    session:
+      cookie:
+        secure: true
+pointsman:
+  auth:
+    secure-cookies: true

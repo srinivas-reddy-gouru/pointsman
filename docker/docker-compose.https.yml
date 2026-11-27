@@ -1,0 +1,15 @@
+# Apply before resolving/rendering the two-replica profile. Requires Docker Compose >=2.24.4.
+# TLS files must already exist; never place private keys in the repository.
+services:
+  gateway:
+    environment:
+      SPRING_PROFILES_ACTIVE: https
+      POINTSMAN_TRUSTED_PROXY_REGEX: ${POINTSMAN_TRUSTED_PROXY_REGEX:?set the trusted Docker proxy address regex}
+  dashboard:
+    ports: !override
+      - "443:443"
+      - "80:80"
+    volumes:
+      - ./dashboard-https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${POINTSMAN_TLS_CERT_FILE:?path to fullchain.pem}:/run/pointsman-tls/fullchain.pem:ro
+      - ${POINTSMAN_TLS_KEY_FILE:?path to privkey.pem}:/run/pointsman-tls/privkey.pem:ro

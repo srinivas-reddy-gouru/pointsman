@@ -76,9 +76,9 @@ class ControlPlaneOriginFilterTest {
             // same host, neither side stating a port
             "http://app.example.com,      app.example.com,      200",
             // THE SHIPPED DASHBOARD: nginx's $host dropped the port the browser used
-            "http://localhost:3001,       localhost,            200",
+            "http://localhost:3001,       localhost,            403",
             // the mirror image: the Host states a port the Origin did not
-            "http://localhost,            localhost:8080,       200",
+            "http://localhost,            localhost:8080,       403",
             // a genuinely foreign origin is refused however the ports line up
             "http://attacker.example,     app.example.com:3001, 403",
             "http://attacker.example:3001,app.example.com:3001, 403",
@@ -90,8 +90,8 @@ class ControlPlaneOriginFilterTest {
             "http://app.example.com:9999, app.example.com:3001, 403",
             // IPv6, with and without a port on either side
             "http://[::1]:8080,           [::1]:8080,           200",
-            "http://[::1]:8080,           [::1],                200",
-            "http://[::1],                [::1]:8080,           200",
+            "http://[::1]:8080,           [::1],                403",
+            "http://[::1],                [::1]:8080,           403",
             "http://[fe80::1]:8080,       [::1]:8080,           403",
             // not an absolute origin at all
             "not-a-url,                   app.example.com,      403",
@@ -101,15 +101,15 @@ class ControlPlaneOriginFilterTest {
     }
 
     @Test
-    @DisplayName("X-Forwarded-Host wins over Host, because that is what the browser addressed")
-    void forwardedHostIsPreferred() throws Exception {
+    @DisplayName("Untrusted X-Forwarded-Host cannot replace Host")
+    void forwardedHostCannotBeSpoofed() throws Exception {
         assertThat(status("POST", null, "http://app.example.com:3001", "gateway:8080",
-                "app.example.com:3001")).isEqualTo(200);
+                "app.example.com:3001")).isEqualTo(403);
         assertThat(status("POST", null, "http://attacker.example", "gateway:8080",
                 "app.example.com:3001")).isEqualTo(403);
         assertThat(status("POST", null, "http://app.example.com", "gateway:8080",
                 "app.example.com, edge-1.internal")).as("a chain of proxies: the client-facing one")
-                .isEqualTo(200);
+                .isEqualTo(403);
     }
 
     @Test
@@ -119,7 +119,7 @@ class ControlPlaneOriginFilterTest {
     }
 
     @ParameterizedTest(name = "Sec-Fetch-Site {0} -> {1}")
-    @CsvSource({"cross-site, 403", "same-site, 200", "same-origin, 200", "none, 200"})
+    @CsvSource({"cross-site, 403", "same-site, 403", "same-origin, 200", "none, 403"})
     void fetchMetadataShortCircuitsTheFallback(String site, int expected) throws Exception {
         // the Origin is deliberately foreign: when Sec-Fetch-Site is present it decides alone
         assertThat(status("POST", site, "http://attacker.example", "app.example.com", null))

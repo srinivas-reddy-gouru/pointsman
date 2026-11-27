@@ -47,3 +47,8 @@ Changing `docker/.env` requires the [v1 resolve → pin → render → apply wor
   to tune it from, and what the cache refuses to do.
 - [Work out what happened to a request](diagnose-a-request.md) - from a request id, or from the
   queryable record when you do not have one.
+
+## Additional operational guides
+
+- [Tune Pointsman for your deployment](capacity-tuning.md)
+- [Secure access and HTTPS](security-and-https.md)

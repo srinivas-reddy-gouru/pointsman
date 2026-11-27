@@ -64,16 +64,16 @@ class GatewayApplicationTests {
     }
 
     @Test
-    void actuatorRefreshEndpointIsExposedToAdminsOnly() {
-        // Spring Cloud's POST /actuator/refresh must be reachable (the cache-threshold hot-reload flow)
-        // — but only with admin credentials; unauthenticated it is 401 (env mutation surface).
+    void actuatorRefreshEndpointIsDisabledByDefault() {
+        // Runtime mutation is disabled by default, including for administrators.
+        // The dedicated opt-in actuator test covers explicitly enabled retuning.
         var unauthenticated = restTemplate.postForEntity(
                 "http://localhost:" + port + "/actuator/refresh", null, String.class);
         assertThat(unauthenticated.getStatusCode().value()).isEqualTo(401);
 
         var asAdmin = restTemplate.withBasicAuth("ops", "ops-pw").postForEntity(
                 "http://localhost:" + port + "/actuator/refresh", null, String.class);
-        assertThat(asAdmin.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(asAdmin.getStatusCode().value()).isEqualTo(404);
     }
 
     @Autowired

@@ -201,13 +201,13 @@ class IdentityResolverTest {
         assertThat(resolver.buildBundle(reload(key)).active()).isTrue();
 
         owner.setEnabled(false);
-        adminAccounts.saveAndFlush(owner);
+        owner = adminAccounts.saveAndFlush(owner);
         assertThat(resolver.buildBundle(reload(key)).active())
                 .as("bounded by the owner's live grants - a disabled owner stops the key")
                 .isFalse();
 
         owner.setEnabled(true);
-        adminAccounts.saveAndFlush(owner);
+        owner = adminAccounts.saveAndFlush(owner);
         assertThat(resolver.buildBundle(reload(key)).active())
                 .as("bounded, not severed - re-enabling restores the key; a revocation sweep could not")
                 .isTrue();
