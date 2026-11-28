@@ -1,6 +1,6 @@
 # Pointsman v1.0.1
 
-**Publication status:** the v1.0.1 security replacement is undergoing final distribution checks. Public availability is established only by the published release and anonymous download checks. The website source and development archive remain private.
+**Release channel:** obtain the checksummed v1.0.1 installer and the current deployment documentation from the [GitHub release](https://github.com/srinivas-reddy-gouru/pointsman/releases/tag/v1.0.1). Runtime images are pinned by digest. The website source and development archive remain private.
 
 Pointsman provides a Chat Completions gateway with virtual keys, hierarchical spending controls, durable request accounting, routing, caching and an operator dashboard.
 

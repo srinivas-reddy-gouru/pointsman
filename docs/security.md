@@ -46,7 +46,7 @@ Feedback ownership is also enforced at the gateway. Only the key that owns an el
 | Policy service | Private Compose network | Do not expose its unauthenticated mutation endpoints |
 | Optional developer/tracing/demo ports | Loopback-bound overlays/profiles | Do not treat development exposure as a production boundary |
 
-The gateway allows unauthenticated health, info and Prometheus endpoints. Hiding the standalone Prometheus server does not hide `/actuator/prometheus` on the gateway port. Restrict those routes at ingress if their operational information should be private.
+Only minimal health/readiness information is anonymous in the v1.0.1 security profile. Information, metrics and other diagnostic routes require the documented administrator authorization. Prometheus scraping uses a separate `POINTSMAN_METRICS_TOKEN`, which authorizes only `GET /actuator/prometheus`; it cannot authenticate inference or administrative requests. Keep the scraper and stores private. See [HTTPS, metrics and browser security](how-to/security-and-https.md) for the exact exposed routes and proxy requirements.
 
 Replace sample PostgreSQL, Grafana and gateway-admin credentials. The gateway has separate `REDIS_CACHE_PASSWORD` and `REDIS_COUNTER_PASSWORD` bindings for its cache and counter clients. Configure matching server-side authentication when using them; a client password variable alone does not secure Redis. The qualified v1 profile also separates counter and cache stores and constrains destructive counter-store operations. Inspect the chosen Compose overlay rather than assuming the evaluation stack has the same protections.
 

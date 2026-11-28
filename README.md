@@ -10,7 +10,7 @@ Pointsman is a self-hosted AI gateway for model access, routing, budgets and dur
 
 [Pointsman website](https://pointsman.dev/) · [Installation and recovery guide](https://pointsman.dev/docs/tutorial/) · [Installer reference](scripts/installer/README.md)
 
-Obtain the guided installer package and trusted checksum through the release channel linked from [pointsman.dev](https://pointsman.dev/). Check its release status for download availability and version-specific validation results. While packages are private, registry access must be authorized by the owner; authenticated checks do not prove anonymous access. A source checkout is not required. The one command below runs after verified extraction; it is not a `curl | sh` endpoint.
+Download the guided installer and trusted checksum from the [v1.0.1 release](https://github.com/srinivas-reddy-gouru/pointsman/releases/tag/v1.0.1), or follow the installation guide at [pointsman.dev](https://pointsman.dev/docs/tutorial/). The runtime packages are public and do not require a registry login. A source checkout is not required. The one command below runs after verified extraction; it is not a `curl | sh` endpoint.
 
 On a Linux amd64 host with x86-64-v2 support, install Docker Engine, Compose 2.24+, buildx and Python 3.9+. The installer checks for 16 GiB available RAM and 30 GiB free on the Docker and installation filesystems, including after image downloads. Allow extra space for downloads and retained data; these guards are not measured minimum hardware requirements.
 
