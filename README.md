@@ -1,8 +1,23 @@
 # Pointsman
 
-Pointsman is a self-hosted AI gateway for model access, routing, budgets and durable usage accounting. Applications use a unified Chat Completions endpoint while operators manage providers, permissions and spending through the dashboard.
+**Pointsman is a self-hosted AI gateway with built-in adaptive bandit routing.** Its Thompson sampling router learns from request outcomes to adapt model selection within the providers and models you allow, rather than relying only on fixed traffic weights.
+
+Choose **cost-only routing** that learns in the gateway process, or **balanced routing** that uses a separate learner to combine operational signals and eligible feedback. Both core Thompson sampling modes are stable and opt-in. Applications use a unified Chat Completions endpoint, while permissions, budgets, guardrails and durable usage accounting remain in force around every routing decision.
 
 [Website](https://pointsman.dev/) · [Documentation](docs/README.md) · [Architecture](docs/design/README.md) · [Release scope](docs/release-status.md)
+
+## Why bandit routing?
+
+A model's advertised token price does not tell you the cost of a completed answer: token usage, prompt-cache discounts and failures can change the result. Fixed weights also need manual adjustment as observed behavior changes. Pointsman's bandit router uses observations from earlier requests to inform later choices, balancing exploration with what it has learned.
+
+| Mode | What it learns from | Where learning runs |
+| --- | --- | --- |
+| Cost-only Thompson sampling | Priced token usage and operational completion, to estimate cost per completed call | Inside the gateway; no separate learner is required for this mode |
+| Balanced Thompson sampling | Cost, latency, completion and eligible feedback for the configured objective | A separate policy service, with asynchronous reporting and gateway-local selection |
+
+The router chooses only among eligible models; it does not bypass access controls or budgets. **Weighted-random remains the default.** Learning does not guarantee better answers or savings on every workload, and operational success is not an answer-quality label. Cost-only learned state resets on gateway restart. Experimental extensions such as LinTS and quality-guarded routing are separate from these stable core modes.
+
+[Enable outcome learning](docs/how-to/turn-on-outcome-learning.md) · [Understand the routing design](docs/design/adaptive-routing.md) · [v1.1 improvement plan](docs/v1.1-plan.md)
 
 ## Install and operate
 
@@ -46,7 +61,7 @@ The [complete installer reference](scripts/installer/README.md) covers prerequis
 
 ## What is included
 
-- Provider abstraction, explicit routing policies and opt-in adaptive routing.
+- Built-in cost-only and balanced Thompson bandit routing, provider abstraction and explicit routing policies.
 - Virtual keys, organization permissions, rate limits and budget controls.
 - Durable accounting, per-replica usage journals and explicit recovery procedures.
 - Streaming responses, cancellation accounting, exact and semantic caching.
