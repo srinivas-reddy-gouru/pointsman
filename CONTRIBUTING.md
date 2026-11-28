@@ -1,13 +1,13 @@
 # Contributing to Pointsman
 
 Bug reports, documentation improvements, reproducible workloads and code
-contributions are welcome. Pointsman is actively developed and pre-1.0.
+contributions are welcome. Pointsman v1 is released and actively developed.
 
 ## Start here
 
 - [Quickstart](docs/tutorial/README.md) for a running gateway and first request.
 - Architecture and module flows to find the relevant code.
-- Launch status, [known issues](docs/known-issues.md) and roadmap before starting a larger change.
+- [Release scope](docs/release-status.md), [known issues](docs/known-issues.md) and the [v1.1 plan](docs/v1.1-plan.md) before starting a larger change.
 - [Security policy](SECURITY.md) for private vulnerability reports; do not include credentials in public issues.
 
 For a bug, include the commit, sanitized configuration, request/response, expected
