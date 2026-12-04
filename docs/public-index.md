@@ -40,5 +40,7 @@ Use [traffic weights](how-to/split-traffic-between-models.md), [guardrail rules]
 - [Request troubleshooting](how-to/diagnose-a-request.md), [operating notes](operating-notes.md), [security](security.md) and [known issues](known-issues.md).
 - [Latency and benchmark breakdown](performance.md).
 - [Release scope and qualification](release-status.md).
+- [Public roadmap](ROADMAP.md): available capabilities, next-release priorities and longer-term direction.
+- [v1.1 priorities and validation plan](v1.1-plan.md).
 
 The development repository stays private. The deployment bundle includes the operator documentation and identifies source and licence companions for the distributed images. Visit [pointsman.dev](https://pointsman.dev/) for the public documentation.

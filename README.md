@@ -4,7 +4,7 @@
 
 Choose **cost-only routing** that learns in the gateway process, or **balanced routing** that uses a separate learner to combine operational signals and eligible feedback. Both core Thompson sampling modes are stable and opt-in. Applications use a unified Chat Completions endpoint, while permissions, budgets, guardrails and durable usage accounting remain in force around every routing decision.
 
-[Website](https://pointsman.dev/) · [Documentation](docs/README.md) · [Architecture](docs/design/README.md) · [Release scope](docs/release-status.md)
+[Website](https://pointsman.dev/) · [Documentation](docs/README.md) · [Architecture](docs/design/README.md) · [Release scope](docs/release-status.md) · [Roadmap](docs/ROADMAP.md)
 
 ## Why bandit routing?
 
