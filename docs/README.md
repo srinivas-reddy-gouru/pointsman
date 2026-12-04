@@ -10,6 +10,7 @@ Start with [installation and first request](tutorial/README.md), including safe 
 - [Operating notes and recovery](operating-notes.md)
 - [Hardware and workload tuning](how-to/capacity-tuning.md)
 - [Release scope](release-status.md) and [known limitations](limitations.md)
+- [Public roadmap](ROADMAP.md)
 - [v1.1 priorities and validation plan](v1.1-plan.md)
 - [Contribution guide](../CONTRIBUTING.md)
 
